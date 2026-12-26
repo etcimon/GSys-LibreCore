@@ -124,7 +124,7 @@ package g6lc_config_pkg;
   localparam G6LCConfigWtDcacheMshrDepth = 1;
   localparam G6LCConfigWtDcacheLoadPorts = 1;
 
-  localparam G6LCConfigNrScoreboardEntries = 32;
+  localparam G6LCConfigNrScoreboardEntries = 128;  // hyp8-mc: match derived RobEntries (NrIssuePorts*16 = 128)
 
   localparam G6LCConfigNrLoadPipeRegs = 1;
   localparam G6LCConfigNrStorePipeRegs = 0;

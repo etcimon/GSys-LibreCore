@@ -904,6 +904,9 @@ def _lf_specs(C, T, TP, R):
     lf("lf_iqleg", 0, "tb_g6lc_hyp8_iqleg", COMMON6 + [
         OOO, C("ooo/g6lc_iq_legal.sv"), T("core/tb_g6lc_hyp8_iqleg.sv")],
         "HYP8_IQLEG_PASS")
+    lf("lf_iqleg_smt2", 0, "tb_g6lc_hyp8_iqleg", COMMON6 + [
+        OOO, C("ooo/g6lc_iq_legal.sv"), T("core/tb_g6lc_hyp8_iqleg.sv")],
+        "HYP8_IQLEG_PASS", extra_flags=["-GNH=2"])
     lf("lf_issue", 0, "tb_g6lc_hyp8_issue", COMMON6 + [
         OOO, CF, C("ooo/g6lc_iq_payload.sv"),
         C("neg/mut_iq_payload_comb.sv"), C("ooo/g6lc_iq_arb.sv"),

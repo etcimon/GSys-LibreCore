@@ -8,11 +8,10 @@
 // registered one level up in g6lc_iq_arb.
 //
 // Wakeup forms:
-//   - real WB (int and FP ports): the tag match captures into the
-//     registered rdy bit at the edge and the entry becomes a candidate on
-//     the following cycle. In the Hyp8 profile this is the ONLY wakeup --
-//     dependent waits are not absorbed: a consumer presents strictly one
-//     cycle after the producer's writeback.
+//   - integer and FP wake tags normally set registered rdy for the next
+//     cycle. When LOAD_WAKE_PORT names the confirmed integer load publish
+//     tag, its match can also rank an existing consumer this cycle. This
+//     does not predict a cache response or bypass the operand read.
 //   - speculative wakeup (parameterized, IqSpecWakeup!=0 -- OFF in Hyp8):
 //     when this bank's candidate is TAKEN by the arb, the taken entry's
 //     producer tag + countdown (= hyp_lat_cycles(class)-2) is broadcast
@@ -50,7 +49,11 @@ module g6lc_iq_bank
     parameter int unsigned HID_W   = 1,
     // Countdown width shared with the wrapper/xbar (g6lc_iq derives it from
     // the longest producer latency class).
-    parameter int unsigned WAKE_W  = 3
+    parameter int unsigned WAKE_W  = 3,
+    // Confirmed-load wake bypass: WB-tag index of the single-cycle load
+    // publication admitted to candidate ranking this cycle. NR_WB (the
+    // DATA_WB_NR sentinel) is out of range and disables the bypass.
+    parameter int unsigned LOAD_WAKE_PORT = NR_WB
 ) (
     input  logic clk_i,
     input  logic rst_ni,
@@ -387,14 +390,16 @@ module g6lc_iq_bank
     assign rs1_hit[e] = (|ih1[e]) | (|fh1[e]);
     assign rs2_hit[e] = (|ih2[e]) | (|fh2[e]);
     assign rs3_hit[e] = |fh3[e];
-    // hyp8 r5: the select reads the REGISTERED wakeup state only. The
-    // real-WB tag match (rs*_hit) now captures into rsX_rdy at the edge
-    // and no longer feeds this cycle's ready -- a LAT_NONSPEC consumer
-    // wakes one cycle after the writeback instead of in it (conservative:
-    // the operand is already architecturally written; recorded +1). Every
+    // hyp8 r5: the select reads the REGISTERED wakeup state plus the one
+    // confirmed-load publication port (ld_src below). The real-WB tag
+    // match (rs*_hit) still captures into rsX_rdy at the edge and no
+    // longer feeds this cycle's ready -- a LAT_NONSPEC consumer wakes one
+    // cycle after the writeback instead of in it (conservative: the
+    // operand is already architecturally written; recorded +1). Every
     // latency>=2 arm completes through the shifted countdown's registered
-    // rdy on the same select cycle as before; the only same-cycle arm
-    // left is the distance-1 LAT_ALU_LOW bypass (rsX_low && cnt==0).
+    // rdy on the same select cycle as before; the other same-cycle arms
+    // are the distance-1 LAT_ALU_LOW bypass (rsX_low && cnt==0) and the
+    // confirmed-load tag match admitted to ranking.
     // Each source is its own assign so the two src_done calls are not
     // one statement chained onto ready.
 `ifdef G6LC_MUT_T2_IQ_CNTZ
@@ -414,14 +419,25 @@ module g6lc_iq_bank
     // r68: legal_i is consulted only by ordering-ruled classes (ord); the
     // OR sits beside rs1_ok's own OR level, so the select cone keeps its
     // depth while an unordered op never waits on a registered legality.
+    // The confirmed load tag already feeds the registered CAM wake. Admit
+    // this match to ranking now; the staged arbiter still precedes PRF read.
+    logic ld_src1, ld_src2;
+    if (LOAD_WAKE_PORT < NR_WB) begin : gen_load_wake
+      assign ld_src1 = ih1[e][LOAD_WAKE_PORT];
+      assign ld_src2 = ih2[e][LOAD_WAKE_PORT];
+    end else begin : gen_registered_only
+      assign ld_src1 = 1'b0;
+      assign ld_src2 = 1'b0;
+    end
     assign ready[e] = e_q[e].valid && !e_q[e].issued &&
         !e_cancl[e] && (legal_i[e] || !e_q[e].ord) &&
-        rs1_ok && rs2_ok && e_q[e].rs3_rdy;
+        (rs1_ok || ld_src1) && (rs2_ok || ld_src2) && e_q[e].rs3_rdy;
   end
 
   // hyp8 r5: registered-rdy select with the narrow LAT_ALU_LOW same-cycle
-  // arm (speculative countdown at zero, armed from a low-class broadcast).
-  // src_done is the rs1_ok / rs2_ok assigns above.
+  // arm (speculative countdown at zero, armed from a low-class broadcast)
+  // and the single confirmed-load publication bypass (ld_src). src_done is
+  // the rs1_ok / rs2_ok assigns above.
 
   // ----------------------------------------------------------------------
   // Ranked candidates: oldest ready (no older ready) and next (exactly one

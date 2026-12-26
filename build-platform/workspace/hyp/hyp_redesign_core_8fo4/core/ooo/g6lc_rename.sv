@@ -327,17 +327,13 @@ module g6lc_rename
   );
 
   // ---------------------------------------------------------------------
-  // Pipe control. s2 always drains (publish is unconditional); r1 fills s2
-  // the next edge; a group captures only into an empty-or-draining r1 and
-  // never during recovery (A147) or a kill edge.
-  // ---------------------------------------------------------------------
+  // Pipe control. s2 always drains (publish is unconditional); r1 advances
+  // every cycle (into s2 at RRS==1 or rra at RRS==2), and u_resolve covers
+  // all in-flight producers (prev0/prev1 at RRS==1; prev0/prev1/prev2_sh at
+  // RRS==2), so capture sustains 1 group/cycle whenever not recovering/killed.
   logic can_capture, capture, s2_pub;
   assign s2_pub = s2_v_q;  // every occupied s2 publishes at this edge
-  // r43-T T1(b): the resolve kernel adds one in-flight slot under
-  // RRS==2; the same "capture only into headroom" gate extends to it
-  // (degenerates to !(r1_v_q && s2_v_q) at RRS==1 since res_vld==0).
-  assign can_capture = !(r1_v_q && (RRS == 1 || res_vld) && s2_v_q) &&
-                       !recovering && !kill_all && !(|kill_hart);
+  assign can_capture = !recovering && !kill_all && !(|kill_hart);
   // Group admission is all-or-nothing, as the unbanked ren_v group gate.
   assign capture = can_capture && enable_i && (|valid_i) && !r1_stall;
 

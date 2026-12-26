@@ -95,6 +95,9 @@ module g6lc_ooo_dispatch
     // (publish direct-load or tail reload) all older groups have already
     // allocated and these lanes are exactly its final trans_ids.
     input  logic              [G6LCCfg.NrIssuePorts-1:0][G6LCCfg.TRANS_ID_BITS-1:0] rvfi_issue_pointer_i,
+    // Captured-but-unallocated lane count: RVFI records decode pops ahead of
+    // the allocation pointer by this many slots (see issue_stage rvfi_issue_pointer_o).
+    output logic              [G6LCCfg.TRANS_ID_BITS-1:0]             rvfi_reserved_o,
     // Live scoreboard free-slot count for the lane-exact slot credit.
     input  logic              [$clog2(G6LCCfg.NR_SB_ENTRIES+1)-1:0] sb_free_cnt_i,
     output scoreboard_entry_t [G6LCCfg.NrIssuePorts-1:0]       issue_sbe_o,
@@ -416,8 +419,7 @@ module g6lc_ooo_dispatch
   // entries of margin against the depth-8 ring. Decode pops at the capture
   // edge (capture_pop_o), so overlap cannot double-capture: the lanes are
   // gone from the presentation the cycle after they enter the pipe.
-  assign can_go = !rob_full && !iq_full && !ren_stall && !flush_i &&
-                  !flush_unissued_i && !lsq_disp_block &&
+  assign can_go = !ren_stall && !flush_i && !flush_unissued_i &&
                   (cf_cnt_q < 4'(CF_CAP)) && slot_credit_ok;
 `else
   assign can_go = !rob_full && !iq_full && !ren_stall && !flush_i &&
@@ -911,8 +913,26 @@ module g6lc_ooo_dispatch
   assign cap_lanes  = 4'($countones(dispatch_valid_i));
   assign cons_lanes = 4'($countones(dispatch_ack_o));
   logic slot_credit_ok;
-  assign slot_credit_ok =
-      ({4'b0, inflight_lanes_q} + {4'b0, cap_lanes}) <= {1'b0, sb_free_cnt_i};
+  // A committed head frees one contiguous slot at this edge only for a
+  // drained or single-hart ring. A mixed-hart commit can leave a hole.
+  localparam int unsigned CREDIT_W = $clog2(G6LCCfg.NR_SB_ENTRIES + 1) + 1;
+  logic [CREDIT_W-1:0] reserved_next;
+  logic head_return;
+  assign reserved_next = CREDIT_W'(inflight_lanes_q) + CREDIT_W'(cap_lanes);
+  assign head_return = (G6LCCfg.NrHarts == 1 || G6LCCfg.SmtDrainedHandoff) && commit_ack_i[0];
+  assign slot_credit_ok = (reserved_next <= CREDIT_W'(sb_free_cnt_i)) ||
+      (head_return && reserved_next == CREDIT_W'(sb_free_cnt_i) + CREDIT_W'(1));
+  assign rvfi_reserved_o = G6LCCfg.TRANS_ID_BITS'(inflight_lanes_q);
+  //pragma translate_off
+  always_ff @(posedge clk_i) begin
+    if (rst_ni && !cf_kill) begin
+      assert (int'(inflight_lanes_q) + $countones(capture_pop_o) <= int'(sb_free_cnt_i) + int'(head_return))
+        else $fatal(1, "dispatch scoreboard over-reservation");
+      assert ($countones(dispatch_ack_o) <= int'(inflight_lanes_q))
+        else $fatal(1, "dispatch credit underflow");
+    end
+  end
+  //pragma translate_on
 
   logic head_empty, head_avail, pq_rdy_sel, select_tail, head_reload, grp_consume, pub_tail;
   logic [CFW-1:0] cf_alloc_p1, cf_load_idx;
@@ -1089,6 +1109,7 @@ module g6lc_ooo_dispatch
                      !(mispredict_i || flush_i || flush_unissued_i);
 `else
   assign capture_pop_o = '0;
+  assign rvfi_reserved_o = '0;
   assign alloc_valid_o = '0;
   assign alloc_sbe_o   = '0;
   assign pub_sbe_src    = dispatch_sbe_i;
@@ -1577,6 +1598,10 @@ module g6lc_ooo_dispatch
       .HypCfg (HypCfg),
       .DEPTH  (IQ_N),
       .NR_WB  (DATA_WB_NR),
+      // Only the confirmed load publication, not speculative rvalid or ALU grants.
+      .LOAD_WAKE_PORT((HypCfg.IqEarlyWake && HypCfg.IqArbStages >= 2 &&
+                       HypCfg.IqSpecWakeup == 0 && G6LCCfg.NrLoadPipeRegs == 1)
+                      ? G6LCCfg.NrWbPorts + PRF_MIRROR + NP + TAKE_EWB_NR : DATA_WB_NR),
       .PRF_W  (PRF_W),
       .FPRF_W (FPRF_W),
       .scoreboard_entry_t(scoreboard_entry_t)
@@ -2752,11 +2777,11 @@ module g6lc_ooo_dispatch
   // gate blocks (overlapping counters -- several may be false at once):
   //   bp_grp: handshake busy (grp_pend/grp_v)   bp_iq: iq_full
   //   bp_rob: rob_full                          bp_ren: ren_stall
-  // cap2 counts captures taking both lanes; cap1 single-lane captures.
+  // cap2 counts full-width captures (every presented lane); cap1 narrower.
   logic sup_en;
   int unsigned sup_capture, sup_starve, sup_backp, sup_cyc;
   int unsigned bp_grp, bp_iq, bp_rob, bp_ren, cap2, cap1;
-  int unsigned bp_pend, bp_grpv, bp_cfifo, bp_slots;
+  int unsigned bp_pend, bp_grpv, bp_cfifo, bp_slots, bp_lsq;
   initial sup_en = $test$plusargs("stall_census");
   always @(posedge clk_i) begin
     if (rst_ni && sup_en) begin
@@ -2774,22 +2799,23 @@ module g6lc_ooo_dispatch
         if (iq_full)  bp_iq  = bp_iq  + 1;
         if (rob_full) bp_rob = bp_rob + 1;
         if (ren_stall) bp_ren = bp_ren + 1;
+        if (lsq_disp_block || lsq_grp_block) bp_lsq = bp_lsq + 1;
 `ifndef G6LC_MUT_OOO_DISP_SERIAL
         if (cf_cnt_q >= 4'(CF_CAP)) bp_cfifo = bp_cfifo + 1;
         if (!slot_credit_ok)       bp_slots = bp_slots + 1;
 `endif
       end
       if ((sup_cyc % 500000) == 499999)
-        $display("[disp-supply] cyc=%0d capture=%0d starve=%0d backp=%0d grp=%0d pend=%0d grpv=%0d iq=%0d rob=%0d ren=%0d cap2=%0d cap1=%0d cfifo=%0d slots=%0d at=%m",
+        $display("[disp-supply] cyc=%0d capture=%0d starve=%0d backp=%0d grp=%0d pend=%0d grpv=%0d iq=%0d rob=%0d ren=%0d cap2=%0d cap1=%0d cfifo=%0d slots=%0d lsq=%0d at=%m",
                  sup_cyc + 1, sup_capture, sup_starve, sup_backp,
-                 bp_grp, bp_pend, bp_grpv, bp_iq, bp_rob, bp_ren, cap2, cap1, bp_cfifo, bp_slots);
+                 bp_grp, bp_pend, bp_grpv, bp_iq, bp_rob, bp_ren, cap2, cap1, bp_cfifo, bp_slots, bp_lsq);
     end
   end
   final begin
     if (sup_en)
-      $display("[disp-supply] FINAL cyc=%0d capture=%0d starve=%0d backp=%0d grp=%0d pend=%0d grpv=%0d iq=%0d rob=%0d ren=%0d cap2=%0d cap1=%0d cfifo=%0d slots=%0d at=%m",
+      $display("[disp-supply] FINAL cyc=%0d capture=%0d starve=%0d backp=%0d grp=%0d pend=%0d grpv=%0d iq=%0d rob=%0d ren=%0d cap2=%0d cap1=%0d cfifo=%0d slots=%0d lsq=%0d at=%m",
                sup_cyc, sup_capture, sup_starve, sup_backp,
-               bp_grp, bp_pend, bp_grpv, bp_iq, bp_rob, bp_ren, cap2, cap1, bp_cfifo, bp_slots);
+               bp_grp, bp_pend, bp_grpv, bp_iq, bp_rob, bp_ren, cap2, cap1, bp_cfifo, bp_slots, bp_lsq);
   end
 //pragma translate_on
 

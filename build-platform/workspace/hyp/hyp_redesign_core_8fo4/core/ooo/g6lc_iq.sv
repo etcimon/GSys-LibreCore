@@ -35,7 +35,11 @@ module g6lc_iq
     // physical tag, which lives in a different file from the integer one.
     // FPRF_W=1 with the FP ports tied low reproduces the integer-only IQ.
     parameter int unsigned FPRF_W = 1,
-    parameter type scoreboard_entry_t = logic
+    parameter type scoreboard_entry_t = logic,
+    // Confirmed-load wake bypass: WB-tag index of the single-cycle load
+    // publication admitted to candidate ranking. NR_WB (the DATA_WB_NR
+    // sentinel) is out of range and disables the bypass.
+    parameter int unsigned LOAD_WAKE_PORT = NR_WB
 ) (
     input  logic clk_i,
     input  logic rst_ni,
@@ -520,7 +524,8 @@ module g6lc_iq
         .NTAKE    (NP),
         .NXW      (BANKS*NP),
         .HID_W    (HID_W),
-        .WAKE_W   (WAKE_W)
+        .WAKE_W   (WAKE_W),
+        .LOAD_WAKE_PORT(LOAD_WAKE_PORT)
     ) i_bank (
         .clk_i, .rst_ni, .flush_i,
         .cancelled_mask_i(iq_kill_mask),

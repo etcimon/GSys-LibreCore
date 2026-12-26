@@ -208,6 +208,7 @@ static inline auto g6lc_tb_core_pi(Vg6lc_testharness* t, int c) {
 #include <unistd.h>
 #include <cstdlib>
 #include <cstdint>
+#include <cstddef>
 #include <cstring>
 #include <vector>
 #include <algorithm>
@@ -648,6 +649,14 @@ static void g6lc_snapshot_reset_dmi(Vg6lc_testharness& m) {
   G6LC_SNAP_TOP(m, genblk3__DOT__i_SimDTM__DOT_____05Fdebug_req_bits_op) = 0;
   G6LC_SNAP_TOP(m, genblk3__DOT__i_SimDTM__DOT_____05Fdebug_req_bits_data) = 0;
 }
+#endif
+
+#if defined(G6LC_TB_PARTITIONED)
+// sb_cancelled_mask's C++ type varies by config: a scalar QData (<=64 tids)
+// or a VlWide<N> (up to 128 tids in the MC geometry). cancelled_bit abstracts
+// the per-tid bit extract for both representations.
+static inline unsigned cancelled_bit(uint64_t mask, unsigned tid) { return (mask >> tid) & 1u; }
+template <std::size_t N> static inline unsigned cancelled_bit(const VlWide<N>& mask, unsigned tid) { return (mask[tid / 32] >> (tid % 32)) & 1u; }
 #endif
 
 int main(int argc, char **argv) {
@@ -1306,17 +1315,20 @@ done_processing:
       }
 #endif
 #if defined(G6LC_TB_PARTITIONED)
-      // ROB_RETIRE_TID diagnostic v2: reproduce the g6lc_rob.sv:345 assert
-      // predicate per cycle. retire_ack_i = commit_ack (2b); retire_tid_i is
-      // 2x6b scoreboard-slot tids (port r at bits [r*6 +: 6]). hit[r] is the
-      // assert's rob_retire_hit: some valid rob_q slot holds tid[r]. A line
-      // with ack=1 and h=0 is the cycle the assert fires on. rob_slot_t is
-      // 519b {valid@518,complete@517,exc@516,tid@515:510,e@509:0}; slot s at
-      // bit s*519 of the packed VlWide. free_hit[r][s] is the real free
-      // predicate (ack && valid && tid match && !claimed) — cross-checks that
-      // commit_ack is the same net as retire_ack_i.
+      // ROB_RETIRE_TID diagnostic: reproduce the g6lc_rob.sv retire-hit
+      // predicate per cycle, sized to the config's rob_slot_t/retire_tid_i
+      // packing. retire_ack_i = commit fire; retire_tid_i packs NrCommitPorts
+      // x tid_bits scoreboard-slot tids (port r at bits [r*tid_bits +:
+      // tid_bits]). hit[r] is the assert's rob_retire_hit: some valid rob_q
+      // slot holds tid[r]. rob_slot_t is MSB-first {valid,complete,exc,tid,
+      // entry}; slot s spans slot_bits at bit s*slot_bits of the packed
+      // VlWide, valid at its MSB. slot_bits/tid_bits derive from
+      // sizeof(robq)/sizeof(sb_cancelled_mask) and the ROB depth: 64 slots
+      // give 527b/6b, 128 slots give 529b/7b.
+      // free_hit[r][s] is the real free predicate (ack && valid && tid match
+      // && !claimed) - cross-checks commit_ack == retire_ack_i.
       if (main_time >= 1450 && main_time <= 1560) {
-        static uint64_t rob_evermask = 0;  // tids ever seen valid in the ROB
+        static uint64_t rob_evermask[2] = {};  // tids ever valid in the ROB (lo/hi)
         auto *rc = G6LC_CORE_ROOT(0);
         const auto &robq = rc->G6LC_CVA6_C0_PROBE(
             issue_stage_i__DOT__gen_full_ooo__DOT__i_ooo_dispatch__DOT__i_rob__DOT__rob_q);
@@ -1342,48 +1354,59 @@ done_processing:
         unsigned cdrop = (unsigned)rc->G6LC_CVA6_C0(commit_drop_id_commit);
         // cancelled_mask marks squashed tids; a drop-ack of a tid cancelled
         // before OoO dispatch legitimately has no ROB entry.
-        uint64_t cmask = (uint64_t)rc->G6LC_CVA6_C0(sb_cancelled_mask);
-        uint64_t vmask = 0;
+        const auto& cmask = rc->G6LC_CVA6_C0(sb_cancelled_mask);
+        constexpr unsigned tid_bits = sizeof(cmask) > 8 ? 7 : 6;
+        constexpr unsigned tid_mask = (1u << tid_bits) - 1;
+#ifdef G6LC_TB_NCORES
+        // hyp8 ROB depth follows the core count: 64 slots single-core, 128 MC.
+        constexpr unsigned rob_slots = G6LC_TB_NCORES > 1 ? 128 : 64;
+#else
+        constexpr unsigned rob_slots = 128;  // fallback: widest supported ROB
+#endif
+        constexpr unsigned slot_bits = sizeof(robq) * 8 / rob_slots;
+        uint64_t vmask[2] = {};
         std::string vt;
         int nvalid = 0;
         unsigned char slot_ok[128] = {0}, slot_tid[128] = {0};
-        for (int s = 0; s < 128; s++) {
-          int base = s * 519;
-          if (!((robq[(base + 518) / 32] >> ((base + 518) % 32)) & 1u)) continue;
+        for (int s = 0; s < (int)rob_slots; s++) {
+          const unsigned valid_bit = (s + 1) * slot_bits - 1;
+          if (!((robq[valid_bit / 32] >> (valid_bit % 32)) & 1u)) continue;
           unsigned tid = 0;
-          for (int b = 0; b < 6; b++)
-            tid |= ((robq[(base + 510 + b) / 32] >> ((base + 510 + b) % 32)) & 1u) << b;
+          for (unsigned b = 0; b < tid_bits; b++) {
+            const unsigned bit = valid_bit - 2 - tid_bits + b;
+            tid |= ((robq[bit / 32] >> (bit % 32)) & 1u) << b;
+          }
           nvalid++;
           slot_ok[s] = 1; slot_tid[s] = (unsigned char)tid;
-          if (tid < 64) vmask |= (1ull << tid);
+          vmask[tid / 64] |= 1ULL << (tid % 64);
           if (vt.size() < 300) {
             char tmp[16];
             snprintf(tmp, sizeof(tmp), "%d:%u,", s, tid);
             vt += tmp;
           }
         }
-        rob_evermask |= vmask;
+        rob_evermask[0] |= vmask[0]; rob_evermask[1] |= vmask[1];
         std::string ports;
-        for (int r = 0; r < 2; r++) {
+        for (int r = 0; r < 4; r++) {
           unsigned ack = (fire >> r) & 1u;
-          unsigned tid = (rtid >> (r * 6)) & 0x3fu;
-          unsigned hit = ack ? (unsigned)((vmask >> tid) & 1ull) : 0u;
+          unsigned tid = (rtid >> (r * tid_bits)) & tid_mask;
+          unsigned hit = ack && ((vmask[tid / 64] >> (tid % 64)) & 1ULL);
           unsigned drp = (cdrop >> r) & 1u;
           unsigned dcy = (cdec >> r) & 1u;
-          unsigned cm = (tid < 64) ? (unsigned)((cmask >> tid) & 1ull) : 0u;
+          unsigned cm = cancelled_bit(cmask, tid);
           char tmp[80];
           snprintf(tmp, sizeof(tmp), " p%u:a%u/t%u/h%u/d%u/c%u/m%u", r, ack, tid, hit, drp, dcy, cm);
           ports += tmp;
         }
         std::string fh;
         unsigned char fh0[128] = {0};
-        for (int r = 0; r < 2; r++) {
+        for (int r = 0; r < 4; r++) {
           unsigned ack = (fire >> r) & 1u;
-          unsigned tidr = (rtid >> (r * 6)) & 0x3fu;
-          for (int s = 0; s < 128; s++) {
-            unsigned claimed = (r == 0) ? 0u : (unsigned)fh0[s];
+          unsigned tidr = (rtid >> (r * tid_bits)) & tid_mask;
+          for (int s = 0; s < (int)rob_slots; s++) {
+            unsigned claimed = (unsigned)fh0[s];
             unsigned f = ack && slot_ok[s] && (slot_tid[s] == tidr) && !claimed;
-            if (r == 0) fh0[s] = (unsigned char)f;
+            if (f) fh0[s] = 1;
             if (f) {
               char tmp[16];
               snprintf(tmp, sizeof(tmp), "p%ds%d,", r, s);
@@ -1393,8 +1416,10 @@ done_processing:
         }
         std::cerr << "[rob] t=" << main_time << " h=" << rh << " tl=" << rt
                   << " n=" << rn << " nv=" << nvalid << " vt={" << vt << "}"
-                  << " vm=" << std::hex << vmask << " ev=" << rob_evermask
-                  << std::dec << ports << " fh={" << fh << "}\n";
+                  << " vm=" << std::hex << vmask[0] << " ev=" << rob_evermask[0];
+        if (tid_bits == 7)
+          std::cerr << " vm_hi=" << vmask[1] << " ev_hi=" << rob_evermask[1];
+        std::cerr << std::dec << ports << " fh={" << fh << "}\n";
       }
       // Store-misaligned fault probe: decode tval/cause out of the REGISTERED
       // misaligned_ex_q (exception_t {cause[202:139],tval[138:75],tval2,

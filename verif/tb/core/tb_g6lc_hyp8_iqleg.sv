@@ -31,13 +31,13 @@
 // Stimulus is driven on the clock-low phase and outputs sampled after
 // the posedge (one sample point per tick, the leaf-bench discipline).
 
-module tb_g6lc_hyp8_iqleg;
+module tb_g6lc_hyp8_iqleg #(parameter int unsigned NH = 1);
   import g6lc_core_pkg::*;
 
   function automatic config_pkg::g6lc_cfg_t configuration();
     config_pkg::g6lc_cfg_t c = config_pkg::g6lc_cfg_empty;
     c.XLEN = 64; c.VLEN = 64; c.PLEN = 56; c.GPLEN = 64; c.IS_XLEN64 = 1;
-    c.NrHarts = 1;
+    c.NrHarts = NH;
     c.NrIssuePorts = 2; c.NrCommitPorts = 2; c.NrWbPorts = 2;
     c.NR_SB_ENTRIES = 32; c.TRANS_ID_BITS = 5;
     c.OoOEn = 1; c.SpeculativeSb = 1; c.SuperscalarEn = 1;
@@ -46,7 +46,7 @@ module tb_g6lc_hyp8_iqleg;
   endfunction
   localparam config_pkg::g6lc_cfg_t C = configuration();
 
-  localparam int unsigned BANKS = 2, ENTRIES = 4, TID_W = 5, HID_W = 1, NH = 1;
+  localparam int unsigned BANKS = 2, ENTRIES = 4, TID_W = 5, HID_W = 1;
   localparam int unsigned C_LD = 0, C_ST = 1, C_CSR = 2, C_CSYS = 3,
                           C_AMO = 4, C_CVXI = 5, C_FP = 6;
   localparam logic [7:0] CLS_NONE = 8'b00000000;
@@ -55,6 +55,7 @@ module tb_g6lc_hyp8_iqleg;
   localparam logic [7:0] CLS_ST   = 8'b00000010;
 
   logic clk = 1'b0, rst_n = 1'b0, flush = 1'b0;
+  logic split_harts = 1'b0;
   logic [BANKS-1:0][ENTRIES-1:0]            info_v;
   logic [BANKS-1:0][ENTRIES-1:0][TID_W-1:0] info_tid, info_tid_d;
   logic [BANKS-1:0][ENTRIES-1:0][HID_W-1:0] info_hart;
@@ -105,7 +106,7 @@ module tb_g6lc_hyp8_iqleg;
         info_v[b][e]      = rec[b][e].v;
         info_tid[b][e]    = rec[b][e].tid;
         info_cls[b][e]    = rec[b][e].cls;
-        info_hart[b][e]   = '0;
+        info_hart[b][e]   = HID_W'(split_harts && b == 1);
         info_bypass[b][e] = 1'b0;
         // next-state tid: the pend record if one lands, else the live tid
         info_tid_d[b][e]  = pend[b][e].v ? pend[b][e].tid : rec[b][e].tid;
@@ -246,17 +247,43 @@ module tb_g6lc_hyp8_iqleg;
     expect_legal("L4 older store first live cycle", 0, 3, 1'b0);
     expect_legal("L4 younger store first live cycle", 1, 1, 1'b0);
     tick();                       // warm, frontier formed from both
+    expect_legal("L4 oldest plain store on registered frontier", 0, 3, 1'b1);
     expect_legal("L4 younger store never before older (warm)", 1, 1, 1'b0);
     tick();
     expect_legal("L4 older store legal once frontier seen", 0, 3, 1'b1);
     expect_legal("L4 younger store waits for older", 1, 1, 1'b0);
     free(0, 3);                   // older store issues
-    tick(); tick(); tick();
+    #1;
+    expect_legal("L4 younger waits for frontier refresh", 1, 1, 1'b0);
+    tick();
+    expect_legal("L4 younger on refreshed frontier", 1, 1, 1'b1);
+    tick();
+    tick();
     expect_legal("L4 younger store legal after older left", 1, 1, 1'b1);
+
+    // -------------------------------------------------------------- SMT2
+    // Per-hart store frontiers (split_harts maps bank1 -> hart1): h0's
+    // oldest tid31 does not hold h1's tid0, and vice versa.
+    if (NH == 2) begin
+      flush = 1'b1; tick(); flush = 1'b0;
+      rec = '0; pend = '0; commit_ptr = 5'd30; split_harts = 1'b1;
+      pend[0][0] = '{v:1'b1, tid:5'd31, cls:CLS_ST};
+      pend[0][1] = '{v:1'b1, tid:5'd1, cls:CLS_ST};
+      pend[1][0] = '{v:1'b1, tid:5'd0, cls:CLS_ST};
+      pend[1][1] = '{v:1'b1, tid:5'd2, cls:CLS_ST};
+      tick(); tick();
+      expect_legal("SMT oldest h0",0,0,1'b1);
+      expect_legal("SMT oldest h1",1,0,1'b1);
+      expect_legal("SMT wrapped younger h0",0,1,1'b0);
+      expect_legal("SMT younger h1",1,1,1'b0);
+      free(1,0); tick();
+      expect_legal("SMT h1 independent refresh",1,1,1'b1);
+      expect_legal("SMT h0 still blocked",0,1,1'b0);
+    end
 
     // -------------------------------------------------------------- flush
     flush = 1'b1; tick(); flush = 1'b0;
-    rec = '0; pend = '0; commit_ptr = '0;
+    rec = '0; pend = '0; commit_ptr = '0; split_harts = 1'b0;
     alloc(0, 0, 5'd0, CLS_AMO);   // head-only AT the head after a flush
     tick();
     expect_legal("F head-only at head, first live cycle (facts pending)", 0, 0, 1'b0);

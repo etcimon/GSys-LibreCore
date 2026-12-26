@@ -1529,6 +1529,9 @@ module tb_g6lc_hyp8_dispatch;
   logic [NSB-1:0]             ldchk;
   logic                       lsu_rep = 0;
   logic [TID-1:0]             lsu_rep_tid = '0;
+  // Confirmed-load wake stimulus: drives i_dispatch.load_early_* directly.
+  logic                       ld_pub = 1'b0;
+  logic [TID-1:0]             ld_pub_tid = '0;
 
   g6lc_ooo_dispatch #(
       .G6LCCfg(C), .HypCfg(H), .scoreboard_entry_t(sbe_t))
@@ -1546,7 +1549,8 @@ module tb_g6lc_hyp8_dispatch;
       // mutant's publish-valid mux; this bench builds the DISPPIPE
       // capture-FIFO contract, so the scoreboard publish view is dead.
       .dispatch_valid_pub_i('0), .rvfi_issue_pointer_i(rvfi_iptr),
-      .load_early_valid_i(1'b0), .load_early_tid_i('0),
+      .rvfi_reserved_o(),
+      .load_early_valid_i(ld_pub), .load_early_tid_i(ld_pub_tid),
       .sb_free_cnt_i(sb_free_cnt),
       .dispatch_sbe_i(dsbe), .dispatch_orig_i(dorig),
       .dispatch_valid_i(dvalid), .dispatch_ack_o(dack),
@@ -2641,6 +2645,56 @@ module tb_g6lc_hyp8_dispatch;
       wait_issue(6, 30, "O2_CONSUMER_LOST");
       check(opb_last[6] == 64'h4008_0000_0000_0000, "O2_ISSUED_OPERAND");
     end
+
+`ifndef G6LC_MUT_OOO_DISP_SERIAL
+    // ---------------- P: scoreboard slot credit -------------------------
+    // Whole-group credit with a one-slot committed-head lookahead: a group
+    // captures only when inflight+cap_lanes fits sb_free_cnt, or exactly one
+    // slot over when a drained/single-hart commit head returns a slot. The
+    // group never splits and credit is never double-spent.
+    reset_all();
+    sb_live = '1; sb_live[NP-1:0] = '0;
+    dsbe[0] = alu_sbe(0,0,0,0); dvalid = NP'(1); tick();
+    check(dpop == NP'(1) && i_dispatch.rvfi_reserved_o == TID'(1), "CREDIT_FIRST");
+    for (int p=0;p<NP;p++) dsbe[p] = alu_sbe(p,0,0,0);
+    dvalid = '1; #1;
+    check(dcappop == '0, "CREDIT_NO_SPLIT");
+    cack[0] = 1'b1; #1;
+    check(dcappop == '1, "CREDIT_HEAD_RETURN");
+    sb_live[NP-1] = 1'b1; #1;
+    check(dcappop == '0, "CREDIT_NO_DOUBLE_SPEND");
+    cack = '0; dvalid = '0; flush = 1'b1; tick(); flush = 1'b0;
+    check(i_dispatch.rvfi_reserved_o == '0, "CREDIT_FLUSH");
+`endif
+
+`ifndef G6LC_MUT_OOO_DISP_SERIAL
+    // ---------------- Q: confirmed-load wake candidate bypass -----------
+    // With IqEarlyWake + a staged arbiter + no speculation + one load pipe
+    // register, the confirmed load publication admits its tag match to
+    // candidate ranking in the same cycle -- not the speculative rvalid
+    // or ALU early-wake grants. A wrong tag never wakes; the staged
+    // arbiter still precedes the PRF read, so operand data stays exact.
+    if (H.IqEarlyWake && H.IqArbStages >= 2 && H.IqSpecWakeup == 0 &&
+        C.NrLoadPipeRegs == 1) begin
+      reset_all();
+      drive0(load_sbe(1, 1, 64'h1000), 32'h00003083);
+      wait_issue(1, 30, "LOAD_WAKE_PRODUCER");
+      drive0(alu_sbe(2, 2, 1, 1), 32'h00108133);
+      repeat (3) tick();
+      ld_pub_tid = TID'(3); ld_pub = 1'b1; #1;
+      check(!( |i_dispatch.i_iq.cand_v), "LOAD_WAKE_WRONG_TAG");
+      ld_pub_tid = TID'(1); #1;
+      check(|i_dispatch.i_iq.cand_v, "LOAD_WAKE_SAME_CYCLE");
+      wb_drive_v[0] = 1'b1; wb_drive_id[0] = TID'(1);
+      wb_drive_data[0] = 64'h12345678;
+      tick(); ld_pub = 1'b0; wb_drive_v = '0; tick();
+      wait_issue(2, 30, "LOAD_WAKE_LOST");
+      repeat (4) tick();
+      check(issue_cnt[2] == 1 && opa_v_last[2] && opb_v_last[2] &&
+            opa_last[2] == 64'h12345678 && opb_last[2] == 64'h12345678,
+            "LOAD_WAKE_DATA");
+    end
+`endif
 
     $display("HYP8_DISPATCH_PASS checked=%0d pop_take_same=%0d opasm_int=%0d opasm_fp=%0d",
              checked, pop_take_n, opasm_int_n, opasm_fp_n);

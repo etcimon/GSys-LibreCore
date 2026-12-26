@@ -24,6 +24,12 @@
 //   - older_unres (any unresolved older store) is a registered per-entry
 //     mask scan, so a resolving store frees the load a cycle late;
 //   - mem_stall is registered the same way.
+// Exception: a plain store (single C_ST class) that is warm and already the
+// registered per-hart store frontier is presented legal in the same cycle
+// through legal_o = legal_q | plain_front, one cycle ahead of the legal_q
+// register. It reads only the registered frontier -- no cache response is
+// predicted and the operand read is unchanged. AMOs and every mixed class
+// remain fully registered.
 // A newly allocated entry reads legal=0 until its first update -- it could
 // not have been a candidate that cycle anyway (its rdy path registers too).
 //
@@ -177,36 +183,18 @@ module g6lc_iq_legal
         assign swin[h][k] = k_v[k] && k_st[k] && (k_h[k] == HID_W'(h)) &&
                             !(|solder);
       end
-      // r68b: the per-hart tid gather as a balanced masked-OR tree
-      // (log2(NBE) levels) instead of the NBE-deep serial `|=` chain --
-      // the module's billed into->out limiter (analyze-r68 :179 21.85).
-      // cwin/swin are one-hot0 per hart, so the gather is exact.
-      localparam int unsigned GLV = (NBE > 1) ? $clog2(NBE) : 1;
-      logic [GLV:0][NBE-1:0][TID_W-1:0] cgt, sgt;
-      for (genvar k = 0; k < NBE; k++) begin : gen_g0
-        assign cgt[0][k] = {TID_W{cwin[h][k]}} & k_tid[k];
-        assign sgt[0][k] = {TID_W{swin[h][k]}} & k_tid[k];
-      end
-      for (genvar l = 0; l < GLV; l++) begin : gen_gl
-        for (genvar t = 0; t < NBE; t++) begin : gen_gt
-          if (t < ((NBE + (1 << l) - 1) >> (l + 1))) begin : gen_in
-            if ((2 * t + 1) < ((NBE + (1 << l) - 1) >> l)) begin : gen_pair
-              assign cgt[l+1][t] = cgt[l][2*t] | cgt[l][2*t+1];
-              assign sgt[l+1][t] = sgt[l][2*t] | sgt[l][2*t+1];
-            end else begin : gen_odd
-              assign cgt[l+1][t] = cgt[l][2*t];
-              assign sgt[l+1][t] = sgt[l][2*t];
-            end
-          end else begin : gen_pad
-            assign cgt[l+1][t] = '0;
-            assign sgt[l+1][t] = '0;
-          end
+      // Transpose the tag bits once per bit position. A one-hot winner
+      // selects each bit with a reduction, including non-power-of-two banks.
+      for (genvar bitno = 0; bitno < TID_W; bitno++) begin : gen_tid_bit
+        logic [NBE-1:0] tags;
+        for (genvar k = 0; k < NBE; k++) begin : gen_tag
+          assign tags[k] = k_tid[k][bitno];
         end
+        assign fh_csr_tid[h][bitno] = |(cwin[h] & tags);
+        assign fh_st_tid[h][bitno] = |(swin[h] & tags);
       end
-      assign fh_csr_v[h]   = |cwin[h];
-      assign fh_st_v[h]    = |swin[h];
-      assign fh_csr_tid[h] = cgt[GLV][0];
-      assign fh_st_tid[h]  = sgt[GLV][0];
+      assign fh_csr_v[h] = |cwin[h];
+      assign fh_st_v[h] = |swin[h];
     end
   end else begin : gen_fh_off
     assign fh_csr_v   = '0;
@@ -379,6 +367,7 @@ module g6lc_iq_legal
   // Registered legality per entry.
   // ----------------------------------------------------------------------
   logic [BANKS-1:0][ENTRIES-1:0] legal_d;
+  logic [BANKS-1:0][ENTRIES-1:0] legal_q;
 
   always_comb begin
     for (int unsigned b = 0; b < BANKS; b++) begin
@@ -443,9 +432,24 @@ module g6lc_iq_legal
     end
   end
 
+  // Plain stores can use the registered per-hart frontier directly. Warm
+  // excludes fresh occupants; matching a valid frontier requires positive
+  // evidence of oldest status. AMOs and all mixed classes stay registered.
+  for (genvar b = 0; b < BANKS; b++) begin : gen_store_front_b
+    for (genvar e = 0; e < ENTRIES; e++) begin : gen_store_front_e
+      logic [HID_W-1:0] h;
+      logic plain_front;
+      assign h = (NH <= 1) ? '0 : info_hart_i[b][e];
+      assign plain_front = (info_cls_i[b][e] == (8'b1 << C_ST)) &&
+          warm[b][e] && st_front_v_q[h] &&
+          (st_front_tid_q[h] == info_tid_i[b][e]);
+      assign legal_o[b][e] = legal_q[b][e] || plain_front;
+    end
+  end
+
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
-      legal_o <= '0;
+      legal_q <= '0;
       at_head_q <= '0;
       unres_q <= '0;
       info_v_q <= '0;
@@ -456,7 +460,7 @@ module g6lc_iq_legal
       mem_stall_q <= 1'b0;
       commit_ptr_q <= '0;
     end else if (flush_i) begin
-      legal_o <= '0;
+      legal_q <= '0;
       at_head_q <= '0;
       unres_q <= '0;
       info_v_q <= '0;
@@ -464,7 +468,7 @@ module g6lc_iq_legal
       st_front_v_q <= 1'b0;
       mem_stall_q <= 1'b0;
     end else begin
-      legal_o <= legal_d;
+      legal_q <= legal_d;
       at_head_q <= at_head_d;
       unres_q <= unres_d;
       info_v_q <= info_v_i;

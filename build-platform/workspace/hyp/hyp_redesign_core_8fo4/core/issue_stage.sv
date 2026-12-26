@@ -330,6 +330,13 @@ module issue_stage
   logic              [$clog2(G6LCCfg.NR_SB_ENTRIES+1)-1:0] sb_free_cnt;
   logic              [G6LCCfg.NrIssuePorts-1:0]       sb_alloc_valid;
   scoreboard_entry_t [G6LCCfg.NrIssuePorts-1:0]       sb_alloc_sbe;
+  logic              [G6LCCfg.NrIssuePorts-1:0][G6LCCfg.TRANS_ID_BITS-1:0] alloc_pointer;
+  logic              [G6LCCfg.TRANS_ID_BITS-1:0] rvfi_reserved;
+  // RVFI records decode pops, ahead of the allocation pointer by all
+  // captured but unallocated lanes. Never feed that offset back to alloc.
+  for (genvar p = 0; p < G6LCCfg.NrIssuePorts; p++) begin : gen_capture_tid
+    assign rvfi_issue_pointer_o[p] = alloc_pointer[p] + rvfi_reserved;
+  end
   // rfix131a: prefix-masked dispatch valid. The scoreboard slot allocator,
   // in-order ROB fill and commit contract all require the OoO dispatch
   // group to be a leading contiguous run; issue_instr_valid_sb can go
@@ -453,7 +460,7 @@ assign issue_instr_o    = issue_instr_iro[0];
       .wt_valid_i,
       .x_we_i,
       .x_rd_i,
-      .rvfi_issue_pointer_o,
+      .rvfi_issue_pointer_o    (alloc_pointer),
       .sb_free_cnt_o           (sb_free_cnt),
       .rvfi_commit_pointer_o,
       .reclaim_ptr_o,
@@ -527,6 +534,7 @@ assign issue_instr_o    = issue_instr_iro[0];
     assign sb_capture_pop = issue_ack_sb;
     assign sb_alloc_valid = issue_instr_valid_sb;
     assign sb_alloc_sbe   = decoded_instr_i;
+    assign rvfi_reserved  = '0;
   end
 
   if (G6LCCfg.OoOEn) begin : gen_full_ooo
@@ -557,7 +565,8 @@ assign issue_instr_o    = issue_instr_iro[0];
         .capture_pop_o    (sb_capture_pop),
         .alloc_valid_o    (sb_alloc_valid),
         .alloc_sbe_o      (sb_alloc_sbe),
-        .rvfi_issue_pointer_i (rvfi_issue_pointer_o),
+        .rvfi_issue_pointer_i (alloc_pointer),
+        .rvfi_reserved_o     (rvfi_reserved),
         .sb_free_cnt_i    (sb_free_cnt),
         .issue_sbe_o      (issue_instr_iro),
         .issue_orig_o     (orig_instr_iro),
