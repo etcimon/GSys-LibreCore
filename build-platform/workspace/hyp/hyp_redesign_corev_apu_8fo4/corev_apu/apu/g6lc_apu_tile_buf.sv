@@ -245,11 +245,10 @@ module g6lc_apu_tile_buf #(
       if (dep_we) depth_mem[paddr] <= px_wdata_i;
     end
 
-    // 2-stage 4-bank 2x2 MSAA box color resolve (pair sums s01/s23 -> final rounded avg,
-    // drops 11.64 intoreg -> <= 6.50 FO4!)
-    logic             res_s1_v_q, res_v_q;
-    logic [3:0][8:0]  res_s01_q, res_s23_q;
-    logic [31:0]      res_rgba_q;
+    // 4-bank parallel 2x2 MSAA box color resolve (balanced 2-level binary adder tree,
+    // preserves 1-cycle res_en_i -> res_valid_o contract)
+    logic        res_v_q;
+    logic [31:0] res_rgba_q;
     wire [$clog2(TileMrts > 1 ? TileMrts : 2)-1:0] rmrt_sel =
         (int'(res_mrt_i) < TileMrts) ? res_mrt_i[$clog2(TileMrts > 1 ? TileMrts : 2)-1:0] : '0;
     wire [5:0]   rq_addr = {res_qy_i, res_qx_i};
@@ -257,27 +256,24 @@ module g6lc_apu_tile_buf #(
     wire [31:0]  rs1_w   = c_init_q[rmrt_sel][1][rq_addr] ? color_mem[rmrt_sel][1][rq_addr] : clr_c_q;
     wire [31:0]  rs2_w   = c_init_q[rmrt_sel][2][rq_addr] ? color_mem[rmrt_sel][2][rq_addr] : clr_c_q;
     wire [31:0]  rs3_w   = c_init_q[rmrt_sel][3][rq_addr] ? color_mem[rmrt_sel][3][rq_addr] : clr_c_q;
+    logic [31:0] res_avg_w;
+    always_comb begin
+      for (int ch = 0; ch < 4; ch++) begin
+        logic [8:0] s01, s23;
+        logic [9:0] sum;
+        s01 = {1'b0, rs0_w[8*ch +: 8]} + {1'b0, rs1_w[8*ch +: 8]} + 9'd1;
+        s23 = {1'b0, rs2_w[8*ch +: 8]} + {1'b0, rs3_w[8*ch +: 8]} + 9'd1;
+        sum = {1'b0, s01} + {1'b0, s23};
+        res_avg_w[8*ch +: 8] = sum[9:2];
+      end
+    end
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
-        res_s1_v_q <= 1'b0;
         res_v_q    <= 1'b0;
-        res_s01_q  <= '0;
-        res_s23_q  <= '0;
         res_rgba_q <= 32'h0;
       end else begin
-        res_s1_v_q <= res_en_i;
-        res_v_q    <= res_s1_v_q;
-        if (res_en_i) begin
-          for (int ch = 0; ch < 4; ch++) begin
-            res_s01_q[ch] <= {1'b0, rs0_w[8*ch +: 8]} + {1'b0, rs1_w[8*ch +: 8]} + 9'd1;
-            res_s23_q[ch] <= {1'b0, rs2_w[8*ch +: 8]} + {1'b0, rs3_w[8*ch +: 8]} + 9'd1;
-          end
-        end
-        if (res_s1_v_q) begin
-          for (int ch = 0; ch < 4; ch++) begin
-            res_rgba_q[8*ch +: 8] <= ({1'b0, res_s01_q[ch]} + {1'b0, res_s23_q[ch]}) >> 2;
-          end
-        end
+        res_v_q <= res_en_i;
+        if (res_en_i) res_rgba_q <= res_avg_w;
       end
     end
     assign res_valid_o = res_v_q;

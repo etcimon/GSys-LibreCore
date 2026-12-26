@@ -1,0 +1,15 @@
+dEQP-VK.compute.pipeline.basic.float16_isnan_isinf
+dEQP-VK.compute.pipeline.basic.float64_isnan_isinf
+dEQP-VK.compute.pipeline.basic.pkadd_immediate
+dEQP-VK.compute.pipeline.basic.empty_shader
+dEQP-VK.compute.pipeline.basic.copy_ssbo_single_invocation
+dEQP-VK.compute.pipeline.basic.ssbo_rw_single_invocation
+dEQP-VK.compute.pipeline.basic.ubo_to_ssbo_single_invocation
+dEQP-VK.compute.pipeline.basic.shared_var_single_invocation
+dEQP-VK.compute.pipeline.basic.shared_atomic_op_single_invocation
+dEQP-VK.compute.pipeline.basic.atomic_barrier_sum_small
+dEQP-VK.compute.pipeline.basic.max_local_size_x
+dEQP-VK.compute.pipeline.basic.write_ssbo_array
+dEQP-VK.compute.pipeline.basic.vec2_nclamp_nan_component
+dEQP-VK.compute.pipeline.basic.undefined_values
+dEQP-VK.compute.pipeline.basic.indirect_after_base_dispatch

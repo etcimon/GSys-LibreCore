@@ -1,0 +1,9 @@
+#version 450
+// Debug probe: texelFetch all 16 texels of a single 4x4 BC1 block.
+layout(local_size_x = 16) in;
+layout(set = 0, binding = 0) uniform sampler2D t_bc1;
+layout(set = 0, binding = 1) buffer Out { vec4 o[]; } ob;
+void main() {
+    int i = int(gl_GlobalInvocationID.x);
+    ob.o[i] = texelFetch(t_bc1, ivec2(i & 3, i >> 2), 0);
+}

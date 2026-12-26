@@ -132,7 +132,13 @@ module g6lc_apu_vgpages
       lo = (32'(m) * 64 >= f0) ? 32'h0 : f0 - 32'(m) * 64;
       hi = (32'(m) * 64 + 63 <= f1) ? 32'd63 : f1 - 32'(m) * 64;
       if (lo == 0 && hi == 63) return '1;
-      return g6lc_apu_bitops_pkg::f_run_mask64(lo[5:0], 7'(hi[5:0] - lo[5:0]) + 7'd1);
+      begin
+        logic [63:0] r;
+        r[0] = (lo[5:0] == 6'd0);
+        for (int i = 1; i < 64; i++)
+          r[i] = (7'(i) >= {1'b0, lo[5:0]}) && (7'(i) <= {1'b0, hi[5:0]});
+        return r;
+      end
     endfunction
 
     typedef enum logic [3:0] {

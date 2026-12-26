@@ -48,7 +48,7 @@ module g6lc_apu_shcluster
   parameter bit          OrderedQuadsEn  = 1'b0,
   parameter bit          TexUnitEn       = 1'b0,
   // Seam-2b: texture-unit count decoupled from ShaderCores.  0 = 1-per-core
-  // (legacy); else pow2 <= ShaderCores — cores c with c % TexStride == 0
+  // (legacy); else pow2 <= ShaderCores â€” cores c with c % TexStride == 0
   // own a g6lc_apu_tex_unit, the rest take the W_TXP/W_TXD fallback.
   parameter int unsigned TexUnits        = 0,
   parameter bit          WavePipeEn      = 1'b0
@@ -80,7 +80,7 @@ module g6lc_apu_shcluster
   input  logic [8*32-1:0] work_imm_i,
   input  logic [2:0]      disp_slot_i,
   input  apu_sh_desc_t    desc_i,
-  // §23 D-PUSH: resolved push-descriptor operand writes + CB-begin
+  // Â§23 D-PUSH: resolved push-descriptor operand writes + CB-begin
   // clear, streamed into each core's local push store
   input  apu_sh_pdsc_wr_t pdsc_wr_i,
   input  logic            pdsc_clr_i,
@@ -345,9 +345,15 @@ module g6lc_apu_shcluster
 
     // H-PT2: structural genvar per-core dispatch (zero dividers, zero dynamic '*')
     for (genvar c = 0; c < ShaderCores; c++) begin : g_disp
-      wire [31:0] rem_add = (c < gx_rem) ? 32'd1 : 32'd0;
+      wire c_lt_rem;
+      if (c < ShaderCores - 1) begin : g_rem_on
+        assign c_lt_rem = (32'(c) < { {(32-CIDW){1'b0}}, gx_rem });
+      end else begin : g_rem_off
+        assign c_lt_rem = 1'b0;
+      end
+      wire [31:0] rem_add = c_lt_rem ? 32'd1 : 32'd0;
       wire [31:0] cnt_c   = gx_quot + rem_add;
-      wire [31:0] base_c  = (gx_quot * c) + ((c < gx_rem) ? 32'(c) : { {(32-CIDW){1'b0}}, gx_rem });
+      wire [31:0] base_c  = (gx_quot * c) + (c_lt_rem ? 32'(c) : { {(32-CIDW){1'b0}}, gx_rem });
       assign core_ctype[c] = stripe ? 32'(APU_VN_TYPE_VK_CMD_DISPATCH_BASE_EXT)
                                     : work_ctype_i;
       assign core_work[c] = (work_i && work_ready_o)
@@ -356,7 +362,7 @@ module g6lc_apu_shcluster
                                          : (rr_q == CIDW'(c)))
                                : (CIDW'(c) == gfx_gnt_w))
                             : 1'b0;
-      // striped: emit a per-core DispatchBase record — bx offset by this
+      // striped: emit a per-core DispatchBase record â€” bx offset by this
       // core's workgroup base, gx = local slice, word6 = global NumWG.x
       assign core_imm[c][31:0]    = stripe ? (bx_in + base_c) : work_imm_i[31:0];
       assign core_imm[c][63:32]   = stripe ? by_in             : work_imm_i[63:32];
@@ -495,7 +501,7 @@ module g6lc_apu_shcluster
     end
     wire       err_in_done = |err_done_v;
     wire [6:0] err_idx_w   = g6lc_apu_bitops_pkg::f_ctz64(64'(err_done_v));
-    // lowest-index COMPUTE core completing this cycle — graphics dones
+    // lowest-index COMPUTE core completing this cycle â€” graphics dones
     // are routed by tag through gfx_cpl_pend_q instead
     wire [6:0] done_idx_w  = g6lc_apu_bitops_pkg::f_ctz64(64'(comp_done_v));
 
@@ -534,7 +540,7 @@ module g6lc_apu_shcluster
       if (!rst_ni) rr_q <= '0;
       else if (work_i && work_ready_o) rr_q <= rr_q + CIDW'(1);
     end
-    // graphics/mem dispatch hi-bit mask LUT — declared ahead of first use
+    // graphics/mem dispatch hi-bit mask LUT â€” declared ahead of first use
     logic [ShaderCores-1:0] hi_mask_lut [ShaderCores];
     // Wave-8 graphics wave classification/tag + completion capture/drain.
     // A graphics accept marks its granted core gfx and stores work_tag_i;
@@ -723,7 +729,7 @@ module g6lc_apu_shcluster
         );
       end
     end else begin : g_tu_off
-      // !SharedTex: every core keeps a local unit (or none) — the shared
+      // !SharedTex: every core keeps a local unit (or none) â€” the shared
       // arbiter inputs idle so the ExtTexUnit=0 cores see no tex traffic.
       for (genvar c = 0; c < ShaderCores; c++) begin : g_tie
         assign c_reqrdy[c]  = 1'b0;
@@ -764,7 +770,7 @@ module g6lc_apu_shcluster_fixture
   parameter bit          OrderedQuadsEn  = 1'b0,
   parameter bit          TexUnitEn       = 1'b0,
   // Seam-2b: texture-unit count decoupled from ShaderCores.  0 = 1-per-core
-  // (legacy); else pow2 <= ShaderCores — cores c with c % TexStride == 0
+  // (legacy); else pow2 <= ShaderCores â€” cores c with c % TexStride == 0
   // own a g6lc_apu_tex_unit, the rest take the W_TXP/W_TXD fallback.
   parameter int unsigned TexUnits        = 0,
   parameter bit          WavePipeEn      = 1'b0

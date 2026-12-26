@@ -903,8 +903,8 @@ module g6lc_apu_xfer
 
     // Low-FO4 shift-add helper replacing all 9 raw `* 16'd6` multipliers (43.10 -> <34 FO4!)
     function automatic logic [15:0] f_pay6(
-        input logic [15:0] base, input logic [15:0] idx, input logic [15:0] off);
-      return base + ({idx[13:0], 2'b00} + {idx[14:0], 1'b0}) + off;
+        input logic [31:0] base, input logic [15:0] idx, input logic [15:0] off);
+      return base[15:0] + ({idx[13:0], 2'b00} + {idx[14:0], 1'b0}) + off;
     endfunction
 
     // CLEAR fragment: the packed-texel pattern at the fragment's byte
@@ -1503,7 +1503,7 @@ module g6lc_apu_xfer
           // region i: {srcOff, dstOff, size} at pay_base + 6*i
           XVaS: begin
             so_q      <= pw_q;
-            pay_adr_q <= f_pay6(xf_q.pay_base, vi_q, 16'd2);
+            pay_adr_q <= f_pay6(xf_q.pay_base, vi_q[15:0], 16'd2);
             pay_ret_q <= XVaD;
             state_q   <= XPay;
           end
@@ -1512,7 +1512,7 @@ module g6lc_apu_xfer
             va_srem_q <= 64'(xf_q.src_size) - so_q;
             va_drem_q <= 64'(xf_q.dst_size) - pw_q;
             va_bad_q  <= (so_q > 64'(xf_q.src_size)) || (pw_q > 64'(xf_q.dst_size));
-            pay_adr_q <= f_pay6(xf_q.pay_base, vi_q, 16'd4);
+            pay_adr_q <= f_pay6(xf_q.pay_base, vi_q[15:0], 16'd4);
             pay_ret_q <= XVaChkP;
             state_q   <= XPay;
           end
@@ -1535,7 +1535,7 @@ module g6lc_apu_xfer
                 state_q   <= XPay;
               end else begin
                 vi_q      <= vi_q + 16'd1;
-                pay_adr_q <= f_pay6(xf_q.pay_base, vi_q, 16'd6);
+                pay_adr_q <= f_pay6(xf_q.pay_base, vi_q[15:0], 16'd6);
                 pay_ret_q <= XVaS;
                 state_q   <= XPay;
               end
@@ -1552,7 +1552,7 @@ module g6lc_apu_xfer
             ov_s0_q   <= 64'(xf_q.src_base) + pw_q;
             ov_d0_q   <= 64'(xf_q.dst_base) + do_q;
             ov_d1_q   <= (64'(xf_q.dst_base) + do_q) + sz_q;
-            pay_adr_q <= f_pay6(xf_q.pay_base, vj_q, 16'd4);
+            pay_adr_q <= f_pay6(xf_q.pay_base, vj_q[15:0], 16'd4);
             pay_ret_q <= XOvChkP;
             state_q   <= XPay;
           end
@@ -1575,13 +1575,13 @@ module g6lc_apu_xfer
                 state_q   <= XPay;
               end else begin
                 vi_q      <= vi_q + 16'd1;
-                pay_adr_q <= f_pay6(xf_q.pay_base, vi_q, 16'd6);
+                pay_adr_q <= f_pay6(xf_q.pay_base, vi_q[15:0], 16'd6);
                 pay_ret_q <= XVaS;
                 state_q   <= XPay;
               end
             end else begin
               vj_q      <= vj_q + 16'd1;
-              pay_adr_q <= f_pay6(xf_q.pay_base, vj_q, 16'd6);
+              pay_adr_q <= f_pay6(xf_q.pay_base, vj_q[15:0], 16'd6);
               pay_ret_q <= XOvA;
               state_q   <= XPay;
             end
@@ -1590,13 +1590,13 @@ module g6lc_apu_xfer
           // ---- COPY pass B: re-read region ei, then execute ------------
           XExS: begin
             so_q      <= pw_q;
-            pay_adr_q <= f_pay6(xf_q.pay_base, ei_q, 16'd2);
+            pay_adr_q <= f_pay6(xf_q.pay_base, ei_q[15:0], 16'd2);
             pay_ret_q <= XExD;
             state_q   <= XPay;
           end
           XExD: begin
             do_q      <= pw_q;
-            pay_adr_q <= f_pay6(xf_q.pay_base, ei_q, 16'd4);
+            pay_adr_q <= f_pay6(xf_q.pay_base, ei_q[15:0], 16'd4);
             pay_ret_q <= XExChk;
             state_q   <= XPay;
           end
@@ -1607,7 +1607,7 @@ module g6lc_apu_xfer
                 state_q <= XDone;
               end else begin
                 ei_q      <= ei_q + 16'd1;
-                pay_adr_q <= f_pay6(xf_q.pay_base, ei_q, 16'd6);
+                pay_adr_q <= f_pay6(xf_q.pay_base, ei_q[15:0], 16'd6);
                 pay_ret_q <= XExS;
                 state_q   <= XPay;
               end
@@ -1736,7 +1736,7 @@ module g6lc_apu_xfer
                   state_q <= XDone;
                 end else begin
                   ei_q      <= ei_q + 16'd1;
-                  pay_adr_q <= f_pay6(xf_q.pay_base, ei_q, 16'd6);
+                  pay_adr_q <= f_pay6(xf_q.pay_base, ei_q[15:0], 16'd6);
                   pay_fly_q <= 1'b0;
                   pay_ret_q <= XExS;
                   state_q   <= XPay;

@@ -480,6 +480,8 @@ module g6lc_apu_objpay
               // write buffer -> no objmem trip at all
               if (wb_v_q && wb_line_q == (req_q.addr >> 4) &&
                   (wb_bm_q & nb_mask) == nb_mask) begin
+                nb_wi_q     <= req_q.addr[3:0] + 4'd1;
+                nb_wb_hit_q <= 1'b1;
                 cpl_q   <= '{status: APU_OBJPAY_OK, base: '0,
                              rdata: nbeat_word(wb_data_q,
                                                req_q.addr[3:0], 0)};
