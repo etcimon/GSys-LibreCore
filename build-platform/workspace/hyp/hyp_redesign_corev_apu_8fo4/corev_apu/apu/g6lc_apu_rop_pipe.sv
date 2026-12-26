@@ -9,12 +9,14 @@
 //
 // RopBlendEn: when blend_en_i is high for the current attachment the pipe
 // performs a two-phase read-modify-write — after the FS-out colour record
-// lands it issues a second single-beat read (dst_req_o) for the packed
-// UNORM8 destination pixel, parks the beat on dst_data_o, and only then
-// advances to Write so the parent can blend src over dst.  dst_hazard_i
-// stalls the DstWait issue while a same-coordinate colour write is still
-// in flight in the write-combiner (RAW).  blend_en_i==0 keeps the legacy
-// Read->Write single-read behaviour bit- and cycle-identical.
+// lands it needs the packed UNORM8 destination pixel on dst_data_o before
+// advancing to Write so the parent can blend src over dst.  A coherent
+// tile-rcache hit (dst_hit_i) is consumed with the final colour beat; only
+// a miss issues the second single-beat read (dst_req_o) and parks that beat
+// on dst_data_o.  dst_hazard_i stalls the DstWait issue while a
+// same-coordinate colour write is still in flight in the write-combiner
+// (RAW).  blend_en_i==0 keeps the legacy Read->Write single-read behaviour
+// bit- and cycle-identical.
 module g6lc_apu_rop_pipe #(
   parameter int unsigned IndexWidth = 6
 ) (
@@ -93,7 +95,10 @@ module g6lc_apu_rop_pipe #(
                           (state_q == DstRequest) | dst_issue;
   assign dst_req_o      = dst_issue | (state_q == DstRequest);
   assign dst_rsp_o      = (state_q == DstRead) & rsp_valid_i;
-  assign dst_hit_take_o = (state_q == DstWait) & dst_hit_i;
+  // The destination address is stable through Read. Consume a coherent
+  // hit with the final colour beat; misses still arbitrate in DstWait.
+  assign dst_hit_take_o = dst_hit_i && ((state_q == DstWait) ||
+                          (state_q == Read && rsp_valid_i && rsp_last_i && blend_en_i));
   assign reading_o      = (state_q == Read) | (state_q == DstRead);
   assign blend_s0_o     = (state_q == Blend0);
   assign blend_s1_o     = (state_q == Blend1);
@@ -145,7 +150,10 @@ module g6lc_apu_rop_pipe #(
         Read: if (rsp_valid_i) begin
           if (rsp_last_i) begin
             color_q[127:64] <= rsp_data_i;
-            state_q         <= blend_en_i ? DstWait : Write;
+            if (dst_hit_take_o) begin
+              dst_data_q <= dst_hit_data_i;
+              state_q <= Blend0;
+            end else state_q <= blend_en_i ? DstWait : Write;
           end else color_q[63:0] <= rsp_data_i;
         end
         DstWait: if (dst_hit_i) begin
@@ -177,5 +185,7 @@ module g6lc_apu_rop_pipe #(
     write_valid_o && !write_ready_i |=> write_valid_o && $stable(color_q) &&
                                          $stable(att_q) &&
                                          $stable(dst_data_q));
+  assert property (@(posedge clk_i) disable iff (!rst_ni)
+    dst_hit_take_o |=> blend_s0_o && dst_data_o == $past(dst_hit_data_i));
   // pragma translate_on
 endmodule

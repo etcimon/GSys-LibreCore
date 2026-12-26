@@ -140,3 +140,20 @@ with unchanged QSTAT, both batch barriers zero and fault recovery passing.
 Opaque pipe 0 drain occupancy fell from 1,835 to 1,547 cycles. Blend
 pipe 0 instead rose from 7,346 to 7,893, despite lower wall time.
 Check per-pipe destination-read stalls before changing blend arbitration.
+
+## Cut G: consume a destination hit on the final source beat
+
+The blend attachment and pixel address are stable during the source read.
+On a coherent destination hit, capture the cached beat alongside the final
+source beat and enter Blend0 directly. Pending snoops still suppress hits;
+misses retain DstWait arbitration and write-hazard checks. An assertion
+checks that the next blend stage sees the consumed beat. No new storage,
+clock, configuration or software interface. The cache-hit and final-beat
+signals now jointly enable destination capture; timing remains unmeasured.
+
+Local `bash verif/run-hyp8-apu.sh fps 8 8` diagnostic versus `1319003a1`:
+blend w64 fell from 8,976 to 8,058 draw cycles (-10.23%), with pipe 0
+drain occupancy down from 7,893 to 6,588. Corpus wall time fell from
+376,615 to 375,987 cycles (-0.17%). Opaque, depth and batch/fault stayed
+at 3,542 / 10,877 / 100,223. All 97 cases and 70,817 checks passed with
+unchanged QSTAT, zero batch barriers and successful fault recovery.
