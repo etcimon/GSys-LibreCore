@@ -418,9 +418,9 @@ module tb_g6lc_mmu_noncanon_hyp8;
     // on cycle +2 the stale S-mode lookup must NOT fire a spurious U-mode fault.
     priv_lvl = riscv::PRIV_LVL_S;
     fet_in   = '{fetch_req: 1'b1, fetch_vaddr: 64'h0000_0000_8000_2000};
-    tick();  // cycle +1: lookup in stage 1 under priv=S
+    tick();  // cycle +1: lookup in stage 1 under priv=S (answer arrives here for TlbStages==2)
     priv_lvl = riscv::PRIV_LVL_U;
-    tick();  // cycle +2: stage 2 answer arrives, but priv changed S->U!
+    if (H.TlbStages >= 3) tick();  // cycle +2: stage 2 answer arrives for TlbStages==3
     #1;
     check(mmu_areq.fetch_valid === 1'b0, "STLB_PRIV_SWITCH_NO_SPURIOUS_EX");
     fet_in   = '0;

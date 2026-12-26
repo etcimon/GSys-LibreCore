@@ -108,9 +108,9 @@ module tb_g6lc_wt_dcctrl_rdreq_hyp8;
     tick(); // now READ
     req_i.data_req  = 1'b0;
     req_i.tag_valid = 1'b1;
-    tick(); // now READ_WAIT
+    tick(); // now READ_WAIT (DcacheHitExtra==2) or READ_V (DcacheHitExtra==1)
     req_i.tag_valid = 1'b0;
-    tick(); // now READ_V
+    if (g6lc_hyp_pkg::Hyp8.DcacheHitExtra >= 2) tick(); // now READ_V
     req_i.data_req  = 1'b1; // back-to-back load 2!
     rd_hit_oh       = {{C.DCACHE_SET_ASSOC-1{1'b0}}, 1'b1};
     #1;
@@ -123,9 +123,9 @@ module tb_g6lc_wt_dcctrl_rdreq_hyp8;
     req_i.data_req  = 1'b0;
     req_i.tag_valid = 1'b1;
     rd_hit_oh       = '0;
-    tick(); // now READ_WAIT
+    tick(); // now READ_WAIT (DcacheHitExtra==2) or READ_V (DcacheHitExtra==1)
     req_i.tag_valid = 1'b0;
-    tick(); // now READ_V (idle!)
+    if (g6lc_hyp_pkg::Hyp8.DcacheHitExtra >= 2) tick(); // now READ_V (idle!)
     rd_hit_oh       = {{C.DCACHE_SET_ASSOC-1{1'b0}}, 1'b1};
     #1;
     check(req_o.data_rvalid === 1'b1, "S2_LD2_RVALID");
