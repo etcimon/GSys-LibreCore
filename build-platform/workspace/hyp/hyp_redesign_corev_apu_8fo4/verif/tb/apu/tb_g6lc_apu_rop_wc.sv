@@ -46,6 +46,7 @@ module tb_g6lc_apu_rop_wc;
   apu_mp_rsp_t slv_rsp;
   logic        err_o;
   logic [31:0] perf_pix_in_o, perf_beats_out_o, perf_bursts_out_o;
+  logic        park_en = 1'b0;
 
   g6lc_apu_rop_wc #(
     .Enable(1'b1), .MaxBurst(8)
@@ -54,7 +55,7 @@ module tb_g6lc_apu_rop_wc;
     .pix_valid_i(pix_valid_i), .pix_ready_o(pix_ready_o),
     .pix_addr_i(pix_addr_i), .pix_wdata_i(pix_wdata_i),
     .pix_wstrb_i(pix_wstrb_i), .pix_dom_i(pix_dom_i),
-    .flush_i(flush_i), .idle_o(idle_o), .mp_busy_o(mp_busy_o),
+    .flush_i(flush_i), .park_en_i(park_en), .idle_o(idle_o), .mp_busy_o(mp_busy_o),
     .mp_req_valid_o(mp_req_valid_o), .mp_req_ready_i(mp_req_ready_i),
     .mp_req_o(mp_req_o),
     .mp_rsp_valid_i(mp_rsp_valid_i), .mp_rsp_i(slv_rsp),
@@ -79,7 +80,7 @@ module tb_g6lc_apu_rop_wc;
     .pix_valid_i(off_pixv), .pix_ready_o(off_ready),
     .pix_addr_i(off_addr), .pix_wdata_i(off_wdata),
     .pix_wstrb_i(off_strb), .pix_dom_i(off_dom),
-    .flush_i(off_flush), .idle_o(off_idle),
+    .flush_i(off_flush), .park_en_i(park_en), .idle_o(off_idle),
     .mp_req_valid_o(off_mpv), .mp_req_ready_i(mp_req_ready_i),
     .mp_req_o(off_req),
     .mp_rsp_valid_i(mp_rsp_valid_i), .mp_rsp_i(slv_rsp),
@@ -120,6 +121,7 @@ module tb_g6lc_apu_rop_wc;
   logic [63:0] addr_log  [0:255];
   logic        dom_log   [0:255];
   logic        err_inject;
+  logic [2:0]  b_delay;
 
   assign mp_req_ready_i = (mstate==M_IDLE) || (mstate==M_STREAM);
   assign mp_rsp_valid_i = rspv_q;
@@ -138,6 +140,7 @@ module tb_g6lc_apu_rop_wc;
       m_err_q <= 1'b0;
       rspv_q  <= 1'b0; rspe_q <= 1'b0; rspl_q <= 1'b0;
       req_cnt <= 0;
+      b_delay  <= '0;
     end else begin
       rspv_q <= 1'b0;
       unique case (mstate)
@@ -167,8 +170,12 @@ module tb_g6lc_apu_rop_wc;
           else                        m_sent <= m_sent + 4'd1;
         end
         M_DONE: begin
-          rspv_q <= 1'b1; rspe_q <= m_err_q; rspl_q <= 1'b1;
-          mstate <= M_IDLE;
+          if (b_delay != 3'd2 && m_base == 64'h8000) b_delay <= b_delay + 3'd1;
+          else begin
+            b_delay <= '0;
+            rspv_q <= 1'b1; rspe_q <= m_err_q; rspl_q <= 1'b1;
+            mstate <= M_IDLE;
+          end
         end
         default: mstate <= M_IDLE;
       endcase
@@ -419,13 +426,16 @@ module tb_g6lc_apu_rop_wc;
     //   Fill the collect bank to MaxBurst, force a miss-handoff, then
     //   prove pix_ready_o stays 1 and the pixel is accepted while the
     //   drain bank is still streaming the previous burst; then prove a
-    //   genuine miss stalls only until the drain slot frees (bounded
-    //   2-bank occupancy) and is accepted afterwards.
+    //   genuine miss stalls until the drain payload storage frees at the
+    //   first B-wait cycle (bounded 2-bank occupancy) — with no NR1-ready
+    //   bypass into pix_ready — is accepted then, and its successor
+    //   parks through the B response.
     //   Bursts: {0x8000 x8b}, {0x9000,0x9008 x2b}, {0xA000 x1b}.
     // ================================================================
     begin : case7
       int unsigned p0,b0,br0,r0;
       @(negedge clk);
+      park_en=1'b1;
       p0=perf_pix_in_o; b0=perf_beats_out_o; br0=perf_bursts_out_o; r0=req_cnt;
       // 8 consecutive beats -> collect bank full (MaxBurst=8), no drain
       for (int i = 0; i < 8; i++)
@@ -456,16 +466,19 @@ module tb_g6lc_apu_rop_wc;
       #1;
       chk_true("c7 miss stalls while both banks busy",
                pix_ready_o===1'b0);
-      // Retire the old burst, promote 0x9000 and seed 0xA000 on one edge.
+      // A registered transfer boundary isolates NR1 ready from pix_ready.
+      while (!(mp_req_valid_o && mp_req_ready_i && m_sent == 4'd7)) @(negedge clk);
+      chk_true("c7 no ready bypass", !pix_ready_o && mp_busy_o);
+      @(negedge clk);
+      chk_true("c7 recycle before B", pix_ready_o && !mp_rsp_valid_i && mp_busy_o && !idle_o && !mp_req_valid_o);
+      @(negedge clk);
+      pix_valid_i=1'b0;
+      chk_true("c7 miss accepted once", perf_pix_in_o==(p0+64'd11));
       while (!mp_rsp_valid_i) @(negedge clk);
-      chk_true("c7 accept on B, no early issue",
-               pix_ready_o && mp_busy_o && !idle_o && !mp_req_valid_o);
+      chk_true("c7 port held through B", mp_busy_o && !idle_o && !mp_req_valid_o);
       @(negedge clk);
       chk_true("c7 next burst immediately follows B",
                mp_req_valid_o && mp_req_o.addr == 64'h9000 && mp_req_o.beats == 4'd2);
-      chk_true("c7 stalled pixel accepted after drain",
-               perf_pix_in_o==(p0+64'd11));
-      pix_valid_i=1'b0;
       for (int b = 0; b < 8; b++)
         gold_mem[midx(64'hA000)+b] = 8'h33;
       do_flush; wait_idle;

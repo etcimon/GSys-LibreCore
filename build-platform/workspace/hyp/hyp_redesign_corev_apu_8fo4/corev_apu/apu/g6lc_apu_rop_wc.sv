@@ -37,12 +37,14 @@
 // Downstream it emits apu_mp_req_t bursts from the drain bank: beats =
 // buffered count, we = 1, addr = burst base (captured once — apmem
 // auto-increments), wdata/wstrb streamed per beat through the
-// req_valid/req_ready handshake.  A bank only enters the drain slot
-// after the previous burst's B response, so same-address write order is
-// strictly preserved (later pixel still wins).  idle_o is high only
-// with both banks empty and no burst in flight; mp_busy_o marks the
-// drain bank occupying the NR1 port.  err_o is a sticky flag set on any
-// mp_rsp_i.err.
+// req_valid/req_ready handshake.  The drain bank's payload storage is
+// eligible for recycling with park_en_i from the first B-wait cycle —
+// while the burst still owns the NR1 port until B lands — so a successor
+// parked in D_PARK_B only issues afterwards and same-address write order
+// is strictly preserved (later pixel still wins).  idle_o is high only
+// with both banks empty and no
+// burst in flight; mp_busy_o marks the drain bank occupying the NR1
+// port.  err_o is a sticky flag set on any mp_rsp_i.err.
 
 module g6lc_apu_rop_wc
   import g6lc_apu_mp_pkg::*;
@@ -63,6 +65,7 @@ module g6lc_apu_rop_wc
 
     // explicit batch / barrier flush + idle observability
     input  logic               flush_i,
+    input  logic               park_en_i,  // permit early payload refill, never early NR1 issue
     output logic               idle_o,
     // CS-2b: high while an NR1 burst occupies the downstream port
     // (drain bank D_ISSUE streaming beats or D_WAIT_B awaiting the B
@@ -109,13 +112,15 @@ module g6lc_apu_rop_wc
   // streams the NR1 burst independently.  The upstream never stalls
   // while a burst drains — it only stalls when BOTH banks are occupied
   // (collect non-empty + undrainable miss + drain busy).  Write order
-  // is preserved: a bank enters the drain slot only after the previous
-  // burst's B response landed, so same-address overwrites still resolve
-  // later-write-wins in program order.
+  // is preserved: the drain storage may be refilled with park_en_i from
+  // the first B-wait cycle of the previous burst, but the new run only
+  // issues on the NR1 port after that B response landed, so same-address
+  // overwrites still resolve later-write-wins in program order.
   // ==================================================================
   localparam int D_IDLE   = 0;
   localparam int D_ISSUE  = 1;
   localparam int D_WAIT_B = 2;
+  localparam int D_PARK_B = 3;
 
   int unsigned        d_st_q;
 
@@ -133,6 +138,10 @@ module g6lc_apu_rop_wc
   logic [63:0]        d_data_q [0:MaxBurst-1];
   int unsigned        d_cnt_q;        // burst beats (constant in flight)
   int unsigned        d_idx_q;        // beat currently on the NR1 port
+  // Payload storage is free after the last accepted beat. The NR1 port
+  // remains owned by that burst until B, even with a successor parked.
+  wire last_accept = (d_st_q == D_ISSUE) && mp_req_ready_i &&
+                     (d_idx_q == d_cnt_q - 1);
 
   logic               err_q;
   logic [31:0]        perf_pix_in_q, perf_beats_out_q, perf_bursts_out_q;
@@ -169,9 +178,8 @@ module g6lc_apu_rop_wc
   always_comb begin
     c_empty     = (c_cnt_q == 0);
     d_idle      = (d_st_q == D_IDLE);
-    // A write has one B response. Refill on its retirement edge without
-    // advertising idle early or issuing the next request combinationally.
-    d_available = d_idle || (d_st_q == D_WAIT_B && mp_rsp_valid_i);
+    // Do not feed downstream ready into the upstream acceptance path.
+    d_available = d_idle || (d_st_q == D_WAIT_B && (park_en_i || mp_rsp_valid_i));
     c_same_tail = ~c_empty & line_match_w & (pix_addr_i[5:3] == c_tail_idx_q);
     c_append    = ~c_empty & (c_cnt_q < MaxBurst) & ~c_line_end_q &
                   line_match_w & (pix_addr_i[5:3] == c_next_idx_q);
@@ -258,39 +266,33 @@ module g6lc_apu_rop_wc
         perf_pix_in_q <= perf_pix_in_q + 32'd1;
 
       // ---- drain bank: handoff fill, burst issue, B-response wait ----
-      unique case (d_st_q)
-        D_IDLE, D_WAIT_B: begin
-          if (c_handoff) begin
-            // move the completed collect run into the drain bank —
-            // same-cycle atomic copy, then the collect bank restarts
-            d_base_q <= c_base_q;
-            d_dom_q  <= c_dom_q;
-            d_cnt_q  <= c_cnt_q;
-            for (int b = 0; b < MaxBurst; b++) begin
-              d_data_q[b] <= c_data_q[b];
-              d_strb_q[b] <= c_strb_q[b];
-            end
-            d_idx_q <= 0;
-            d_st_q  <= D_ISSUE;
-            perf_bursts_out_q <= perf_bursts_out_q + 32'd1;
-          end else if (d_st_q == D_WAIT_B && mp_rsp_valid_i) begin
+      if (d_st_q == D_ISSUE && mp_req_ready_i)
+        perf_beats_out_q <= perf_beats_out_q + 32'd1;
+      if (c_handoff) begin
+        d_base_q <= c_base_q;
+        d_dom_q  <= c_dom_q;
+        d_cnt_q  <= c_cnt_q;
+        for (int b = 0; b < MaxBurst; b++) begin
+          d_data_q[b] <= c_data_q[b];
+          d_strb_q[b] <= c_strb_q[b];
+        end
+        d_idx_q <= 0;
+        d_st_q <= (d_idle || (d_st_q == D_WAIT_B && mp_rsp_valid_i)) ? D_ISSUE : D_PARK_B;
+        perf_bursts_out_q <= perf_bursts_out_q + 32'd1;
+      end else begin
+        unique case (d_st_q)
+          D_ISSUE: if (mp_req_ready_i) begin
+            if (last_accept) d_st_q <= D_WAIT_B;
+            else d_idx_q <= d_idx_q + 1;
+          end
+          D_WAIT_B: if (mp_rsp_valid_i) begin
             d_cnt_q <= 0;
-            d_st_q  <= D_IDLE;
+            d_st_q <= D_IDLE;
           end
-        end
-        D_ISSUE: begin
-          // stream beats on the per-beat req_ready accept strobe
-          if (mp_req_valid_o && mp_req_ready_i) begin
-            perf_beats_out_q <= perf_beats_out_q + 32'd1;
-            if (d_idx_q == (d_cnt_q - 1)) begin
-              d_st_q <= D_WAIT_B;           // last beat accepted
-            end else begin
-              d_idx_q <= d_idx_q + 1;
-            end
-          end
-        end
-        default: d_st_q <= D_IDLE;
-      endcase
+          D_PARK_B: if (mp_rsp_valid_i) d_st_q <= D_ISSUE;
+          default: d_st_q <= D_IDLE;
+        endcase
+      end
 
       // ---- collect bank: handoff restart, or normal accept ----
       if (c_handoff) begin
@@ -330,6 +332,17 @@ module g6lc_apu_rop_wc
       end
     end
   end
+
+  // pragma translate_off
+  assert property (@(posedge clk_i) disable iff (!rst_ni)
+      (d_st_q == D_PARK_B) |-> mp_busy_o && !idle_o && !mp_req_valid_o && !c_handoff);
+  assert property (@(posedge clk_i) disable iff (!rst_ni)
+      (d_st_q == D_PARK_B && !mp_rsp_valid_i) |=> d_st_q == D_PARK_B && $stable(mp_req_o));
+  assert property (@(posedge clk_i) disable iff (!rst_ni)
+      (d_st_q == D_PARK_B && mp_rsp_valid_i) |=> mp_req_valid_o && $stable(mp_req_o));
+  assert property (@(posedge clk_i) disable iff (!rst_ni)
+      (mp_req_valid_o && !mp_req_ready_i) |=> mp_req_valid_o && $stable(mp_req_o));
+  // pragma translate_on
 
   end : gen_on
 endmodule : g6lc_apu_rop_wc

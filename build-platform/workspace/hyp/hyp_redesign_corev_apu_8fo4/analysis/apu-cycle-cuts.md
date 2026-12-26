@@ -445,3 +445,54 @@ Two FIFO tag bits and a two-bit defer count per enabled pipe; no payload
 storage or software changes. Review the blend qualification to combiner
 select and ready paths for timing. Grouped-port and SoC timing/throughput
 are not established by the 8/8 diagnostic.
+
+## Cut P: separate drain storage lifetime from port ownership
+
+After the final accepted write beat, the port still owes a B response
+but no longer needs the payload. On streaming four-lane pipes without a
+depth attachment, `D_WAIT_B` can now accept a completed collect run.
+`D_PARK_B` keeps the successor stable and suppresses issue through B.
+This frees the collect bank without adding payload storage, another
+outstanding request, a clock or a software-visible interface. The burst
+counter counts handoffs, which may now precede issue by multiple cycles.
+
+Local `bash verif/run-hyp8-apu.sh fps 8 8`, assertions enabled:
+
+| Metric | O (`69952a45b`) | Last-beat bypass | Registered, all draws | Registered, depth excluded |
+| --- | ---: | ---: | ---: | ---: |
+| Corpus wall cycles | 345708 | 338654 | 340022 | 340174 |
+| Interpolation engine-cycles | 391862 | 379368 | 379357 | 379759 |
+| Opaque w64 | 3231 | 2978 | 2843 | 2843 |
+| Blend w64 | 6518 | 6445 | 6433 | 6433 |
+| Depth w64 | 8750 | 8760 | 9084 | 8750 |
+| Batch/fault w64 | 92115 | 86206 | 84542 | 84542 |
+
+The fastest corpus variant fed NR1 ready directly into pixel acceptance.
+Keep the registered boundary instead: it avoids that dependency and
+improves opaque and batch results. Unconditional registered reuse reduced
+depth cache hits from 2112 to 1728. Keeping the original response-edge
+policy on depth-attached draws restored both the hits and wall time.
+
+Final `INTERP_WC` counters partition only the 16,730 interpolation stalls
+with a full queue and unavailable combiner, not all port activity:
+12,690 coincided with an accepted beat, zero with valid but not ready,
+and 4,040 with no issue while waiting for B. Another 5,020 full cycles
+granted a drain pixel. Do not extrapolate zero port contention to shared
+topologies. Next measure burst lengths and boundary splits before adding
+response credits: most remaining waits now overlap useful beat transfer.
+
+Directed `rop-wc` passed 7 cases / 64 checks including delayed B,
+no final-beat bypass, parked payload and ordered restart. Raster passed
+97 cases / 70,817 checks, QSTAT 1350/576/41627/49582, four scale checks,
+zero batch barriers and fault recovery. Assertions cover stalled requests,
+parked stability and release. These are focused diagnostics only.
+
+Timing: `sv-timing analyze --files-from boards/venus-dp/venus-dp-83.f
+--all-modules` (delay-v51) parsed 83 files in the working tree. Final
+module-local maxima: combiner 31.27 FO4, raster 38.00, board 41.50
+(`g6lc_apu_objpay`, independently modified). The grouped port-bridge
+estimate for `u_rop_wc` is 96.72 FO4 vs 95.72 for the bypass experiment.
+Removing the ready bypass did not improve that aggregate estimate.
+It combines multiple outputs, not a demonstrated single critical path.
+Trace actual connected endpoints in STA before claiming timing closure.
+Grouped ports, full SoC regression, synthesis and physical signoff remain open.

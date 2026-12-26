@@ -10489,6 +10489,8 @@ module g6lc_apu_rast
       .pix_wstrb_i(wc_drain_sel ? rop_strb : wq_strb_q[0]),
       .pix_dom_i(1'b1),
       .flush_i(wc_flush_w),
+      // Keep depth-cache traffic on response-edge handoff.
+      .park_en_i(pipe4_w && !dr_q.da_valid),
       .idle_o(wc_idle_raw),
       .mp_busy_o(),
       .mp_req_valid_o(rop_mp_req_valid_o),
