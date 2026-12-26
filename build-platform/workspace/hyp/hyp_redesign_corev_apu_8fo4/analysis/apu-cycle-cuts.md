@@ -247,3 +247,115 @@ Local assertion-enabled `bash verif/run-hyp8-apu.sh fps 8 8`:
 barriers and successful fault recovery. No additional storage, arithmetic
 units or ABI changes. Check the reciprocal equality and queue-ready path
 to writeback and prelaunch enables before timing signoff.
+
+## Cuts K and L: schedule interpolation by dependency, not state count
+
+### Method and results
+
+Apply the segment card and streaming analysis from
+`specs/architecture/cycle-centric-fps-analysis.md` sections 7-8 and 25-29
+to Hyp8, not to the historical single-buffer implementation. Compare
+`bash verif/run-hyp8-apu.sh fps 8 8` at the same topology and workload.
+These are local assertion-enabled diagnostics, not scene FPS or SoC runs.
+Accept on checked **wall cycles**; classify lost overlap separately.
+
+| Metric | J (`f531ec303`) | K only | K + L |
+| --- | ---: | ---: | ---: |
+| 97-case wall cycles | 365894 | 361312 | 355674 |
+| Interpolation engine-cycles | 463848 | 442093 | 422655 |
+| `S_F_LE0` cycles | not instrumented | 161342 | 161620 |
+| `S_F_V0` cycles | not instrumented | 118915 | 88345 |
+| Deferred divide waits inside `S_F_V0` | not instrumented | 1568 | 1568 |
+| FP issue events (`fpn`) | 1378714 | 1380732 | 1430930 |
+| Opaque w64 draw | 3396 | 3396 | 3311 |
+| Blend w64 draw | 6797 | 6797 | 6720 |
+| Depth w64 draw | 9802 | 9802 | 9802 |
+| Batch/fault w64 draw | 96598 | 96598 | 94203 |
+
+Both variants passed 97 cases, 70,817 checks, QSTAT
+1350/576/41627/49582, four 4,096-check scale runs, zero batch barriers
+and fault recovery. The front end is engine 8, not a ninth pixel pipe.
+`INTERP_PIPE` reports counters since reset, not per-draw deltas. `edges`
+includes reciprocal work; `div_wait` is a subset of `vary`, not total
+divider latency. `near_hits` excludes exact unity. Of 422,655 interpolation
+cycles, 172,690 are outside these two states, including record writes,
+barycentric payloads and dispatch. They are **not** all queue stalls.
+`gen_cls` attributes `S_MPW`, `S_FPS` and `S_FPW` to the preceding class;
+never add `mpw` to the class sum. Drain and shader-pending intervals can
+overlap the class counters and each other.
+
+### K: exact reciprocal of the rounded weight sum
+
+`S_F_LE0` step 5 tests the computed sum, not the vertex W values. In
+`0x3f7fff00..0x3f8000ff`, write x = 1 + d. Then
+`1/x = 1 - d + d*d/x`. The residual is smaller than 2^-29, below
+half an ulp on either side. Above unity, `d = n*2^-23`, so the result
+is 2n encodings below unity. Below unity, `d = -n*2^-24`, so the
+positive residual rounds odd half steps upward: ceil(n/2) encodings
+above unity. This is not a tolerance or a clamp. The testbench checks
+both excluded neighbors and all 512 results against exact Q24 midpoint
+inequalities, independently of the decode. The original sum still goes
+to FragCoord.w; other inputs retain divider or residual-FMA processing.
+1,521 non-unit hits in the corpus, none on the four scale workloads.
+
+### L: split the first smooth product across idle lanes
+
+| Step | A/B | C/D |
+| --- | --- | --- |
+| `S_F_LE0` 3 | z01 and partial weight sum | first varying product, components 0/1 |
+| `S_F_LE0` 4 | z and final weight sum | park 0/1 in `conv_q[2:3]`, issue 2/3 |
+| Inline XY accepted at step 5 | second vertex FMA from parked pair | second vertex FMA from live pair |
+| ZW accepted at `S_F_W1` | third vertex FMA | third vertex FMA |
+
+`InterpPipeEn` and at least four lanes are required. Skip speculation
+for barycentric payloads, first per-vertex attributes, bounds checks and
+fragments requiring early depth. If the immediate exit cannot be used,
+discard both pairs and restart normally. `ik_q` records the next operation
+through backpressure. The arithmetic order per component is unchanged.
+Assertions check both pair returns and the accepted XY handoff.
+
+This saves 25.71% of `S_F_V0` occupancy vs K but increases `fpn` by
+3.79% vs J. Speculation can waste work; issue events are not a power
+measurement. No new storage, FMA, SRAM, clock, reset, DMA or software
+interface. Review the FMA-B to reciprocal decode, C/D operand selection
+and accumulator forwarding paths before signoff. The current tests do
+not qualify physical timing, grouped ports, legacy builds or synthesis.
+
+### Updated six-stage ownership map
+
+The `max(...)` model is a steady-state lower bound for independent
+resources, not a prediction from the largest summed counter. At a shared
+resource, budget the combined service demand. Include geometry queue
+starvation, pipe imbalance, startup and drain in wall time.
+
+| Term | Current Hyp8 owner and measured example (w64, pipe 0) | Remaining serialization |
+| --- | --- | --- |
+| Scan | `slot_q` and `active_q` overlap quad walking; opaque scan 5 vs interp 2519. `g6lc_apu_rast_cluster` also has per-consumer primitive FIFOs (default depth 4). | One quad lookahead still refers to live primitive steps. A primitive FIFO is not a second scan context. |
+| Interp | `S_F_LE0`, `S_F_V0`, XY/ZW and varying stores share the four lanes and two-entry queue. L explicitly schedules otherwise unused C/D slots. | Still one fragment sequencer, not an independent one-pixel/clock producer. Depth and fallback blend reuse resources. |
+| Depth | `g6lc_apu_depth_pipe` prefetches one beat; tile cache and HiZ can bypass reads. Depth draw: 4430 interp, 4055 depth. | `S_DZ_*` still decides helper status and commits depth inline. MSAA, stencil and bias have distinct side effects. |
+| FS | `FSB=64`, banked FSI and **two FSO windows** (`OFF_FSO1`, `fso_drain_w`) for eligible drains. `BatPipeEn` separately decouples VSO batch headers. | One pending batch and one drain; bank reuse, shader completion and fault retirement gate progress. `fswait` is not shader execution time. |
+| Merge | `i_drain`, `u_rop_blend`, attachment-aware XY tracking and the combiner cover eligible MRT and UNORM8 blend. Blend: 4822 drain cycles despite `merge=0`. | Ordered/late FS, MSAA, logic ops and unsupported blend modes still take the serial path. Destination and FSO reads compete. |
+| Memory | Separate ROP writes and grouped `g6lc_apu_rast_ports` arbitration. `g6lc_apu_sys_mc` supports direct or merged DMA channels. | Each primary aperture still arbitrates drain, prefetch and demand reads. `g6lc_apu_soc` instantiates `g6lc_apu_sys` with one external port; 8/8 bench ports are not eight external masters. |
+
+### Next experiments, in order
+
+1. **Measure and retain useful partial products.** Split the remaining
+   172,690 cycles into XY/ZW, varying writes, queue-full, bank-held and
+   dispatch subsets. Count split launches vs consumption. Test a tagged
+   retained pair on W0 replay before increasing queue capacity (Cut I).
+   Reject if wall time worsens or unconsumed issues rise without benefit.
+2. **Decouple simple D32 comparisons.** Start with one tagged quad carrying
+   coordinates, coverage/helper mask, depth, primitive and bank identity.
+   Resolve in order, forward or block on same-beat stores, and release
+   surviving quads to batch assembly only after depth acceptance. Preserve
+   helper lanes for derivatives. Drain or invalidate tags on fault, primitive
+   change and bank reuse. Keep late tests, bias, stencil and MSAA serial.
+   Compare depth w64 and overdraw with 8/8 and grouped 4/2 before scaling.
+3. **Evaluate a different attribute representation separately.** AMD's
+   [RDNA3 ISA section 12.2](https://docs.amd.com/api/khub/documents/UkT_UPQL21KfKAMUBFnZTw/content)
+   separates parameter readiness from pixel-wave execution and uses
+   quad-shared `P0, P1-P0, P2-P0`. A two-FMA affine evaluation can change
+   rounding and cannot replace the present perspective chain by algebra
+   alone. Compare against the [Vulkan interpolation rules](https://docs.vulkan.org/spec/latest/chapters/primsrast.html)
+   and the bit-exact oracle, including non-unit W, clipping and helpers.
+   First prototype readiness/ownership independently of arithmetic changes.

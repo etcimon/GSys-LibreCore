@@ -2080,6 +2080,18 @@ module g6lc_apu_rast
                        (dr_q.msaa_samples <= 3'd1));
     wire          rcp_fast_w = need_rs_w && f_rcp_fast_ok(fma2_res) &&
                               !nr_defer_w;
+    // For x = 1+d the residual d*d/x is positive (except at unity)
+    // and below half an ulp here. Below unity it breaks odd half-way
+    // cases upward. Decode two 256-code windows without a wide adder.
+    function automatic logic [32:0] f_rcp_window(input logic [31:0] x);
+      case (x[31:8])
+        24'h3f7fff: return {1'b1, 24'h3f8000, (8'd128 - {1'b0, x[7:1]})};
+        24'h3f8000: return (x[7:0] == 0) ? {1'b1, 32'h3f800000} :
+                           {1'b1, 23'h1fbfff, (8'd0 - x[7:0]), 1'b0};
+        default: return '0;
+      endcase
+    endfunction
+    wire [32:0] wsum_rcp_w = f_rcp_window(fma2_res);
     logic [15:0]  px_q, py_q;
     logic         front_q;                  // accepted prim's front bit
     // A1.3 (2026-10-16): front bit of the fragments currently in the
@@ -2466,6 +2478,24 @@ module g6lc_apu_rast
       fp4_mod_q <= 1'b0; fp4_iss_q <= 1'b1;
       fp4_o_q <= 2'd0; fp4_a_q <= pv_q[1];
       fp4_b_q <= var_q[1][loc][3]; fp4_c_q <= fma4_res;
+    endtask
+
+    // Issue op2 after op1 overlapped either FragCoord or varying
+    // writeback.  acc = the just-computed op1 fma*_res forwarded through
+    // fp*_c_q, bit-identical to the S_F_V0 ik_q==2 op2 arm.
+    task automatic t_fv2op(input logic [2:0] loc);
+      fp_kind_q <= 2'd0; fp_mod_q <= 1'b0; fp_iss_q <= 1'b1;
+      fp_o_q <= 2'd0; fp_a_q <= pv_q[2];
+      fp_b_q <= var_q[2][loc][0]; fp_c_q <= fma_res;
+      fp2_mod_q <= 1'b0; fp2_iss_q <= 1'b1;
+      fp2_o_q <= 2'd0; fp2_a_q <= pv_q[2];
+      fp2_b_q <= var_q[2][loc][1]; fp2_c_q <= fma2_res;
+      fp3_mod_q <= 1'b0; fp3_iss_q <= 1'b1;
+      fp3_o_q <= 2'd0; fp3_a_q <= pv_q[2];
+      fp3_b_q <= var_q[2][loc][2]; fp3_c_q <= fma3_res;
+      fp4_mod_q <= 1'b0; fp4_iss_q <= 1'b1;
+      fp4_o_q <= 2'd0; fp4_a_q <= pv_q[2];
+      fp4_b_q <= var_q[2][loc][3]; fp4_c_q <= fma4_res;
     endtask
 
     // ---- combinational views -------------------------------------------
@@ -4549,12 +4579,36 @@ module g6lc_apu_rast
     // on a bank the drain is reading.
     wire        frag_bank_hold_w = drain_v_q && (drain_bank_q == wr_bank_q);
 
-    // Both FragCoord entry paths issue op0 only on an accepted XY push.
-    // W1 holds the registered operands across backpressure; op0 does not
-    // consume the reciprocal, so an accepted background divide is safe.
+    // C/D are free during z01 and WSUM. Only speculate for direct XY
+    // candidates; a divide, bank hold or queue stall discards the work.
+    wire split_first_w = first_smooth_w && !dr_q.depth_bounds_en &&
+                         (!dr_q.da_valid || help_q || dr_q.fs_late);
+    wire split_take_w = split_first_w && st_q == S_F_LE0 && ik_q == 5'd5;
+    task automatic t_first_pair(input logic upper, input logic [31:0] p0);
+      fp3_o_q <= 2'd2; fp3_mod_q <= 1'b0; fp3_iss_q <= 1'b1;
+      fp3_a_q <= p0; fp3_b_q <= var_q[0][first_var_w[2:0]][{upper,1'b0}]; fp3_c_q <= '0;
+      fp4_o_q <= 2'd2; fp4_mod_q <= 1'b0; fp4_iss_q <= 1'b1;
+      fp4_a_q <= p0; fp4_b_q <= var_q[0][first_var_w[2:0]][{upper,1'b1}]; fp4_c_q <= '0;
+    endtask
+
+    // Both FragCoord entry paths issue the next interpolation op only on
+    // an accepted XY push: op0 normally, or op1 when the C/D lanes already
+    // produced op0 during S_F_LE0 (split_take_w).  W1 holds the
+    // registered operands and the ik_q tag across backpressure so it
+    // issues the following op; neither consumes the reciprocal, so an
+    // accepted background divide is safe.
     task automatic t_frag_xy(input logic [31:0] x, input logic [31:0] y);
       t_wq({32'h0, fsi_wr_w} + f_mulfsin({10'h0, f_q}), {y, x}, 8'hFF);
-      if (first_smooth_w) t_fv0op0(first_var_w[2:0]);
+      if (split_take_w) begin
+        // Low pair parked at ik4, high pair forwarded from ik5.
+        t_fv1op(first_var_w[2:0]);
+        fp_c_q <= conv_q[2];
+        fp2_c_q <= conv_q[3];
+        ik_q <= 5'd2;
+      end else if (first_smooth_w) begin
+        t_fv0op0(first_var_w[2:0]);
+        ik_q <= 5'd1;
+      end
       st_q <= S_F_W1;
     endtask
 
@@ -7498,8 +7552,8 @@ module g6lc_apu_rast
                 // else branch, just issued one cycle earlier per stage.
                 // Test the rounded WSUM, not vertex W: even equal vertex
                 // weights can sum to a neighbouring float after rounding.
-                if (ik_q == 5'd5 && (!need_rs_w || fma2_res == 32'h3f800000)) begin
-                  if (need_rs_w) rs_q <= 32'h3f800000;
+                if (ik_q == 5'd5 && (!need_rs_w || wsum_rcp_w[32])) begin
+                  if (need_rs_w) rs_q <= wsum_rcp_w[31:0];
                   frag_invw_q <= fma2_res;
                   fz_q        <= fma_res;
                   fp_iss_q  <= 1'b0; fp2_iss_q <= 1'b0;
@@ -7559,6 +7613,7 @@ module g6lc_apu_rast
                       fp2_a_q <= '0; fp2_b_q <= fma2_res;
                       fp2_c_q <= fma3_res; fp2_iss_q <= 1'b1;
                       fp3_iss_q <= 1'b0; fp4_iss_q <= 1'b0;
+                      if (split_first_w) t_first_pair(1'b0, fma2_res);
                       pv_q[0] <= fma2_res;
                       pv_q[1] <= fma3_res;
                       pv_q[2] <= fma4_res;
@@ -7571,6 +7626,11 @@ module g6lc_apu_rast
                       fp2_a_q <= '0; fp2_b_q <= fma2_res;
                       fp2_c_q <= pv_q[2]; fp2_iss_q <= 1'b1;
                       fp3_iss_q <= 1'b0; fp4_iss_q <= 1'b0;
+                      if (split_first_w) begin
+                        conv_q[2] <= fma3_res;
+                        conv_q[3] <= fma4_res;
+                        t_first_pair(1'b1, pv_q[0]);
+                      end
                     end
                     default: begin // ik5: cap fz/frag_invw; 1/wsum on A
                       // FragCoord.w is sum(lambda_i / w_i), not the
@@ -8226,8 +8286,13 @@ module g6lc_apu_rast
                        {frag_invw_q, fz_q}, 8'hFF);
                   lc_q <= first_var_w;
                   c_q  <= '0;
-                  t_fv1op(first_var_w[2:0]);
-                  ik_q <= 5'd2;
+                  if (ik_q == 5'd2) begin
+                    t_fv2op(first_var_w[2:0]);
+                    ik_q <= 5'd3;
+                  end else begin
+                    t_fv1op(first_var_w[2:0]);
+                    ik_q <= 5'd2;
+                  end
                   st_q <= S_F_V0;
                 end
               end
@@ -8474,16 +8539,7 @@ module g6lc_apu_rast
                     fp4_o_q <= 2'd0; fp4_a_q <= pv_q[1];
                     fp4_b_q <= var_q[1][lc_q[2:0]][3]; fp4_c_q <= fma4_res;
                   end
-                  2'd2: begin  // op2: pv2*V2[c]+acc
-                    fp_o_q <= 2'd0; fp_a_q <= pv_q[2];
-                    fp_b_q <= var_q[2][lc_q[2:0]][0]; fp_c_q <= fma_res;
-                    fp2_o_q <= 2'd0; fp2_a_q <= pv_q[2];
-                    fp2_b_q <= var_q[2][lc_q[2:0]][1]; fp2_c_q <= fma2_res;
-                    fp3_o_q <= 2'd0; fp3_a_q <= pv_q[2];
-                    fp3_b_q <= var_q[2][lc_q[2:0]][2]; fp3_c_q <= fma3_res;
-                    fp4_o_q <= 2'd0; fp4_a_q <= pv_q[2];
-                    fp4_b_q <= var_q[2][lc_q[2:0]][3]; fp4_c_q <= fma4_res;
-                  end
+                  2'd2: t_fv2op(lc_q[2:0]);  // op2: pv2*V2[c]+acc
                   default: begin  // op3: acc*rs_q
                     fp_o_q <= 2'd2; fp_a_q <= fma_res;
                     fp_b_q <= rs_q; fp_c_q <= '0;
@@ -10152,6 +10208,20 @@ module g6lc_apu_rast
              (ec[0] === ec_ref_w[0]) &&
              (ec[1] === ec_ref_w[1]) &&
              (ec[2] === ec_ref_w[2])));
+    wire interp_window_hit = pipe4_w && st_q == S_F_LE0 && ik_q == 5'd5 &&
+                             need_rs_w && wsum_rcp_w[32] && fma2_res != 32'h3f800000;
+    wire interp_div_wait = pipe4_w && st_q == S_F_V0 && ik_q == 5'd5 && rdiv_q;
+    wire interp_vary = pipe4_w && st_q == S_F_V0;
+    wire interp_edges = pipe4_w && st_q == S_F_LE0;
+    assert property (@(posedge clk_i) disable iff (!rst_ni)
+        (st_q == S_F_LE0 && split_first_w && (ik_q == 5'd4 || ik_q == 5'd5))
+        |-> (fma3_ov && fma4_ov));
+    assert property (@(posedge clk_i) disable iff (!rst_ni)
+        (split_take_w && wsum_rcp_w[32] && wq_ok && !frag_bank_hold_w)
+        |=> (st_q == S_F_W1 && ik_q == 5'd2));
+    assert property (@(posedge clk_i) disable iff (!rst_ni)
+        interp_window_hit |=> !rdiv_q && rs_q == $past(wsum_rcp_w[31:0]) &&
+                              frag_invw_q == $past(fma2_res));
     for (genvar j = 1; j < $bits(wq_v_q); j++) begin : g_wq_order
       wire [135:0] row = {wq_addr_q[j], wq_data_q[j], wq_strb_q[j]};
       wire [135:0] prev_row = {wq_addr_q[j-1], wq_data_q[j-1], wq_strb_q[j-1]};

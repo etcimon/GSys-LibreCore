@@ -280,6 +280,29 @@ module tb_g6lc_apu_rast;
     assign roprsp   = '0;
   end
 
+  // Exact midpoint test in Q24. Products fit in 50 bits. Check both
+  // excluded neighbours as well as every admitted input encoding.
+  function automatic longint unsigned q24(input logic [31:0] x);
+    return {40'b0,1'b1,x[22:0]} << (x[30:23] == 8'd127);
+  endfunction
+  initial begin : check_rcp_window
+    logic [31:0] x, y;
+    logic [32:0] r;
+    for (int i=0; i<514; i++) begin
+      x = 32'h3f7ffeff + i;
+      r = dut.gen_on.g_pipe[0].i_rast.gen_on.f_rcp_window(x);
+      y = r[31:0];
+      assert (r[32] == (i > 0 && i < 513)) else $fatal(1,"window boundary %h",x);
+      if (r[32]) begin
+        assert (y >= 32'h3f7ffe02 && y <= 32'h3f800080 &&
+                q24(x)*(q24(y-1)+q24(y)) < (64'd1 << 49) &&
+                q24(x)*(q24(y)+q24(y+1)) > (64'd1 << 49))
+          else $fatal(1,"reciprocal midpoint x=%h y=%h",x,y);
+      end
+    end
+    $display("RCP_WINDOW PASS inputs=512 boundaries=2");
+  end
+  int unsigned edge_cycles[NE_TB], vary_cycles[NE_TB], div_wait[NE_TB], window_hits[NE_TB];
   // ---- summed FP0 class counters across all raster pipes ---------------
   // The cluster fans one g6lc_apu_rast out per 16-row strip; each pipe's
   // gen_cls partitions ITS OWN busy cycles.  The final report sums every
@@ -290,6 +313,16 @@ module tb_g6lc_apu_rast;
   logic [31:0] cls_cyc [NE_TB][15];
   logic [31:0] cls_tot [15];
   for (genvar p = 0; p < NE_TB; p++) begin : g_clsp
+    always_ff @(posedge clk or negedge rst_n) begin
+      if (!rst_n) begin
+        edge_cycles[p] <= 0; vary_cycles[p] <= 0; div_wait[p] <= 0; window_hits[p] <= 0;
+      end else begin
+        if (dut.gen_on.g_pipe[p].i_rast.gen_on.interp_edges) edge_cycles[p] <= edge_cycles[p]+1;
+        if (dut.gen_on.g_pipe[p].i_rast.gen_on.interp_vary) vary_cycles[p] <= vary_cycles[p]+1;
+        if (dut.gen_on.g_pipe[p].i_rast.gen_on.interp_div_wait) div_wait[p] <= div_wait[p]+1;
+        if (dut.gen_on.g_pipe[p].i_rast.gen_on.interp_window_hit) window_hits[p] <= window_hits[p]+1;
+      end
+    end
     for (genvar k = 0; k < 11; k++) begin : g_clsk
       assign cls_cyc[p][k] =
           dut.gen_on.g_pipe[p].i_rast.gen_on.gen_cls.cyc_q[k];
@@ -1529,6 +1562,7 @@ module tb_g6lc_apu_rast;
     end
     active = 0;
     for (int p = 0; p < NE_TB; p++) begin
+      $display("INTERP_PIPE id=%0d edges=%0d vary=%0d div_wait=%0d near_hits=%0d", p, edge_cycles[p], vary_cycles[p], div_wait[p], window_hits[p]);
       $display("DRAW_PIPE id=%0d setup=%0d scan=%0d interp=%0d depth=%0d fs_pending=%0d fswait=%0d merge=%0d drain=%0d mp_stall=%0d",
                p, cls_cyc[p][4], cls_cyc[p][6], cls_cyc[p][7], cls_cyc[p][8],
                fs_pending[p], cls_cyc[p][9], cls_cyc[p][10], drain_active[p], mp_stall[p]);
@@ -5989,6 +6023,8 @@ module tb_g6lc_apu_rast;
              rstat[95:64]);
     // FP0 stage-class split of the busy cycles, summed across every
     // raster pipe (cls_tot[k] aggregates g_pipe[p].gen_cls for all p).
+    for (int p = 0; p < NE_TB; p++)
+      $display("INTERP_PIPE id=%0d edges=%0d vary=%0d div_wait=%0d near_hits=%0d", p, edge_cycles[p], vary_cycles[p], div_wait[p], window_hits[p]);
     $display("PERFR rast ctl=%0d clear=%0d gather=%0d vswait=%0d setup=%0d clip=%0d scan=%0d interp=%0d depth=%0d fswait=%0d merge=%0d mpw=%0d mpn=%0d fpw=%0d fpn=%0d",
              cls_tot[0], cls_tot[1], cls_tot[2], cls_tot[3], cls_tot[4],
              cls_tot[5], cls_tot[6], cls_tot[7], cls_tot[8], cls_tot[9],
