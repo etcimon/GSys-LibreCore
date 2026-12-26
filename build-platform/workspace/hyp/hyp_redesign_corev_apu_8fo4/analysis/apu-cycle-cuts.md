@@ -111,3 +111,32 @@ rose from 1,322 to 1,835. Inspect queue backpressure and drain arbitration
 before predicting further gains. No additional FP units or storage; the
 WSUM equality decode and first-varying issue enable need timing review.
 These are bench cycles, not measured scene FPS.
+
+## Cut F: reuse the ROP drain bank on write completion
+
+The enabled write combiner can promote a collected burst on the edge
+retiring the previous write response. A simultaneous miss seeds the
+vacated collect bank; a flush still prevents a competing seed. Busy
+and idle reflect registered occupancy, not speculative availability.
+The next request is registered and cannot precede the previous response.
+No new storage, clocks, software-visible configuration or ABI changes.
+Review the new response-valid to pixel-ready and bank-enable paths in
+timing analysis, especially behind grouped port arbitration.
+
+Local diagnostics: `bash verif/run-hyp8-apu.sh rop-wc` passed 62 checks
+including the response-edge acceptance and following-cycle issue.
+`bash verif/run-hyp8-apu.sh fps 8 8` passed 97 cases and 70,817 checks
+with unchanged QSTAT, both batch barriers zero and fault recovery passing.
+
+| Cycles | Cut E (`e5f31feeb`) | F | Reduction |
+| --- | ---: | ---: | ---: |
+| Corpus wall | 394080 | 376615 | 4.43% |
+| Interpolation, engine sum | 541650 | 496047 | 8.42% |
+| Opaque w64 | 4082 | 3542 | 13.23% |
+| Blend w64 | 9079 | 8976 | 1.13% |
+| Depth w64 | 11616 | 10877 | 6.36% |
+| Batch/fault w64 | 112199 | 100223 | 10.67% |
+
+Opaque pipe 0 drain occupancy fell from 1,835 to 1,547 cycles. Blend
+pipe 0 instead rose from 7,346 to 7,893, despite lower wall time.
+Check per-pipe destination-read stalls before changing blend arbitration.

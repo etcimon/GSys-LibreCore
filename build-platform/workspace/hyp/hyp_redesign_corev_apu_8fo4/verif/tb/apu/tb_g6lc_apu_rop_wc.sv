@@ -456,9 +456,13 @@ module tb_g6lc_apu_rop_wc;
       #1;
       chk_true("c7 miss stalls while both banks busy",
                pix_ready_o===1'b0);
-      // hold until the drain frees, hands c->{0x9000,0x9008} to d, and
-      // seeds @0xA000 into the fresh collect bank
-      while (perf_pix_in_o != (p0+64'd11)) @(negedge clk);
+      // Retire the old burst, promote 0x9000 and seed 0xA000 on one edge.
+      while (!mp_rsp_valid_i) @(negedge clk);
+      chk_true("c7 accept on B, no early issue",
+               pix_ready_o && mp_busy_o && !idle_o && !mp_req_valid_o);
+      @(negedge clk);
+      chk_true("c7 next burst immediately follows B",
+               mp_req_valid_o && mp_req_o.addr == 64'h9000 && mp_req_o.beats == 4'd2);
       chk_true("c7 stalled pixel accepted after drain",
                perf_pix_in_o==(p0+64'd11));
       pix_valid_i=1'b0;

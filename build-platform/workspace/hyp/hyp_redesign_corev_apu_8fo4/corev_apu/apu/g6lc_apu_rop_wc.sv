@@ -147,7 +147,7 @@ module g6lc_apu_rop_wc
   logic [2:0] c_tail_idx_q, c_next_idx_q;
   logic       c_line_end_q;
   logic       c_same_tail, c_append, c_can_take;
-  logic       c_empty, d_idle, c_flush_handoff;
+  logic       c_empty, d_idle, d_available, c_flush_handoff;
 
   function automatic logic [63:0] merge8(input logic [63:0] old_d,
                                          input logic [63:0] new_d,
@@ -169,11 +169,14 @@ module g6lc_apu_rop_wc
   always_comb begin
     c_empty     = (c_cnt_q == 0);
     d_idle      = (d_st_q == D_IDLE);
+    // A write has one B response. Refill on its retirement edge without
+    // advertising idle early or issuing the next request combinationally.
+    d_available = d_idle || (d_st_q == D_WAIT_B && mp_rsp_valid_i);
     c_same_tail = ~c_empty & line_match_w & (pix_addr_i[5:3] == c_tail_idx_q);
     c_append    = ~c_empty & (c_cnt_q < MaxBurst) & ~c_line_end_q &
                   line_match_w & (pix_addr_i[5:3] == c_next_idx_q);
     c_can_take  = c_same_tail | c_append;
-    c_flush_handoff = ~c_empty & d_idle & flush_i;
+    c_flush_handoff = ~c_empty & d_available & flush_i;
   end
 
   // bank handoff this edge: collect -> drain.  Fires on flush (level,
@@ -182,14 +185,14 @@ module g6lc_apu_rop_wc
   // into a fresh collect bank the SAME cycle (zero stall cycles).
   logic c_handoff;
   always_comb begin
-    c_handoff = (c_cnt_q != 0) && d_idle &&
-                (flush_i || (pix_valid_i && !c_can_take && !flush_i));
+    c_handoff = !c_empty && d_available &&
+                (flush_i || (pix_valid_i && !c_can_take));
     // accept into the collect bank: always when empty (seed), always on
     // a merge/append, and on a miss whenever the drain slot is free
     // (handoff+seed).  Stall only on a miss while the drain bank is busy.
     // c_flush_handoff forces ready low so a flush never loses a pixel.
     pix_ready_o = !c_flush_handoff &&
-                  (c_empty || c_can_take || (d_idle && !flush_i));
+                  (c_empty || c_can_take || (d_available && !flush_i));
     idle_o      = c_empty && d_idle;
     // the NR1 port is occupied while the drain bank holds a burst
     mp_busy_o   = (d_st_q != D_IDLE);
@@ -255,7 +258,7 @@ module g6lc_apu_rop_wc
 
       // ---- drain bank: handoff fill, burst issue, B-response wait ----
       unique case (d_st_q)
-        D_IDLE: begin
+        D_IDLE, D_WAIT_B: begin
           if (c_handoff) begin
             // move the completed collect run into the drain bank —
             // same-cycle atomic copy, then the collect bank restarts
@@ -269,6 +272,9 @@ module g6lc_apu_rop_wc
             d_idx_q <= 0;
             d_st_q  <= D_ISSUE;
             perf_bursts_out_q <= perf_bursts_out_q + 32'd1;
+          end else if (d_st_q == D_WAIT_B && mp_rsp_valid_i) begin
+            d_cnt_q <= 0;
+            d_st_q  <= D_IDLE;
           end
         end
         D_ISSUE: begin
@@ -280,12 +286,6 @@ module g6lc_apu_rop_wc
             end else begin
               d_idx_q <= d_idx_q + 1;
             end
-          end
-        end
-        D_WAIT_B: begin
-          if (mp_rsp_valid_i) begin
-            d_cnt_q <= 0;                    // burst fully committed
-            d_st_q  <= D_IDLE;
           end
         end
         default: d_st_q <= D_IDLE;
