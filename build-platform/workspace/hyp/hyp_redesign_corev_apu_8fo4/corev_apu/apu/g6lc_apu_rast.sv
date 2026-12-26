@@ -745,9 +745,10 @@ module g6lc_apu_rast
     logic [1:0]     tv_v_q;
     logic [3:0]     tv_st_q;
     logic           vdiv_q;
-    // Cut C (pipe4_w): S_F_V0 ik_q==4 pre-launch tag consumed by
-    // S_F_VW1 — 0 = none, 1 = next-varying op0 already issued on all four
-    // lanes, 2 = next-fragment N_c already issued on lanes B/C/D.
+    // Cut C (pipe4_w): S_F_V0 exit pre-launch tag consumed by S_F_VW1 —
+    // armed at ik_q==4, or at ik_q==3 when unit_norm_w exits early —
+    // 0 = none, 1 = next-varying op0 already issued on all four lanes,
+    // 2 = next-fragment N_c already issued on lanes B/C/D.
     logic [1:0]     vw1_pre_q;
 
     // fpnew wiring
@@ -1772,6 +1773,10 @@ module g6lc_apu_rast
     // with the quad-FMA array (InterpFmaLanes>=4), so the fp3/fp4 lanes
     // it borrows always exist.  InterpPipeEn=0 or IFMA<4 -> legacy.
     wire          pipe4_w = InterpPipeEn && (InterpFmaLanes >= 4);
+    // A completed op2 already has the final FP32 bits when normalization
+    // is by +1.0. Keep op3 as a buffer if the first write cannot issue.
+    wire unit_norm_w = pipe4_w && (ik_q == 5'd3) && !rdiv_q &&
+                       (rs_q == 32'h3f800000) && wq_ok;
     wire first_smooth_w = pipe4_w && !(|dr_q.fs_bary_mask) &&
                           first_var_w != 4'd8 && !dr_q.fs_per_vtx_mask[first_var_w[2:0]];
     // Wave-42 (Cut 1.2A): fast residual-NR 1/wsum on i_fma under
@@ -4688,7 +4693,8 @@ module g6lc_apu_rast
           for (int k = 0; k < 3; k++) e_q[k] <= f_active_edge(k, next_lane);
           if (vw1_pre_q == 2'd2) begin
             // Cut C: N_c was already issued on lanes B/C/D at the prior
-            // S_F_V0 ik4, so fma2/3/4_res now hold N_0..N_2.  Capture
+            // S_F_V0 exit (ik4, or ik3 under unit_norm_w), so
+            // fma2/3/4_res now hold N_0..N_2.  Capture
             // lam_q and issue the ik2-equivalent z0 (lane A) / P_c
             // (lanes B/C/D), entering S_F_LE0 at ik_q==3 — one cycle
             // saved vs the ik2 N_c launch in the else arm.
@@ -4725,7 +4731,8 @@ module g6lc_apu_rast
           for (int k = 0; k < 3; k++) e_q[k] <= slot_q.base[k];
           if (vw1_pre_q == 2'd2) begin
             // Cut C: identical ik3-entry to fold_lane_w — N_c was already
-            // issued on lanes B/C/D at the prior S_F_V0 ik4.
+            // issued on lanes B/C/D at the prior S_F_V0 exit (ik4, or
+            // ik3 under unit_norm_w).
             fp_kind_q <= 2'd0; fp_o_q <= 2'd0; fp_mod_q <= 1'b0;
             fp_a_q <= fma2_res; fp_b_q <= vz_q[0];
             fp_c_q <= 32'h0; fp_iss_q <= 1'b1;
@@ -8350,8 +8357,9 @@ module g6lc_apu_rast
               // fma*_res of op s (available this cycle), captured into
               // fp*_c_q — bit-identical to the legacy conv_q-read
               // accumulator with ZERO pipeline bubble.  conv_q[c] is
-              // overwritten each step and only the final op3 result is
-              // consumed downstream, exactly like the pair path.
+              // overwritten each step and only the final result is
+              // consumed downstream — op3 normally, or op2 directly
+              // when unit_norm_w skips the ×1.0 (rs_q==1.0) step.
               // Wave5 5B: ik_q==5 is the wait-for-rs_q sub-step — conv_q
               // must keep holding op2's accumulator there, so skip the
               // capture while parked.
@@ -8362,15 +8370,16 @@ module g6lc_apu_rast
                 conv_q[3] <= fma4_res;
                 fp_res_q <= fma2_res;
               end
-              if (ik_q == 5'd4) begin
+              if (ik_q == 5'd4 || unit_norm_w) begin
                 fp_iss_q <= 1'b0; fp2_iss_q <= 1'b0;
                 fp3_iss_q <= 1'b0; fp4_iss_q <= 1'b0;
                 ik_q <= '0;
                 if (pipe4_w && wq_ok) begin
                   // CS-1: fold S_F_VW0's {comp1,comp0} write into this
-                  // exit cycle — conv_q already latched the op3 results
-                  // above for S_F_VW1's {comp3,comp2} push.  fma*_res
-                  // still hold those same op3 results this cycle.
+                  // exit cycle — conv_q already latched the final
+                  // results above (op3, or op2 under unit_norm_w) for
+                  // S_F_VW1's {comp3,comp2} push.  fma*_res still hold
+                  // those same final results this cycle.
                   t_wq({32'h0, fsi_wr_w} + f_mulfsin({10'h0, f_q}) +
                        64'd16 + {28'h0, lc_q[2:0], 4'h0},
                        {fma2_res, fma_res}, 8'hFF);
@@ -8562,8 +8571,9 @@ module g6lc_apu_rast
             if (wq_ok) begin
               // Cut C: vw1_pre_q still reads its pre-clear value this
               // cycle (the pre-case default-clear lands next edge), so
-              // the branches below and t_frag_done see what S_F_V0 ik4
-              // armed.  The flag self-clears via that default.
+              // the branches below and t_frag_done see what the S_F_V0
+              // exit (ik4, or ik3 under unit_norm_w) armed.  The flag
+              // self-clears via that default.
               t_wq({32'h0, fsi_wr_w} + f_mulfsin({10'h0, f_q}) +
                    64'd16 + {28'h0, lc_q[2:0], 4'h0} + 64'd8,
                    {conv_q[3], conv_q[2]}, 8'hFF);
@@ -10188,6 +10198,9 @@ module g6lc_apu_rast
          (st_q == S_F_VW1 && pipe4_w && vw1_pre_q != 0 && !cv_ov) ||
          st_q == S_ROP_DI || st_q == S_TVP_A || st_q == S_TVP ||
          st_q inside {S_F_WB0, S_F_WB1, S_F_WB2}));
+    assert property (@(posedge clk_i) disable iff (!rst_ni)
+        (st_q == S_F_V0 && unit_norm_w) |=>
+        (st_q == S_F_VW1 && {conv_q[3], conv_q[2]} == $past({fma4_res, fma3_res})));
     assert property (@(posedge clk_i) disable iff (!rst_ni)
         (st_q == S_F_W1 && first_smooth_w) |-> (fma_ov && fma2_ov && fma3_ov && fma4_ov));
     assert property (@(posedge clk_i) disable iff (!rst_ni)

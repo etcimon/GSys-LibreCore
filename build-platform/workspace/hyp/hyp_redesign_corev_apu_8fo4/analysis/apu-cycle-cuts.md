@@ -222,3 +222,28 @@ unchanged QSTAT and successful recovery. These are not scene FPS.
 `bash verif/run-hyp8-apu.sh rcache` is also in standard CI. It exercises
 both ports at 8 and 16 entries, including addresses differing only in bit
 31, pending and accepted partial writes, conflicting snoops and flush.
+
+## Cut J: skip identity normalization for smooth varyings
+
+Cut E avoids computing `1/1`; this cut avoids multiplying the rounded
+vec4 accumulator by the resulting +1.0. Test the actual FP32 reciprocal
+bits, not a tolerance or a vertex attribute. The four-lane pipelined path
+can retire op2 directly when no divide is pending and the first write can
+issue. Otherwise op3 and the divider wait path are unchanged. An assertion
+checks the upper two components survive into the second write state.
+
+Local assertion-enabled `bash verif/run-hyp8-apu.sh fps 8 8`:
+
+| Cycles | I (`73d54f58b`) | J | Reduction |
+| --- | ---: | ---: | ---: |
+| Corpus wall | 374761 | 365894 | 2.37% |
+| Interpolation, engine sum | 495925 | 463848 | 6.47% |
+| Opaque w64 | 3542 | 3396 | 4.12% |
+| Blend w64 | 6911 | 6797 | 1.65% |
+| Depth w64 | 10025 | 9802 | 2.22% |
+| Batch/fault w64 | 100223 | 96598 | 3.62% |
+
+97 cases and 70,817 checks passed, with unchanged QSTAT, zero batch
+barriers and successful fault recovery. No additional storage, arithmetic
+units or ABI changes. Check the reciprocal equality and queue-ready path
+to writeback and prelaunch enables before timing signoff.
