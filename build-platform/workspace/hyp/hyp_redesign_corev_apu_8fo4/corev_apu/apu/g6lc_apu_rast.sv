@@ -4318,11 +4318,14 @@ module g6lc_apu_rast
     // depth-tested draws without bias/MSAA qualify; the write queue must
     // be drained (no read may observe a pending write) and the fragment
     // coordinate must not collide with an in-flight drain write.
-    assign dpipe_arm_w = HasDepthPipe && (st_q == S_F_LE0) &&
-                         (ik_q >= 5'd1) && !help_q && dr_q.da_valid &&
-                         !dr_q.fs_late && dr_q.depth_test &&
-                         !dr_q.depth_bias_en && !msaa_dpath &&
-                         wq_empty_w && !xy_hazard_w && !rcache_a_hit_w;
+    // Separate a predicted read from permission to issue it. A cold
+    // depth beat can start draining older stores during interpolation.
+    wire depth_miss_w = HasDepthPipe && (st_q == S_F_LE0) &&
+                        (ik_q >= 5'd1) && !help_q && dr_q.da_valid &&
+                        !dr_q.fs_late && dr_q.depth_test &&
+                        !dr_q.depth_bias_en && !msaa_dpath &&
+                        !xy_hazard_w && !rcache_a_hit_w;
+    assign dpipe_arm_w = depth_miss_w && wq_empty_w;
     assign rcache_a_take_w = HasTileRcache && (st_q == S_DZ_RD) &&
                              !hiz_can_rej_w && !wq_v_q[0] && !xy_hazard_w &&
                              rcache_a_hit_w;
@@ -4337,7 +4340,7 @@ module g6lc_apu_rast
     // Cancel on draw/fragment boundaries and on the HiZ/rcache bypass that
     // skips the depth read entirely — any exit from the depth path.
     assign dpipe_cancel_w = (st_q inside {S_IDLE, S_FIN_BAD, S_SCAN,
-                                          S_F_LNEXT, S_F_W0}) ||
+                                          S_F_LNEXT, S_F_W0, S_F_W1}) ||
                             (st_q == S_DZ_RD &&
                              (hiz_can_rej_w || (rcache_a_take_w && !dpipe_hit_w)));
     // The prefetch only issues on a genuinely idle aperture: no S_MPW
@@ -4370,11 +4373,14 @@ module g6lc_apu_rast
     // flush_i pushes any buffered combiner beats out at barrier states —
     // every state that waits on wq_empty_w (reads, clear bursts, wave
     // launches, draw finish) plus S_IDLE between works.  Mid-fragment
-    // states are excluded so adjacent pixels keep coalescing.  CS-2b:
-    // S_MPW only flushes for non-disjoint traffic; an fso_q read leaves
-    // the combiner collecting so consecutive opaque pixels still merge.
+    // states are excluded so adjacent pixels keep coalescing, except a
+    // predicted cold depth miss (depth_miss_w) which starts the drain
+    // early so the coming depth read does not queue behind older stores.
+    // CS-2b: S_MPW only flushes for non-disjoint traffic; an fso_q read
+    // leaves the combiner collecting so consecutive opaque pixels merge.
     assign wc_flush_w = RopWcEn && !drain_write && !wq_v_q[0] &&
-        ((st_q inside {S_IDLE, S_CLR_X, S_CLR_B, S_CLR_BW,
+        ((depth_miss_w && !dpipe_busy && !dpipe_hit_w) ||
+         (st_q inside {S_IDLE, S_CLR_X, S_CLR_B, S_CLR_BW,
                        S_VS_ISS, S_FLUSH, S_DGATE, S_FIN_OK, S_FIN_BAD}) ||
          (st_q == S_MPW && !mp_disjoint_rd_w));
     assign pg_req_valid_o = st_q == S_ALLOC;
@@ -4547,21 +4553,40 @@ module g6lc_apu_rast
       st_q <= S_F_W1;
     endtask
 
-    // Latch the two FragCoord conversions and run S_F_PXI's depth-bounds /
-    // early-Z select inline.  When the select resolves to S_F_W0 and the
-    // write queue has room, S_F_W0's only action — the {px,py} record push
-    // — is issued here and the FSM jumps straight to S_F_W1 (the pushed
-    // word {conv_q[1],conv_q[0]} equals {f_pxc(py_q),f_pxc(px_q)} since
-    // conv_q[0]/[1] latch those same values this cycle).  !wq_ok falls back
-    // to S_F_W0, which re-issues the identical push once the queue drains.
+    // Common acceptance gate for the inline and retry paths. No bank
+    // metadata or varying work may advance before XY is queued.
+    task automatic t_try_frag_xy(input logic [31:0] x, input logic [31:0] y);
+      if (wq_ok && !frag_bank_hold_w) t_frag_xy(x, y);
+      else st_q <= S_F_W0;
+    endtask
+
+    // D32 is already a float. Keep the comparison behind the texel flop
+    // regardless of whether the beat came from memory, prefetch or cache.
+    task automatic t_depth_beat(input logic [63:0] beat);
+      if (dr_q.da.fmt == 8'(APU_IMG_FMT_D32_SFLOAT) && !dr_q.stencil_en) begin
+        dz_q <= beat[32*px_q[0] +: 32];
+        st_q <= S_DZ_C2;
+      end else begin
+        mp_res_q <= beat;
+        st_q <= S_DZ_DI;
+      end
+    endtask
+
+    // Depth router shared by the S_F_PXI/S_F_PY2 dispatch and the
+    // t_pxi_fold fast path: applies the depth-bounds helper side-effect
+    // and picks the early-Z next state (pxi_dbmiss_w / pxi_nxt_w).
+    // t_pxi_fold captures the two FragCoord conversions (conv_q[0]/[1])
+    // before calling this with fold_xy=1; the S_F_PY2 arm calls it with
+    // fold_xy=0 after capturing conv_q[1].  When the select resolves to
+    // the colour path (pxi_nxt_w == S_F_W0) and fold_xy is set, the
+    // {px,py} record push is accepted inline via t_try_frag_xy — jumping
+    // to S_F_W1 on wq_ok && !frag_bank_hold_w, else falling back to
+    // S_F_W0 which re-issues the identical push once the queue drains.
     // Early-Z resolutions (S_DB0/S_MSD0/S_DZ_*) keep conv_q[0]/[1] so the
     // later W0 still reads px/py exactly as the unfused path would.
     // frag_bank_hold_w also falls back to S_F_W0 so the bank-reuse guard
-    // there (not this inline bypass) decides whether the frag may enter
-    // the FS-in write / frag-complete path on a draining bank.
-    task automatic t_pxi_fold;
-      conv_q[0] <= f_pxc(px_q);
-      conv_q[1] <= f_pxc(py_q);
+    // there decides whether the frag may enter the frag-complete path.
+    task automatic t_route_depth(input logic fold_xy);
       if (pxi_dbmiss_w) help_q <= 1'b1;
       if (!pxi_dbmiss_w && dr_q.depth_bias_en && dr_q.da_valid &&
           !help_q && !dr_q.fs_late &&
@@ -4569,10 +4594,14 @@ module g6lc_apu_rast
         db_late_q <= 1'b0;
         db_ret_q  <= pxi_dbret_w;
       end
-      if ((pxi_nxt_w == S_F_W0) && wq_ok && !frag_bank_hold_w) begin
-        t_frag_xy(f_pxc(px_q), f_pxc(py_q));
-      end else
-        st_q <= pxi_nxt_w;
+      if (fold_xy && pxi_nxt_w == S_F_W0) t_try_frag_xy(f_pxc(px_q), f_pxc(py_q));
+      else st_q <= pxi_nxt_w;
+    endtask
+
+    task automatic t_pxi_fold;
+      conv_q[0] <= f_pxc(px_q);
+      conv_q[1] <= f_pxc(py_q);
+      t_route_depth(1'b1);
     endtask
 
     // fragment-complete + 2x2-quad / batch advance — the exact body of the
@@ -7871,72 +7900,15 @@ module g6lc_apu_rast
             end
           end
           S_F_PXI: begin
-            // fz_q already holds Σ λ·z from the merged chain above
-            conv_q[0] <= f_pxc(px_q);            // px+0.5, exact
-            if (pipe4_w) begin
-              // Wave5 5C: fold S_F_PY2 into this cycle — latch the py
-              // coord and run its depth-bounds / early-Z next-state
-              // select inline, saving one cycle on every fragment.
-              conv_q[1] <= f_pxc(py_q);          // py+0.5, exact
-              // Depth bounds uses the raster window z, including when
-              // the fragment shader will write FragDepth.  A miss is a
-              // helper: no colour, depth, or stencil update.
-              if (dr_q.depth_bounds_en && dr_q.da_valid && !help_q &&
-                  (f_f32_lt(zc_w, dr_q.depth_bounds_min) ||
-                   f_f32_lt(dr_q.depth_bounds_max, zc_w))) begin
-                help_q <= 1'b1;
-                st_q <= S_F_W0;
-              end else begin
-              // helpers skip early-Z entirely (G2b); so do draws with
-              // no depth attachment; G3a-i fs_late draws defer the test
-              // to the ROP (slot-8 FragDepth / discard must be known)
-              st_q <= (!dr_q.da_valid || help_q || dr_q.fs_late) ? S_F_W0
-                      : (dr_q.depth_bias_en &&
-                         (dr_q.depth_test || dr_q.depth_write)) ? S_DB0
-                      : msaa_dpath ? S_MSD0
-                      : dr_q.depth_test ? S_DZ_RD
-                      : dr_q.depth_write ? S_DZ_WR
-                      : S_F_W0;
-              if (dr_q.depth_bias_en && dr_q.da_valid && !help_q &&
-                  !dr_q.fs_late &&
-                  (dr_q.depth_test || dr_q.depth_write)) begin
-                db_late_q <= 1'b0;
-                db_ret_q  <= msaa_dpath ? S_MSD0
-                              : dr_q.depth_test ? S_DZ_RD : S_DZ_WR;
-              end
-              end
-            end else
+            if (pipe4_w) t_pxi_fold();
+            else begin
+              conv_q[0] <= f_pxc(px_q);
               st_q <= S_F_PY2;
+            end
           end
           S_F_PY2: begin
-            conv_q[1] <= f_pxc(py_q);            // py+0.5, exact
-            // Depth bounds uses the raster window z, including when
-            // the fragment shader will write FragDepth.  A miss is a
-            // helper: no colour, depth, or stencil update.
-            if (dr_q.depth_bounds_en && dr_q.da_valid && !help_q &&
-                (f_f32_lt(zc_w, dr_q.depth_bounds_min) ||
-                 f_f32_lt(dr_q.depth_bounds_max, zc_w))) begin
-              help_q <= 1'b1;
-              st_q <= S_F_W0;
-            end else begin
-            // helpers skip early-Z entirely (G2b); so do draws with
-            // no depth attachment; G3a-i fs_late draws defer the test
-            // to the ROP (slot-8 FragDepth / discard must be known)
-            st_q <= (!dr_q.da_valid || help_q || dr_q.fs_late) ? S_F_W0
-                    : (dr_q.depth_bias_en &&
-                       (dr_q.depth_test || dr_q.depth_write)) ? S_DB0
-                    : msaa_dpath ? S_MSD0
-                    : dr_q.depth_test ? S_DZ_RD
-                    : dr_q.depth_write ? S_DZ_WR
-                    : S_F_W0;
-            if (dr_q.depth_bias_en && dr_q.da_valid && !help_q &&
-                !dr_q.fs_late &&
-                (dr_q.depth_test || dr_q.depth_write)) begin
-              db_late_q <= 1'b0;
-              db_ret_q  <= msaa_dpath ? S_MSD0
-                            : dr_q.depth_test ? S_DZ_RD : S_DZ_WR;
-            end
-            end
+            conv_q[1] <= f_pxc(py_q);
+            t_route_depth(1'b0);
           end
           // ---- early-Z: read depth, compare, optionally write ----
           S_DZ_RD: begin
@@ -7951,15 +7923,10 @@ module g6lc_apu_rast
             end else if ((HasDepthPipe && dpipe_hit_w) || rcache_a_take_w) begin
               // Wave-N / Cut-4: consume the prefetched or tile-cached 8B
               // depth beat without paying the S_MPW round-trip.
-              if (dr_q.da.fmt == 8'(APU_IMG_FMT_D32_SFLOAT) &&
-                  !dr_q.stencil_en) begin
-                dz_q <= dz_fast_w[32*px_q[0] +: 32];
-                st_q <= S_DZ_C2;
-              end else begin
-                mp_res_q <= dz_fast_w;
-                st_q <= S_DZ_DI;
-              end
-            end else begin
+              t_depth_beat(dz_fast_w);
+            end else if (!dpipe_busy) begin
+              // A late prefetch still owns the aperture. Recheck its
+              // parked result before falling back to a demand read.
               mp_we_q <= 1'b0;
               mp_addr_q <= dz_da_addr_w;
               mp_data_q <= '0; mp_strb_q <= '0;
@@ -8026,13 +7993,16 @@ module g6lc_apu_rast
                            dr_q.da.fmt == 8'(APU_IMG_FMT_D24_UNORM_S8_UINT))
                           ? fp_res_q : dz_q)) begin
                 help_q <= 1'b1;
-                st_q <= S_F_W0;
+                if (pipe4_w) t_try_frag_xy(conv_q[0], conv_q[1]);
+                else st_q <= S_F_W0;
               end else if (dr_q.depth_write ||
                            (dr_q.stencil_en &&
                             dr_q.da.fmt == 8'(APU_IMG_FMT_D24_UNORM_S8_UINT)))
                 st_q <= S_DZ_WR;
-              else
-                st_q <= S_F_W0;
+              else begin
+                if (pipe4_w) t_try_frag_xy(conv_q[0], conv_q[1]);
+                else st_q <= S_F_W0;
+              end
             end
           end
           S_DZ_WR: begin
@@ -8174,13 +8144,13 @@ module g6lc_apu_rast
             // FP6 bank-reuse guard: while i_drain still owns the bank
             // frag production would write (frag_bank_hold_w), hold here —
             // do NOT issue t_wq or reach t_frag_done, which would
-            // overwrite the fsxy_q/fs_help_q the drain is reading.  This
-            // is the single funnel every colour fragment passes through
-            // before frag-complete (t_pxi_fold routes here too when the
-            // bank is held), so no fs_*_q[wr_bank_q] write can slip past.
-            if (wq_ok && !frag_bank_hold_w) begin
-              t_frag_xy(conv_q[0], conv_q[1]);
-            end
+            // overwrite the fsxy_q/fs_help_q the drain is reading.  Every
+            // frag-XY acceptance path shares t_try_frag_xy's
+            // wq_ok && !frag_bank_hold_w gate — the inline t_route_depth
+            // and S_DZ_C2 fast paths call it directly and only detour
+            // through this state on a full queue or held bank, so no
+            // fs_*_q[wr_bank_q] write can slip past the drain.
+            t_try_frag_xy(conv_q[0], conv_q[1]);
           end
           S_F_W1: begin
             // FP6: rdiv_q still armed means the deferred 1/wsum capture
@@ -9840,7 +9810,8 @@ module g6lc_apu_rast
               end
               if (mp_acked_q && mp_rsp_valid_i) begin
                 mp_res_q <= mp_rsp_i.rdata;
-                if (mp_ret_q == S_GA_RD) begin
+                if (HasDepthPipe && mp_ret_q == S_DZ_DI) t_depth_beat(mp_rsp_i.rdata);
+                else if (mp_ret_q == S_GA_RD) begin
                   // windowed gather: chain until the byte range is covered
                   win_q[64 * i_q +: 64] <= mp_rsp_i.rdata;
                   if (ga_burst_q) begin
@@ -10209,6 +10180,8 @@ module g6lc_apu_rast
          st_q inside {S_F_WB0, S_F_WB1, S_F_WB2}));
     assert property (@(posedge clk_i) disable iff (!rst_ni)
         (st_q == S_F_W1 && first_smooth_w) |-> (fma_ov && fma2_ov && fma3_ov && fma4_ov));
+    assert property (@(posedge clk_i) disable iff (!rst_ni)
+        (st_q == S_DZ_RD && dpipe_busy) |=> st_q != S_MPW);
     assert property (@(posedge clk_i) disable iff (!rst_ni)
         (vw1_pre_q == 2'd2 && wq_ok) |-> (fold_lane_w || fold_quad_w));
     assert property (@(posedge clk_i) disable iff (!rst_ni)

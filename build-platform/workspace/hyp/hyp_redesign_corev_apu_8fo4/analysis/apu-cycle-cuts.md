@@ -157,3 +157,38 @@ drain occupancy down from 7,893 to 6,588. Corpus wall time fell from
 376,615 to 375,987 cycles (-0.17%). Opaque, depth and batch/fault stayed
 at 3,542 / 10,877 / 100,223. All 97 cases and 70,817 checks passed with
 unchanged QSTAT, zero batch barriers and successful fault recovery.
+
+## Cut H: separate early-Z routing, beat delivery and write admission
+
+The fragment scheduler now uses one depth route (`t_route_depth`) for
+serial and pipelined interpolation. `t_depth_beat` delivers cache hits,
+parked prefetch results and depth-pipe demand returns to the same decode
+boundary. D32 without stencil goes straight to the registered comparison;
+D16 and D24S8 retain conversion. A late prefetch keeps the demand path
+parked until its result can be checked. `t_try_frag_xy` owns the bank and
+queue guards, including when a pipelined comparison needs no depth write.
+Depth writes and HiZ commits remain coupled to acceptance in `S_DZ_WR`.
+
+An eligible cache miss during interpolation can request an early combiner
+flush, but cannot issue a prefetch until the write queue and combiner are
+empty. The combiner publishes occupancy directly from registered state,
+independent of flush and ready. This removes a procedural dependency
+through snoop qualification without a lint waiver or new flops.
+
+Local assertion-enabled `bash verif/run-hyp8-apu.sh fps 8 8`:
+
+| Cycles | G (`c8575e2d3`) | Shared routing | Plus early flush |
+| --- | ---: | ---: | ---: |
+| Corpus wall | 375987 | 375387 | 374856 |
+| Depth, engine sum | 73693 | 71868 | 69378 |
+| MP wait, engine sum | 172526 | 172230 | 169728 |
+| Depth draw w64 | 10877 | 10340 | 10025 |
+| Depth draw, pipe 0 depth occupancy | 4659 | 4252 | 3937 |
+
+Both variants passed 97 cases and 70,817 checks, with identical QSTAT,
+zero batch barriers and successful fault recovery. Opaque, blend and
+batch/fault stayed at 3,542 / 8,058 / 100,223 cycles. Depth prefetch and
+cache hits stayed at 64 / 1,848; the 7.83% depth draw reduction came
+without more hits. No interface, clock, software or discovery changes.
+Check cache-hit to flush and depth-compare to XY issue timing before
+signoff. Legacy and grouped topologies were not rerun for this cut.

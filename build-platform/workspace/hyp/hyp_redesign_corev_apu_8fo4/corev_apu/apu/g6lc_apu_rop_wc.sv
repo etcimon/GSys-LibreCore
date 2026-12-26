@@ -184,6 +184,10 @@ module g6lc_apu_rop_wc
   // drain slot is free — in the miss case the incoming pixel is accepted
   // into a fresh collect bank the SAME cycle (zero stall cycles).
   logic c_handoff;
+  // Occupancy must not depend on flush/ready: the parent uses idle_o
+  // to resolve cache snoops before deciding whether to flush.
+  assign idle_o = (c_cnt_q == 0) && (d_st_q == D_IDLE);
+  assign mp_busy_o = (d_st_q != D_IDLE);
   always_comb begin
     c_handoff = !c_empty && d_available &&
                 (flush_i || (pix_valid_i && !c_can_take));
@@ -193,9 +197,6 @@ module g6lc_apu_rop_wc
     // c_flush_handoff forces ready low so a flush never loses a pixel.
     pix_ready_o = !c_flush_handoff &&
                   (c_empty || c_can_take || (d_available && !flush_i));
-    idle_o      = c_empty && d_idle;
-    // the NR1 port is occupied while the drain bank holds a burst
-    mp_busy_o   = (d_st_q != D_IDLE);
   end
 
   // ==================================================================
