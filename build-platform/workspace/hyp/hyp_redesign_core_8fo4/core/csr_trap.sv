@@ -79,47 +79,68 @@ module csr_trap
     end
   end
 
-  // output assignments dependent on privilege mode
-  always_comb begin : priv_output
-    trap_vector_base_o = {mtvec_i[G6LCCfg.VLEN-1:2], 2'b0};
-    // output user mode stvec
-    if (G6LCCfg.RVS && trap_to_priv_lvl_i == riscv::PRIV_LVL_S) begin
-      trap_vector_base_o = (G6LCCfg.RVH && trap_to_v_i) ? {vstvec_i[G6LCCfg.VLEN-1:2], 2'b0} : {stvec_i[G6LCCfg.VLEN-1:2], 2'b0};
-    end
+  // output assignments dependent on privilege mode (split per output family +
+  // per-byte flat one-hot selects so trap_vector_base_o and epc_o do not chain
+  // four 64-bit sequential muxes or share a bundle floor).
+  localparam logic [G6LCCfg.VLEN-1:0] DEBUG_TRAP_ADDR =
+      G6LCCfg.DmBaseAddress[G6LCCfg.VLEN-1:0] + G6LCCfg.ExceptionAddress[G6LCCfg.VLEN-1:0];
 
-    // if we are in debug mode jump to a specific address
-    if (G6LCCfg.DebugEn && debug_mode_i) begin
-      trap_vector_base_o = G6LCCfg.DmBaseAddress[G6LCCfg.VLEN-1:0] + G6LCCfg.ExceptionAddress[G6LCCfg.VLEN-1:0];
-    end
+  logic tvec_is_dbg, tvec_is_vs, tvec_is_s, tvec_is_m;
+  logic vec_mode_ms, vec_mode_vs;
+  assign tvec_is_dbg = G6LCCfg.DebugEn && debug_mode_i;
+  assign tvec_is_vs  = !tvec_is_dbg && G6LCCfg.RVS && (trap_to_priv_lvl_i == riscv::PRIV_LVL_S) &&
+                       G6LCCfg.RVH && trap_to_v_i;
+  assign tvec_is_s   = !tvec_is_dbg && G6LCCfg.RVS && (trap_to_priv_lvl_i == riscv::PRIV_LVL_S) &&
+                       !(G6LCCfg.RVH && trap_to_v_i);
+  assign tvec_is_m   = !tvec_is_dbg && !(G6LCCfg.RVS && (trap_to_priv_lvl_i == riscv::PRIV_LVL_S));
 
-    // check if we are in vectored mode, if yes then do BASE + 4 * cause we
-    // are imposing an additional alignment-constraint of 64 * 4 bytes since
-    // we want to spare the costly addition. Furthermore check to which
-    // privilege level we are jumping and whether the vectored mode is
-    // activated for _that_ privilege level.
-    if (ex_cause_i[G6LCCfg.XLEN-1] &&
-                ((((G6LCCfg.RVS || G6LCCfg.RVU) && trap_to_priv_lvl_i == riscv::PRIV_LVL_M && (!G6LCCfg.DirectVecOnly && mtvec_i[0])) || (!G6LCCfg.RVS && !G6LCCfg.RVU && (!G6LCCfg.DirectVecOnly && mtvec_i[0])))
-               || (G6LCCfg.RVS && trap_to_priv_lvl_i == riscv::PRIV_LVL_S && !trap_to_v_i && stvec_i[0]))) begin
-      trap_vector_base_o[7:2] = ex_cause_i[5:0];
-    end
-    if (ex_cause_i[G6LCCfg.XLEN-1] &&
-                (G6LCCfg.RVH && trap_to_priv_lvl_i == riscv::PRIV_LVL_S && trap_to_v_i && vstvec_i[0])) begin
-      trap_vector_base_o[7:2] = {ex_cause_i[5:2], 2'b01};
-    end
+  assign vec_mode_vs = ex_cause_i[G6LCCfg.XLEN-1] && G6LCCfg.RVH &&
+                       (trap_to_priv_lvl_i == riscv::PRIV_LVL_S) && trap_to_v_i && vstvec_i[0];
+  assign vec_mode_ms = !vec_mode_vs && ex_cause_i[G6LCCfg.XLEN-1] &&
+      ((((G6LCCfg.RVS || G6LCCfg.RVU) && (trap_to_priv_lvl_i == riscv::PRIV_LVL_M) &&
+         (!G6LCCfg.DirectVecOnly && mtvec_i[0])) ||
+        (!G6LCCfg.RVS && !G6LCCfg.RVU && (!G6LCCfg.DirectVecOnly && mtvec_i[0]))) ||
+       (G6LCCfg.RVS && (trap_to_priv_lvl_i == riscv::PRIV_LVL_S) && !trap_to_v_i && stvec_i[0]));
 
-    epc_o = mepc_i[G6LCCfg.VLEN-1:0];
-    // we are returning from supervisor or virtual supervisor mode, so take the sepc register
-    if (G6LCCfg.RVS) begin
-      if (sret_i) begin
-        epc_o = (G6LCCfg.RVH && v_i) ? vsepc_i[G6LCCfg.VLEN-1:0] : sepc_i[G6LCCfg.VLEN-1:0];
-      end
-    end
-    // we are returning from debug mode, to take the dpc register
-    if (G6LCCfg.DebugEn) begin
-      if (dret_i) begin
-        epc_o = dpc_i[G6LCCfg.VLEN-1:0];
-      end
-    end
+  logic [G6LCCfg.VLEN-1:0] tvec_m_w, tvec_s_w, tvec_vs_w, tvec_base_w;
+  assign tvec_m_w  = {mtvec_i[G6LCCfg.VLEN-1:2], 2'b00};
+  assign tvec_s_w  = {stvec_i[G6LCCfg.VLEN-1:2], 2'b00};
+  assign tvec_vs_w = {vstvec_i[G6LCCfg.VLEN-1:2], 2'b00};
+  for (genvar tb = 0; tb < G6LCCfg.VLEN / 8; tb++) begin : gen_tvec_byte
+    logic sd, sv, ss, sm;
+    assign sd = tvec_is_dbg;
+    assign sv = tvec_is_vs;
+    assign ss = tvec_is_s;
+    assign sm = tvec_is_m;
+    assign tvec_base_w[8*tb +: 8] =
+        ({8{sd}} & DEBUG_TRAP_ADDR[8*tb +: 8]) |
+        ({8{sv}} & tvec_vs_w[8*tb +: 8])       |
+        ({8{ss}} & tvec_s_w[8*tb +: 8])        |
+        ({8{sm}} & tvec_m_w[8*tb +: 8]);
+  end
+  assign trap_vector_base_o[G6LCCfg.VLEN-1:8] = tvec_base_w[G6LCCfg.VLEN-1:8];
+  assign trap_vector_base_o[7:2] =
+      vec_mode_vs ? {ex_cause_i[5:2], 2'b01} :
+      vec_mode_ms ? ex_cause_i[5:0] :
+                    tvec_base_w[7:2];
+  assign trap_vector_base_o[1:0] = tvec_base_w[1:0];
+
+  logic epc_is_dbg, epc_is_vs, epc_is_s, epc_is_m;
+  assign epc_is_dbg = G6LCCfg.DebugEn && dret_i;
+  assign epc_is_vs  = !epc_is_dbg && G6LCCfg.RVS && sret_i && G6LCCfg.RVH && v_i;
+  assign epc_is_s   = !epc_is_dbg && G6LCCfg.RVS && sret_i && !(G6LCCfg.RVH && v_i);
+  assign epc_is_m   = !epc_is_dbg && !(G6LCCfg.RVS && sret_i);
+  for (genvar eb = 0; eb < G6LCCfg.VLEN / 8; eb++) begin : gen_epc_byte
+    logic ed, ev, es, em;
+    assign ed = epc_is_dbg;
+    assign ev = epc_is_vs;
+    assign es = epc_is_s;
+    assign em = epc_is_m;
+    assign epc_o[8*eb +: 8] =
+        ({8{ed}} & dpc_i[8*eb +: 8])   |
+        ({8{ev}} & vsepc_i[8*eb +: 8]) |
+        ({8{es}} & sepc_i[8*eb +: 8])  |
+        ({8{em}} & mepc_i[8*eb +: 8]);
   end
 
 endmodule

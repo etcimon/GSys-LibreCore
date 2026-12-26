@@ -130,22 +130,35 @@ module g6lc_fe_btb_check
     );
   end
 
-  // Lowest-position hit wins (cf_select iterates high-to-low and the lowest
-  // keeps precedence through the final write).
+  // Lowest-position hit wins: flat genvar first-set one-hot + per-bit gather
+  // eliminates the procedural NrPos priority-mux loop.
   logic                    btb_hit;
   logic [SUB_W-1:0]        btb_slot;
   logic [G6LCCfg.VLEN-1:0] btb_target;
-  always_comb begin
-    btb_hit    = 1'b0;
-    btb_slot   = '0;
-    btb_target = '0;
-    for (int unsigned i = 0; i < NrPos; i++) begin
-      if (chk_pred[i].valid && !btb_hit) begin
-        btb_hit    = 1'b1;
-        btb_slot   = SUB_W'(i);
-        btb_target = chk_pred[i].target_address;
-      end
+  logic [NrPos-1:0]        btb_vld_vec, btb_first;
+  for (genvar gi = 0; gi < NrPos; gi++) begin : gen_btb_first
+    assign btb_vld_vec[gi] = chk_pred[gi].valid;
+    if (gi == 0) begin : gen_f0
+      assign btb_first[gi] = btb_vld_vec[gi];
+    end else begin : gen_fn
+      assign btb_first[gi] = btb_vld_vec[gi] && !(|btb_vld_vec[gi-1:0]);
     end
+  end
+  assign btb_hit = |btb_vld_vec;
+  for (genvar sb = 0; sb < SUB_W; sb++) begin : gen_btb_slot_b
+    logic [NrPos-1:0] scol;
+    for (genvar gi = 0; gi < NrPos; gi++) begin : gen_sc
+      localparam logic [SUB_W-1:0] GI_SUB = SUB_W'(gi);
+      assign scol[gi] = btb_first[gi] & GI_SUB[sb];
+    end
+    assign btb_slot[sb] = |scol;
+  end
+  for (genvar tb = 0; tb < G6LCCfg.VLEN; tb++) begin : gen_btb_tgt_b
+    logic [NrPos-1:0] tcol;
+    for (genvar gi = 0; gi < NrPos; gi++) begin : gen_tc
+      assign tcol[gi] = btb_first[gi] & chk_pred[gi].target_address[tb];
+    end
+    assign btb_target[tb] = |tcol;
   end
 
   // RAS covers returns (BTB does not track them): a line target equal to the
@@ -225,10 +238,15 @@ module g6lc_fe_btb_check
   // Training: a live BTB disagreement teaches the line the tagged outcome —
   // the hit target on a hit, not-taken on a miss. A RAS-agreed taken guess is
   // already right and is left alone.
+  // Only the low BLOCK_W bits differ on btb_hit; keep chk_vaddr_q[VLEN-1:BLOCK_W]
+  // direct off the flop instead of broadcasting btb_hit across all 64 bits.
   assign train_valid_o  = live && HypCfg.FeNextlineUntagged && ov1;
-  assign train_pc_o     = (btb_hit && (BLOCK_W > 1))
-                          ? {chk_vaddr_q[G6LCCfg.VLEN-1:BLOCK_W], btb_slot, 1'b0}
-                          : chk_vaddr_q;
+  if (BLOCK_W > 1) begin : gen_train_pc_blk
+    assign train_pc_o = {chk_vaddr_q[G6LCCfg.VLEN-1:BLOCK_W],
+                         (btb_hit ? {btb_slot, 1'b0} : chk_vaddr_q[BLOCK_W-1:0])};
+  end else begin : gen_train_pc_noblk
+    assign train_pc_o = chk_vaddr_q;
+  end
   assign train_taken_o  = btb_hit;
   assign train_target_o = btb_target;
 

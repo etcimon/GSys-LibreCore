@@ -274,14 +274,19 @@ module g6lc_fe_override
                                   + G6LCCfg.VLEN'(4);
   end
 
+  logic [NrInstr-1:0] raw_cls_br, raw_cls_call, raw_cls_jump, raw_cls_ret, raw_cls_jalr;
   logic [NrInstr-1:0] is_branch, is_call, is_jump, is_return, is_jalr;
   for (genvar i = 0; i < NrInstr; i++) begin : gen_cf_class
-    assign is_branch[i] = instruction_valid[i] & (rvi_branch_i[i] | rvc_branch_i[i]);
-    assign is_call[i]   = instruction_valid[i] & (rvi_call_i[i] | rvc_call_i[i]);
-    assign is_return[i] = instruction_valid[i] & (rvi_return_i[i] | rvc_return_i[i]);
-    assign is_jump[i]   = instruction_valid[i] & (rvi_jump_i[i] | rvc_jump_i[i]);
-    assign is_jalr[i]   = instruction_valid[i] & ~is_return[i]
-                          & (rvi_jalr_i[i] | rvc_jalr_i[i] | rvc_jr_i[i]);
+    assign raw_cls_br[i]   = rvi_branch_i[i] | rvc_branch_i[i];
+    assign raw_cls_call[i] = rvi_call_i[i]   | rvc_call_i[i];
+    assign raw_cls_ret[i]  = rvi_return_i[i] | rvc_return_i[i];
+    assign raw_cls_jump[i] = rvi_jump_i[i]   | rvc_jump_i[i];
+    assign raw_cls_jalr[i] = ~raw_cls_ret[i] & (rvi_jalr_i[i] | rvc_jalr_i[i] | rvc_jr_i[i]);
+    assign is_branch[i] = instruction_valid[i] & raw_cls_br[i];
+    assign is_call[i]   = instruction_valid[i] & raw_cls_call[i];
+    assign is_return[i] = instruction_valid[i] & raw_cls_ret[i];
+    assign is_jump[i]   = instruction_valid[i] & raw_cls_jump[i];
+    assign is_jalr[i]   = instruction_valid[i] & raw_cls_jalr[i];
   end
 
   // taken/not-taken and target select. Each slot computes its own
@@ -314,11 +319,18 @@ module g6lc_fe_override
     assign sel_rvc  = ~sel_lo_j & ~raw_ret & ~raw_jalr & raw_rvc_dir;
     assign sel_rvi  = ~sel_lo_j & ~raw_ret & ~raw_jalr & ~raw_rvc_dir;
 
-    assign slot_pred_cand[i] =
-        (({G6LCCfg.VLEN{sel_lo_j | sel_rvi}} & direct_rvi_target[i]) |
-         ({G6LCCfg.VLEN{sel_rvc}}            & direct_rvc_target[i])) |
-        (({G6LCCfg.VLEN{sel_ret}}            & l_ras_q.ra)           |
-         ({G6LCCfg.VLEN{sel_jalr}}           & btb_shifted[i].target_address));
+    for (genvar sb = 0; sb < G6LCCfg.VLEN / 8; sb++) begin : gen_cand_b
+      logic srvi_b, srvc_b, sret_b, sjalr_b;
+      assign srvi_b  = sel_lo_j | sel_rvi;
+      assign srvc_b  = sel_rvc;
+      assign sret_b  = sel_ret;
+      assign sjalr_b = sel_jalr;
+      assign slot_pred_cand[i][8*sb +: 8] =
+          (({8{srvi_b}}  & direct_rvi_target[i][8*sb +: 8]) |
+           ({8{srvc_b}}  & direct_rvc_target[i][8*sb +: 8])) |
+          (({8{sret_b}}  & l_ras_q.ra[8*sb +: 8])           |
+           ({8{sjalr_b}} & btb_shifted[i].target_address[8*sb +: 8]));
+    end
 
     assign fetch_rvi = g6lc_fetch_pkg::predict_fetchable(
         G6LCCfg, 64'(direct_rvi_target[i]), fetch_translation_en_i);
@@ -338,123 +350,137 @@ module g6lc_fe_override
   logic [NrInstr-1:0] taken_rvi_cf, taken_rvc_cf;
   logic [NrInstr-1:0] slot_pred_v, slot_cf_v, slot_call_v;
   logic [NrInstr-1:0] slot_ras_pop;
-  logic [NrInstr-1:0][G6LCCfg.VLEN-1:0] slot_pred, slot_ras_upd;
+  logic [NrInstr-1:0][G6LCCfg.VLEN-1:0] slot_ras_upd;
   logic [G6LCCfg.VLEN-1:0] predict_address;
   logic                    pred_tagdom;
   logic [G6LCCfg.VLEN-1:0] sel_cf_pc;
   logic ras_push_d, ras_pop_d;
   logic [G6LCCfg.VLEN-1:0] ras_update_d;
 
+  // Evaluate per-slot CF decision off raw_cls_* in parallel with instruction_valid[i]
+  // using exclusive unique-case, then gate once with instruction_valid[i] (A118 late-gate).
   for (genvar i = 0; i < NrInstr; i++) begin : gen_cf_slot
+    cf_t  raw_cf;
+    logic raw_trvi, raw_trvc, raw_pv, raw_rpop;
     always_comb begin
-      cf_type[i]      = NoCF;
-      taken_rvi_cf[i] = 1'b0;
-      taken_rvc_cf[i] = 1'b0;
-      slot_pred_v[i]  = 1'b0;
-      slot_ras_pop[i] = 1'b0;
-      slot_ras_upd[i] = '0;
-      unique case ({
-        is_branch[i], is_return[i], is_jump[i], is_jalr[i]
-      })
+      raw_cf   = NoCF;
+      raw_trvi = 1'b0;
+      raw_trvc = 1'b0;
+      raw_pv   = 1'b0;
+      raw_rpop = 1'b0;
+      unique case ({raw_cls_br[i], raw_cls_ret[i], raw_cls_jump[i], raw_cls_jalr[i]})
         4'b0000: ;
         4'b0001: begin
           if (G6LCCfg.BTBEntries != 0 && btb_shifted[i].valid) begin
-            slot_pred_v[i] = 1'b1;
-            cf_type[i]     = JumpR;
+            raw_pv = 1'b1;
+            raw_cf = JumpR;
           end
         end
         4'b0010: begin
-          taken_rvi_cf[i] = rvi_jump_i[i];
-          taken_rvc_cf[i] = rvc_jump_i[i];
-          cf_type[i]      = Jump;
+          raw_trvi = rvi_jump_i[i];
+          raw_trvc = rvc_jump_i[i];
+          raw_cf   = Jump;
         end
         4'b0100: begin
           if (l_ras_q.valid) begin
-            slot_ras_pop[i] = consumed_i[i];
-            slot_pred_v[i]  = 1'b1;
-            cf_type[i]      = Return;
+            raw_rpop = consumed_i[i];
+            raw_pv   = 1'b1;
+            raw_cf   = Return;
           end
         end
         4'b1000: begin
           if (bht_shifted[i].valid) begin
-            taken_rvi_cf[i] = rvi_branch_i[i] & bht_shifted[i].taken;
-            taken_rvc_cf[i] = rvc_branch_i[i] & bht_shifted[i].taken;
+            raw_trvi = rvi_branch_i[i] & bht_shifted[i].taken;
+            raw_trvc = rvc_branch_i[i] & bht_shifted[i].taken;
           end else begin
-            taken_rvi_cf[i] = rvi_branch_i[i] & rvi_imm_i[i][G6LCCfg.VLEN-1];
-            taken_rvc_cf[i] = rvc_branch_i[i] & rvc_imm_i[i][G6LCCfg.VLEN-1];
+            raw_trvi = rvi_branch_i[i] & rvi_imm_i[i][G6LCCfg.VLEN-1];
+            raw_trvc = rvc_branch_i[i] & rvc_imm_i[i][G6LCCfg.VLEN-1];
           end
-          if (taken_rvi_cf[i] || taken_rvc_cf[i]) cf_type[i] = Branch;
+          if (raw_trvi || raw_trvc) raw_cf = Branch;
         end
         default: ;
       endcase
-      if (taken_rvc_cf[i] || taken_rvi_cf[i]) begin
-        slot_pred_v[i] = 1'b1;
-      end
-      if (is_call[i]) begin
-`ifdef G6LC_MUT_T1_FEOVR
-        slot_ras_upd[i] = l_base_q[i] + l_off_q[i] +
-            (rvc_call_i[i] ? G6LCCfg.VLEN'(2) : G6LCCfg.VLEN'(4));
-`else
-        slot_ras_upd[i] = rvc_call_i[i] ? ras_upd2_c[i] : ras_upd4_c[i];
-`endif
-      end
-      // Leftover-complete RVI jal is slot0 and wins over every later slot.
-      if (i == 0 && l_unaligned_q && instruction_valid[0] && rvi_jump_i[0]) begin
-        cf_type[0]      = Jump;
-        taken_rvi_cf[0] = 1'b1;
-        slot_pred_v[0]  = 1'b1;
-        if (rvi_call_i[0]) begin
-          slot_ras_upd[0] = ras_upd4_c[0];
-        end
+      if (raw_trvc || raw_trvi) raw_pv = 1'b1;
+      if (i == 0 && l_unaligned_q && rvi_jump_i[0]) begin
+        raw_cf   = Jump;
+        raw_trvi = 1'b1;
+        raw_pv   = 1'b1;
       end
     end
-    assign slot_pred[i]   = slot_pred_v[i] ? slot_pred_cand[i] : '0;
-    assign slot_cf_v[i]   = (cf_type[i] != NoCF);
-    assign slot_call_v[i] = is_call[i];
+
+`ifdef G6LC_MUT_T1_FEOVR
+    logic [G6LCCfg.VLEN-1:0] ras_upd_mut;
+    assign ras_upd_mut = l_base_q[i] + l_off_q[i] +
+                         (rvc_call_i[i] ? G6LCCfg.VLEN'(2) : G6LCCfg.VLEN'(4));
+    assign slot_ras_upd[i] = (i == 0 && l_unaligned_q && rvi_jump_i[0] && rvi_call_i[0])
+                             ? ras_upd4_c[0]
+                             : (raw_cls_call[i] ? ras_upd_mut : '0);
+`else
+    // Payload-only select (call_win[i] already gates on is_call[i] = instruction_valid[i] & raw_cls_call[i]),
+    // keeping instruction_valid[i] completely off the 64-bit slot_ras_upd mux.
+    for (genvar ub = 0; ub < G6LCCfg.VLEN / 8; ub++) begin : gen_ras_upd_b
+      logic use_rvc_u;
+      assign use_rvc_u = rvc_call_i[i] && !(i == 0 && l_unaligned_q && rvi_jump_i[0]);
+      assign slot_ras_upd[i][8*ub +: 8] =
+          ({8{use_rvc_u}}  & ras_upd2_c[i][8*ub +: 8]) |
+          ({8{~use_rvc_u}} & ras_upd4_c[i][8*ub +: 8]);
+    end
+`endif
+
+    assign cf_type[i]      = instruction_valid[i] ? raw_cf : NoCF;
+    assign taken_rvi_cf[i] = instruction_valid[i] & raw_trvi;
+    assign taken_rvc_cf[i] = instruction_valid[i] & raw_trvc & !(i == 0 && l_unaligned_q && rvi_jump_i[0]);
+    assign slot_pred_v[i]  = instruction_valid[i] & raw_pv;
+    assign slot_ras_pop[i] = instruction_valid[i] & raw_rpop & !(i == 0 && l_unaligned_q && rvi_jump_i[0]);
+    assign slot_cf_v[i]    = (cf_type[i] != NoCF);
+    assign slot_call_v[i]  = is_call[i];
   end
 
-  // Lowest set index wins, matching the old descending overwrite.
+  // Lowest set index wins: direct slice OR avoids serial prefix chain.
   logic [NrInstr-1:0] pred_win, cf_win, call_win;
-  logic [NrInstr-1:0] pred_prefix, cf_prefix, call_prefix;
   for (genvar i = 0; i < NrInstr; i++) begin : gen_cf_win
-    if (i == 0) begin : gen_first
-      assign pred_prefix[0] = slot_pred_v[0];
-      assign cf_prefix[0]   = slot_cf_v[0];
-      assign call_prefix[0] = slot_call_v[0];
-    end else begin : gen_rest
-      assign pred_prefix[i] = pred_prefix[i-1] | slot_pred_v[i];
-      assign cf_prefix[i]   = cf_prefix[i-1]   | slot_cf_v[i];
-      assign call_prefix[i] = call_prefix[i-1] | slot_call_v[i];
+    if (i == 0) begin : gen_w0
+      assign pred_win[0] = slot_pred_v[0];
+      assign cf_win[0]   = slot_cf_v[0];
+      assign call_win[0] = slot_call_v[0];
+    end else begin : gen_wn
+      assign pred_win[i] = slot_pred_v[i]  && !(|slot_pred_v[i-1:0]);
+      assign cf_win[i]   = slot_cf_v[i]    && !(|slot_cf_v[i-1:0]);
+      assign call_win[i] = slot_call_v[i]  && !(|slot_call_v[i-1:0]);
     end
-    assign pred_win[i] = slot_pred_v[i] && (i == 0 || !pred_prefix[i-1]);
-    assign cf_win[i]   = slot_cf_v[i]   && (i == 0 || !cf_prefix[i-1]);
-    assign call_win[i] = slot_call_v[i] && (i == 0 || !call_prefix[i-1]);
   end
 
   logic pred_uncond;
   logic [NrInstr-1:0][G6LCCfg.VLEN-1:0] pred_addr_t, cf_pc_t, ras_upd_t;
   logic [NrInstr-1:0]                   pred_tagdom_t, pred_uncond_t, ras_push_t;
   for (genvar i = 0; i < NrInstr; i++) begin : gen_cf_terms
-    assign pred_addr_t[i]   = {G6LCCfg.VLEN{pred_win[i]}} & slot_pred_cand[i];
+    for (genvar cb = 0; cb < G6LCCfg.VLEN / 8; cb++) begin : gen_cf_b
+      logic pwin_b, cwin_b, clwin_b;
+      assign pwin_b  = pred_win[i];
+      assign cwin_b  = cf_win[i];
+      assign clwin_b = call_win[i];
+      assign pred_addr_t[i][8*cb +: 8] = {8{pwin_b}}  & slot_pred_cand[i][8*cb +: 8];
+      assign cf_pc_t[i][8*cb +: 8]     = {8{cwin_b}}  & l_addr_q[i][8*cb +: 8];
+      assign ras_upd_t[i][8*cb +: 8]   = {8{clwin_b}} & slot_ras_upd[i][8*cb +: 8];
+    end
     assign pred_tagdom_t[i] = pred_win[i]
                               && (HypCfg.FeNextlineTagged
                                   || (cf_type[i] == JumpR && CHK_TAGGED_BTB)
                                   || (cf_type[i] == Return));
     assign pred_uncond_t[i] = pred_win[i] && (cf_type[i] != Branch) && (cf_type[i] != NoCF);
-    assign cf_pc_t[i]       = {G6LCCfg.VLEN{cf_win[i]}} & l_addr_q[i];
     assign ras_push_t[i]    = call_win[i] && consumed_i[i];
-    assign ras_upd_t[i]     = {G6LCCfg.VLEN{call_win[i]}} & slot_ras_upd[i];
   end
 
-  always_comb begin : cf_reduce
-    predict_address = '0;
-    sel_cf_pc       = '0;
-    ras_update_d    = '0;
-    for (int i = 0; i < NrInstr; i++) begin
-      predict_address |= pred_addr_t[i];
-      sel_cf_pc       |= cf_pc_t[i];
-      ras_update_d    |= ras_upd_t[i];
+  for (genvar rb = 0; rb < G6LCCfg.VLEN; rb++) begin : gen_cf_reduce_bit
+    logic [NrInstr-1:0] pcol, ccol, rcol;
+    for (genvar gi = 0; gi < NrInstr; gi++) begin : gen_c
+      assign pcol[gi] = pred_addr_t[gi][rb];
+      assign ccol[gi] = cf_pc_t[gi][rb];
+      assign rcol[gi] = ras_upd_t[gi][rb];
     end
+    assign predict_address[rb] = |pcol;
+    assign sel_cf_pc[rb]       = |ccol;
+    assign ras_update_d[rb]    = |rcol;
   end
   assign pred_tagdom = |pred_tagdom_t;
   assign pred_uncond = |pred_uncond_t;

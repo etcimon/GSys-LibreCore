@@ -17,18 +17,42 @@ module g6lc_fe_frontier
   input logic [G6LCCfg.VLEN-1:0] predict_address_i,
   output logic [G6LCCfg.VLEN-1:0] resume_pc_o
 );
-  always_comb begin
-    resume_pc_o = resume_pc_i;
-    for (int unsigned i = 0; i < G6LCCfg.INSTR_PER_FETCH; i++) begin
-      if (consumed_i[i]) begin
+  // Caller-purpose separation: addr_i and instr_i arrive from instr_realign
+  // stage-B registers (early), whereas consumed_i arrives from instr_queue
+  // (late). Precompute each slot's fallthrough PC off the early flops and use
+  // a highest-set one-hot gather on consumed_i so no adder sits after consumed_i.
+  localparam int unsigned N = G6LCCfg.INSTR_PER_FETCH;
+  logic [N-1:0][G6LCCfg.VLEN-1:0] slot_fallthrough, slot_succ;
+  logic [N-1:0]                   last_con;
+  logic                           none_con;
+
+  for (genvar i = 0; i < N; i++) begin : gen_slot_ft
+    assign slot_fallthrough[i] = addr_i[i] + g6lc_fetch_pkg::pc_ilen(G6LCCfg, instr_i[i][15:0]);
 `ifndef G6LC_MUT_FE_FRONTIER_FALLTHROUGH
-        if (cf_type_i[i] != NoCF)
-          resume_pc_o = predict_address_i;
-        else
-`endif
-          resume_pc_o = addr_i[i] +
-              g6lc_fetch_pkg::pc_ilen(G6LCCfg, instr_i[i][15:0]);
-      end
+    for (genvar sb = 0; sb < G6LCCfg.VLEN / 8; sb++) begin : gen_succ_b
+      logic is_cf_b;
+      assign is_cf_b = (cf_type_i[i] != NoCF);
+      assign slot_succ[i][8*sb +: 8] =
+          ({8{is_cf_b}}  & predict_address_i[8*sb +: 8]) |
+          ({8{~is_cf_b}} & slot_fallthrough[i][8*sb +: 8]);
     end
+`else
+    assign slot_succ[i] = slot_fallthrough[i];
+`endif
+    if (i == N - 1) begin : gen_top
+      assign last_con[i] = consumed_i[i];
+    end else begin : gen_low
+      assign last_con[i] = consumed_i[i] && !(|consumed_i[N-1:i+1]);
+    end
+  end
+  assign none_con = !(|consumed_i);
+
+  for (genvar fb = 0; fb < G6LCCfg.VLEN; fb++) begin : gen_frontier_bit
+    logic [N:0] col;
+    assign col[0] = none_con & resume_pc_i[fb];
+    for (genvar i = 0; i < N; i++) begin : gen_c
+      assign col[1 + i] = last_con[i] & slot_succ[i][fb];
+    end
+    assign resume_pc_o[fb] = |col;
   end
 endmodule

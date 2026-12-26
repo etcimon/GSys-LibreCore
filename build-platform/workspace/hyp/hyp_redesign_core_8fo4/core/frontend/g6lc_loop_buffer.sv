@@ -417,17 +417,44 @@ assign span_bytes = cf_pc_i - cf_target_i;
     end
   end
 
-  logic [IDX_W-1:0]        replay_next_c;
-  logic [G6LCCfg.VLEN-1:0] pc_cur_hold_c, pc_cur_next_c;
+  logic [IDX_W-1:0]        replay_next_c, fill_ptr_p1_c;
+  logic [G6LCCfg.VLEN-1:0] pc_cur_hold_c, pc_cur_next_c, pc_arm_step_c;
+  logic [G6LCCfg.VLEN-1:0] fill_cur_hold_c, fill_step_base_c, fill_step_tgt_c;
   logic                    arm_start_c, fill_close_c;
   assign replay_next_c = ({1'b0, replay_q} + (IDX_W+1)'(1) >= body_len_q)
                        ? '0 : (replay_q + IDX_W'(1));
-  assign pc_cur_hold_c = (replay_q == '0)
-      ? base_q
-      : ({base_q[G6LCCfg.VLEN-1:ALIGN], {ALIGN{1'b0}}} + (G6LCCfg.VLEN'(replay_q) << ALIGN));
-  assign pc_cur_next_c = (replay_next_c == '0)
-      ? base_q
-      : ({base_q[G6LCCfg.VLEN-1:ALIGN], {ALIGN{1'b0}}} + (G6LCCfg.VLEN'(replay_next_c) << ALIGN));
+  assign fill_ptr_p1_c = fill_ptr_q + IDX_W'(1);
+  // Precompute the un-muxed shifted sums directly (~13.5 FO4), then select
+  // per-byte on (idx == 0) so no 64-bit mux sits before or after the adder.
+  logic [G6LCCfg.VLEN-1:0] pc_hold_sum_c, pc_next_sum_c, pc_arm_sum_c;
+  logic [G6LCCfg.VLEN-1:0] fill_hold_sum_c, fill_base_sum_c, fill_tgt_sum_c;
+  assign pc_hold_sum_c   = {base_q[G6LCCfg.VLEN-1:ALIGN], {ALIGN{1'b0}}} +
+                           (G6LCCfg.VLEN'(replay_q) << ALIGN);
+  assign pc_next_sum_c   = {base_q[G6LCCfg.VLEN-1:ALIGN], {ALIGN{1'b0}}} +
+                           (G6LCCfg.VLEN'(replay_next_c) << ALIGN);
+  assign pc_arm_sum_c    = {cf_target_i[G6LCCfg.VLEN-1:ALIGN], {ALIGN{1'b0}}} +
+                           (G6LCCfg.VLEN'(replay_next_c) << ALIGN);
+  assign fill_hold_sum_c = {base_q[G6LCCfg.VLEN-1:ALIGN], {ALIGN{1'b0}}} +
+                           (G6LCCfg.VLEN'(fill_ptr_q) << ALIGN);
+  assign fill_base_sum_c = {base_q[G6LCCfg.VLEN-1:ALIGN], {ALIGN{1'b0}}} +
+                           (G6LCCfg.VLEN'(fill_ptr_p1_c) << ALIGN);
+  assign fill_tgt_sum_c  = {cf_target_i[G6LCCfg.VLEN-1:ALIGN], {ALIGN{1'b0}}} +
+                           (G6LCCfg.VLEN'(fill_ptr_p1_c) << ALIGN);
+  for (genvar sb = 0; sb < G6LCCfg.VLEN / 8; sb++) begin : gen_step_sel_b
+    logic rz, rnz1, rnz2, fz, fpz1, fpz2;
+    assign rz   = (replay_q == '0);
+    assign rnz1 = (replay_next_c == '0);
+    assign rnz2 = (replay_next_c == '0);
+    assign fz   = (fill_ptr_q == '0);
+    assign fpz1 = (fill_ptr_p1_c == '0);
+    assign fpz2 = (fill_ptr_p1_c == '0);
+    assign pc_cur_hold_c[8*sb +: 8]   = ({8{rz}}   & base_q[8*sb +: 8])        | ({8{~rz}}   & pc_hold_sum_c[8*sb +: 8]);
+    assign pc_cur_next_c[8*sb +: 8]   = ({8{rnz1}} & base_q[8*sb +: 8])        | ({8{~rnz1}} & pc_next_sum_c[8*sb +: 8]);
+    assign pc_arm_step_c[8*sb +: 8]   = ({8{rnz2}} & cf_target_i[8*sb +: 8])   | ({8{~rnz2}} & pc_arm_sum_c[8*sb +: 8]);
+    assign fill_cur_hold_c[8*sb +: 8] = ({8{fz}}   & base_q[8*sb +: 8])        | ({8{~fz}}   & fill_hold_sum_c[8*sb +: 8]);
+    assign fill_step_base_c[8*sb +: 8]= ({8{fpz1}} & base_q[8*sb +: 8])        | ({8{~fpz1}} & fill_base_sum_c[8*sb +: 8]);
+    assign fill_step_tgt_c[8*sb +: 8] = ({8{fpz2}} & cf_target_i[8*sb +: 8])   | ({8{~fpz2}} & fill_tgt_sum_c[8*sb +: 8]);
+  end
   assign arm_start_c = !flush_i && enable_i && short_back &&
       (!capturing_q || (HypCfg.FeNextlineTagged && (arm_epoch_q != epoch_i))) &&
       (!HypCfg.FeNextlineTagged || !armed_q || (arm_epoch_q != epoch_i));
@@ -437,33 +464,41 @@ assign span_bytes = cf_pc_i - cf_target_i;
         : (fill_vaddr_i == end_q)) ||
        (body_len_q == NR_EXT - (IDX_W+1)'(1)));
 
-  // Expected head PC of the NEXT state, with replay_next_c + pc_cur_next_c
-  // precomputed off flops before consume_o arrives.
-  always_comb begin
-    if (flush_i) begin
-      pc_cur_d = base_q;
-    end else if (!enable_i) begin
-      pc_cur_d = pc_cur_hold_c;
-    end else if (arm_start_c) begin
-      // When arm_start_c && consume_o coincide, body_len_d would have been '0
-      // before consume_o, but consume_o reads old body_len_q: preserve exact
-      // base_d (= cf_target_i) + replay_d<<ALIGN.
-      pc_cur_d = (!consume_o || (replay_next_c == '0))
-          ? cf_target_i
-          : ({cf_target_i[G6LCCfg.VLEN-1:ALIGN], {ALIGN{1'b0}}} + (G6LCCfg.VLEN'(replay_next_c) << ALIGN));
-    end else if (consume_o) begin
-      pc_cur_d = pc_cur_next_c;
-    end else if (fill_close_c) begin
-      pc_cur_d = base_q;
-    end else begin
-      pc_cur_d = pc_cur_hold_c;
-    end
-  end
+  // Expected head PC & fill PC of the NEXT state: all 64-bit address adds run
+  // off flops/inputs ahead of arm_start_c/consume_o/fill_accept, selected per-byte.
+  logic pc_sel_base, pc_sel_arm_t, pc_sel_arm_s, pc_sel_next, pc_sel_hold;
+  assign pc_sel_base  = flush_i || (enable_i && !arm_start_c && !consume_o && fill_close_c);
+  assign pc_sel_arm_t = !flush_i && enable_i && arm_start_c && !consume_o;
+  assign pc_sel_arm_s = !flush_i && enable_i && arm_start_c && consume_o;
+  assign pc_sel_next  = !flush_i && enable_i && !arm_start_c && consume_o;
+  assign pc_sel_hold  = !flush_i && (!enable_i || (!arm_start_c && !consume_o && !fill_close_c));
 
-  always_comb begin
-    fill_cur_d = (fill_ptr_d == '0)
-        ? base_d
-        : ({base_d[G6LCCfg.VLEN-1:ALIGN], {ALIGN{1'b0}}} + (G6LCCfg.VLEN'(fill_ptr_d) << ALIGN));
+  logic fc_sel_base, fc_sel_arm_t, fc_sel_arm_s, fc_sel_step, fc_sel_hold;
+  assign fc_sel_base  = flush_i;
+  assign fc_sel_arm_t = !flush_i && enable_i && arm_start_c && !fill_accept;
+  assign fc_sel_arm_s = !flush_i && enable_i && arm_start_c && fill_accept;
+  assign fc_sel_step  = !flush_i && enable_i && !arm_start_c && fill_accept;
+  assign fc_sel_hold  = !flush_i && (!enable_i || (!arm_start_c && !fill_accept));
+
+  for (genvar lb = 0; lb < G6LCCfg.VLEN / 8; lb++) begin : gen_lbuf_pc_b
+    logic pb, pat, pas, pn, ph;
+    logic fb, fat, fas, fs, fh;
+    assign pb = pc_sel_base;  assign pat = pc_sel_arm_t; assign pas = pc_sel_arm_s;
+    assign pn = pc_sel_next;  assign ph  = pc_sel_hold;
+    assign fb = fc_sel_base;  assign fat = fc_sel_arm_t; assign fas = fc_sel_arm_s;
+    assign fs = fc_sel_step;  assign fh  = fc_sel_hold;
+    assign pc_cur_d[8*lb +: 8] =
+        ({8{pb}}  & base_q[8*lb +: 8])        |
+        ({8{pat}} & cf_target_i[8*lb +: 8])   |
+        ({8{pas}} & pc_arm_step_c[8*lb +: 8]) |
+        ({8{pn}}  & pc_cur_next_c[8*lb +: 8]) |
+        ({8{ph}}  & pc_cur_hold_c[8*lb +: 8]);
+    assign fill_cur_d[8*lb +: 8] =
+        ({8{fb}}  & base_q[8*lb +: 8])           |
+        ({8{fat}} & cf_target_i[8*lb +: 8])      |
+        ({8{fas}} & fill_step_tgt_c[8*lb +: 8])  |
+        ({8{fs}}  & fill_step_base_c[8*lb +: 8]) |
+        ({8{fh}}  & fill_cur_hold_c[8*lb +: 8]);
   end
 
   always_ff @(posedge clk_i or negedge rst_ni) begin

@@ -2083,7 +2083,30 @@ assign mst_req_o  = slv_req_i;
                   end
                 end
               end
-              state_d = S_IDLE;
+              if (hit_pipe_ar_ok) begin
+                // PIPE_HIT_AR: the miss/MSHR alloc completes this cycle, so
+                // accept the next cacheable AR and stay in S_TAG for its
+                // lookup — the same _d capture the S_IDLE read-accept and the
+                // S_HIT_RESP/S_SERVE closing-beat accepts perform.
+                slv_resp_o.ar_ready = 1'b1;
+                addr_d      = slv_req_i.ar.addr;
+                id_d        = slv_req_i.ar.id;
+                len_d       = slv_req_i.ar.len;
+                size_d      = slv_req_i.ar.size;
+                cache_d     = slv_req_i.ar.cache;
+                prot_d      = slv_req_i.ar.prot;
+                user_d      = slv_req_i.ar.user;
+                atop_d      = '0;
+                lock_d      = slv_req_i.ar.lock;
+                burst_incr_d = (slv_req_i.ar.burst == axi_pkg::BURST_INCR);
+                is_write_d  = 1'b0;
+                cacheable_d = l2_is_cacheable(slv_req_i.ar.cache);
+                beat_d      = '0;
+                serve_turn_d = 1'b0;
+                state_d     = S_TAG;
+              end else begin
+                state_d = S_IDLE;
+              end
             end else if (stag_dlk_ok) begin
               state_d = stag_dlk_state;
             end

@@ -113,7 +113,7 @@ package g6lc_config_pkg;
   // in-order FIFO (returns matched by AR-acceptance order — all dcache reads
   // share arid=1 and the DRAM model returns bursts in AR order). Was 1
   // (serial single read TX); raised to overlap DRAM-latency read misses.
-  localparam G6LCConfigWtDcacheMshrDepth = 4;
+  localparam G6LCConfigWtDcacheMshrDepth = 8;
   // Dual demand-load read port: two wt_dcache_ctrl instances share the single
   // load_unit stream so two load misses can be outstanding (the missunit MSHR
   // above already tracks the fills). 1 = legacy single load port.

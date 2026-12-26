@@ -201,7 +201,12 @@ module g6lc_thread_select
       end
     end
 
-    assign active_stalled = miss_or_block[active_q] | ~hart_ready_i[active_q];
+    if (NH == 2) begin : gen_act_stl_nh2
+      assign active_stalled = active_q[0] ? (miss_or_block[1] | ~hart_ready_i[1])
+                                          : (miss_or_block[0] | ~hart_ready_i[0]);
+    end else begin : gen_act_stl_nhn
+      assign active_stalled = miss_or_block[active_q] | ~hart_ready_i[active_q];
+    end
 
     // RR scan: any ready peer, clean peer, starved peer
     // hyp8 r3: serial RR scan -> per-candidate compare vectors +
@@ -209,81 +214,99 @@ module g6lc_thread_select
     // strict-'>' tournament (earlier scan index wins ties, as the
     // sequential argmax did). `rr_ptr_q + k` wraps with one conditional
     // subtract (k < NH, rr_ptr_q < NH) instead of a billed `% NH`.
-    logic [NH-1:0]    ts_elig, ts_clean, ts_unpa, ts_stve;
-    logic [HID_W-1:0] ts_cand[NH];
-    logic [NH-1:0]    fs_peer, fs_clean, fs_unpa;
-    for (genvar gk = 0; gk < NH; gk++) begin : gen_ts_scan
-      assign ts_cand[gk] = (int'(rr_ptr_q) + gk >= NH)
-                             ? HID_W'(int'(rr_ptr_q) + gk - NH)
-                             : HID_W'(int'(rr_ptr_q) + gk);
-      assign ts_elig[gk]  = (ts_cand[gk] != active_q) && hart_ready_i[ts_cand[gk]];
-      assign ts_clean[gk] = ts_elig[gk] && !miss_or_block[ts_cand[gk]];
-      assign ts_unpa[gk]  = ts_elig[gk] && PAUSE_EN && !pause_req_q[ts_cand[gk]];
-      assign ts_stve[gk]  = (HID_W'(gk) != active_q) && hart_ready_i[gk] &&
-                            (ST_MAX != 0) &&
-                            (starve_q[gk] >= ST_MAX[ST_W-1:0]);
-      if (gk == 0) begin : gen_fs0
-        assign fs_peer[gk]  = ts_elig[gk];
-        assign fs_clean[gk] = ts_clean[gk];
-        assign fs_unpa[gk]  = ts_unpa[gk];
-      end else begin : gen_fsn
-        assign fs_peer[gk]  = ts_elig[gk]  && !(|ts_elig[gk-1:0]);
-        assign fs_clean[gk] = ts_clean[gk] && !(|ts_clean[gk-1:0]);
-        assign fs_unpa[gk]  = ts_unpa[gk]  && !(|ts_unpa[gk-1:0]);
-      end
-    end
-    assign found_peer     = |ts_elig;
-    assign found_clean    = |ts_clean;
-    assign found_unpaused = |ts_unpa;
-    assign found_starve   = |ts_stve;
-
-    always_comb begin : p_peer_gather
-      peer_any      = '0;
-      peer_clean    = '0;
-      peer_unpaused = '0;
-      for (int unsigned k = 0; k < NH; k++) begin
-        peer_any      |= ts_cand[k] & {HID_W{fs_peer[k]}};
-        peer_clean    |= ts_cand[k] & {HID_W{fs_clean[k]}};
-        peer_unpaused |= ts_cand[k] & {HID_W{fs_unpa[k]}};
-      end
-      if (!found_peer)     peer_any      = active_q;
-      if (!found_clean)    peer_clean    = active_q;
-      if (!found_unpaused) peer_unpaused = active_q;
-    end
-
-    // pairwise strict-'>' argmax over the eligible starve counters
-    localparam int unsigned TSL = (NH <= 1) ? 1 : $clog2(NH);
-    logic [HID_W-1:0] am_idx [TSL+1][NH];
-    logic [ST_W-1:0]  am_val [TSL+1][NH];
-    logic             am_vld [TSL+1][NH];
-    for (genvar l = 0; l <= TSL; l++) begin : gen_am
-      for (genvar t = 0; t < NH; t++) begin : gen_amt
-        if (l == 0) begin : gen_leaf
-          assign am_idx[l][t] = HID_W'(t);
-          assign am_val[l][t] = starve_q[t];
-          assign am_vld[l][t] = ts_stve[t];
-        end else if (t < ((NH + (1 << l) - 1) >> l)) begin : gen_node
-          if (2 * t + 1 < ((NH + (1 << (l - 1)) - 1) >> (l - 1))) begin : gen_pair
-            assign am_vld[l][t] = am_vld[l-1][2*t] || am_vld[l-1][2*t+1];
-            assign am_idx[l][t] = (am_vld[l-1][2*t+1] &&
-                    (!am_vld[l-1][2*t] || (am_val[l-1][2*t+1] > am_val[l-1][2*t])))
-                                  ? am_idx[l-1][2*t+1] : am_idx[l-1][2*t];
-            assign am_val[l][t] = (am_vld[l-1][2*t+1] &&
-                    (!am_vld[l-1][2*t] || (am_val[l-1][2*t+1] > am_val[l-1][2*t])))
-                                  ? am_val[l-1][2*t+1] : am_val[l-1][2*t];
-          end else begin : gen_odd
-            assign am_vld[l][t] = am_vld[l-1][2*t];
-            assign am_idx[l][t] = am_idx[l-1][2*t];
-            assign am_val[l][t] = am_val[l-1][2*t];
-          end
-        end else begin : gen_pad
-          assign am_vld[l][t] = 1'b0;
-          assign am_idx[l][t] = '0;
-          assign am_val[l][t] = '0;
+    // Exact NH==2 fast peer select: direct 1-bit mux off active_q avoids
+    // dynamic bit-indexing on only_peer (~10.8 FO4 saved).
+    if (NH == 2) begin : gen_peer_nh2
+      assign found_peer     = active_q[0] ? hart_ready_i[0] : hart_ready_i[1];
+      assign found_clean    = active_q[0] ? (hart_ready_i[0] & ~miss_or_block[0])
+                                          : (hart_ready_i[1] & ~miss_or_block[1]);
+      assign found_unpaused = PAUSE_EN && (active_q[0] ? (hart_ready_i[0] & ~pause_req_q[0])
+                                                       : (hart_ready_i[1] & ~pause_req_q[1]));
+      assign found_starve   = (ST_MAX != 0) &&
+                              (active_q[0] ? (hart_ready_i[0] && (starve_q[0] >= ST_MAX[ST_W-1:0]))
+                                           : (hart_ready_i[1] && (starve_q[1] >= ST_MAX[ST_W-1:0])));
+      assign peer_any       = found_peer     ? ~active_q : active_q;
+      assign peer_clean     = found_clean    ? ~active_q : active_q;
+      assign peer_unpaused  = found_unpaused ? ~active_q : active_q;
+      assign peer_starve    = found_starve   ? ~active_q : active_q;
+    end else begin : gen_peer_nhn
+      logic [NH-1:0]    ts_elig, ts_clean, ts_unpa, ts_stve;
+      logic [HID_W-1:0] ts_cand[NH];
+      logic [NH-1:0]    fs_peer, fs_clean, fs_unpa;
+      for (genvar gk = 0; gk < NH; gk++) begin : gen_ts_scan
+        localparam int unsigned CW = HID_W + 1;
+        logic [CW-1:0] csum;
+        assign csum         = CW'(rr_ptr_q) + CW'(gk);
+        assign ts_cand[gk]  = (csum >= CW'(NH)) ? HID_W'(csum - CW'(NH)) : HID_W'(csum);
+        assign ts_elig[gk]  = (ts_cand[gk] != active_q) && hart_ready_i[ts_cand[gk]];
+        assign ts_clean[gk] = ts_elig[gk] && !miss_or_block[ts_cand[gk]];
+        assign ts_unpa[gk]  = ts_elig[gk] && PAUSE_EN && !pause_req_q[ts_cand[gk]];
+        assign ts_stve[gk]  = (HID_W'(gk) != active_q) && hart_ready_i[gk] &&
+                              (ST_MAX != 0) &&
+                              (starve_q[gk] >= ST_MAX[ST_W-1:0]);
+        if (gk == 0) begin : gen_fs0
+          assign fs_peer[gk]  = ts_elig[gk];
+          assign fs_clean[gk] = ts_clean[gk];
+          assign fs_unpa[gk]  = ts_unpa[gk];
+        end else begin : gen_fsn
+          assign fs_peer[gk]  = ts_elig[gk]  && !(|ts_elig[gk-1:0]);
+          assign fs_clean[gk] = ts_clean[gk] && !(|ts_clean[gk-1:0]);
+          assign fs_unpa[gk]  = ts_unpa[gk]  && !(|ts_unpa[gk-1:0]);
         end
       end
+      assign found_peer     = |ts_elig;
+      assign found_clean    = |ts_clean;
+      assign found_unpaused = |ts_unpa;
+      assign found_starve   = |ts_stve;
+
+      always_comb begin : p_peer_gather
+        peer_any      = '0;
+        peer_clean    = '0;
+        peer_unpaused = '0;
+        for (int unsigned k = 0; k < NH; k++) begin
+          peer_any      |= ts_cand[k] & {HID_W{fs_peer[k]}};
+          peer_clean    |= ts_cand[k] & {HID_W{fs_clean[k]}};
+          peer_unpaused |= ts_cand[k] & {HID_W{fs_unpa[k]}};
+        end
+        if (!found_peer)     peer_any      = active_q;
+        if (!found_clean)    peer_clean    = active_q;
+        if (!found_unpaused) peer_unpaused = active_q;
+      end
+
+      // pairwise strict-'>' argmax over the eligible starve counters
+      localparam int unsigned TSL = (NH <= 1) ? 1 : $clog2(NH);
+      logic [HID_W-1:0] am_idx [TSL+1][NH];
+      logic [ST_W-1:0]  am_val [TSL+1][NH];
+      logic             am_vld [TSL+1][NH];
+      for (genvar l = 0; l <= TSL; l++) begin : gen_am
+        for (genvar t = 0; t < NH; t++) begin : gen_amt
+          if (l == 0) begin : gen_leaf
+            assign am_idx[l][t] = HID_W'(t);
+            assign am_val[l][t] = starve_q[t];
+            assign am_vld[l][t] = ts_stve[t];
+          end else if (t < ((NH + (1 << l) - 1) >> l)) begin : gen_node
+            if (2 * t + 1 < ((NH + (1 << (l - 1)) - 1) >> (l - 1))) begin : gen_pair
+              assign am_vld[l][t] = am_vld[l-1][2*t] || am_vld[l-1][2*t+1];
+              assign am_idx[l][t] = (am_vld[l-1][2*t+1] &&
+                      (!am_vld[l-1][2*t] || (am_val[l-1][2*t+1] > am_val[l-1][2*t])))
+                                    ? am_idx[l-1][2*t+1] : am_idx[l-1][2*t];
+              assign am_val[l][t] = (am_vld[l-1][2*t+1] &&
+                      (!am_vld[l-1][2*t] || (am_val[l-1][2*t+1] > am_val[l-1][2*t])))
+                                    ? am_val[l-1][2*t+1] : am_val[l-1][2*t];
+            end else begin : gen_odd
+              assign am_vld[l][t] = am_vld[l-1][2*t];
+              assign am_idx[l][t] = am_idx[l-1][2*t];
+              assign am_val[l][t] = am_val[l-1][2*t];
+            end
+          end else begin : gen_pad
+            assign am_vld[l][t] = 1'b0;
+            assign am_idx[l][t] = '0;
+            assign am_val[l][t] = '0;
+          end
+        end
+      end
+      assign peer_starve = am_vld[TSL][0] ? am_idx[TSL][0] : active_q;
     end
-    assign peer_starve = am_vld[TSL][0] ? am_idx[TSL][0] : active_q;
 
     // Cycle-bound quantum: a resident hart whose fetch rate is too low to
     // reach SmtFetchQuantum (spin loops) still yields once it has stayed
@@ -300,173 +323,132 @@ module g6lc_thread_select
     logic          do_g1,  rm_g1,  rq_g1,  rs_g1,  ry_g1;
     logic [HID_W-1:0] nxt_pol;
 
-    always_comb begin : p_policy
-      do_pol  = 1'b0;
-      rm_pol  = 1'b0;
-      rq_pol  = 1'b0;
-      rs_pol  = 1'b0;
-      ry_pol  = 1'b0;
-      nxt_pol = peer_any;
+    // Parallel policy arm predicates + independent gate/state equations
+    // (eliminates the sequential p_policy -> p_gate 22-FO4 multi-LHS bundle).
+    logic pol_miss_clean, pol_starve, pol_pause, pol_quant, pol_notrdy;
+    logic age_miss_ok;
+    assign age_miss_ok    = (activate_age_q >= $bits(activate_age_q)'(MISS_SWITCH_BLACKOUT)) &&
+                            (stall_age_q    >= $bits(stall_age_q)'(MISS_STALL_THRESH));
+    assign pol_miss_clean = (active_stalled && found_clean) && age_miss_ok;
+    assign pol_starve     = found_starve &&
+                            (unissued_age_q == 8'd0 || unissued_age_q == 8'hff);
+    assign pol_pause      = PAUSE_EN && pause_req_q[active_q] && found_unpaused;
+    assign pol_quant      = ((fetch_fire_i && (quantum_q >= Q_W'(Q_MAX - 1))) || cyc_hit) &&
+                            found_peer;
+    assign pol_notrdy     = !hart_ready_i[active_q] && found_peer;
+
+    if (POLICY == SMT_SWITCH_ON_MISS) begin : gen_pol_miss
+      assign do_pol = pol_miss_clean | pol_notrdy;
+      assign rm_pol = pol_miss_clean | pol_notrdy;
+      assign rq_pol = 1'b0;
+      assign rs_pol = 1'b0;
+      assign ry_pol = 1'b0;
+    end else if (POLICY == SMT_RR) begin : gen_pol_rr
+      assign do_pol = pol_quant | pol_notrdy;
+      assign rm_pol = 1'b0;
+      assign rq_pol = pol_quant | pol_notrdy;
+      assign rs_pol = 1'b0;
+      assign ry_pol = 1'b0;
+    end else begin : gen_pol_hyb
+      assign do_pol = pol_miss_clean | pol_starve | pol_pause | pol_quant | pol_notrdy;
+      assign rm_pol = pol_miss_clean | (!pol_starve && !pol_pause && !pol_quant && pol_notrdy);
+      assign rs_pol = !pol_miss_clean && pol_starve;
+      assign ry_pol = !pol_miss_clean && !pol_starve && pol_pause;
+      assign rq_pol = !pol_miss_clean && !pol_starve && !pol_pause && pol_quant;
+    end
+
+    always_comb begin : p_policy_peer
       unique case (POLICY)
-        SMT_SWITCH_ON_MISS: begin
-          if (active_stalled && found_clean &&
-              (activate_age_q >= MISS_SWITCH_BLACKOUT) &&
-              (stall_age_q >= MISS_STALL_THRESH)) begin
-            do_pol   = 1'b1;
-            rm_pol = 1'b1;
-            nxt_pol   = peer_clean;
-          end else if (!hart_ready_i[active_q] && found_peer) begin
-            do_pol   = 1'b1;
-            rm_pol = 1'b1;
-            nxt_pol   = peer_any;
-          end
-        end
-        SMT_RR: begin
-          if (((fetch_fire_i && (quantum_q >= Q_W'(Q_MAX - 1))) || cyc_hit) &&
-              found_peer) begin
-            do_pol      = 1'b1;
-            rq_pol = 1'b1;
-            nxt_pol      = peer_any;
-          end else if (!hart_ready_i[active_q] && found_peer) begin
-            do_pol      = 1'b1;
-            rq_pol = 1'b1;
-            nxt_pol      = peer_any;
-          end
-        end
-        default: begin  // SMT_HYBRID
-          if (active_stalled && found_clean &&
-              (activate_age_q >= MISS_SWITCH_BLACKOUT) &&
-              (stall_age_q >= MISS_STALL_THRESH)) begin
-            do_pol   = 1'b1;
-            rm_pol = 1'b1;
-            nxt_pol   = peer_clean;
-          end else if (found_starve &&
-                       (unissued_age_q == 8'd0 || unissued_age_q == 8'hff)) begin
-            do_pol     = 1'b1;
-            rs_pol = 1'b1;
-            nxt_pol     = peer_starve;
-            // Ranked below anti-starvation so a yield can never deny the service
-            // floor, and requiring an UNPAUSED peer so two yielding harts fall
-            // through to the normal policy instead of ping-ponging.
-          end else if (PAUSE_EN && pause_req_q[active_q] && found_unpaused) begin
-            do_pol    = 1'b1;
-            ry_pol = 1'b1;
-            nxt_pol    = peer_unpaused;
-          end else if (((fetch_fire_i &&
-                         (quantum_q >= Q_W'(Q_MAX - 1))) || cyc_hit) &&
-                       found_peer) begin
-            do_pol      = 1'b1;
-            rq_pol = 1'b1;
-            nxt_pol      = peer_any;
-          end else if (!hart_ready_i[active_q] && found_peer) begin
-            do_pol   = 1'b1;
-            rm_pol = 1'b1;
-            nxt_pol   = peer_any;
-          end
+        SMT_SWITCH_ON_MISS: nxt_pol = pol_miss_clean ? peer_clean : peer_any;
+        SMT_RR:             nxt_pol = peer_any;
+        default: begin
+          if (pol_miss_clean)  nxt_pol = peer_clean;
+          else if (pol_starve) nxt_pol = peer_starve;
+          else if (pol_pause)  nxt_pol = peer_unpaused;
+          else                 nxt_pol = peer_any;
         end
       endcase
     end
 
-    always_comb begin : p_gate
-      // I4bc: delay only when IQ has a head and ID is empty (tail sitting
-      // in IQ). Do not wait on fetch_valid alone (I4bb) or I$ present (I4bd).
-      // uniss_pend bounds the wait at SMT_UNISS_WAIT. It must accumulate across
-      // the sparse do_pol (fetch_fire) re-assertions and brief iqv/idu flicker:
-      // the old form reset the counter every !do_pol cycle so the bound never
-      // fired and the quantum switch starved the peer (mc_smt_sibling_both_present,
-      // hart1 resident=0). Once a do_pol-blocked episode starts the count is held
-      // until the switch resolves, flush, or hold -- the head-state term only
-      // gates whether a *new* delay is granted, never whether the bound is kept.
-      uniss_pend_d = '0;
-      do_g1 = do_pol; rm_g1 = rm_pol; rq_g1 = rq_pol; rs_g1 = rs_pol;
-      ry_g1 = ry_pol;
-      if (do_pol && iq_valid_i && !id_uniss_i && !hold_i) begin
-        if (uniss_pend_q < SMT_UNISS_WAIT) begin
-          do_g1        = 1'b0;
-          rm_g1        = 1'b0;
-          rq_g1        = 1'b0;
-          rs_g1        = 1'b0;
-          uniss_pend_d = uniss_pend_q + 6'd1;
-        end else begin
-          uniss_pend_d = SMT_UNISS_WAIT;
-        end
-      end else if (!flush_i && !hold_i && (uniss_pend_q != '0)) begin
-        uniss_pend_d = uniss_pend_q;
-      end
-
-      // I4bg: after lui/addi t0, suppress *quantum/starve* only so one more
-      // fetch can take the cave tail. Miss-switch still fires (I4bh
-      // also-miss lost the nat cookie).
-      // The deferral is one fetch, once: t0_imm_i re-arms t0_extra_q on every
-      // `li t0` issue, and a resident loop that opens with one (OpenSBI
-      // _wait_for_boot_hart: li t0,2 ... div x3 ... bne) has it set at every
-      // fetch_fire, the only cycle the quantum predicate is evaluated. Unbounded,
-      // the quantum switch was suppressed forever and the boot hart never ran
-      // again (fw_payload: hart 0 frozen at 6333 retired from cycle ~32k).
-      // t0_defer_q records the deferral already granted to this resident; a
-      // switch taken with t0_extra_q set banks smt_t0_next (I4bi), as the
-      // miss-switch always has.
-      t0_defer_d = t0_defer_q;
+    // Pre-evaluate uniss_can_wait off static/flop signals before do_pol arrives,
+    // and evaluate t0_defer_d / t0_extra_d with flat parallel predicates.
+    logic uniss_can_wait, uniss_wait_elig, uniss_block, t0_cand_elig, t0_suppress, gate_pass;
+    assign uniss_can_wait  = iq_valid_i && !id_uniss_i && !hold_i &&
+                             (uniss_pend_q < SMT_UNISS_WAIT);
+    assign uniss_wait_elig = do_pol && iq_valid_i && !id_uniss_i && !hold_i;
+    assign uniss_block     = do_pol && uniss_can_wait;
 `ifdef G6LC_MUT_SMT_T0_DEFER_UNBOUNDED
-      // Leaf-bench mutation (tb_g6lc_thread_select_t0): the pre-fix gate.
-      if (t0_extra_q && do_g1 && (rq_g1 || rs_g1)) begin
+    assign t0_cand_elig    = t0_extra_q && !uniss_can_wait;
 `else
-      if (t0_extra_q && do_g1 && (rq_g1 || rs_g1) && !t0_defer_q) begin
+    assign t0_cand_elig    = t0_extra_q && !t0_defer_q && !uniss_can_wait;
 `endif
-        do_g1 = 1'b0;
-        rq_g1 = 1'b0;
-        rs_g1 = 1'b0;
-        t0_defer_d = 1'b1;
-      end
-      if (t0_imm_i) t0_extra_d = 1'b1;
-      else if (do_g1) t0_extra_d = 1'b0;
-      else if (fetch_fire_i && t0_extra_q) t0_extra_d = 1'b0;
-      else t0_extra_d = t0_extra_q;
+    assign t0_suppress     = t0_cand_elig && (rq_pol || rs_pol);
+    assign gate_pass       = !uniss_can_wait && !trap_hold_i;
 
-      // I4br: do not switch while I4z is pinning fetch at mtvec. A switch
-      // flush_unissued after trap_fetch lifts still drops jal@3d8 (I4bq).
-      // Not flush_i (I4y hold-FAIL). trap_hold is exception fetch+tail only.
-      if (trap_hold_i) begin
-        do_g1 = 1'b0;
-        rm_g1 = 1'b0;
-        rq_g1 = 1'b0;
-        rs_g1 = 1'b0;
-        ry_g1 = 1'b0;
+    // Exact boolean identity: do_pol && !t0_suppress bypasses rq_pol/rs_pol/t0_suppress
+    // for miss/pause/notrdy arms (pol_miss_clean enters do_g1 directly in 1 gate!).
+    logic do_unsuppressed;
+    if (POLICY == SMT_SWITCH_ON_MISS) begin : gen_unsup_m
+      assign do_unsuppressed = pol_miss_clean | pol_notrdy;
+    end else if (POLICY == SMT_RR) begin : gen_unsup_r
+      assign do_unsuppressed = !t0_cand_elig & (pol_quant | pol_notrdy);
+    end else begin : gen_unsup_h
+      assign do_unsuppressed = pol_miss_clean | pol_pause | pol_notrdy |
+                               (!t0_cand_elig & (pol_starve | pol_quant));
+    end
+
+    assign do_g1 = do_unsuppressed && gate_pass;
+    assign rm_g1 = rm_pol && gate_pass;
+    assign ry_g1 = ry_pol && !trap_hold_i;
+    assign rq_g1 = rq_pol && gate_pass && !t0_cand_elig;
+    assign rs_g1 = rs_pol && gate_pass && !t0_cand_elig;
+
+    logic [5:0] uniss_pend_p1_c, uniss_pend_hold_c;
+    assign uniss_pend_p1_c   = (uniss_pend_q < SMT_UNISS_WAIT)
+                               ? (uniss_pend_q + 6'd1) : SMT_UNISS_WAIT;
+    assign uniss_pend_hold_c = (!flush_i && !hold_i) ? uniss_pend_q : '0;
+    assign uniss_pend_d      = uniss_wait_elig ? uniss_pend_p1_c : uniss_pend_hold_c;
+    assign t0_defer_d        = t0_suppress ? 1'b1 : t0_defer_q;
+    assign t0_extra_d        = t0_imm_i ? 1'b1 :
+                               ((do_unsuppressed && !uniss_can_wait) ||
+                                (fetch_fire_i && t0_extra_q)) ? 1'b0 : t0_extra_q;
+
+`ifdef G6LC_FETCH_B
+    always_comb begin : p_drain_pend
+      drain_pending_d = drain_pending_q;
+      if (drain_pending_q) begin
+        if ((drain_ready_i && hart_ready_i[drain_peer_q] &&
+             !hold_i && !trap_hold_i && !flush_i) ||
+            !hart_ready_i[drain_peer_q]) begin
+          drain_pending_d = 1'b0;
+        end
+      end else if (do_g1 && !hold_i && !flush_i) begin
+        drain_pending_d = 1'b1;
       end
     end
 
-`ifdef G6LC_FETCH_B
-    always_comb begin : p_drain
-      drain_pending_d = drain_pending_q;
-      drain_peer_d    = drain_peer_q;
-      drain_reason_d  = drain_reason_q;
-      next_peer       = nxt_pol;
-      do_switch       = do_g1;
-      reason_miss     = rm_g1;
-      reason_quantum  = rq_g1;
-      reason_starve   = rs_g1;
-      reason_yield    = ry_g1;
-      if (drain_pending_q) begin
-        next_peer = drain_peer_q;
-        do_switch = drain_ready_i && hart_ready_i[drain_peer_q] &&
-                    !hold_i && !trap_hold_i && !flush_i;
-        reason_miss = do_switch && drain_reason_q[2];
-        reason_quantum = do_switch && drain_reason_q[1];
-        reason_starve = do_switch && drain_reason_q[0];
-        reason_yield = do_switch && drain_reason_q[3];
-        if (do_switch || !hart_ready_i[drain_peer_q]) drain_pending_d = 1'b0;
-      end else begin
-        if (do_switch && !hold_i && !flush_i) begin
-          drain_pending_d = 1'b1;
-          drain_peer_d = next_peer;
-          drain_reason_d = {reason_yield, reason_miss, reason_quantum, reason_starve};
-        end
-        do_switch = 1'b0;
-        reason_miss = 1'b0;
-        reason_quantum = 1'b0;
-        reason_starve = 1'b0;
-        reason_yield = 1'b0;
+    always_comb begin : p_drain_peer
+      drain_peer_d = drain_peer_q;
+      if (!drain_pending_q && do_g1 && !hold_i && !flush_i) begin
+        drain_peer_d = nxt_pol;
       end
+    end
+
+    always_comb begin : p_drain_rsn
+      drain_reason_d = drain_reason_q;
+      if (!drain_pending_q && do_g1 && !hold_i && !flush_i) begin
+        drain_reason_d = {ry_g1, rm_g1, rq_g1, rs_g1};
+      end
+    end
+
+    always_comb begin : p_drain
+      next_peer      = drain_pending_q ? drain_peer_q : nxt_pol;
+      do_switch      = drain_pending_q && drain_ready_i && hart_ready_i[drain_peer_q] &&
+                       !hold_i && !trap_hold_i && !flush_i;
+      reason_miss    = do_switch && drain_reason_q[2];
+      reason_quantum = do_switch && drain_reason_q[1];
+      reason_starve  = do_switch && drain_reason_q[0];
+      reason_yield   = do_switch && drain_reason_q[3];
 
       // N1c bounded drain force. WFI is an immediate request once no commit
       // is in flight (a committing WFI retires and the drain resolves on its

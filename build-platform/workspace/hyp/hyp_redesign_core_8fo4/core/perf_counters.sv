@@ -595,35 +595,45 @@ always_comb begin : Mux
     end
   end
 
-  always_comb begin : p_csr_read
-    logic [63:0] word;
-    logic ofb, minhb, sinhb, uinhb;
-    word  = '0;
-    ofb   = 1'b0;
-    minhb = 1'b0;
-    sinhb = 1'b0;
-    uinhb = 1'b0;
-    for (int unsigned h = 0; h < NH; h++) begin
-      for (int unsigned c = 1; c <= MHPMCounterNum; c++) begin
-        word  = word | ctr_lane[h][c] | hpm_lane[h][c] | evt_lane[h][c];
-        ofb   = ofb | of_lane[h][c];
-        minhb = minhb | minh_lane[h][c];
-        sinhb = sinhb | sinh_lane[h][c];
-        uinhb = uinhb | uinh_lane[h][c];
+  logic [63:0] word_or;
+  logic        ofb_or, minhb_or, sinhb_or, uinhb_or;
+  for (genvar b = 0; b < 64; b++) begin : gen_word_col
+    logic [NH*MHPMCounterNum-1:0] col;
+    for (genvar h = 0; h < NH; h++) begin : gen_h
+      for (genvar c = 1; c <= MHPMCounterNum; c++) begin : gen_c
+        assign col[h*MHPMCounterNum + (c-1)] =
+            ctr_lane[h][c][b] | hpm_lane[h][c][b] | evt_lane[h][c][b];
       end
     end
-    data_o = word;
+    assign word_or[b] = |col;
+  end
+  logic [NH*MHPMCounterNum-1:0] of_flat, minh_flat, sinh_flat, uinh_flat;
+  for (genvar h = 0; h < NH; h++) begin : gen_flag_h
+    for (genvar c = 1; c <= MHPMCounterNum; c++) begin : gen_flag_c
+      assign of_flat[h*MHPMCounterNum + (c-1)]   = of_lane[h][c];
+      assign minh_flat[h*MHPMCounterNum + (c-1)] = minh_lane[h][c];
+      assign sinh_flat[h*MHPMCounterNum + (c-1)] = sinh_lane[h][c];
+      assign uinh_flat[h*MHPMCounterNum + (c-1)] = uinh_lane[h][c];
+    end
+  end
+  assign ofb_or   = |of_flat;
+  assign minhb_or = |minh_flat;
+  assign sinhb_or = |sinh_flat;
+  assign uinhb_or = |uinh_flat;
+
+  always_comb begin : p_csr_read
+    data_o = word_or;
     // Sscofpmf packs OF/filter into the event CSR. Otherwise those bits
     // stay the zero-extension of mhpmevent.
     if (rd_evt && G6LCCfg.SscofpmfEn && G6LCCfg.IS_XLEN64) begin
-      data_o[63] = ofb;
-      data_o[62] = minhb;
-      data_o[61] = sinhb;
-      data_o[60] = uinhb;
+      data_o[63] = ofb_or;
+      data_o[62] = minhb_or;
+      data_o[61] = sinhb_or;
+      data_o[60] = uinhb_or;
     end
-    // hyp8 is XLEN 64: the high-half aliases are illegal reads.
-    read_access_exception = rd_ctrh | rd_hpmh;
   end
+
+  assign read_access_exception = rd_ctrh | rd_hpmh;
 
   //Registers
   always_ff @(posedge clk_i or negedge rst_ni) begin

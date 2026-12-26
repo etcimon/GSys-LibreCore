@@ -374,36 +374,70 @@ assign fsel = (NH <= 1) ? '0 : hart_i[HID_W-1:0];
       assign spec_here  = spec_live && (fsel == HID_W'(h));
       assign res_here   = res_valid_q && (res_epoch_q == epoch_i) && (res_hart_q == HID_W'(h));
       assign flush_here = flush_bp_i && (fsel == HID_W'(h));
-      always_comb begin
-        ra_d[h]  = ra_q[h];
+      logic [PTR_W-1:0] tos_inc_w, tos_dec_w;
+      assign tos_inc_w = inc(tos_q[h]);
+      assign tos_dec_w = dec(tos_q[h]);
+
+      always_comb begin : p_ras_ctrl
         tos_d[h] = tos_q[h];
         cnt_d[h] = cnt_q[h];
         if (flush_here) begin
           tos_d[h] = '0;
           cnt_d[h] = '0;
         end else if (res_here) begin
-          ra_d[h][t0_dn] = res_top_q;
-          if (res_push_q) ra_d[h][t_push_slot_dn] = res_push_ra_q;
           tos_d[h] = res_push_q ? t_push_slot_dn : t_after_dn;
           cnt_d[h] = cnt_res_dn;
         end else if (spec_here) begin
           if (push_i && pop_i) begin
             if (cnt_q[h] == '0) begin
-              tos_d[h]               = inc(tos_q[h]);
-              cnt_d[h]               = CNT_W'(1);
-              ra_d[h][inc(tos_q[h])] = data_i;
-            end else begin
-              ra_d[h][tos_q[h]] = data_i;
+              tos_d[h] = tos_inc_w;
+              cnt_d[h] = CNT_W'(1);
             end
           end else if (push_i) begin
-            tos_d[h]               = inc(tos_q[h]);
-            cnt_d[h]               = (cnt_q[h] == CNT_W'(DEPTH)) ? CNT_W'(DEPTH) : cnt_q[h] + CNT_W'(1);
-            ra_d[h][inc(tos_q[h])] = data_i;
+            tos_d[h] = tos_inc_w;
+            cnt_d[h] = (cnt_q[h] == CNT_W'(DEPTH)) ? CNT_W'(DEPTH) : cnt_q[h] + CNT_W'(1);
           end else if (pop_i && (cnt_q[h] != '0)) begin
-            tos_d[h] = dec(tos_q[h]);
+            tos_d[h] = tos_dec_w;
             cnt_d[h] = cnt_q[h] - CNT_W'(1);
           end
         end
+      end
+
+      // Row-local per-slot exclusive_case_mux (matching gen_ras_d2) eliminates
+      // the 28.5-FO4 dynamic-LHS ra_d[h][tos_q[h]] array write.
+      for (genvar s = 0; s < DEPTH; s++) begin : gen_slot_dn
+        logic        spec_wr_s;
+        logic [1:0]  ra_sel_s;
+        logic [31:0] ra_hi_s, ra_lo_s;
+        assign spec_wr_s = !flush_here && spec_here && push_i && (
+            (pop_i && (cnt_q[h] != '0) && (tos_q[h]  == PTR_W'(s))) ||
+            ((!pop_i || (cnt_q[h] == '0)) && (tos_inc_w == PTR_W'(s))));
+        always_comb begin
+          ra_sel_s = 2'd0;
+          if (spec_wr_s) ra_sel_s = 2'd1;
+          if (!flush_here && res_here) begin
+            if (res_push_q && (t_push_slot_dn == PTR_W'(s))) ra_sel_s = 2'd3;
+            else if (t0_dn == PTR_W'(s))                     ra_sel_s = 2'd2;
+            else                                             ra_sel_s = 2'd0;
+          end
+        end
+        always_comb begin
+          unique case (ra_sel_s)
+            2'd1:    ra_hi_s = data_i[63:32];
+            2'd2:    ra_hi_s = res_top_q[63:32];
+            2'd3:    ra_hi_s = res_push_ra_q[63:32];
+            default: ra_hi_s = ra_q[h][s][63:32];
+          endcase
+        end
+        always_comb begin
+          unique case (ra_sel_s)
+            2'd1:    ra_lo_s = data_i[31:0];
+            2'd2:    ra_lo_s = res_top_q[31:0];
+            2'd3:    ra_lo_s = res_push_ra_q[31:0];
+            default: ra_lo_s = ra_q[h][s][31:0];
+          endcase
+        end
+        assign ra_d[h][s] = {ra_hi_s, ra_lo_s};
       end
     end
 `else

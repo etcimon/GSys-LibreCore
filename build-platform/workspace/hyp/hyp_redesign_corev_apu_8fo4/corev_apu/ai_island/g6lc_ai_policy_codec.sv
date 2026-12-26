@@ -167,8 +167,14 @@ assign ready_o = svt_bm_top_p17046_n23781 & ~win_busy; // r7 R5 window gate
     assign evaluate = f1_vld_q && (f1_new_batch_q || f1_features_q != state_q.signature);
     // Encode beside the signature comparison; apply evaluate only at the
     // candidate selection, keeping it out of the encoder's input path.
+    policy_code_t encoded_cand_c;
     assign encode_features = f1_features_q;
-    assign candidate = evaluate ? policy_encode(encode_features) : state_q.candidate;
+    assign encoded_cand_c  = policy_encode(encode_features);
+    for (genvar cb = 0; cb < $bits(policy_code_t); cb++) begin : gen_cand_b
+      logic ev_b;
+      assign ev_b = evaluate;
+      assign candidate[cb] = (ev_b & encoded_cand_c[cb]) | (~ev_b & state_q.candidate[cb]);
+    end
     assign miss = f1_vld_q && !f1_new_batch_q && state_q.prediction_pending &&
         ((state_q.predicted != candidate) || f1_mispredict_q);
     assign f1_evaluate_q = evaluate;

@@ -428,21 +428,26 @@ module g6lc_lsq #(
   // record IS the query.  The explicit ld_query_* port is honoured only
   // when no load-address event for the same id is staged this cycle.
   logic q_ev_valid;
-  always_comb begin
-    q_ev_valid = ev_query_valid;
-    for (int unsigned u = 0; u < NR_UPDATE; u++)
-      if (ev_addr_valid[u] && !ev_addr_is_st[u] &&
-          ev_addr_id[u] == ev_query_id)
-        q_ev_valid = 1'b0;
+  logic [NR_UPDATE-1:0] q_upd_clash;
+  for (genvar gu = 0; gu < NR_UPDATE; gu++) begin : gen_q_clash
+    assign q_upd_clash[gu] = ev_addr_valid[gu] && !ev_addr_is_st[gu] &&
+                             (ev_addr_id[gu] == ev_query_id);
   end
+  assign q_ev_valid = ev_query_valid && !(|q_upd_clash);
 
   // Query record's entry-resolved PC (for the virtual violation leaf).
+  // Per-bit column masked-OR gather (ld_q[i].id is unique across valid entries).
   logic [G6LCCfg.VLEN-1:0] q_ld_pc;
-  always_comb begin
-    q_ld_pc = '0;
-    for (int unsigned i = 0; i < LD_ENTRIES; i++)
-      if (ld_q[i].valid && ld_q[i].id == ev_query_id)
-        q_ld_pc = ld_q[i].pc;
+  logic [LD_ENTRIES-1:0]   q_ld_hit;
+  for (genvar gi = 0; gi < LD_ENTRIES; gi++) begin : gen_q_ld_hit
+    assign q_ld_hit[gi] = ld_q[gi].valid && (ld_q[gi].id == ev_query_id);
+  end
+  for (genvar gb = 0; gb < G6LCCfg.VLEN; gb++) begin : gen_q_ld_pc_bit
+    logic [LD_ENTRIES-1:0] pc_col;
+    for (genvar gi = 0; gi < LD_ENTRIES; gi++) begin : gen_c
+      assign pc_col[gi] = q_ld_hit[gi] & ld_q[gi].pc[gb];
+    end
+    assign q_ld_pc[gb] = |pc_col;
   end
 
   // ---------------- Stage C: banked CAM + age ----------------

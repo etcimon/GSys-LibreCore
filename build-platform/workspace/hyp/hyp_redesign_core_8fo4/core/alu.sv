@@ -196,25 +196,26 @@ module alu
     always_comb begin
       unique case ({A3EN, a3cls3_q})
         2'b11: r3_lo = result3_q[31:0];
-        2'b10: r3_lo = low_hold_q[31:0];
-        default: r3_lo = result_q[31:0];
+        default: r3_lo = low_hold_q[31:0];
       endcase
     end
     always_comb begin
       unique case ({A3EN, a3cls3_q})
         2'b11: r3_hi = result3_q[63:32];
-        2'b10: r3_hi = low_hold_q[63:32];
-        default: r3_hi = result_q[63:32];
+        default: r3_hi = low_hold_q[63:32];
       endcase
     end
     assign result3_eff = {r3_hi, r3_lo};
-    assign fwd_a0 = fwd_a_i[0] && !(A3EN && a3cls1_q);
+    // A3EN==0 (AluStages==2): result_d is 0 for LAT_ALU_FULL (the merged
+    // value lives in result_q = result_d | a3_d), so the distance-0 tap must
+    // not forward result_d for an A3-class op -- gate on a3cls1_q alone.
+    assign fwd_a0 = fwd_a_i[0] && !a3cls1_q;
     assign fwd_a1 = fwd_a_i[1] && !(A3EN && a3cls2_q);
-    assign fwd_a2 = fwd_a_i[2] && (!A3EN || a3cls3_q || low_hold_v_q);
+    assign fwd_a2 = fwd_a_i[2] && ((A3EN && a3cls3_q) || low_hold_v_q);
     assign fwd_a3 = fwd_a_i[3] && low_hold2_v_q;
-    assign fwd_b0 = fwd_b_i[0] && !(A3EN && a3cls1_q);
+    assign fwd_b0 = fwd_b_i[0] && !a3cls1_q;
     assign fwd_b1 = fwd_b_i[1] && !(A3EN && a3cls2_q);
-    assign fwd_b2 = fwd_b_i[2] && (!A3EN || a3cls3_q || low_hold_v_q);
+    assign fwd_b2 = fwd_b_i[2] && ((A3EN && a3cls3_q) || low_hold_v_q);
     assign fwd_b3 = fwd_b_i[3] && low_hold2_v_q;
     // Priority lives in a 2-bit code (distance 0, then 1, then 2). Each
     // half is its own unique case, so the wide select is one mux, not a
@@ -519,7 +520,10 @@ module alu
         fwd_tid4_q    <= '0;
       end else begin
         low_hold_q    <= result_q;
-        low_hold_v_q  <= !a3cls2_q;
+        // A3EN==0: keep the low_hold capture valid for LAT_ALU_FULL too --
+        // result_q already carries the merged result_d | a3_d, so dropping
+        // the hold on an A3-class op would starve the distance-2/3 taps.
+        low_hold_v_q  <= (!A3EN || !a3cls2_q);
         low_hold2_q   <= low_hold_q;
         low_hold2_v_q <= low_hold_v_q;
         fwd_tid4_q    <= fwd_tid3_q;
@@ -1018,7 +1022,9 @@ module alu
     assign result_o       = (A3EN && a3cls3_q) ? result3_q : result_q;
     assign alu_fwd_tid_o  = fwd_tid_q;
     assign alu_fwd_qtid_o = fwd_tid2_q;
-    assign alu_fwd_rtid_o = A3EN ? fwd_tid3_q : fwd_tid2_q;
+    // rtid tags the result3_q (A3) slot; alu_wrapper selects it only under
+    // x_s3 (A3EN), so fwd_tid3_q is exact there and a don't-care at A3EN==0.
+    assign alu_fwd_rtid_o = fwd_tid3_q;
     assign alu_fwd_htid_o = fwd_tid4_q;
     assign alu_s2_a3_o    = A3EN & a3cls2_q;
     assign alu_s3_a3_o    = A3EN & a3cls3_q;

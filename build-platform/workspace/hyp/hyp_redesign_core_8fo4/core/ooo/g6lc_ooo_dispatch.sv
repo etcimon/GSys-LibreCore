@@ -209,9 +209,10 @@ module g6lc_ooo_dispatch
   localparam int unsigned CKPT_W = $clog2(CKPT+1);
   localparam int unsigned PRF_MIRROR =
       (G6LCCfg.RVZacas && G6LCCfg.NrCommitPorts > 1) ? 2 : 1;
-  // All NP issue lanes are early-wake eligible: port NP-1 is a full ALU
-  // lane with a dedicated WB port under MultiAluWbEn/NrALUs>=4.
-  localparam int unsigned TAKE_EWB_NR = NP;
+  // Only lanes p < 3 are guaranteed stall-free at IRO for LAT_ALU_LOW under
+  // MultiAluWbEn (3 xalu lanes -> a2_ge3[0..2]==0, ref_cyc==0 -> res_admit==1);
+  // lanes p >= 3 can stall on a2_ge3 and wake only at iss_pop (T=2).
+  localparam int unsigned TAKE_EWB_NR = (NP < 3) ? NP : 3;
   // Early-load WB slots: the ld_valid-tapped load_early (always, under
   // IqEarlyWake) plus the IqGrantWake data_rvalid-tapped rvalid_early.
   localparam int unsigned LOAD_EWB_NR = 1 + (HypCfg.IqGrantWake ? 1 : 0);
@@ -1727,7 +1728,7 @@ module g6lc_ooo_dispatch
     // iqi_early_wake[p] adds only one 2-input AND gate after iqi_take[p].
     logic ewk_static_ok;
     assign ewk_static_ok = HypCfg.IqEarlyWake && (HypCfg.IqArbStages >= 2) &&
-                           G6LCCfg.MultiAluWbEn &&
+                           G6LCCfg.MultiAluWbEn && (p < 3) &&
                            !iqi_sbe[p].ex.valid && iqi_sbe[p].ooo_renamed &&
                            !tid_is_fpr_q[iqi_sbe[p].trans_id] &&
                            (iqi_prd[p] != '0) &&
@@ -1748,7 +1749,7 @@ module g6lc_ooo_dispatch
     // port for the incoming grant, so the grant-cycle wake may still fire
     // (matches iqi_take's own !iss_v_q || iss_pop eligibility). !iqi_valid
     // is retained so grant_ewk_safe stays mutually exclusive with iqi_take.
-    assign grant_ewk_safe[p] = grant_ewk_v[p] &&
+    assign grant_ewk_safe[p] = (p < TAKE_EWB_NR) && grant_ewk_v[p] &&
                                (!iss_v_q[p] || iss_pop[p]) &&
                                !iqi_valid[p] && !flush_i && !flush_unissued_i;
     assign iqi_early_wake[p] = iqi_take[p] && ewk_static_ok &&
@@ -1987,10 +1988,14 @@ module g6lc_ooo_dispatch
       .NR_READ    (PRF_NR),
       .NR_WRITE   (PRF_WR),
       .PRF_W      (PRF_W),
-      // IqGrantWake: also bypass the live (registered WB-flop) write inputs
-      // so a consumer reading a just-granted ALU-low op's prd sees the
-      // in-flight result one cycle before it commits to the array.
-      .LIVE_WB_BYP(HypCfg.IqGrantWake)
+      // LIVE_WB_BYP follows IqEarlyWake (the take/pop wakes), NOT
+      // IqGrantWake. The T=1 take-time wake retains a full cycle of
+      // IRO-stall immunity, so its consumers legitimately need the live
+      // (registered WB-flop) write inputs bypassed to see in-flight
+      // results. The T=0 grant wake had zero slack and is now disabled;
+      // tying the bypass to IqGrantWake left the safe wakes without the
+      // bypass they rely on once grant-wake is off.
+      .LIVE_WB_BYP(HypCfg.IqEarlyWake)
   ) i_prf (
       .clk_i,
       .rst_ni,
@@ -2001,6 +2006,111 @@ module g6lc_ooo_dispatch
       .wdata_i(prf_wdata),
       .we_i   (prf_we)
   );
+
+  // ----------------------------------------------------------------------
+  // PRF-RAW safety monitor (simulation only). dbg_prf_written_q[x]==1 means
+  // integer physical register x currently holds a committed value: it is
+  // set '1 at reset, cleared when a dispatch allocates x as a destination
+  // (grp_prd_q), and set again when a prf_we port writes x. At IRO, a
+  // non-spec-armed integer source (p_rs1/p_rs2, spec_ab==0) that is still
+  // unwritten -- and not being written this very cycle (the LIVE_WB_BYP
+  // path would forward fresh data) -- is consuming stale PRF contents.
+  // That is the exact signature of the IqGrantWake zero-slack RAW hazard:
+  // a consumer woken at T=0 reaches IRO at T=5 while its producer's prf_we
+  // has slipped to T=6, so the read returns pre-write garbage.
+  // Phys reg 0 is hart0's x0 (reserved, never a real source: rename maps
+  // rs==x0 and unused sources to p_rs==0), so it is never tracked.
+  // ----------------------------------------------------------------------
+  //pragma translate_off
+  logic [PRF_N-1:0]      dbg_prf_written_q;
+  logic [PRF_N-1:0]      dbg_prf_wr_now;
+  logic [NP-1:0][1:0]    dbg_prf_hit;   // per port {rs2_hit, rs1_hit}
+  int unsigned           dbg_prf_hit_n;
+  int unsigned           dbg_prf_raw_hits;
+  int unsigned           dbg_prf_cyc;
+
+  // Combinational detection. dbg_prf_wr_now marks phys regs receiving a
+  // prf_we write this cycle (LIVE_WB_BYP would forward that data, so a
+  // same-cycle read is not a violation). dbg_prf_hit[p][0]/[1] flag an
+  // IRO-time rs1/rs2 read of a phys reg that is still unwritten.
+  always_comb begin
+    dbg_prf_wr_now = '0;
+    for (int unsigned w = 0; w < PRF_WR; w++) begin
+      if (prf_we[w] && (prf_waddr[w] != '0))
+        dbg_prf_wr_now[int'(prf_waddr[w])] = 1'b1;
+    end
+    dbg_prf_hit   = '0;
+    dbg_prf_hit_n = 0;
+    if (rst_ni && !flush_i && !flush_unissued_i) begin
+      for (int unsigned p = 0; p < NP; p++) begin
+        if (issue_valid_o[p] && issue_ack_i[p] &&
+            iss_sbe_q[p].ooo_renamed && !iss_sbe_q[p].ex.valid) begin
+          // spec_ab[0]==rs1_spec pairs with p_rs1; spec_ab[1]==rs2_spec
+          // pairs with p_rs2 (g6lc_iq_bank spec_ab={rs2_spec,rs1_spec}).
+          // iss_fpa_q/iss_fpb_q mark FP operand-A/B reads: g6lc_rename_read
+          // still fills lane prs1/prs2 from the integer rename map for FP
+          // ops, so an FP source's p_rs* is not a real integer PRF read and
+          // must be excluded or the monitor false-positives on every FP op.
+          if ((iss_sbe_q[p].p_rs1 != 8'd0) && !iss_spec_ab_q[p][0] &&
+              !iss_fpa_q[p] &&
+              !dbg_prf_written_q[int'(iss_sbe_q[p].p_rs1)] &&
+              !dbg_prf_wr_now[int'(iss_sbe_q[p].p_rs1)]) begin
+            dbg_prf_hit[p][0] = 1'b1;
+            dbg_prf_hit_n    = dbg_prf_hit_n + 1;
+          end
+          if ((iss_sbe_q[p].p_rs2 != 8'd0) && !iss_spec_ab_q[p][1] &&
+              !iss_fpb_q[p] &&
+              !dbg_prf_written_q[int'(iss_sbe_q[p].p_rs2)] &&
+              !dbg_prf_wr_now[int'(iss_sbe_q[p].p_rs2)]) begin
+            dbg_prf_hit[p][1] = 1'b1;
+            dbg_prf_hit_n    = dbg_prf_hit_n + 1;
+          end
+        end
+      end
+    end
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin
+    if (!rst_ni) begin
+      dbg_prf_written_q <= '1;
+      dbg_prf_raw_hits  <= '0;
+      dbg_prf_cyc       <= '0;
+    end else begin
+      dbg_prf_cyc <= dbg_prf_cyc + 1;
+      // A dispatch that allocates an integer destination marks that phys
+      // reg unwritten until its producer's writeback lands.
+      for (int unsigned p = 0; p < NP; p++) begin
+        if (dispatch_ack_o[p] && !grp_is_fpr_rd_q[p] &&
+            (grp_prd_q[p] != '0) && grp_sbe_q[p].ooo_renamed &&
+            !grp_sbe_q[p].ex.valid && (grp_sbe_q[p].rd != '0))
+          dbg_prf_written_q[int'(grp_prd_q[p])] <= 1'b0;
+      end
+      // A prf_we write commits fresh data into the phys reg.
+      for (int unsigned w = 0; w < PRF_WR; w++) begin
+        if (prf_we[w] && (prf_waddr[w] != '0))
+          dbg_prf_written_q[int'(prf_waddr[w])] <= 1'b1;
+      end
+      dbg_prf_raw_hits <= dbg_prf_raw_hits + dbg_prf_hit_n;
+      // Rate-limited detail: first ~64 violations get a full $display line.
+      // $display (not $error/$fatal) so the monitor is strictly observational
+      // and can never abort the witness it is watching.
+      if (dbg_prf_raw_hits < 64) begin
+        for (int unsigned p = 0; p < NP; p++) begin
+          if (dbg_prf_hit[p][0])
+            $display("[PRF_RAW] cyc=%0d port=%0d pc=0x%0h tid=%0d op=%0d fu=%0d src=rs1 prs=%0d",
+                     dbg_prf_cyc, p, iss_sbe_q[p].pc,
+                     iss_sbe_q[p].trans_id, iss_sbe_q[p].op, iss_sbe_q[p].fu,
+                     iss_sbe_q[p].p_rs1);
+          if (dbg_prf_hit[p][1])
+            $display("[PRF_RAW] cyc=%0d port=%0d pc=0x%0h tid=%0d op=%0d fu=%0d src=rs2 prs=%0d",
+                     dbg_prf_cyc, p, iss_sbe_q[p].pc,
+                     iss_sbe_q[p].trans_id, iss_sbe_q[p].op, iss_sbe_q[p].fu,
+                     iss_sbe_q[p].p_rs2);
+        end
+      end
+    end
+  end
+  //pragma translate_on
 
   // ----------------------------------------------------------------------
   // Operand assemble from the staged record plus writeback bypass.
@@ -2422,7 +2532,8 @@ module g6lc_ooo_dispatch
 
   // Keep observability nets live.
   logic _unused;
-  assign _unused = |iqi_spec | |iss_spec_q | |iss_prd_q | ld_full | st_full;
+  assign _unused = |iqi_spec | |iss_spec_q | |iss_prd_q | ld_full | st_full |
+                   |grant_ewk_v | |grant_ewk_prd | |grant_ewk_safe | |iqi_early_wake;
 
   // svt-stage: class ISS decision
   // hyp8: no absorb claim -- the staged presentation is not hidden by

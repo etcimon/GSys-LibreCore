@@ -101,48 +101,51 @@ module g6lc_bp_gshare
     assign bht_prediction_o[i].taken = table_q[index][i].saturation_counter[1] == 1'b1;
   end
 
-  always_comb begin : update_gshare
-    table_d = table_q;
-    ghist_d = ghist_q;
+  // Row-local per-cell saturating counter update + separated GHR bank
+  // (eliminates monolithic 2D dynamic-LHS table_d[update_index][update_row_index]).
+  logic bht_upd_en;
+  assign bht_upd_en = bht_update_i.valid && (!G6LCCfg.DebugEn || !debug_mode_i);
+  assign table_d    = table_q;
 
-    if ((bht_update_i.valid && G6LCCfg.DebugEn && !debug_mode_i) ||
-        (bht_update_i.valid && !G6LCCfg.DebugEn)) begin
-      automatic logic [1:0] sat;
-      sat = table_q[update_index][update_row_index].saturation_counter;
-      table_d[update_index][update_row_index].valid = 1'b1;
-      if (sat == 2'b11) begin
-        if (!bht_update_i.taken) table_d[update_index][update_row_index].saturation_counter = sat - 2'b01;
-      end else if (sat == 2'b00) begin
-        if (bht_update_i.taken) table_d[update_index][update_row_index].saturation_counter = sat + 2'b01;
-      end else begin
-        if (bht_update_i.taken) table_d[update_index][update_row_index].saturation_counter = sat + 2'b01;
-        else table_d[update_index][update_row_index].saturation_counter = sat - 2'b01;
-      end
-      // FSE S5: shift taken into the resolve/train hart GHR (newest at LSB).
+  always_comb begin : p_ghist_upd
+    ghist_d = ghist_q;
+    if (bht_upd_en) begin
       ghist_d[train_hart_i] = {ghist_train[GHIST_LEN-2:0], bht_update_i.taken};
     end
   end
 
-  always_ff @(posedge clk_i or negedge rst_ni) begin
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_ghist_ff
     if (!rst_ni) begin
       ghist_q <= '0;
-      for (int unsigned r = 0; r < NR_ROWS; r++) begin
-        for (int unsigned c = 0; c < G6LCCfg.INSTR_PER_FETCH; c++) begin
-          table_q[r][c] <= '0;
-        end
-      end
     end else if (flush_bp_i) begin
-      // Clear only the active fetch hart's GHR; soft-invalidate shared table
       ghist_q[hart_i] <= '0;
-      for (int unsigned r = 0; r < NR_ROWS; r++) begin
-        for (int unsigned c = 0; c < G6LCCfg.INSTR_PER_FETCH; c++) begin
-          table_q[r][c].valid <= 1'b0;
-          table_q[r][c].saturation_counter <= 2'b10;
+    end else begin
+      ghist_q <= ghist_d;
+    end
+  end
+
+  for (genvar gr = 0; gr < NR_ROWS; gr++) begin : gen_row
+    logic row_hit;
+    assign row_hit = bht_upd_en && (update_index == INDEX_BITS'(gr));
+    for (genvar gc = 0; gc < G6LCCfg.INSTR_PER_FETCH; gc++) begin : gen_col
+      logic cell_hit;
+      logic [1:0] sat_cur, sat_nxt;
+      assign cell_hit   = row_hit && (update_row_index == ROW_INDEX_BITS'(gc));
+      assign sat_cur    = table_q[gr][gc].saturation_counter;
+      assign sat_nxt[1] = bht_update_i.taken ? (|sat_cur) : (&sat_cur);
+      assign sat_nxt[0] = bht_update_i.taken ? (sat_cur[1] | ~sat_cur[0])
+                                             : (sat_cur[1] & ~sat_cur[0]);
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_cell_ff
+        if (!rst_ni) begin
+          table_q[gr][gc] <= '0;
+        end else if (flush_bp_i) begin
+          table_q[gr][gc].valid              <= 1'b0;
+          table_q[gr][gc].saturation_counter <= 2'b10;
+        end else if (cell_hit) begin
+          table_q[gr][gc].valid              <= 1'b1;
+          table_q[gr][gc].saturation_counter <= sat_nxt;
         end
       end
-    end else begin
-      table_q <= table_d;
-      ghist_q <= ghist_d;
     end
   end
 

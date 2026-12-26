@@ -601,31 +601,56 @@ module instr_realign
           ci_new[cb*8 +: 8] | (carry_instr_q[cb*8 +: 8] & {8{keep_c}});
     end
     // FastContinuation: the split PC is window_last_pc for every side.
-    assign ca_fin[side] = cv_s[side] ? window_last_pc : carry_addr_q;
+    // Per-byte companion select avoids 64-bit ternary broadcast on cv_s[side].
+    for (genvar cab_s = 0; cab_s < G6LCCfg.VLEN / 8; cab_s++) begin : gen_ca_fin_b
+      logic cvs_b;
+      assign cvs_b = cv_s[side];
+      assign ca_fin[side][8*cab_s +: 8] =
+          ({8{cvs_b}}  & window_last_pc[8*cab_s +: 8]) |
+          ({8{~cvs_b}} & carry_addr_q[8*cab_s +: 8]);
+    end
   end
 
-  // Separate per-field/per-slot companion selectors keep b_carry_ok from
-  // accumulating a ~900-bit bare ternary select broadcast load.
+  // Per-byte companion selectors keep carry_ok & a_valid_q fanout <= 8 bits
+  // per copy instead of 32/64-bit replications.
   for (genvar k = 0; k < G6LCCfg.INSTR_PER_FETCH; k++) begin : gen_slot_mux
-    logic cok_v, cok_i, cok_a, cok_b, cok_o;
+    logic cok_v;
     assign cok_v = carry_ok & a_valid_q;
-    assign cok_i = carry_ok & a_valid_q;
-    assign cok_a = carry_ok & a_valid_q;
-    assign cok_b = carry_ok & a_valid_q;
-    assign cok_o = carry_ok & a_valid_q;
     assign b_slot_valid[k] = cok_v ? (b_valid & sv_s[1][k]) : (b_valid & sv_s[0][k]);
-    assign b_slot_instr[k] = ({32{cok_i}} & si_s[1][k]) | ({32{~cok_i}} & si_s[0][k]);
-    assign b_slot_addr[k]  = ({G6LCCfg.VLEN{cok_a}} & sa_s[1][k]) | ({G6LCCfg.VLEN{~cok_a}} & sa_s[0][k]);
-    assign b_slot_base[k]  = ({G6LCCfg.VLEN{cok_b}} & sb_s[1][k]) | ({G6LCCfg.VLEN{~cok_b}} & sb_s[0][k]);
-    assign b_slot_off[k]   = ({G6LCCfg.VLEN{cok_o}} & so_s[1][k]) | ({G6LCCfg.VLEN{~cok_o}} & so_s[0][k]);
+    for (genvar ib = 0; ib < 4; ib++) begin : gen_ib
+      logic cok_ib;
+      assign cok_ib = carry_ok & a_valid_q;
+      assign b_slot_instr[k][8*ib +: 8] =
+          ({8{cok_ib}} & si_s[1][k][8*ib +: 8]) | ({8{~cok_ib}} & si_s[0][k][8*ib +: 8]);
+    end
+    for (genvar ab = 0; ab < G6LCCfg.VLEN / 8; ab++) begin : gen_ab
+      logic cok_ab, cok_bb, cok_ob;
+      assign cok_ab = carry_ok & a_valid_q;
+      assign cok_bb = carry_ok & a_valid_q;
+      assign cok_ob = carry_ok & a_valid_q;
+      assign b_slot_addr[k][8*ab +: 8] =
+          ({8{cok_ab}} & sa_s[1][k][8*ab +: 8]) | ({8{~cok_ab}} & sa_s[0][k][8*ab +: 8]);
+      assign b_slot_base[k][8*ab +: 8] =
+          ({8{cok_bb}} & sb_s[1][k][8*ab +: 8]) | ({8{~cok_bb}} & sb_s[0][k][8*ab +: 8]);
+      assign b_slot_off[k][8*ab +: 8] =
+          ({8{cok_ob}} & so_s[1][k][8*ab +: 8]) | ({8{~cok_ob}} & so_s[0][k][8*ab +: 8]);
+    end
   end
-  logic cok_cv, cok_ci, cok_ca;
+  logic cok_cv;
   assign cok_cv = carry_ok & a_valid_q;
-  assign cok_ci = carry_ok & a_valid_q;
-  assign cok_ca = carry_ok & a_valid_q;
   assign carry_valid_d = cok_cv ? cv_s[1] : cv_s[0];
-  assign carry_instr_d = cok_ci ? ci_fin[1] : ci_fin[0];
-  assign carry_addr_d  = cok_ca ? ca_fin[1] : ca_fin[0];
+  for (genvar cb2 = 0; cb2 < 2; cb2++) begin : gen_ci_d
+    logic cok_cib;
+    assign cok_cib = carry_ok & a_valid_q;
+    assign carry_instr_d[8*cb2 +: 8] =
+        ({8{cok_cib}} & ci_fin[1][8*cb2 +: 8]) | ({8{~cok_cib}} & ci_fin[0][8*cb2 +: 8]);
+  end
+  for (genvar cab = 0; cab < G6LCCfg.VLEN / 8; cab++) begin : gen_ca_d
+    logic cok_cab;
+    assign cok_cab = carry_ok & a_valid_q;
+    assign carry_addr_d[8*cab +: 8] =
+        ({8{cok_cab}} & ca_fin[1][8*cab +: 8]) | ({8{~cok_cab}} & ca_fin[0][8*cab +: 8]);
+  end
 
   // ------------------------------------------------------------------
   // Stage-B registers — all module outputs are registered

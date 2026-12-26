@@ -262,11 +262,15 @@ module g6lc_ai_exec
   // publication. Both bindings expose one signed 32-bit value and
   // extend it only at the result assignment. With an accumulator,
   // retain r92's single five-operand sum (modulo 2^32).
-  if (NrRgprPorts >= 3) begin : gen_dot4a_sum
-    assign dot4a_sum_s = 32'(dot4_s_p[0]) + 32'(dot4_s_p[1])
-                      + 32'(dot4_s_p[2]) + 32'(dot4_s_p[3]) + dot4a_acc_s;
-  end else begin : gen_no_dot4a_sum
-    assign dot4a_sum_s = 32'(dot4_s_sum);
+  if (Dot4Stages == 1) begin : gen_dot4_s1_sums
+    if (NrRgprPorts >= 3) begin : gen_dot4a_sum
+      assign dot4a_sum_s = 32'(dot4_s_p[0]) + 32'(dot4_s_p[1])
+                        + 32'(dot4_s_p[2]) + 32'(dot4_s_p[3]) + dot4a_acc_s;
+    end else begin : gen_no_dot4a_sum
+      assign dot4a_sum_s = 32'(dot4_s_sum);
+    end
+  end else begin : gen_dot4_s2_nosum
+    assign dot4a_sum_s = '0;
   end
   if (NrRgprPorts >= 3) begin : gen_dot4a_acc
     assign dot4a_acc_s = signed'(registers_i[2][31:0]);
@@ -366,10 +370,15 @@ module g6lc_ai_exec
     end
     //pragma translate_on
   end
-  assign dot4_s_sum = 18'(dot4_s_p[0]) + 18'(dot4_s_p[1])
-                   + 18'(dot4_s_p[2]) + 18'(dot4_s_p[3]);
-  assign dot4_u_sum = 18'(dot4_u_p[0]) + 18'(dot4_u_p[1])
-                   + 18'(dot4_u_p[2]) + 18'(dot4_u_p[3]);
+  if (Dot4Stages == 1) begin : gen_dot4_sum18
+    assign dot4_s_sum = 18'(dot4_s_p[0]) + 18'(dot4_s_p[1])
+                     + 18'(dot4_s_p[2]) + 18'(dot4_s_p[3]);
+    assign dot4_u_sum = 18'(dot4_u_p[0]) + 18'(dot4_u_p[1])
+                     + 18'(dot4_u_p[2]) + 18'(dot4_u_p[3]);
+  end else begin : gen_dot4_nosum18
+    assign dot4_s_sum = '0;
+    assign dot4_u_sum = '0;
+  end
 
   // r91 Dot4Stages==2: the issue cycle registers the four per-lane
   // products (17-bit, sign- or zero-extended per opcode), the DOT4A

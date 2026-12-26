@@ -558,8 +558,13 @@ module wt_dcache_ctrl
       // registered rd_data_q, on the ==1 combinational rd_data_c. ==1 enters
       // here straight from MISS_WAIT.
       MISS_RTRN_V: begin
+        rd_req_o = req_port_i.data_req;
         state_d = IDLE;
         req_port_o.data_rvalid = 1'b1;
+        if (rd_ack_i && req_port_i.data_req) begin
+          state_d = READ;
+          req_port_o.data_gnt = 1'b1;
+        end
       end
       //////////////////////////////////
       // replay read request

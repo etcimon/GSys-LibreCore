@@ -500,8 +500,15 @@ module instr_queue
   // A118 exact identity: when lo_partial holds, push_address == taken[0], so
   // (lo_partial && !address_overflow) === (lo_partial && !(full_address && taken[0])).
   // Eliminates push_address (5.5) + address_overflow (4.2) off replay_addr_o.
-  assign replay_addr_o = (lo_partial && rest_found && !(full_address && taken[0]))
-      ? rest_addr : exception_addr_i;
+  // Per-byte companion select eliminates the 64-bit ternary broadcast load on
+  // replay_addr_o while keeping exact bit-identical replay address selection.
+  for (genvar rb = 0; rb < G6LCCfg.VLEN / 8; rb++) begin : gen_replay_addr_b
+    logic sel_rest_b;
+    assign sel_rest_b = lo_partial && rest_found && !(full_address && taken[0]);
+    assign replay_addr_o[8*rb +: 8] =
+        ({8{sel_rest_b}}  & rest_addr[8*rb +: 8]) |
+        ({8{~sel_rest_b}} & exception_addr_i[8*rb +: 8]);
+  end
 
   // ----------------------
   // Downstream interface

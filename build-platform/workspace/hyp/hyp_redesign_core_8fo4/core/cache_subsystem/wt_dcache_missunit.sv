@@ -402,18 +402,19 @@ always_ff @(posedge clk_i or negedge rst_ni) begin
   logic                store_pending;
   logic [NumPorts-1:0] miss_req_base;
 
-  always_comb begin : p_load_tx_coll
-    load_tx_collision = '0;
-    for (int p = 0; p < NumPorts; p++) begin
-      if (miss_req_i[p] && !miss_we_i[p]) begin
-        for (int k = 0; k < G6LCCfg.DCACHE_MAX_TX; k++) begin
-          load_tx_collision[p] |=
-              (miss_paddr_i[p][G6LCCfg.PLEN-1:G6LCCfg.DCACHE_OFFSET_WIDTH]
-               == tx_paddr_i[k][G6LCCfg.PLEN-1:G6LCCfg.DCACHE_OFFSET_WIDTH])
-              && tx_vld_i[k];
-        end
-      end
+  // Reuse the parallel per-port TX collision vector (port_tx_coll) directly,
+  // eliminating the duplicate procedural p_load_tx_coll loop (22.2 FO4 saved).
+  logic [NumPorts-1:0] port_tx_coll;
+  for (genvar gp = 0; gp < NumPorts; gp++) begin : gen_port_tx_coll
+    logic [G6LCCfg.DCACHE_MAX_TX-1:0] txc_v;
+    for (genvar gk = 0; gk < G6LCCfg.DCACHE_MAX_TX; gk++) begin : gen_tx
+      assign txc_v[gk] =
+          (miss_paddr_i[gp][G6LCCfg.PLEN-1:G6LCCfg.DCACHE_OFFSET_WIDTH] ==
+           tx_paddr_i[gk][G6LCCfg.PLEN-1:G6LCCfg.DCACHE_OFFSET_WIDTH]) &&
+          tx_vld_i[gk];
     end
+    assign port_tx_coll[gp]      = |txc_v;
+    assign load_tx_collision[gp] = miss_req_i[gp] & ~miss_we_i[gp] & port_tx_coll[gp];
   end
 
   assign store_pending = miss_req_i[NumPorts-1] & miss_we_i[NumPorts-1];
@@ -496,16 +497,18 @@ always_ff @(posedge clk_i or negedge rst_ni) begin
   // would overwrite the other. Same-line misses are a subset of same-set, so
   // this also preserves the "wait for the in-flight fill, then hit" behaviour.
   // vld_q|vld_q1 preserves the original 2-cycle write->read visibility window.
-  always_comb begin : p_rdrd_coll
-    mshr_rdrd_collision = '0;
-    for (int k = 0; k < NumPorts; k++) begin
-      for (int i = 0; i < MSHR_DEPTH; i++) begin
-        mshr_rdrd_collision[k] |=
-            (mshr_q[i].paddr[G6LCCfg.DCACHE_INDEX_WIDTH-1:G6LCCfg.DCACHE_OFFSET_WIDTH] ==
-             miss_paddr_i[k][G6LCCfg.DCACHE_INDEX_WIDTH-1:G6LCCfg.DCACHE_OFFSET_WIDTH])
-            && (mshr_vld_q[i] | mshr_vld_q1[i]);
-      end
+  // Vectorized MSHR & TX collision checks (A118 late-select + H-PT2 genvar
+  // reduction): evaluate per-port x per-TX compares in parallel with
+  // miss_port_idx arbitration, then select the 1-bit collision result.
+  for (genvar gk = 0; gk < NumPorts; gk++) begin : gen_rdrd_coll
+    logic [MSHR_DEPTH-1:0] rdrd_v;
+    for (genvar gi = 0; gi < MSHR_DEPTH; gi++) begin : gen_m
+      assign rdrd_v[gi] =
+          (mshr_q[gi].paddr[G6LCCfg.DCACHE_INDEX_WIDTH-1:G6LCCfg.DCACHE_OFFSET_WIDTH] ==
+           miss_paddr_i[gk][G6LCCfg.DCACHE_INDEX_WIDTH-1:G6LCCfg.DCACHE_OFFSET_WIDTH]) &&
+          (mshr_vld_q[gi] | mshr_vld_q1[gi]);
     end
+    assign mshr_rdrd_collision[gk] = |rdrd_v;
   end
   for (genvar k = 0; k < NumPorts; k++) begin : gen_rdrd_collision_d
     assign mshr_rdrd_collision_d[k] = (!miss_req_i[k]) ? 1'b0 : mshr_rdrd_collision_q[k] | mshr_rdrd_collision[k];
@@ -513,23 +516,17 @@ always_ff @(posedge clk_i or negedge rst_ni) begin
 
   // read/write collision, stalls the corresponding request: the write port
   // [NumPorts-1] waits while its cacheline matches ANY in-flight read fill.
-  always_comb begin : p_rdwr_coll
-    mshr_rdwr_collision = 1'b0;
-    for (int i = 0; i < MSHR_DEPTH; i++) begin
-      mshr_rdwr_collision |=
-          (mshr_q[i].paddr[G6LCCfg.PLEN-1:G6LCCfg.DCACHE_OFFSET_WIDTH] ==
-           miss_paddr_i[NumPorts-1][G6LCCfg.PLEN-1:G6LCCfg.DCACHE_OFFSET_WIDTH])
-          && mshr_vld_q[i];
-    end
+  logic [MSHR_DEPTH-1:0] rdwr_coll_v;
+  for (genvar gi = 0; gi < MSHR_DEPTH; gi++) begin : gen_rdwr_coll
+    assign rdwr_coll_v[gi] =
+        (mshr_q[gi].paddr[G6LCCfg.PLEN-1:G6LCCfg.DCACHE_OFFSET_WIDTH] ==
+         miss_paddr_i[NumPorts-1][G6LCCfg.PLEN-1:G6LCCfg.DCACHE_OFFSET_WIDTH]) &&
+        mshr_vld_q[gi];
   end
+  assign mshr_rdwr_collision = |rdwr_coll_v;
 
-  // read collides with inflight TX
-  always_comb begin : p_tx_coll
-    tx_rdwr_collision = 1'b0;
-    for (int k = 0; k < G6LCCfg.DCACHE_MAX_TX; k++) begin
-      tx_rdwr_collision |= (miss_paddr_i[miss_port_idx][G6LCCfg.PLEN-1:G6LCCfg.DCACHE_OFFSET_WIDTH] == tx_paddr_i[k][G6LCCfg.PLEN-1:G6LCCfg.DCACHE_OFFSET_WIDTH]) && tx_vld_i[k];
-    end
-  end
+  // read collides with inflight TX (1-bit late-select off port_tx_coll)
+  assign tx_rdwr_collision = port_tx_coll[miss_port_idx];
 
   ///////////////////////////////////////////////////////
   // to memory

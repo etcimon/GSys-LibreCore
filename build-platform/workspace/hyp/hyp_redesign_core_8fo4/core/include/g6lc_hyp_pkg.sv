@@ -152,6 +152,11 @@ package g6lc_hyp_pkg;
     // extra PRF writeback port at grant instead of waiting for iqi_take.
     // Requires the staged arbiter (IqArbStages>=2) so the grant record is
     // stable, and IqEarlyWake so the consumer-side wake path exists.
+    // HELD AT 0 (Hyp8/Hyp8Deep): the T=0 grant wake gives a woken consumer
+    // ZERO slack to IRO -- a 1-cycle producer stall at iqi_take/IRO slips
+    // prf_we one cycle late and the consumer reads stale PRF data
+    // (proven silent-corruption -> early-mm-init kernel panics). The
+    // consumer-side IqEarlyWake path retains full IRO-stall immunity.
     bit IqGrantWake;
   } g6lc_hyp_cfg_t;
 
@@ -268,7 +273,11 @@ package g6lc_hyp_pkg;
       IqArbStages: 2,
       FpuLatOverride: 1'b1,
       LsqCamBanks: 2,
-      WbufPipelined: 1'b1,
+      // Part V-1: drop the W1/W2 request pipeline + registered data_gnt so a
+      // committed store grants combinationally (gen_w_live, data_gnt=e_accept
+      // on the request cycle) -- ~1 cyc/store drain vs ~3. sv-timing: the
+      // wbuffer critical cone is the fixup forward (31.5 FO4), not the grant.
+      WbufPipelined: 1'b0,
       LoadPubStages: 1,
       LoadExPubStages: 1,
       IqSteerStages: 1,
@@ -287,7 +296,7 @@ package g6lc_hyp_pkg;
       SmtCycleQuantum: 16384,
       FeNextlineTagged: 1'b1,
       IqEarlyWake: 1'b1,
-      IqGrantWake: 1'b1
+      IqGrantWake: 1'b0
   };
 
   // r76 deep-publish profile: Hyp8 with LoadPubStages==2. The registered
@@ -350,7 +359,7 @@ package g6lc_hyp_pkg;
       SmtCycleQuantum: 16384,
       FeNextlineTagged: 1'b1,
       IqEarlyWake: 1'b1,
-      IqGrantWake: 1'b1
+      IqGrantWake: 1'b0
   };
 
   // r127: the profile the integrated core has actually run. Until r127
