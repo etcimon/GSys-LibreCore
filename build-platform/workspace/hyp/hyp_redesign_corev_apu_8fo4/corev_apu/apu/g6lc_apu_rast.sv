@@ -745,8 +745,9 @@ module g6lc_apu_rast
     logic [1:0]     tv_v_q;
     logic [3:0]     tv_st_q;
     logic           vdiv_q;
-    // Cut C (pipe4_w): S_F_V0 exit pre-launch tag consumed by S_F_VW1 —
-    // armed at ik_q==4, or at ik_q==3 when unit_norm_w exits early —
+    // Cut C (pipe4_w): S_F_VW1 pre-launch tag — armed by t_prelaunch_vw1
+    // on the accepted S_F_V0 exit (ik_q==4, or ik_q==3 under unit_norm_w)
+    // or on the accepted S_F_VW0 write —
     // 0 = none, 1 = next-varying op0 already issued on all four lanes,
     // 2 = next-fragment N_c already issued on lanes B/C/D.
     logic [1:0]     vw1_pre_q;
@@ -2464,8 +2465,10 @@ module g6lc_apu_rast
 
     // Issue op1 after op0 overlapped either FragCoord or varying writeback.
     // acc = the just-computed op0 fma*_res forwarded through fp*_c_q,
-    // bit-identical to the S_F_V0 ik_q==1 op1 arm.
-    task automatic t_fv1op(input logic [2:0] loc);
+    // bit-identical to the S_F_V0 ik_q==1 op1 arm.  held=1 (split_hold_q)
+    // keeps the parked fp3_c_q/fp4_c_q addends across an S_F_W0 XY retry
+    // instead of refetching fma3_res/fma4_res.
+    task automatic t_fv1op(input logic [2:0] loc, input logic held);
       fp_kind_q <= 2'd0; fp_mod_q <= 1'b0; fp_iss_q <= 1'b1;
       fp_o_q <= 2'd0; fp_a_q <= pv_q[1];
       fp_b_q <= var_q[1][loc][0]; fp_c_q <= fma_res;
@@ -2474,10 +2477,12 @@ module g6lc_apu_rast
       fp2_b_q <= var_q[1][loc][1]; fp2_c_q <= fma2_res;
       fp3_mod_q <= 1'b0; fp3_iss_q <= 1'b1;
       fp3_o_q <= 2'd0; fp3_a_q <= pv_q[1];
-      fp3_b_q <= var_q[1][loc][2]; fp3_c_q <= fma3_res;
+      fp3_b_q <= var_q[1][loc][2];
+      if (!held) fp3_c_q <= fma3_res;
       fp4_mod_q <= 1'b0; fp4_iss_q <= 1'b1;
       fp4_o_q <= 2'd0; fp4_a_q <= pv_q[1];
-      fp4_b_q <= var_q[1][loc][3]; fp4_c_q <= fma4_res;
+      fp4_b_q <= var_q[1][loc][3];
+      if (!held) fp4_c_q <= fma4_res;
     endtask
 
     // Issue op2 after op1 overlapped either FragCoord or varying
@@ -4405,16 +4410,28 @@ module g6lc_apu_rast
       assign dpipe_busy = 1'b0;  assign dpipe_addr = '0;
       assign dpipe_fill_v = 1'b0;
     end
+    // A new fragment's XY normally starts a different run. Start the
+    // previous queued run during edge math, but keep drain pixels open
+    // for adjacent colour writes. Only accepted beats change ownership.
+    logic wc_from_queue_q;
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) wc_from_queue_q <= 1'b0;
+      else if (RopWcEn && HasPixBe && pipe4_w && wc_pix_ready &&
+               (drain_write || wq_v_q[0])) wc_from_queue_q <= !drain_write;
+    end
+    wire record_flush_w = pipe4_w && st_q == S_F_LE0 && wc_from_queue_q;
     // flush_i pushes any buffered combiner beats out at barrier states —
     // every state that waits on wq_empty_w (reads, clear bursts, wave
     // launches, draw finish) plus S_IDLE between works.  Mid-fragment
     // states are excluded so adjacent pixels keep coalescing, except a
     // predicted cold depth miss (depth_miss_w) which starts the drain
-    // early so the coming depth read does not queue behind older stores.
+    // early so the coming depth read does not queue behind older stores,
+    // and record_flush_w which starts draining a completed queued run
+    // during the next fragment's edge math.
     // CS-2b: S_MPW only flushes for non-disjoint traffic; an fso_q read
     // leaves the combiner collecting so consecutive opaque pixels merge.
     assign wc_flush_w = RopWcEn && !drain_write && !wq_v_q[0] &&
-        ((depth_miss_w && !dpipe_busy && !dpipe_hit_w) ||
+        (record_flush_w || (depth_miss_w && !dpipe_busy && !dpipe_hit_w) ||
          (st_q inside {S_IDLE, S_CLR_X, S_CLR_B, S_CLR_BW,
                        S_VS_ISS, S_FLUSH, S_DGATE, S_FIN_OK, S_FIN_BAD}) ||
          (st_q == S_MPW && !mp_disjoint_rd_w));
@@ -4580,10 +4597,15 @@ module g6lc_apu_rast
     wire        frag_bank_hold_w = drain_v_q && (drain_bank_q == wr_bank_q);
 
     // C/D are free during z01 and WSUM. Only speculate for direct XY
-    // candidates; a divide, bank hold or queue stall discards the work.
+    // candidates; a divide detour discards the work, while an XY queue
+    // or bank stall retains the high pair in the C/D addend flops.
     wire split_first_w = first_smooth_w && !dr_q.depth_bounds_en &&
                          (!dr_q.da_valid || help_q || dr_q.fs_late);
     wire split_take_w = split_first_w && st_q == S_F_LE0 && ik_q == 5'd5;
+    // Set when the ik5 inline split XY stalls in S_F_W0: the op0 high pair
+    // is parked in fp3_c_q/fp4_c_q while conv_q[2:3] keeps the low pair, so
+    // the retry resumes at op1 instead of discarding and restarting op0.
+    logic split_hold_q;
     task automatic t_first_pair(input logic upper, input logic [31:0] p0);
       fp3_o_q <= 2'd2; fp3_mod_q <= 1'b0; fp3_iss_q <= 1'b1;
       fp3_a_q <= p0; fp3_b_q <= var_q[0][first_var_w[2:0]][{upper,1'b0}]; fp3_c_q <= '0;
@@ -4591,17 +4613,52 @@ module g6lc_apu_rast
       fp4_a_q <= p0; fp4_b_q <= var_q[0][first_var_w[2:0]][{upper,1'b1}]; fp4_c_q <= '0;
     endtask
 
+    // Cut C: pre-launch the next unit of work on the accepted low
+    // varying write so S_F_VW1 resumes the chain one ik-step ahead — no
+    // speculative fp issue while the write is stalled.  vw1_pre_q records
+    // which (default-cleared pre-case):
+    //   1 = next-varying op0 already issued on all 4 lanes
+    //   2 = next-fragment N_c already issued on lanes B/C/D
+    //   0 = nothing pre-issued -> legacy S_F_VW1 path.
+    task automatic t_prelaunch_vw1;
+      if ((nva_w != 4'd8) &&
+          !dr_q.fs_per_vtx_mask[nva_w[2:0]]) begin
+        t_fv0op0(nva_w[2:0]);
+        vw1_pre_q <= 2'd1;
+      end else if ((nva_w == 4'd8) && ahead_mode &&
+                   fold_nobf_w && ahead_valid_q &&
+                   ((lane_q != 2'd3 && !ahead_is_quad_q) ||
+                    (lane_q == 2'd3 && slot_valid_q &&
+                     ahead_is_quad_q))) begin
+        // next fragment's N_c = ahead_cv_q*rcpa on lanes B/C/D
+        // (results land in fma2/3/4_res at S_F_VW1); lane A stays idle —
+        // z0 is issued there by t_frag_done.
+        fp2_o_q <= 2'd2; fp2_mod_q <= 1'b0;
+        fp2_a_q <= ahead_cv_q[0]; fp2_b_q <= rcpa_q;
+        fp2_c_q <= '0; fp2_iss_q <= 1'b1;
+        fp3_o_q <= 2'd2; fp3_mod_q <= 1'b0;
+        fp3_a_q <= ahead_cv_q[1]; fp3_b_q <= rcpa_q;
+        fp3_c_q <= '0; fp3_iss_q <= 1'b1;
+        fp4_o_q <= 2'd2; fp4_mod_q <= 1'b0;
+        fp4_a_q <= ahead_cv_q[2]; fp4_b_q <= rcpa_q;
+        fp4_c_q <= '0; fp4_iss_q <= 1'b1;
+        vw1_pre_q <= 2'd2;
+      end
+    endtask
+
     // Both FragCoord entry paths issue the next interpolation op only on
     // an accepted XY push: op0 normally, or op1 when the C/D lanes already
-    // produced op0 during S_F_LE0 (split_take_w).  W1 holds the
-    // registered operands and the ik_q tag across backpressure so it
-    // issues the following op; neither consumes the reciprocal, so an
-    // accepted background divide is safe.
+    // produced op0 during S_F_LE0 (split_take_w) or parked it across an
+    // S_F_W0 retry (split_hold_q).  W1 holds the registered operands and
+    // the ik_q tag across backpressure so it issues the following op;
+    // neither consumes the reciprocal, so an accepted background divide is
+    // safe.
     task automatic t_frag_xy(input logic [31:0] x, input logic [31:0] y);
       t_wq({32'h0, fsi_wr_w} + f_mulfsin({10'h0, f_q}), {y, x}, 8'hFF);
-      if (split_take_w) begin
-        // Low pair parked at ik4, high pair forwarded from ik5.
-        t_fv1op(first_var_w[2:0]);
+      if (split_take_w || split_hold_q) begin
+        // Low pair parked at ik4, high pair forwarded from ik5 — or held
+        // in fp3_c_q/fp4_c_q while the XY push waited in S_F_W0.
+        t_fv1op(first_var_w[2:0], split_hold_q);
         fp_c_q <= conv_q[2];
         fp2_c_q <= conv_q[3];
         ik_q <= 5'd2;
@@ -4616,7 +4673,16 @@ module g6lc_apu_rast
     // metadata or varying work may advance before XY is queued.
     task automatic t_try_frag_xy(input logic [31:0] x, input logic [31:0] y);
       if (wq_ok && !frag_bank_hold_w) t_frag_xy(x, y);
-      else st_q <= S_F_W0;
+      else begin
+        // Preserve the high product pair in the idle C/D addend flops.
+        // The low pair stays in conv_q[2:3] throughout the XY retry.
+        if (split_take_w) begin
+          fp3_c_q <= fma3_res;
+          fp4_c_q <= fma4_res;
+          split_hold_q <= 1'b1;
+        end
+        st_q <= S_F_W0;
+      end
     endtask
 
     // D32 is already a float. Keep the comparison behind the texel flop
@@ -4935,6 +5001,7 @@ module g6lc_apu_rast
         fp_ret_q <= S_IDLE; fp_iss_q <= 1'b0;
         ik_q <= '0; rsd_q <= 1'b0; rdiv_q <= 1'b0;
         tv_v_q <= '0; tv_st_q <= '0; vdiv_q <= 1'b0; vw1_pre_q <= '0;
+        split_hold_q <= 1'b0;
         cy_q <= '0; cx_q <= '0; clr_s_q <= '0;
         clr_blen_q <= '0; clr_brem_q <= '0; clr_baddr_q <= '0;
         clr_mp_out_q <= 1'b0;
@@ -5209,6 +5276,9 @@ module g6lc_apu_rast
         end else if (!(st_q inside {S_TVP_A, S_TVP})) begin
           vdiv_q <= 1'b0;
         end
+        // split_hold_q survives an S_F_W0 XY stall only until the push is
+        // accepted (or the fragment leaves W0); clear it in every other case.
+        if (st_eff != S_F_W0 || (wq_ok && !frag_bank_hold_w)) split_hold_q <= 1'b0;
         // Keep the tag with the held FMA operands until the second write
         // is accepted. S_F_V0 can arm a new tag later in this same block.
         if (st_eff != S_F_VW1 || wq_ok) vw1_pre_q <= 2'd0;
@@ -8290,7 +8360,7 @@ module g6lc_apu_rast
                     t_fv2op(first_var_w[2:0]);
                     ik_q <= 5'd3;
                   end else begin
-                    t_fv1op(first_var_w[2:0]);
+                    t_fv1op(first_var_w[2:0], 1'b0);
                     ik_q <= 5'd2;
                   end
                   st_q <= S_F_V0;
@@ -8448,35 +8518,10 @@ module g6lc_apu_rast
                   t_wq({32'h0, fsi_wr_w} + f_mulfsin({10'h0, f_q}) +
                        64'd16 + {28'h0, lc_q[2:0], 4'h0},
                        {fma2_res, fma_res}, 8'hFF);
-                  // Cut C: pre-launch the next unit of work one cycle
-                  // early so S_F_VW1 resumes the chain one ik-step ahead.
-                  // vw1_pre_q records which (default-cleared pre-case):
-                  //   1 = next-varying op0 already issued on all 4 lanes
-                  //   2 = next-fragment N_c already issued on lanes B/C/D
-                  //   0 = nothing pre-issued -> legacy S_F_VW1 path.
-                  if ((nva_w != 4'd8) &&
-                      !dr_q.fs_per_vtx_mask[nva_w[2:0]]) begin
-                    t_fv0op0(nva_w[2:0]);
-                    vw1_pre_q <= 2'd1;
-                  end else if ((nva_w == 4'd8) && ahead_mode &&
-                               fold_nobf_w && ahead_valid_q &&
-                               ((lane_q != 2'd3 && !ahead_is_quad_q) ||
-                                (lane_q == 2'd3 && slot_valid_q &&
-                                 ahead_is_quad_q))) begin
-                    // next fragment's N_c = ahead_cv_q*rcpa on lanes B/C/D
-                    // (results land in fma2/3/4_res at S_F_VW1); lane A
-                    // stays idle — z0 is issued there by t_frag_done.
-                    fp2_o_q <= 2'd2; fp2_mod_q <= 1'b0;
-                    fp2_a_q <= ahead_cv_q[0]; fp2_b_q <= rcpa_q;
-                    fp2_c_q <= '0; fp2_iss_q <= 1'b1;
-                    fp3_o_q <= 2'd2; fp3_mod_q <= 1'b0;
-                    fp3_a_q <= ahead_cv_q[1]; fp3_b_q <= rcpa_q;
-                    fp3_c_q <= '0; fp3_iss_q <= 1'b1;
-                    fp4_o_q <= 2'd2; fp4_mod_q <= 1'b0;
-                    fp4_a_q <= ahead_cv_q[2]; fp4_b_q <= rcpa_q;
-                    fp4_c_q <= '0; fp4_iss_q <= 1'b1;
-                    vw1_pre_q <= 2'd2;
-                  end
+                  // Cut C: pre-launch the next unit of work on this
+                  // accepted exit so S_F_VW1 resumes the chain one
+                  // ik-step ahead (see t_prelaunch_vw1).
+                  t_prelaunch_vw1();
                   st_q <= S_F_VW1;
                 end else begin
                   vw1_pre_q <= 2'd0;
@@ -8620,6 +8665,16 @@ module g6lc_apu_rast
               t_wq({32'h0, fsi_wr_w} + f_mulfsin({10'h0, f_q}) +
                    64'd16 + {28'h0, lc_q[2:0], 4'h0},
                    {conv_q[1], conv_q[0]}, 8'hFF);
+              if (pipe4_w) begin
+                // Match the S_F_V0 exit: hold all four lanes idle, then let
+                // the prelaunch assert only the lanes it needs.  This is
+                // the same tag schedule the direct S_F_V0->S_F_VW1 route
+                // uses, moved onto the accepted write so nothing is
+                // speculated while the queue is full.
+                fp_iss_q  <= 1'b0; fp2_iss_q <= 1'b0;
+                fp3_iss_q <= 1'b0; fp4_iss_q <= 1'b0;
+                t_prelaunch_vw1();
+              end
               st_q <= S_F_VW1;
             end
           end
@@ -8627,9 +8682,9 @@ module g6lc_apu_rast
             if (wq_ok) begin
               // Cut C: vw1_pre_q still reads its pre-clear value this
               // cycle (the pre-case default-clear lands next edge), so
-              // the branches below and t_frag_done see what the S_F_V0
-              // exit (ik4, or ik3 under unit_norm_w) armed.  The flag
-              // self-clears via that default.
+              // the branches below and t_frag_done see what the accepted
+              // S_F_V0 exit (ik4, or ik3 under unit_norm_w) or S_F_VW0
+              // write armed.  The flag self-clears via that default.
               t_wq({32'h0, fsi_wr_w} + f_mulfsin({10'h0, f_q}) +
                    64'd16 + {28'h0, lc_q[2:0], 4'h0} + 64'd8,
                    {conv_q[3], conv_q[2]}, 8'hFF);
@@ -8642,9 +8697,9 @@ module g6lc_apu_rast
                   !dr_q.fs_per_vtx_mask[nva_w[2:0]]) begin
                 if (vw1_pre_q == 2'd1) begin
                   // Cut C: op0 for nva_w was pre-issued at the prior
-                  // S_F_V0 ik4 — launch op1 now (acc = op0's fma*_res)
+                  // accepted write — launch op1 now (acc = op0's fma*_res)
                   // and resume S_F_V0 at ik_q==2 (op2).
-                  t_fv1op(nva_w[2:0]);
+                  t_fv1op(nva_w[2:0], 1'b0);
                   ik_q <= 5'd2;
                 end else begin
                   // CS-1: pre-issue op0 for the next varying location so
@@ -10213,6 +10268,20 @@ module g6lc_apu_rast
     wire interp_div_wait = pipe4_w && st_q == S_F_V0 && ik_q == 5'd5 && rdiv_q;
     wire interp_vary = pipe4_w && st_q == S_F_V0;
     wire interp_edges = pipe4_w && st_q == S_F_LE0;
+    wire interp_xy = pipe4_w && st_q == S_F_W0;
+    wire interp_zw = pipe4_w && st_q == S_F_W1;
+    wire interp_vwrite = pipe4_w && (st_q inside {S_F_VW0, S_F_VW1});
+    wire interp_full = (interp_xy || interp_zw || interp_vwrite) && !wq_ok;
+    wire interp_bank = interp_xy && wq_ok && frag_bank_hold_w;
+    wire interp_reuse = split_hold_q && interp_xy && wq_ok && !frag_bank_hold_w;
+    assert property (@(posedge clk_i) disable iff (!rst_ni)
+        split_hold_q |-> (interp_xy && first_smooth_w && !fp3_iss_q && !fp4_iss_q));
+    assert property (@(posedge clk_i) disable iff (!rst_ni)
+        (split_hold_q && !interp_reuse) |=> split_hold_q &&
+          $stable({conv_q[3],conv_q[2],fp4_c_q,fp3_c_q}));
+    assert property (@(posedge clk_i) disable iff (!rst_ni)
+        interp_reuse |=> (st_q == S_F_W1 && ik_q == 5'd2 && !split_hold_q &&
+          {fp4_c_q,fp3_c_q,fp2_c_q,fp_c_q} == $past({fp4_c_q,fp3_c_q,conv_q[3],conv_q[2]})));
     assert property (@(posedge clk_i) disable iff (!rst_ni)
         (st_q == S_F_LE0 && split_first_w && (ik_q == 5'd4 || ik_q == 5'd5))
         |-> (fma3_ov && fma4_ov));

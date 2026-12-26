@@ -303,6 +303,8 @@ module tb_g6lc_apu_rast;
     $display("RCP_WINDOW PASS inputs=512 boundaries=2");
   end
   int unsigned edge_cycles[NE_TB], vary_cycles[NE_TB], div_wait[NE_TB], window_hits[NE_TB];
+  int unsigned iw_xy[NE_TB], iw_zw[NE_TB], iw_vwrite[NE_TB];
+  int unsigned iw_qfull[NE_TB], iw_bank_hold[NE_TB], iw_reused[NE_TB];
   // ---- summed FP0 class counters across all raster pipes ---------------
   // The cluster fans one g6lc_apu_rast out per 16-row strip; each pipe's
   // gen_cls partitions ITS OWN busy cycles.  The final report sums every
@@ -316,11 +318,19 @@ module tb_g6lc_apu_rast;
     always_ff @(posedge clk or negedge rst_n) begin
       if (!rst_n) begin
         edge_cycles[p] <= 0; vary_cycles[p] <= 0; div_wait[p] <= 0; window_hits[p] <= 0;
+        iw_xy[p] <= 0; iw_zw[p] <= 0; iw_vwrite[p] <= 0;
+        iw_qfull[p] <= 0; iw_bank_hold[p] <= 0; iw_reused[p] <= 0;
       end else begin
         if (dut.gen_on.g_pipe[p].i_rast.gen_on.interp_edges) edge_cycles[p] <= edge_cycles[p]+1;
         if (dut.gen_on.g_pipe[p].i_rast.gen_on.interp_vary) vary_cycles[p] <= vary_cycles[p]+1;
         if (dut.gen_on.g_pipe[p].i_rast.gen_on.interp_div_wait) div_wait[p] <= div_wait[p]+1;
         if (dut.gen_on.g_pipe[p].i_rast.gen_on.interp_window_hit) window_hits[p] <= window_hits[p]+1;
+        if (dut.gen_on.g_pipe[p].i_rast.gen_on.interp_xy) iw_xy[p] <= iw_xy[p]+1;
+        if (dut.gen_on.g_pipe[p].i_rast.gen_on.interp_zw) iw_zw[p] <= iw_zw[p]+1;
+        if (dut.gen_on.g_pipe[p].i_rast.gen_on.interp_vwrite) iw_vwrite[p] <= iw_vwrite[p]+1;
+        if (dut.gen_on.g_pipe[p].i_rast.gen_on.interp_full) iw_qfull[p] <= iw_qfull[p]+1;
+        if (dut.gen_on.g_pipe[p].i_rast.gen_on.interp_bank) iw_bank_hold[p] <= iw_bank_hold[p]+1;
+        if (dut.gen_on.g_pipe[p].i_rast.gen_on.interp_reuse) iw_reused[p] <= iw_reused[p]+1;
       end
     end
     for (genvar k = 0; k < 11; k++) begin : g_clsk
@@ -338,6 +348,10 @@ module tb_g6lc_apu_rast;
       for (int p = 0; p < NE_TB; p++) cls_tot[k] += cls_cyc[p][k];
     end
   end
+
+  task automatic show_writeback(input int p);
+    $display("INTERP_WRITE id=%0d xy=%0d zw=%0d vw=%0d full=%0d bank=%0d reused=%0d", p, iw_xy[p], iw_zw[p], iw_vwrite[p], iw_qfull[p], iw_bank_hold[p], iw_reused[p]);
+  endtask
 
   // ---- vgpages stub: ALLOC_PRIV answers with distinct carve bases ------
   // The cluster serialises the pipes' ALLOC_PRIV requests; each accept
@@ -1562,6 +1576,7 @@ module tb_g6lc_apu_rast;
     end
     active = 0;
     for (int p = 0; p < NE_TB; p++) begin
+      show_writeback(p);
       $display("INTERP_PIPE id=%0d edges=%0d vary=%0d div_wait=%0d near_hits=%0d", p, edge_cycles[p], vary_cycles[p], div_wait[p], window_hits[p]);
       $display("DRAW_PIPE id=%0d setup=%0d scan=%0d interp=%0d depth=%0d fs_pending=%0d fswait=%0d merge=%0d drain=%0d mp_stall=%0d",
                p, cls_cyc[p][4], cls_cyc[p][6], cls_cyc[p][7], cls_cyc[p][8],
@@ -6023,8 +6038,10 @@ module tb_g6lc_apu_rast;
              rstat[95:64]);
     // FP0 stage-class split of the busy cycles, summed across every
     // raster pipe (cls_tot[k] aggregates g_pipe[p].gen_cls for all p).
-    for (int p = 0; p < NE_TB; p++)
+    for (int p = 0; p < NE_TB; p++) begin
+      show_writeback(p);
       $display("INTERP_PIPE id=%0d edges=%0d vary=%0d div_wait=%0d near_hits=%0d", p, edge_cycles[p], vary_cycles[p], div_wait[p], window_hits[p]);
+    end
     $display("PERFR rast ctl=%0d clear=%0d gather=%0d vswait=%0d setup=%0d clip=%0d scan=%0d interp=%0d depth=%0d fswait=%0d merge=%0d mpw=%0d mpn=%0d fpw=%0d fpn=%0d",
              cls_tot[0], cls_tot[1], cls_tot[2], cls_tot[3], cls_tot[4],
              cls_tot[5], cls_tot[6], cls_tot[7], cls_tot[8], cls_tot[9],

@@ -359,3 +359,47 @@ starvation, pipe imbalance, startup and drain in wall time.
    alone. Compare against the [Vulkan interpolation rules](https://docs.vulkan.org/spec/latest/chapters/primsrast.html)
    and the bit-exact oracle, including non-unit W, clipping and helpers.
    First prototype readiness/ownership independently of arithmetic changes.
+
+## Cuts M and N: retain split products and drain between fragment records
+
+M keeps the high pair of the first smooth product in the idle C/D addend
+registers when XY cannot issue. The low pair stays in `conv_q[2:3]`.
+`split_hold_q` authorizes reuse only at the accepted W0 retry. Assertions
+check ownership, stability and all four addends after acceptance. Direct
+and retried low varying writes now share `t_prelaunch_vw1`; neither starts
+the next operation until the low write is accepted.
+
+M alone saved just 171 wall cycles despite 12,303 accepted reuses. N
+addresses the stall itself: the next record normally starts a different
+burst (176-byte stride). During `S_F_LE0`, request a flush if the last
+accepted combiner input came from the queue rather than the colour drain.
+This is a source bit, not an address classifier. Both inputs must be idle
+and the combiner still decides when the drain bank is available.
+
+Local assertion-enabled `bash verif/run-hyp8-apu.sh fps 8 8`:
+
+| Metric | L (`10c5dec55`) | M | M + N |
+| --- | ---: | ---: | ---: |
+| Corpus wall cycles | 355674 | 355503 | 349300 |
+| Interpolation engine-cycles | 422655 | 420186 | 402210 |
+| FP issue events | 1430930 | 1389674 | 1377624 |
+| Opaque w64 | 3311 | 3311 | 3257 |
+| Blend w64 | 6720 | 6675 | 6518 |
+| Depth w64 | 9802 | 9802 | 9230 |
+| Batch/fault w64 | 94203 | 94139 | 92507 |
+
+`INTERP_WRITE` counts state occupancy since reset, not transaction counts.
+The final corpus spent 14,391 cycles in W0, 72,931 in W1 and 78,247 in
+VW0/VW1 across the engines. Of those, 40,313 cycles lacked queue credit
+(M: 43,871). `bank` counts only W0 holds with credit, and `reused` counts
+accepted held products (3,342). Inline writes belong to their issuing
+states. No bank-only waits occurred in the corpus; the separate fault
+workload exercised 94 on pipe 0. Next split the blocked cycles by W1 vs
+VW and by drain priority vs combiner backpressure before changing arbitration.
+
+Both variants passed all 97 cases, 70,817 checks, reciprocal window checks,
+unchanged QSTAT, four scale workloads and fault recovery with zero batch
+barriers. Two control bits per enabled pixel pipe, no new payload storage,
+FMA, clock or ABI. Review held-addend enables and flush fanout for timing.
+FP issue counts are not power measurements. Grouped-port, legacy and
+full SoC qualification remain separate from these local diagnostics.
