@@ -192,3 +192,33 @@ cache hits stayed at 64 / 1,848; the 7.83% depth draw reduction came
 without more hits. No interface, clock, software or discovery changes.
 Check cache-hit to flush and depth-compare to XY issue timing before
 signoff. Legacy and grouped topologies were not rerun for this cut.
+
+## Cut I: separate write conflicts from cache index collisions
+
+Local `bash verif/run-hyp8-apu.sh fps 8 8` diagnostics against `011dddbf1`:
+
+| Cycles | H | Four-entry queue (rejected) | Beat matching (kept) |
+| --- | ---: | ---: | ---: |
+| Corpus wall | 374856 | 375905 | 374761 |
+| Interpolation, engine sum | 495923 | 487896 | 495925 |
+| Opaque w64 | 3542 | 3533 | 3542 |
+| Blend w64 | 8058 | 8725 | 6911 |
+| Depth w64 | 10025 | 10109 | 10025 |
+| Batch/fault w64 | 100223 | 100191 | 100223 |
+
+Buffering a complete XY/ZW/vec4 record reduced interpolation occupancy
+but increased wall time and cost 274 extra state bits per pixel pipe.
+Keep two entries and assert the valid prefix, head stability under stalls
+and ordered promotion on a pop, including simultaneous enqueue.
+
+Instead, both cache readers now suppress hits for pending writes to the
+same 8-byte beat, not unrelated writes at the same index. Only matching
+snoops override fill bytes. Dual matching writes still invalidate rather
+than assuming an order. Blend pipe 0 drain cycles fell from 6,588 to
+4,829. The larger tag comparisons need timing review; no new state or
+software interface. Both runs passed 97 cases and 70,817 checks with
+unchanged QSTAT and successful recovery. These are not scene FPS.
+
+`bash verif/run-hyp8-apu.sh rcache` is also in standard CI. It exercises
+both ports at 8 and 16 entries, including addresses differing only in bit
+31, pending and accepted partial writes, conflicting snoops and flush.

@@ -75,17 +75,18 @@ module g6lc_apu_tile_rcache #(
   wire [TW-1:0] s1_tag  = snoop1_addr_i[31 -: TW];
   wire          s1_hiok = ~(|snoop1_addr_i[63:32]);
 
-  // Index-level conservative pending-snoop suppression (<= 3 FO4 4-bit compare
-  // instead of 61-bit compare; safe because hits are advisory).
-  wire a_snoop_busy = (snoop0_pend_i & (s0_idx == a_idx)) |
-                      (snoop1_pend_i & (s1_idx == a_idx));
-  wire b_snoop_busy = (snoop0_pend_i & (s0_idx == b_idx)) |
-                      (snoop1_pend_i & (s1_idx == b_idx));
-
-  // H-PT3 9+8+8 chunked 25-bit tag equality + H-PT2/A104 per-byte one-hot data update
-  function automatic logic f_tag_eq(input logic [24:0] a, input logic [24:0] b);
-    return (a[7:0] == b[7:0]) & (a[15:8] == b[15:8]) & (a[24:16] == b[24:16]);
+  // Parameterized full-width tag equality — TW tracks Entries so the
+  // compare is never truncated to a fixed 25-bit slice.
+  function automatic logic f_tag_eq(input logic [TW-1:0] a, input logic [TW-1:0] b);
+    return a == b;
   endfunction
+
+  // A pending write blocks only its own 8-byte beat. An unrelated
+  // fragment record may share an index without touching cached data.
+  wire a_snoop_busy = (snoop0_pend_i && s0_hiok && s0_idx == a_idx && f_tag_eq(s0_tag, a_tag)) ||
+                      (snoop1_pend_i && s1_hiok && s1_idx == a_idx && f_tag_eq(s1_tag, a_tag));
+  wire b_snoop_busy = (snoop0_pend_i && s0_hiok && s0_idx == b_idx && f_tag_eq(s0_tag, b_tag)) ||
+                      (snoop1_pend_i && s1_hiok && s1_idx == b_idx && f_tag_eq(s1_tag, b_tag));
 
   assign rd_a_hit_o  = valid_q[a_idx] & f_tag_eq(tag_q[a_idx], a_tag) &
                        a_hiok & ~flush_i & ~a_snoop_busy;
@@ -103,8 +104,9 @@ module g6lc_apu_tile_rcache #(
                                            : (valid_q[e] & f_tag_eq(tag_q[e], s0_tag)));
     wire s1_match   = s1_hiok & (f_hit_idx ? f_tag_eq(s1_tag, f_tag)
                                            : (valid_q[e] & f_tag_eq(tag_q[e], s1_tag)));
-    wire inv_s_w    = flush_i | (s0_hit_idx & s1_hit_idx) |
-                      (f_hit_idx & ((s0_hit_idx & ~s0_match) | (s1_hit_idx & ~s1_match)));
+    // Byte enables already exclude nonmatching snoops. Only two writes
+    // to the same resident (or incoming) beat lack an ordering rule.
+    wire inv_s_w = flush_i | (s0_hit_idx & s0_match & s1_hit_idx & s1_match);
     wire set_v_w    = ~inv_s_w & f_hit_idx;
 
     always_ff @(posedge clk_i or negedge rst_ni) begin

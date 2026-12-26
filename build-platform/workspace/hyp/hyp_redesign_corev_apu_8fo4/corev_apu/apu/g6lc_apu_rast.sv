@@ -10142,6 +10142,16 @@ module g6lc_apu_rast
              (ec[0] === ec_ref_w[0]) &&
              (ec[1] === ec_ref_w[1]) &&
              (ec[2] === ec_ref_w[2])));
+    for (genvar j = 1; j < $bits(wq_v_q); j++) begin : g_wq_order
+      wire [135:0] row = {wq_addr_q[j], wq_data_q[j], wq_strb_q[j]};
+      wire [135:0] prev_row = {wq_addr_q[j-1], wq_data_q[j-1], wq_strb_q[j-1]};
+      assert property (@(posedge clk_i) disable iff (!rst_ni)
+          wq_v_q[j] |-> wq_v_q[j-1]);
+      assert property (@(posedge clk_i) disable iff (!rst_ni)
+          (wq_pop && wq_v_q[j]) |=> wq_v_q[j-1] && prev_row == $past(row));
+      assert property (@(posedge clk_i) disable iff (!rst_ni)
+          (!wq_pop && wq_v_q[j-1]) |=> wq_v_q[j-1] && $stable(prev_row));
+    end
     // Non-owned clear strips may skip to completion with a busy queue.
     // Only an owned beat must hold. Check actual pushes inside t_wq.
     wire clr_owned = (PipeCount <= 1 || f_pipe_owns_y(cy_q)) &&

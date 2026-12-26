@@ -29,7 +29,7 @@ case "${1:-check}" in
       standard|full) ;;
       *) echo 'expected quick, standard or full' >&2; exit 2 ;;
     esac
-    for test in cfg ports dp; do bash verif/run-hyp8-apu.sh "$test"; done
+    for test in cfg ports rcache dp; do bash verif/run-hyp8-apu.sh "$test"; done
     bash verif/run-hyp8-apu.sh rast-lint 4 2
     if [[ $G6LC_COVERAGE == full ]]; then
       for test in apmem apmem-cluster cmdexec xfer rop-wc tex tex-shared shwave rast; do
@@ -41,6 +41,14 @@ case "${1:-check}" in
     ;;
   model) shift; exec python3 "$tools/apu_fps_model.py" "$@" ;;
   dp) exec bash verif/tb/dp/run-dp-tx.sh ;;
+  rcache)
+    out="$TMPDIR/hyp8-tile-rcache"
+    mkdir -p "$out"
+    "$VERILATOR" --binary --timing --assert -j "${APU_BUILD_JOBS:-4}" --Mdir "$out" \
+      corev_apu/apu/g6lc_apu_tile_rcache.sv verif/tb/apu/tb_g6lc_apu_tile_rcache.sv \
+      --top-module tb_g6lc_apu_tile_rcache
+    exec "$out/Vtb_g6lc_apu_tile_rcache"
+    ;;
   ports)
     out="${TMPDIR:-/tmp}/hyp8-rast-ports"
     mkdir -p "$out"
@@ -104,5 +112,5 @@ case "${1:-check}" in
   rast|shwave|apmem|apmem-cluster|tex|tex-shared|rop-wc|xfer|cmdexec)
     export APU_RAST_OUT="${APU_RAST_OUT:-$TMPDIR/legacy-rast}"
     exec bash "verif/tb/apu/run-apu-$1.sh" ;;
-  *) echo "usage: $0 check|ci|model [args]|lint [scalar|smt2|mc]|cfg|dp|ports|fps|rast-lint [pipes [ports]]|scale|rast|shwave|apmem|apmem-cluster|tex|tex-shared|rop-wc|xfer|cmdexec" >&2; exit 2 ;;
+  *) echo "usage: $0 check|ci|model [args]|lint [scalar|smt2|mc]|cfg|dp|ports|rcache|fps|rast-lint [pipes [ports]]|scale|rast|shwave|apmem|apmem-cluster|tex|tex-shared|rop-wc|xfer|cmdexec" >&2; exit 2 ;;
 esac
