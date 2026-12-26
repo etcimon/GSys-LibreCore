@@ -1772,6 +1772,8 @@ module g6lc_apu_rast
     // with the quad-FMA array (InterpFmaLanes>=4), so the fp3/fp4 lanes
     // it borrows always exist.  InterpPipeEn=0 or IFMA<4 -> legacy.
     wire          pipe4_w = InterpPipeEn && (InterpFmaLanes >= 4);
+    wire first_smooth_w = pipe4_w && !(|dr_q.fs_bary_mask) &&
+                          first_var_w != 4'd8 && !dr_q.fs_per_vtx_mask[first_var_w[2:0]];
     // Wave-42 (Cut 1.2A): fast residual-NR 1/wsum on i_fma under
     // pipe4_w (6 FMAs over ik5,8..13 — still ~2x faster than i_dsq).  rcp_fast_w selects it at S_F_LE0 ik5 for normal finite
     // WSUM (every other exponent keeps the i_dsq divider); rcp_y0_w is
@@ -2443,9 +2445,7 @@ module g6lc_apu_rast
       fp4_b_q <= var_q[0][loc][3]; fp4_c_q <= '0;
     endtask
 
-    // Cut C: issue the quad-FMA op1 (pv1*V1[loc][c] + acc) for varying
-    // location loc on all four lanes — the step S_F_VW1 launches when
-    // vw1_pre_q==1 (op0 for loc was pre-issued at the prior S_F_V0 ik4).
+    // Issue op1 after op0 overlapped either FragCoord or varying writeback.
     // acc = the just-computed op0 fma*_res forwarded through fp*_c_q,
     // bit-identical to the S_F_V0 ik_q==1 op1 arm.
     task automatic t_fv1op(input logic [2:0] loc);
@@ -4538,6 +4538,15 @@ module g6lc_apu_rast
     // on a bank the drain is reading.
     wire        frag_bank_hold_w = drain_v_q && (drain_bank_q == wr_bank_q);
 
+    // Both FragCoord entry paths issue op0 only on an accepted XY push.
+    // W1 holds the registered operands across backpressure; op0 does not
+    // consume the reciprocal, so an accepted background divide is safe.
+    task automatic t_frag_xy(input logic [31:0] x, input logic [31:0] y);
+      t_wq({32'h0, fsi_wr_w} + f_mulfsin({10'h0, f_q}), {y, x}, 8'hFF);
+      if (first_smooth_w) t_fv0op0(first_var_w[2:0]);
+      st_q <= S_F_W1;
+    endtask
+
     // Latch the two FragCoord conversions and run S_F_PXI's depth-bounds /
     // early-Z select inline.  When the select resolves to S_F_W0 and the
     // write queue has room, S_F_W0's only action — the {px,py} record push
@@ -4561,9 +4570,7 @@ module g6lc_apu_rast
         db_ret_q  <= pxi_dbret_w;
       end
       if ((pxi_nxt_w == S_F_W0) && wq_ok && !frag_bank_hold_w) begin
-        t_wq({32'h0, fsi_wr_w} + f_mulfsin({10'h0, f_q}),
-             {f_pxc(py_q), f_pxc(px_q)}, 8'hFF);
-        st_q <= S_F_W1;
+        t_frag_xy(f_pxc(px_q), f_pxc(py_q));
       end else
         st_q <= pxi_nxt_w;
     endtask
@@ -7453,10 +7460,10 @@ module g6lc_apu_rast
                 // ik3, z/WSUM at ik4 — every fp op sees bit-identical
                 // operands and opcodes to the serial ik0..6 chain in the
                 // else branch, just issued one cycle earlier per stage.
-                // !need_rs_w exits at ik5 (6 cycles vs 7); need_rs_w
-                // launches DIV(1.0,WSUM) at ik5 and waits at ik6/ik7.
-                if (ik_q == 5'd5 && !need_rs_w) begin
-                  // no rs_q consumer: skip DIV entirely, latch WSUM/z
+                // Test the rounded WSUM, not vertex W: even equal vertex
+                // weights can sum to a neighbouring float after rounding.
+                if (ik_q == 5'd5 && (!need_rs_w || fma2_res == 32'h3f800000)) begin
+                  if (need_rs_w) rs_q <= 32'h3f800000;
                   frag_invw_q <= fma2_res;
                   fz_q        <= fma_res;
                   fp_iss_q  <= 1'b0; fp2_iss_q <= 1'b0;
@@ -8172,9 +8179,7 @@ module g6lc_apu_rast
             // before frag-complete (t_pxi_fold routes here too when the
             // bank is held), so no fs_*_q[wr_bank_q] write can slip past.
             if (wq_ok && !frag_bank_hold_w) begin
-              t_wq({32'h0, fsi_wr_w} + f_mulfsin({10'h0, f_q}),
-                   {conv_q[1], conv_q[0]}, 8'hFF);
-              st_q <= S_F_W1;
+              t_frag_xy(conv_q[0], conv_q[1]);
             end
           end
           S_F_W1: begin
@@ -8236,7 +8241,7 @@ module g6lc_apu_rast
                 end
               end else begin
                 // Case4 smooth first location (hot): push FragCoord.w/z
-                // now and run op0..op2 while the divider finishes; the
+                // now and run op1..op2 while the divider finishes; the
                 // S_F_V0 ik5 sub-step covers a still-in-flight rs_q at
                 // op3, so no rdiv drain is needed here.
                 if (wq_ok) begin
@@ -8244,8 +8249,8 @@ module g6lc_apu_rast
                        {frag_invw_q, fz_q}, 8'hFF);
                   lc_q <= first_var_w;
                   c_q  <= '0;
-                  t_fv0op0(first_var_w[2:0]);
-                  ik_q <= 5'd1;
+                  t_fv1op(first_var_w[2:0]);
+                  ik_q <= 5'd2;
                   st_q <= S_F_V0;
                 end
               end
@@ -10184,6 +10189,7 @@ module g6lc_apu_rast
     assert property (@(posedge clk_i) disable iff (!rst_ni)
         (fma_iv || fma2_iv || dq_iv || cv_iv) |->
         (st_q == S_FPW || st_q == S_F_LE0 || st_q == S_F_V0 ||
+         (st_q == S_F_W1 && first_smooth_w && !dq_iv && !cv_iv) ||
          st_q == S_ROP_DI || st_q == S_F_VW1 || st_q == S_F_LSET ||
          st_q == S_TVP_A || st_q == S_TVP ||
          st_q inside {S_F_WB0, S_F_WB1, S_F_WB2}));
@@ -10197,9 +10203,12 @@ module g6lc_apu_rast
     assert property (@(posedge clk_i) disable iff (!rst_ni)
         (fma_ov || fma2_ov || cv_ov) |->
         (st_q == S_FPW || st_q == S_F_LE0 || st_q == S_F_V0 ||
+         (st_q == S_F_W1 && first_smooth_w && !cv_ov) ||
          (st_q == S_F_VW1 && pipe4_w && vw1_pre_q != 0 && !cv_ov) ||
          st_q == S_ROP_DI || st_q == S_TVP_A || st_q == S_TVP ||
          st_q inside {S_F_WB0, S_F_WB1, S_F_WB2}));
+    assert property (@(posedge clk_i) disable iff (!rst_ni)
+        (st_q == S_F_W1 && first_smooth_w) |-> (fma_ov && fma2_ov && fma3_ov && fma4_ov));
     assert property (@(posedge clk_i) disable iff (!rst_ni)
         (vw1_pre_q == 2'd2 && wq_ok) |-> (fold_lane_w || fold_quad_w));
     assert property (@(posedge clk_i) disable iff (!rst_ni)

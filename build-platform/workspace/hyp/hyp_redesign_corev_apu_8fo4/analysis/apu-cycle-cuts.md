@@ -81,3 +81,33 @@ The first Hyp-only compile used the CPU's fixed-latency FPnew datapath.
 It elaborated but failed the result-state assertion. The measured builds
 use the APU's latency-compatible FMA and converter, not the CPU variants.
 Do not reuse the historical whole-board FO4 result as timing evidence.
+
+## Cut E: overlap FragCoord and bypass an exact unit reciprocal
+
+With four pipelined lanes, both the inline and queued FragCoord XY pushes
+start the first smooth varying's multiply. The Z/W push consumes that
+result only when accepted. Held operands preserve it across queue stalls;
+an assertion checks all four result valids. Barycentric and PerVertexKHR
+records keep their existing dispatch. Normalization still waits for the
+reciprocal. Only a **rounded** WSUM of `0x3f800000` bypasses a required
+reciprocal, returning exactly +1.0. Equal vertex W alone is insufficient.
+
+Local Verilator diagnostic, `bash verif/run-hyp8-apu.sh fps 8 8` with
+assertions, compared with `effa77713`. Both changes measured together:
+97 cases, 70,817 checks, unchanged QSTAT, zero batch barriers and successful
+fault recovery.
+
+| Cycles | C+D | E | Reduction |
+| --- | ---: | ---: | ---: |
+| Corpus wall | 435033 | 394080 | 9.41% |
+| Interpolation, engine sum | 686121 | 541650 | 21.06% |
+| Opaque w64 | 4095 | 4082 | 0.32% |
+| Blend w64 | 10480 | 9079 | 13.37% |
+| Depth w64 | 12646 | 11616 | 8.14% |
+| Batch/fault w64 | 123956 | 112199 | 9.48% |
+
+On opaque pipe 0, interpolation fell by only 17 cycles while drain busy
+rose from 1,322 to 1,835. Inspect queue backpressure and drain arbitration
+before predicting further gains. No additional FP units or storage; the
+WSUM equality decode and first-varying issue enable need timing review.
+These are bench cycles, not measured scene FPS.
