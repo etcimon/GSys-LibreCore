@@ -173,7 +173,7 @@ module g6lc_apu_exec
       endcase
     end
 
-    fpnew_fma #(
+    g6lc_apu_fpnew_fma #(
       .FpFormat(fpnew_pkg::FP32),
       .NumPipeRegs(1),
       .PipeConfig(fpnew_pkg::BEFORE),

@@ -431,6 +431,11 @@ module g6lc_apu_rast
       S_T1ZF,
       S_T2SA, S_T2SF, S_T2SM, S_T2SC, S_T2YA, S_T2YF, S_T2YM, S_T2YC,
       S_T2ZF,
+      // Cut D (InterpPipeEn): zero-bubble + i_dsq-overlapped vertex
+      // transform.  S_TVP_A waits for the background 1/w(i_dsq) operand
+      // accept (dq_ir) so fp_*_q is free for the i_fma/i_cvt stream;
+      // S_TVP runs the per-vertex NDC/viewport op chain one op/cycle.
+      S_TVP_A, S_TVP,
       S_PR_AREA, S_PR_SHF, S_PR_BBX,
       S_PR_RCI, S_PR_RCD, S_PR_VF, S_PR_VF2,
       // Wave3: S_PR_VB is an mp_ret_q marker (never a st_q value) that
@@ -731,6 +736,19 @@ module g6lc_apu_rast
     // grabbed in the always_ff tail and rs_q is first consumed at
     // S_F_W1, which holds until rdiv_q clears.
     logic           rdiv_q;
+    // Cut D (InterpPipeEn): pipelined vertex-transform state.  tv_v_q is
+    // the vertex being transformed (0,1,2); tv_st_q the one-op/cycle
+    // pipeline step (0..13); vdiv_q marks a background i_dsq 1/w divide
+    // for vertex tv_v_q+1 still in flight — dq_res is captured into
+    // vrw_q[tv_v_q+1] by the async dq_ov grab ahead of the FSM case so a
+    // same-cycle S_TVP relaunch of the NEXT divide still wins.
+    logic [1:0]     tv_v_q;
+    logic [3:0]     tv_st_q;
+    logic           vdiv_q;
+    // Cut C (pipe4_w): S_F_V0 ik_q==4 pre-launch tag consumed by
+    // S_F_VW1 — 0 = none, 1 = next-varying op0 already issued on all four
+    // lanes, 2 = next-fragment N_c already issued on lanes B/C/D.
+    logic [1:0]     vw1_pre_q;
 
     // fpnew wiring
     logic [2:0][31:0] fma_ops;
@@ -769,7 +787,7 @@ module g6lc_apu_rast
     // operand-flop → unit → fp_res_q path is the same logic depth as
     // operand-flop → unit-reg → unit → fp_res_q was.  i_dsq keeps its
     // register (the divider's own latency is unchanged).
-    fpnew_fma #(
+    g6lc_apu_fpnew_fma #(
       .FpFormat(fpnew_pkg::FP32), .NumPipeRegs(0),
       .PipeConfig(fpnew_pkg::BEFORE),
       .TagType(logic), .AuxType(logic)
@@ -792,7 +810,7 @@ module g6lc_apu_rast
     // (S_F_LE0/S_F_W*/S_F_V0/S_ROP_* via fp2_iss_q), never by the
     // GeomFeOnly front-end -> generate-gate it off under GeomFeOnly.
     if (HasPixBe) begin : gen_fma2
-      fpnew_fma #(
+      g6lc_apu_fpnew_fma #(
         .FpFormat(fpnew_pkg::FP32), .NumPipeRegs(0),
         .PipeConfig(fpnew_pkg::BEFORE),
         .TagType(logic), .AuxType(logic)
@@ -818,7 +836,7 @@ module g6lc_apu_rast
     // cells.  Identical configuration to i_fma/i_fma2.  Wave-38: also
     // gated on HasPixBe (pixel interpolation lanes only).
     if (HasPixBe && (InterpFmaLanes >= 4)) begin : gen_fma34
-      fpnew_fma #(
+      g6lc_apu_fpnew_fma #(
         .FpFormat(fpnew_pkg::FP32), .NumPipeRegs(0),
         .PipeConfig(fpnew_pkg::BEFORE),
         .TagType(logic), .AuxType(logic)
@@ -834,7 +852,7 @@ module g6lc_apu_rast
         .out_valid_o(fma3_ov), .out_ready_i(1'b1),
         .busy_o(), .reg_ena_i('0), .early_out_valid_o()
       );
-      fpnew_fma #(
+      g6lc_apu_fpnew_fma #(
         .FpFormat(fpnew_pkg::FP32), .NumPipeRegs(0),
         .PipeConfig(fpnew_pkg::BEFORE),
         .TagType(logic), .AuxType(logic)
@@ -874,7 +892,7 @@ module g6lc_apu_rast
       .out_valid_o(dq_ov), .out_ready_i(1'b1),
       .busy_o(), .reg_ena_i('0), .early_out_valid_o()
     );
-    fpnew_cast_multi #(
+    g6lc_apu_fpnew_cast_multi #(
       // fmt_logic_t is [0:4]: index 0 (FP32) is the MSB;
       // ifmt_logic_t is [0:3]: index 2 (INT32)
       .FpFmtConfig(5'b10000), .IntFmtConfig(4'b0010),
@@ -1782,7 +1800,7 @@ module g6lc_apu_rast
                                cast_last ? ahead_edge[2] : 32'(e_q[1] >>> shf_q);
     wire [31:0] side3_operand = cast_pair ? ahead_edge[1] : 32'(e_q[2] >>> shf_q);
     if (HasPixBe && InterpPipeEn && (InterpFmaLanes >= 4)) begin : gen_cvt23
-      fpnew_cast_multi #(
+      g6lc_apu_fpnew_cast_multi #(
         .FpFmtConfig(5'b10000), .IntFmtConfig(4'b0010),
         .NumPipeRegs(0), .PipeConfig(fpnew_pkg::BEFORE),
         .TagType(logic), .AuxType(logic)
@@ -1800,7 +1818,7 @@ module g6lc_apu_rast
         .out_valid_o(), .out_ready_i(1'b1),
         .busy_o(), .reg_ena_i('0), .early_out_valid_o()
       );
-      fpnew_cast_multi #(
+      g6lc_apu_fpnew_cast_multi #(
         .FpFmtConfig(5'b10000), .IntFmtConfig(4'b0010),
         .NumPipeRegs(0), .PipeConfig(fpnew_pkg::BEFORE),
         .TagType(logic), .AuxType(logic)
@@ -2391,6 +2409,9 @@ module g6lc_apu_rast
     // still lands.
     task automatic t_wq(input logic [63:0] a, input logic [63:0] d,
                          input logic [7:0] s);
+// pragma translate_off
+      assert (wq_ok) else $fatal(1, "write queue overflow in %s", st_q.name());
+// pragma translate_on
       if (wq_pop && wq_v_q[1]) begin
         wq_addr_q[1] <= a; wq_data_q[1] <= d; wq_strb_q[1] <= s;
         wq_v_q <= 2'b11;
@@ -2420,6 +2441,26 @@ module g6lc_apu_rast
       fp4_mod_q <= 1'b0; fp4_iss_q <= 1'b1;
       fp4_o_q <= 2'd2; fp4_a_q <= pv_q[0];
       fp4_b_q <= var_q[0][loc][3]; fp4_c_q <= '0;
+    endtask
+
+    // Cut C: issue the quad-FMA op1 (pv1*V1[loc][c] + acc) for varying
+    // location loc on all four lanes — the step S_F_VW1 launches when
+    // vw1_pre_q==1 (op0 for loc was pre-issued at the prior S_F_V0 ik4).
+    // acc = the just-computed op0 fma*_res forwarded through fp*_c_q,
+    // bit-identical to the S_F_V0 ik_q==1 op1 arm.
+    task automatic t_fv1op(input logic [2:0] loc);
+      fp_kind_q <= 2'd0; fp_mod_q <= 1'b0; fp_iss_q <= 1'b1;
+      fp_o_q <= 2'd0; fp_a_q <= pv_q[1];
+      fp_b_q <= var_q[1][loc][0]; fp_c_q <= fma_res;
+      fp2_mod_q <= 1'b0; fp2_iss_q <= 1'b1;
+      fp2_o_q <= 2'd0; fp2_a_q <= pv_q[1];
+      fp2_b_q <= var_q[1][loc][1]; fp2_c_q <= fma2_res;
+      fp3_mod_q <= 1'b0; fp3_iss_q <= 1'b1;
+      fp3_o_q <= 2'd0; fp3_a_q <= pv_q[1];
+      fp3_b_q <= var_q[1][loc][2]; fp3_c_q <= fma3_res;
+      fp4_mod_q <= 1'b0; fp4_iss_q <= 1'b1;
+      fp4_o_q <= 2'd0; fp4_a_q <= pv_q[1];
+      fp4_b_q <= var_q[1][loc][3]; fp4_c_q <= fma4_res;
     endtask
 
     // ---- combinational views -------------------------------------------
@@ -3110,10 +3151,18 @@ module g6lc_apu_rast
         !fp_iss_q;
     wire take_quad = (quad_mode && st_q == S_SCAN && (slot_valid_q || scan_hit)) ||
                      fold_quad_w;
+    // Cut C: cast_pair/cast_last moved from ik_q==2/3 to ik_q==3/4.  i_cvt2/
+    // i_cvt3 are combinational I2F lanes (NumPipeRegs=0, out_valid
+    // unconnected) whose operands are muxed live by cast_pair/cast_last, so
+    // shifting both issue and capture one ik-step later preserves the
+    // ahead_cv_q prefetch bit-identically.  ik_q==3 and ik_q==4 are visited
+    // by EVERY S_F_LE0 entry (ik0 serial, ik2 Cut-A fold, ik3 Cut-C fold),
+    // so the prefetch handshake still fires when Cut C jumps straight to
+    // ik_q==3 — which is exactly why the move is required.
     assign cast_pair = ahead_mode && st_q == S_F_LE0 &&
-                       (lane_q != 2'd3 || slot_valid_q) && ik_q == 2;
+                       (lane_q != 2'd3 || slot_valid_q) && ik_q == 3;
     assign cast_last = ahead_mode && st_q == S_F_LE0 &&
-                       ahead_pair_q && ik_q == 3;
+                       ahead_pair_q && ik_q == 4;
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         ahead_cv_q       <= '{default:'0};
@@ -4031,6 +4080,7 @@ module g6lc_apu_rast
                       S_T1YM, S_T1YC, S_T1ZF,
                       S_T2SA, S_T2SF, S_T2SM, S_T2SC, S_T2YA, S_T2YF,
                       S_T2YM, S_T2YC, S_T2ZF,
+                      S_TVP_A, S_TVP,
                       S_PR_AREA, S_PR_SHF, S_PR_BBX, S_PR_RCI, S_PR_RCD,
                       S_PR_VF, S_PR_VF2, S_PR_VB,
                       S_LN_VF, S_LN_VF2, S_LN_VF3, S_LN_INIT,
@@ -4600,25 +4650,72 @@ module g6lc_apu_rast
           px_q   <= active_q.x + {15'h0, next_lane[0]};
           py_q   <= active_q.y + {15'h0, next_lane[1]};
           for (int k = 0; k < 3; k++) e_q[k] <= f_active_edge(k, next_lane);
-          fp2_o_q <= 2'd2; fp2_mod_q <= 1'b0; fp2_iss_q <= 1'b1;
-          fp2_a_q <= ahead_cv_q[0]; fp2_b_q <= rcpa_q; fp2_c_q <= '0;
-          fp3_o_q <= 2'd2; fp3_mod_q <= 1'b0; fp3_iss_q <= 1'b1;
-          fp3_a_q <= ahead_cv_q[1]; fp3_b_q <= rcpa_q; fp3_c_q <= '0;
-          fp4_o_q <= 2'd2; fp4_mod_q <= 1'b0; fp4_iss_q <= 1'b1;
-          fp4_a_q <= ahead_cv_q[2]; fp4_b_q <= rcpa_q; fp4_c_q <= '0;
-          ik_q <= 5'd2; st_q <= S_F_LE0;
+          if (vw1_pre_q == 2'd2) begin
+            // Cut C: N_c was already issued on lanes B/C/D at the prior
+            // S_F_V0 ik4, so fma2/3/4_res now hold N_0..N_2.  Capture
+            // lam_q and issue the ik2-equivalent z0 (lane A) / P_c
+            // (lanes B/C/D), entering S_F_LE0 at ik_q==3 — one cycle
+            // saved vs the ik2 N_c launch in the else arm.
+            fp_kind_q <= 2'd0; fp_o_q <= 2'd0; fp_mod_q <= 1'b0;
+            fp_a_q <= fma2_res; fp_b_q <= vz_q[0];
+            fp_c_q <= 32'h0; fp_iss_q <= 1'b1;
+            fp2_o_q <= 2'd2; fp2_mod_q <= 1'b0;
+            fp2_a_q <= fma2_res; fp2_b_q <= vrw_q[0];
+            fp2_c_q <= '0; fp2_iss_q <= 1'b1;
+            fp3_o_q <= 2'd2; fp3_mod_q <= 1'b0;
+            fp3_a_q <= fma3_res; fp3_b_q <= vrw_q[1];
+            fp3_c_q <= '0; fp3_iss_q <= 1'b1;
+            fp4_o_q <= 2'd2; fp4_mod_q <= 1'b0;
+            fp4_a_q <= fma4_res; fp4_b_q <= vrw_q[2];
+            fp4_c_q <= '0; fp4_iss_q <= 1'b1;
+            lam_q[0] <= fma2_res;
+            lam_q[1] <= fma3_res;
+            lam_q[2] <= fma4_res;
+            ik_q <= 5'd3;
+          end else begin
+            fp2_o_q <= 2'd2; fp2_mod_q <= 1'b0; fp2_iss_q <= 1'b1;
+            fp2_a_q <= ahead_cv_q[0]; fp2_b_q <= rcpa_q; fp2_c_q <= '0;
+            fp3_o_q <= 2'd2; fp3_mod_q <= 1'b0; fp3_iss_q <= 1'b1;
+            fp3_a_q <= ahead_cv_q[1]; fp3_b_q <= rcpa_q; fp3_c_q <= '0;
+            fp4_o_q <= 2'd2; fp4_mod_q <= 1'b0; fp4_iss_q <= 1'b1;
+            fp4_a_q <= ahead_cv_q[2]; fp4_b_q <= rcpa_q; fp4_c_q <= '0;
+            ik_q <= 5'd2;
+          end
+          st_q <= S_F_LE0;
         end else if (fold_quad_w) begin
           help_q <= !slot_q.mask[0];
           px_q   <= slot_q.x;
           py_q   <= slot_q.y;
           for (int k = 0; k < 3; k++) e_q[k] <= slot_q.base[k];
-          fp2_o_q <= 2'd2; fp2_mod_q <= 1'b0; fp2_iss_q <= 1'b1;
-          fp2_a_q <= ahead_cv_q[0]; fp2_b_q <= rcpa_q; fp2_c_q <= '0;
-          fp3_o_q <= 2'd2; fp3_mod_q <= 1'b0; fp3_iss_q <= 1'b1;
-          fp3_a_q <= ahead_cv_q[1]; fp3_b_q <= rcpa_q; fp3_c_q <= '0;
-          fp4_o_q <= 2'd2; fp4_mod_q <= 1'b0; fp4_iss_q <= 1'b1;
-          fp4_a_q <= ahead_cv_q[2]; fp4_b_q <= rcpa_q; fp4_c_q <= '0;
-          ik_q <= 5'd2; st_q <= S_F_LE0;
+          if (vw1_pre_q == 2'd2) begin
+            // Cut C: identical ik3-entry to fold_lane_w — N_c was already
+            // issued on lanes B/C/D at the prior S_F_V0 ik4.
+            fp_kind_q <= 2'd0; fp_o_q <= 2'd0; fp_mod_q <= 1'b0;
+            fp_a_q <= fma2_res; fp_b_q <= vz_q[0];
+            fp_c_q <= 32'h0; fp_iss_q <= 1'b1;
+            fp2_o_q <= 2'd2; fp2_mod_q <= 1'b0;
+            fp2_a_q <= fma2_res; fp2_b_q <= vrw_q[0];
+            fp2_c_q <= '0; fp2_iss_q <= 1'b1;
+            fp3_o_q <= 2'd2; fp3_mod_q <= 1'b0;
+            fp3_a_q <= fma3_res; fp3_b_q <= vrw_q[1];
+            fp3_c_q <= '0; fp3_iss_q <= 1'b1;
+            fp4_o_q <= 2'd2; fp4_mod_q <= 1'b0;
+            fp4_a_q <= fma4_res; fp4_b_q <= vrw_q[2];
+            fp4_c_q <= '0; fp4_iss_q <= 1'b1;
+            lam_q[0] <= fma2_res;
+            lam_q[1] <= fma3_res;
+            lam_q[2] <= fma4_res;
+            ik_q <= 5'd3;
+          end else begin
+            fp2_o_q <= 2'd2; fp2_mod_q <= 1'b0; fp2_iss_q <= 1'b1;
+            fp2_a_q <= ahead_cv_q[0]; fp2_b_q <= rcpa_q; fp2_c_q <= '0;
+            fp3_o_q <= 2'd2; fp3_mod_q <= 1'b0; fp3_iss_q <= 1'b1;
+            fp3_a_q <= ahead_cv_q[1]; fp3_b_q <= rcpa_q; fp3_c_q <= '0;
+            fp4_o_q <= 2'd2; fp4_mod_q <= 1'b0; fp4_iss_q <= 1'b1;
+            fp4_a_q <= ahead_cv_q[2]; fp4_b_q <= rcpa_q; fp4_c_q <= '0;
+            ik_q <= 5'd2;
+          end
+          st_q <= S_F_LE0;
         end else begin
           st_q <= (lane_q == 2'd3) ? S_SCAN : S_F_LNEXT;
         end
@@ -4740,6 +4837,7 @@ module g6lc_apu_rast
         fp4_a_q <= '0; fp4_b_q <= '0; fp4_c_q <= '0; fp4_iss_q <= 1'b0;
         fp_ret_q <= S_IDLE; fp_iss_q <= 1'b0;
         ik_q <= '0; rsd_q <= 1'b0; rdiv_q <= 1'b0;
+        tv_v_q <= '0; tv_st_q <= '0; vdiv_q <= 1'b0; vw1_pre_q <= '0;
         cy_q <= '0; cx_q <= '0; clr_s_q <= '0;
         clr_blen_q <= '0; clr_brem_q <= '0; clr_baddr_q <= '0;
         clr_mp_out_q <= 1'b0;
@@ -4996,6 +5094,27 @@ module g6lc_apu_rast
           fshd_q   <= 1'b0;
           robust_q <= robust_q + fsdp_q.robust;
         end
+        // Cut D: background vertex 1/w divider capture + hygiene clear.
+        // vdiv_q arms when S_T0R / S_TVP launches a DIV(1.0,
+        // pos_q[v+1][3]) on i_dsq; the divide runs concurrently with the
+        // i_fma/i_cvt transform stream.  Placed BEFORE the case so that on
+        // the cycle dq_ov lands, a same-cycle S_TVP next-vertex transition
+        // can still re-arm vdiv_q<=1 for the following divide (its
+        // assignment is later in NBA order and wins).  vrw_q[tv_v_q+1]
+        // uses the pre-increment tv_v_q — the vertex whose divide just
+        // completed is always tv_v_q+1 (the in-flight divide targets the
+        // next vertex).  The else-if clears vdiv_q on every non-transform
+        // state so an abnormal S_FIN_BAD/S_IDLE exit cannot leak a stale
+        // arm into the next draw (S_T0R/S_TVP re-arm it later in the case).
+        if (vdiv_q && dq_ov) begin
+          vrw_q[tv_v_q + 2'd1] <= dq_res;
+          vdiv_q <= 1'b0;
+        end else if (!(st_q inside {S_TVP_A, S_TVP})) begin
+          vdiv_q <= 1'b0;
+        end
+        // Keep the tag with the held FMA operands until the second write
+        // is accepted. S_F_V0 can arm a new tag later in this same block.
+        if (st_eff != S_F_VW1 || wq_ok) vw1_pre_q <= 2'd0;
         unique case (st_eff)
           // ============================================================
           S_IDLE: begin
@@ -6427,9 +6546,35 @@ module g6lc_apu_rast
           // -- per-vertex: rcp_w then ndc = pos.xyz * rcp_w ----------------
           S_T0R: begin
             vrw_q[0] <= fp_res_q;
-            fp_kind_q <= 2'd1; fp_o_q <= '0;
-            fp_a_q <= 32'h3F800000; fp_b_q <= pos_q[1][3];
-            fp_ret_q <= S_T1R; t_fpgo();
+            if (InterpPipeEn) begin
+              // Cut D: zero-bubble + i_dsq-overlapped vertex transform.
+              // vrw_q[0]=1/w0 is already in fp_res_q; the remaining 1/w
+              // divides run on i_dsq in the BACKGROUND (vdiv_q) while
+              // S_TVP streams the i_fma/i_cvt transform one op/cycle —
+              // no S_FPW serialization.  point_w needs only 1/w0, so it
+              // skips both extra divides entirely.
+              if (point_w) begin
+                tv_v_q   <= 2'd0;
+                tv_st_q  <= 4'd0;
+                vdiv_q   <= 1'b0;
+                fp_iss_q <= 1'b0;
+                st_q     <= S_TVP;
+              end else begin
+                // launch background 1/w1 = DIV(1.0, pos_q[1][3])
+                fp_kind_q <= 2'd1; fp_o_q <= '0;
+                fp_a_q    <= 32'h3F800000; fp_b_q <= pos_q[1][3];
+                fp_iss_q  <= 1'b1;
+                vdiv_q    <= 1'b1;
+                tv_v_q    <= 2'd0;
+                tv_st_q   <= 4'd0;
+                st_q      <= S_TVP_A;
+              end
+            end else begin
+              // legacy serialized path: 1/w1 via t_fpgo->S_FPW
+              fp_kind_q <= 2'd1; fp_o_q <= '0;
+              fp_a_q <= 32'h3F800000; fp_b_q <= pos_q[1][3];
+              fp_ret_q <= S_T1R; t_fpgo();
+            end
           end
           S_T1R: begin
             vrw_q[1] <= fp_res_q;
@@ -6719,6 +6864,141 @@ module g6lc_apu_rast
                   st_q <= S_LN_INIT;
               end else
                 st_q <= S_PR_AREA;
+            end
+          end
+          // -- Cut D: zero-bubble + i_dsq-overlapped vertex transform ----
+          // S_TVP_A waits for the background 1/w divide's operand accept
+          // (dq_ir) so i_dsq holds the operands in its input pipe register
+          // and fp_*_q is free for the i_fma/i_cvt stream — the same
+          // release S_FPW performs, minus the result wait (dq_ov is
+          // polled by the vdiv_q grab ahead of the case instead).
+          S_TVP_A: begin
+            if (dq_ir) begin
+              fp_iss_q <= 1'b0;
+              st_q     <= S_TVP;
+            end
+          end
+          // S_TVP: one fp op/cycle on lane A's shared fp_*_q port
+          // (i_fma/i_cvt via fp_kind_q; i_fma2..4 are unused here so this
+          // is identical on InterpFmaLanes==2 and GeomFeOnly==1).  tv_st_q
+          // 0..12 replicate S_T{v}X..S_T{v}ZF's IEEE-754 ops and operands
+          // bit-identically for vertex tv_v_q; the NEXT vertex's 1/w
+          // divide overlaps on i_dsq in the background (vdiv_q).
+          S_TVP: begin
+            if (tv_st_q == 4'd12) begin
+              // last step of vertex tv_v_q: capture viewport z + fp_res_q
+              // (the *ZF dispatch states re-latch vz_q from fp_res_q with
+              // the identical value), then advance or exit.
+              vz_q[tv_v_q] <= fma_res;
+              fp_res_q     <= fma_res;
+              fp_iss_q     <= 1'b0;
+              if (tv_v_q == 2'd0 && point_w) begin
+                st_q <= S_T0ZF;
+              end else if (tv_v_q == 2'd1 && line_w) begin
+                st_q <= S_T1ZF;
+              end else if (tv_v_q == 2'd2) begin
+                st_q <= S_T2ZF;
+              end else if (!vdiv_q || dq_ov) begin
+                // next vertex's 1/w is available (the pre-case grab wrote
+                // vrw_q[tv_v_q+1] on dq_ov, or it landed earlier).
+                if (tv_v_q == 2'd0 && !line_w) begin
+                  // triangle: launch background 1/w2 = DIV(1.0,pos_q[2][3])
+                  fp_kind_q <= 2'd1; fp_o_q <= '0;
+                  fp_a_q    <= 32'h3F800000; fp_b_q <= pos_q[2][3];
+                  fp_iss_q  <= 1'b1;
+                  vdiv_q    <= 1'b1;
+                  tv_v_q    <= 2'd1;
+                  tv_st_q   <= 4'd0;
+                  st_q      <= S_TVP_A;
+                end else begin
+                  // line v0->v1 / tri v1->v2: needed 1/w already captured,
+                  // no fresh divide — stay in S_TVP for the next vertex.
+                  tv_v_q  <= tv_v_q + 2'd1;
+                  tv_st_q <= 4'd0;
+                end
+              end else begin
+                // next 1/w still computing — park until dq_ov.
+                tv_st_q <= 4'd13;
+              end
+            end else if (tv_st_q == 4'd13) begin
+              // wait-for-divide sub-step: identical next-vertex transition.
+              if (!vdiv_q || dq_ov) begin
+                if (tv_v_q == 2'd0 && !line_w) begin
+                  fp_kind_q <= 2'd1; fp_o_q <= '0;
+                  fp_a_q    <= 32'h3F800000; fp_b_q <= pos_q[2][3];
+                  fp_iss_q  <= 1'b1;
+                  vdiv_q    <= 1'b1;
+                  tv_v_q    <= 2'd1;
+                  tv_st_q   <= 4'd0;
+                  st_q      <= S_TVP_A;
+                end else begin
+                  tv_v_q  <= tv_v_q + 2'd1;
+                  tv_st_q <= 4'd0;
+                end
+              end
+            end else begin
+              // steps 0..11: capture the previous op's result and issue
+              // the next — i_fma/i_cvt are fully pipelined (1-cycle), so
+              // one op/cycle with the prior result read directly is
+              // bit-identical to the serialized S_FPW chain.
+              fp_kind_q <= 2'd0; fp_mod_q <= 1'b0; fp_iss_q <= 1'b1;
+              unique case (tv_st_q)
+                4'd0: begin  // vnd[tv][0] = pos[tv][0]*vrw[tv]
+                  fp_o_q <= 2'd2; fp_a_q <= pos_q[tv_v_q][0];
+                  fp_b_q <= vrw_q[tv_v_q]; fp_c_q <= '0;
+                end
+                4'd1: begin  // vnd[tv][1] = pos[tv][1]*vrw[tv]
+                  vnd_q[tv_v_q][0] <= fma_res;
+                  fp_o_q <= 2'd2; fp_a_q <= pos_q[tv_v_q][1];
+                  fp_b_q <= vrw_q[tv_v_q]; fp_c_q <= '0;
+                end
+                4'd2: begin  // vnd[tv][2] = pos[tv][2]*vrw[tv]
+                  vnd_q[tv_v_q][1] <= fma_res;
+                  fp_o_q <= 2'd2; fp_a_q <= pos_q[tv_v_q][2];
+                  fp_b_q <= vrw_q[tv_v_q]; fp_c_q <= '0;
+                end
+                4'd3: begin  // ndc.x+1
+                  vnd_q[tv_v_q][2] <= fma_res;
+                  fp_o_q <= 2'd1; fp_a_q <= '0;
+                  fp_b_q <= vnd_q[tv_v_q][0]; fp_c_q <= 32'h3F800000;
+                end
+                4'd4: begin  // x_screen = (ndc.x+1)*vphw + vp.x
+                  fp_o_q <= 2'd0; fp_a_q <= fma_res;
+                  fp_b_q <= vphw_q; fp_c_q <= act_vp_w.x;
+                end
+                4'd5: begin  // x_screen * 256
+                  fp_o_q <= 2'd2; fp_a_q <= fma_res;
+                  fp_b_q <= 32'h43800000; fp_c_q <= '0;
+                end
+                4'd6: begin  // F2I -> vxi (cvt)
+                  fp_kind_q <= 2'd2; fp_o_q <= 2'd1;
+                  fp_a_q <= fma_res;
+                end
+                4'd7: begin  // vxi = cv_res; issue ndc.y+1
+                  vxi_q[tv_v_q] <= cv_res;
+                  fp_o_q <= 2'd1; fp_a_q <= '0;
+                  fp_b_q <= vnd_q[tv_v_q][1]; fp_c_q <= 32'h3F800000;
+                end
+                4'd8: begin  // y_screen = (ndc.y+1)*vphh + vp.y
+                  fp_o_q <= 2'd0; fp_a_q <= fma_res;
+                  fp_b_q <= vphh_q; fp_c_q <= act_vp_w.y;
+                end
+                4'd9: begin  // y_screen * 256
+                  fp_o_q <= 2'd2; fp_a_q <= fma_res;
+                  fp_b_q <= 32'h43800000; fp_c_q <= '0;
+                end
+                4'd10: begin // F2I -> vyi (cvt)
+                  fp_kind_q <= 2'd2; fp_o_q <= 2'd1;
+                  fp_a_q <= fma_res;
+                end
+                default: begin // 4'd11: vyi = cv_res; arm area on v2; z FMADD
+                  vyi_q[tv_v_q] <= cv_res;
+                  if (tv_v_q == 2'd2) area_arm_q <= 1'b1;
+                  fp_o_q <= 2'd0; fp_a_q <= vnd_q[tv_v_q][2];
+                  fp_b_q <= vpdz_q; fp_c_q <= act_vp_w.minz;
+                end
+              endcase
+              tv_st_q <= tv_st_q + 4'd1;
             end
           end
           // -- area, cull, top-left, bbox, rcp_area --------------------------
@@ -8119,9 +8399,40 @@ module g6lc_apu_rast
                   t_wq({32'h0, fsi_wr_w} + f_mulfsin({10'h0, f_q}) +
                        64'd16 + {28'h0, lc_q[2:0], 4'h0},
                        {fma2_res, fma_res}, 8'hFF);
+                  // Cut C: pre-launch the next unit of work one cycle
+                  // early so S_F_VW1 resumes the chain one ik-step ahead.
+                  // vw1_pre_q records which (default-cleared pre-case):
+                  //   1 = next-varying op0 already issued on all 4 lanes
+                  //   2 = next-fragment N_c already issued on lanes B/C/D
+                  //   0 = nothing pre-issued -> legacy S_F_VW1 path.
+                  if ((nva_w != 4'd8) &&
+                      !dr_q.fs_per_vtx_mask[nva_w[2:0]]) begin
+                    t_fv0op0(nva_w[2:0]);
+                    vw1_pre_q <= 2'd1;
+                  end else if ((nva_w == 4'd8) && ahead_mode &&
+                               fold_nobf_w && ahead_valid_q &&
+                               ((lane_q != 2'd3 && !ahead_is_quad_q) ||
+                                (lane_q == 2'd3 && slot_valid_q &&
+                                 ahead_is_quad_q))) begin
+                    // next fragment's N_c = ahead_cv_q*rcpa on lanes B/C/D
+                    // (results land in fma2/3/4_res at S_F_VW1); lane A
+                    // stays idle — z0 is issued there by t_frag_done.
+                    fp2_o_q <= 2'd2; fp2_mod_q <= 1'b0;
+                    fp2_a_q <= ahead_cv_q[0]; fp2_b_q <= rcpa_q;
+                    fp2_c_q <= '0; fp2_iss_q <= 1'b1;
+                    fp3_o_q <= 2'd2; fp3_mod_q <= 1'b0;
+                    fp3_a_q <= ahead_cv_q[1]; fp3_b_q <= rcpa_q;
+                    fp3_c_q <= '0; fp3_iss_q <= 1'b1;
+                    fp4_o_q <= 2'd2; fp4_mod_q <= 1'b0;
+                    fp4_a_q <= ahead_cv_q[2]; fp4_b_q <= rcpa_q;
+                    fp4_c_q <= '0; fp4_iss_q <= 1'b1;
+                    vw1_pre_q <= 2'd2;
+                  end
                   st_q <= S_F_VW1;
-                end else
+                end else begin
+                  vw1_pre_q <= 2'd0;
                   st_q <= S_F_VW0;
+                end
               end else if (pipe4_w && ik_q == 5'd3 && rdiv_q) begin
                 // Wave5 5B: op3 multiplies by rs_q but the deferred
                 // 1/wsum divider has not landed yet.  conv_q already
@@ -8274,6 +8585,10 @@ module g6lc_apu_rast
           end
           S_F_VW1: begin
             if (wq_ok) begin
+              // Cut C: vw1_pre_q still reads its pre-clear value this
+              // cycle (the pre-case default-clear lands next edge), so
+              // the branches below and t_frag_done see what S_F_V0 ik4
+              // armed.  The flag self-clears via that default.
               t_wq({32'h0, fsi_wr_w} + f_mulfsin({10'h0, f_q}) +
                    64'd16 + {28'h0, lc_q[2:0], 4'h0} + 64'd8,
                    {conv_q[3], conv_q[2]}, 8'hFF);
@@ -8284,17 +8599,26 @@ module g6lc_apu_rast
               c_q  <= '0;
               if (pipe4_w && (nva_w != 4'd8) &&
                   !dr_q.fs_per_vtx_mask[nva_w[2:0]]) begin
-                // CS-1: pre-issue op0 for the next varying location so
-                // S_F_V0 resumes at ik_q==1 (op1) — saves the issue
-                // bubble.  PerVertexKHR locations route through S_F_LSET
-                // so they take the identical VW0 path as legacy.
-                t_fv0op0(nva_w[2:0]);
-                ik_q <= 5'd1;
+                if (vw1_pre_q == 2'd1) begin
+                  // Cut C: op0 for nva_w was pre-issued at the prior
+                  // S_F_V0 ik4 — launch op1 now (acc = op0's fma*_res)
+                  // and resume S_F_V0 at ik_q==2 (op2).
+                  t_fv1op(nva_w[2:0]);
+                  ik_q <= 5'd2;
+                end else begin
+                  // CS-1: pre-issue op0 for the next varying location so
+                  // S_F_V0 resumes at ik_q==1 (op1) — saves the issue
+                  // bubble.  PerVertexKHR locations route through S_F_LSET
+                  // so they take the identical VW0 path as legacy.
+                  t_fv0op0(nva_w[2:0]);
+                  ik_q <= 5'd1;
+                end
                 st_q <= S_F_V0;
               end else if (pipe4_w && (nva_w == 4'd8)) begin
                 // Wave-29 29C: last location written — run the
                 // fragment-complete + quad advance inline and skip the
                 // S_F_LSET dispatch cycle (lc_q already latched to 8).
+                // vw1_pre_q==2 makes the fold arms enter S_F_LE0 at ik3.
                 t_frag_done();
               end else
                 st_q <= (nva_w == 4'd8) ? S_F_LSET : S_F_V0;
@@ -9842,22 +10166,16 @@ module g6lc_apu_rast
              (ec[0] === ec_ref_w[0]) &&
              (ec[1] === ec_ref_w[1]) &&
              (ec[2] === ec_ref_w[2])));
-    // RP4: wq_push marks a cycle where a converted write state accepts
-    // a queue entry (its wq_ok guard passed) — sim-only observability.
-    // A converted site never pushes when !wq_ok: every push implies
-    // wq_ok, and a blocked converted state holds in place.
-    logic wq_push;
-    assign wq_push = wq_ok && (st_q inside {
-        S_CLR_X, S_GA_W0, S_GA_W1, S_GA_S8A, S_GA_S8B,
-        S_DZ_WR, S_MSD_WR, S_F_W0, S_F_W1, S_F_VW0, S_F_VW1, S_ROP_WR,
-        S_ROP_WS, S_F_WB3, S_F_WB4, S_F_WB5, S_PC_T1});
+    // Non-owned clear strips may skip to completion with a busy queue.
+    // Only an owned beat must hold. Check actual pushes inside t_wq.
+    wire clr_owned = (PipeCount <= 1 || f_pipe_owns_y(cy_q)) &&
+                     (PipeCount <= 2 || f_pipe_owns_x(16'(clr_cpx_w)));
     assert property (@(posedge clk_i) disable iff (!rst_ni)
-        wq_push |-> wq_ok);
-    assert property (@(posedge clk_i) disable iff (!rst_ni)
-        (st_q inside {S_CLR_X, S_GA_W0, S_GA_W1, S_GA_S8A, S_GA_S8B,
+        (((st_q == S_CLR_X && clr_owned) ||
+          st_q inside {S_GA_W0, S_GA_W1, S_GA_S8A, S_GA_S8B,
                       S_DZ_WR, S_MSD_WR, S_F_W0, S_F_W1, S_F_VW0, S_F_VW1,
-                      S_ROP_WR, S_ROP_WS, S_F_WB3, S_F_WB4, S_F_WB5, S_PC_T1} && !wq_ok)
-        |=> (st_q == $past(st_q)));
+                      S_ROP_WR, S_ROP_WS, S_F_WB3, S_F_WB4, S_F_WB5, S_PC_T1}) && !wq_ok)
+        |=> (st_q == $past(st_q))) else $fatal(1, "blocked write advanced to %s", st_q.name());
     //  - fpnew ops issue from S_FPW (the t_fpgo path) or from the
     //    merged interpolation chains S_F_LE0 / S_F_V0 (RP2); in_valid
     //    is only raised in those states.  CS-1: InterpPipeEn also
@@ -9867,6 +10185,7 @@ module g6lc_apu_rast
         (fma_iv || fma2_iv || dq_iv || cv_iv) |->
         (st_q == S_FPW || st_q == S_F_LE0 || st_q == S_F_V0 ||
          st_q == S_ROP_DI || st_q == S_F_VW1 || st_q == S_F_LSET ||
+         st_q == S_TVP_A || st_q == S_TVP ||
          st_q inside {S_F_WB0, S_F_WB1, S_F_WB2}));
     //  - out_valid pulses are consumed in S_FPW, or land inside the
     //    merged chains whose steps read fma_res/cv_res directly and
@@ -9878,11 +10197,15 @@ module g6lc_apu_rast
     assert property (@(posedge clk_i) disable iff (!rst_ni)
         (fma_ov || fma2_ov || cv_ov) |->
         (st_q == S_FPW || st_q == S_F_LE0 || st_q == S_F_V0 ||
-         st_q == S_ROP_DI ||
+         (st_q == S_F_VW1 && pipe4_w && vw1_pre_q != 0 && !cv_ov) ||
+         st_q == S_ROP_DI || st_q == S_TVP_A || st_q == S_TVP ||
          st_q inside {S_F_WB0, S_F_WB1, S_F_WB2}));
     assert property (@(posedge clk_i) disable iff (!rst_ni)
+        (vw1_pre_q == 2'd2 && wq_ok) |-> (fold_lane_w || fold_quad_w));
+    assert property (@(posedge clk_i) disable iff (!rst_ni)
         dq_ov |->
-        (st_q == S_FPW || st_q == S_F_LE0 || st_q == S_F_V0 || rdiv_q));
+        (st_q == S_FPW || st_q == S_F_LE0 || st_q == S_F_V0 || rdiv_q ||
+         vdiv_q || st_q == S_TVP_A || st_q == S_TVP));
     // wedge watchdog: non-idle states are all bounded waits — print
     // once when a state parks far past any legal latency so a guest
     // freeze names its FSM instead of hanging silently

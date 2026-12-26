@@ -1,0 +1,12 @@
+#version 460
+#extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
+#extension GL_EXT_shader_16bit_storage : require
+layout(local_size_x = 8) in;
+// b0: packed i16vec2 input (4 bytes/element = two i16 lanes)
+layout(set = 0, binding = 0) buffer InB  { i16vec2 inb[]; };
+// b1: i16vec2 output — round-trip pack check (comp*esz stride on load+store)
+layout(set = 0, binding = 1) buffer OutB { i16vec2 outb[]; };
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    outb[i] = inb[i];
+}

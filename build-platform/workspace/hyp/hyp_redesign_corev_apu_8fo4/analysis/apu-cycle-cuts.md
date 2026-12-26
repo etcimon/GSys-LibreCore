@@ -1,0 +1,83 @@
+# Hyp8 APU cycle experiments
+
+Use the Hyp8 `verif/run-hyp8-apu.sh` runner. The historical Cut A reference
+at `78e066377` is 458,863 wall cycles for 97 raster cases, QSTAT
+1350/576/41627/49582. The associated 730,956 interpolation and 12,502
+scan cycles are **summed engine occupancy**, not wall time. The width-64
+draw references are 4,272 opaque, 13,005 depth, 10,811 blend and 131,054
+batch/fault cycles. Compare only identical knobs, workload and QSTAT.
+
+## Producer, consumers and memory
+
+* `InterpPipeEn` schedules viewport coordinates on the existing FMA and
+  conversion datapaths, overlapping the independent next reciprocal W.
+  Division completion remains a dependency before the next vertex.
+  Point and line exits retain their primitive-specific setup.
+* Four-lane interpolation can use varying writeback to launch independent
+  work. Lookahead must not change fragment ordering, per-vertex varyings,
+  last-lane quad ownership or batch boundaries. The serial path is the
+  compatibility control.
+* For `GeomFeEn` and `1 < MpPorts < RastPipes`, pixel engine `p` uses
+  `p % MpPorts` on both aperture families; geometry shares ordinary port
+  zero for the supported power-of-two counts. Previously only port zero
+  was active. Independent round-robin grants hold on a stalled header and
+  lock through the final response, including errors. Each stripe adds a
+  one-hot owner, priority mask and pending bit, not a response memory.
+  Single-port and fully dedicated generate arms are unchanged. Check
+  grant-to-payload mux timing separately from cycle throughput.
+
+## Reading results
+
+`fps P M` builds once, runs the correctness corpus and then fresh width-64
+processes. `scale` varies P and M together over 1/2/4/8 and widths
+32/64/128. Compare `fps 8 1`, `fps 8 4`, `fps 8 8` to isolate port
+contention at constant pixel parallelism. `MpPorts` is not the number of
+external DMA channels. `SCALE.draw_cycles` includes fill, drain and, for
+faults, recovery. `BATCHES.draw_cycles` isolates the initial good draw.
+
+`DRAW_PIPE` gives setup, scan, interpolation, depth, shader wait and merge
+state counts. `fs_pending` counts launched waves awaiting completion,
+`drain` counts background ROP busy cycles and `mp_stall` counts blocked
+ordinary port offers during the draw. They can overlap and must not be
+added. Inspect the slowest pixel owner and the separate producer (id P
+when P > 1) rather than treating total busy cycles as a frame.
+The shader responder is a bench model; the analytical `model` command
+is not measured scene FPS. These changes do not alter device discovery,
+guest ABI, DTS, clocks or memory permissions. No post-layout claim follows.
+
+## Cuts C and D: measured together
+
+`bash verif/run-hyp8-apu.sh fps 8 8`, Verilator 5.020 with assertions,
+97 cases, 70,817 checks, unchanged QSTAT. The comparison uses the
+historical Cut A run, not a new isolated per-cut ablation.
+
+| Cycles | Cut A | Hyp8 C+D | Reduction |
+| --- | ---: | ---: | ---: |
+| Corpus wall | 458863 | 435033 | 5.19% |
+| Interpolation, engine sum | 730956 | 686121 | 6.13% |
+| Setup, engine sum | 236216 | 167676 | 29.02% |
+| Scan, engine sum | 12502 | 12502 | 0% |
+| Opaque w64 | 4272 | 4095 | 4.14% |
+| Blend w64 | 10811 | 10480 | 3.06% |
+| Depth w64 | 13005 | 12646 | 2.76% |
+| Batch/fault w64 | 131054 | 123956 | 5.42% |
+
+The initial good batch took 48,809 cycles with both barrier counts zero;
+fault recovery passed. Pipe 0 spent 3,311 of 4,095 opaque draw cycles in
+interpolation. For blend, 8,481 drain cycles overlap 8,341 interpolation
+cycles; the serial merge counter alone (zero) misses that pressure.
+The dedicated 8:8 run does not exercise the new grouped arbiter.
+
+`fps 4 2` exercised the grouped path: 97 cases, 70,817 checks, identical
+QSTAT and 544,484 cycles. The opaque draw used both ordinary ports
+(1,063 / 1,030 accepted beats) and both ROP ports (4,839 / 4,839).
+Opaque, blend, depth and batch/fault took 9,958 / 21,321 / 26,546 /
+139,596 cycles. Both barriers were zero and fault recovery passed.
+Grouped backpressure exposed a false hold assertion on non-owned clear
+tiles. Check queue space on every actual enqueue and require an owned
+clear to hold when blocked; unowned strips can still skip to completion.
+
+The first Hyp-only compile used the CPU's fixed-latency FPnew datapath.
+It elaborated but failed the result-state assertion. The measured builds
+use the APU's latency-compatible FMA and converter, not the CPU variants.
+Do not reuse the historical whole-board FO4 result as timing evidence.

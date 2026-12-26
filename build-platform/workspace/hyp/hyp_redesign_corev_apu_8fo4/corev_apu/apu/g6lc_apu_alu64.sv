@@ -124,7 +124,7 @@ module g6lc_apu_alu64 #(
     logic        fma_in_rdy, fma_out_v;
     logic [63:0] fma_out_res;
 
-    fpnew_fma #(
+    g6lc_apu_fpnew_fma #(
       .FpFormat   (fpnew_pkg::FP64),
       .NumPipeRegs(2),
       .PipeConfig (fpnew_pkg::DISTRIBUTED),
@@ -196,7 +196,7 @@ module g6lc_apu_alu64 #(
                              : (c_i[0] ? fpnew_pkg::FP64 : fpnew_pkg::FP32);
       cv_int_fmt = c_i[1] ? fpnew_pkg::INT64 : fpnew_pkg::INT32;
     end
-    fpnew_cast_multi #(
+    g6lc_apu_fpnew_cast_multi #(
       .FpFmtConfig(5'b11000),               // FP32 + FP64 (fmt indices 0,1)
       .IntFmtConfig(4'b0011),               // INT32 + INT64 (indices 2,3)
       .NumPipeRegs(2), .PipeConfig(fpnew_pkg::DISTRIBUTED),

@@ -1,0 +1,1325 @@
+# LibreCore APU Venus device profile — under construction, not advertised.
+# Values here seed APU_VN_PROFILE words consumed by reply programs (RCONST).
+# Nothing in this file is asserted to a stock client until the lane qualifies.
+
+# sType values emitted as APU_VN_STYPE_* for executor chain-policy
+# matching even though the struct never reaches a generated table:
+# VkImportMemoryFdInfoKHR carries a plain int fd and is unserializable
+# on the Venus wire, so a client cannot send it — the constant exists so
+# the documented refusal lives with the serializable import refusal.
+named_stypes = ["VkImportMemoryFdInfoKHR"]
+
+# 3d-b: non-bool chained property structs admitted to the dec/rep chain
+# tables with all-zero reply bodies ("not implemented" — the device is
+# Vulkan 1.1, so every 1.2+ rollup reports no capability).  All-VkBool32
+# feature structs need no entry: they are admitted unconditionally and
+# answer all-zero / FLAGS-validated by construction.
+zero_bodies = [
+    # VkPhysicalDeviceDriverProperties: all-zero is the truthful renderer
+    # answer — no renderer-side driver identity is claimed (unqualified
+    # device).  Mesa overrides driverName="venus"/driverID=MESA_VENUS and
+    # hashes driverUUID from its own strings at sanitize time, so the
+    # wire body is never seen by the application.
+    "VkPhysicalDeviceDriverProperties",
+]
+
+# Request-side chain nodes admitted on decode-side validation alone:
+chain_structs = [
+    "VkDescriptorSetLayoutBindingFlagsCreateInfo",
+    "VkDescriptorSetVariableDescriptorCountAllocateInfo",
+    "VkPipelineViewportDepthClipControlCreateInfoEXT",
+    "VkPipelineViewportDepthClampControlCreateInfoEXT",
+    "VkPipelineRasterizationProvokingVertexStateCreateInfoEXT",
+    "VkPipelineLibraryCreateInfoKHR",
+    "VkGraphicsPipelineLibraryCreateInfoEXT",
+    "VkImageDrmFormatModifierListCreateInfoEXT",
+    "VkImageDrmFormatModifierExplicitCreateInfoEXT",
+    "VkExternalMemoryImageCreateInfo",
+    "VkExternalMemoryBufferCreateInfo",
+    "VkExportSemaphoreCreateInfo",
+    "VkExportFenceCreateInfo",
+]
+
+[device]
+apiVersion = "1.4.0"
+driverVersion = 0
+vendorID = 0
+deviceID = 0
+deviceType = "OTHER"          # VK_PHYSICAL_DEVICE_TYPE_OTHER
+deviceName = "LibreCore APU (unqualified)"
+
+[features]
+# VkPhysicalDeviceFeatures + Vulkan 1.1/1.2/1.3/1.4 rollup features.
+# Every bit set true here corresponds to a mechanism wired in the
+# Vulkan 1.4 large pass (dynamic state, dynamic rendering, sync2,
+# timeline semaphores, host query reset, BDA, subgroups/rotate,
+# multiview, draw params, 8/16-bit int/storage, uint8 index,
+# line stipple, vertex divisor, mirror-clamp-to-edge, push descriptors).
+fullDrawIndexUint32 = true
+imageCubeArray = true
+independentBlend = true
+geometryShader = true
+tessellationShader = true
+sampleRateShading = true
+drawIndirectFirstInstance = true
+depthClamp = true
+depthBiasClamp = true
+depthBounds = true
+wideLines = true
+largePoints = true
+alphaToOne = true
+fillModeNonSolid = true
+multiViewport = true
+logicOp = true
+multiDrawIndirect = true
+samplerAnisotropy = true
+textureCompressionBC = true
+occlusionQueryPrecise = true
+pipelineStatisticsQuery = true
+vertexPipelineStoresAndAtomics = true
+fragmentStoresAndAtomics = true
+shaderClipDistance = true
+shaderCullDistance = true
+robustBufferAccess = true
+shaderImageGatherExtended = true
+shaderStorageImageExtendedFormats = true
+shaderUniformBufferArrayDynamicIndexing = true
+shaderSampledImageArrayDynamicIndexing = true
+shaderStorageBufferArrayDynamicIndexing = true
+shaderStorageImageArrayDynamicIndexing = true
+shaderUniformTexelBufferArrayDynamicIndexing = true
+shaderStorageTexelBufferArrayDynamicIndexing = true
+shaderInputAttachmentArrayDynamicIndexing = true
+shaderUniformBufferArrayNonUniformIndexing = true
+shaderSampledImageArrayNonUniformIndexing = true
+shaderStorageBufferArrayNonUniformIndexing = true
+shaderStorageImageArrayNonUniformIndexing = true
+shaderInputAttachmentArrayNonUniformIndexing = true
+shaderUniformTexelBufferArrayNonUniformIndexing = true
+shaderStorageTexelBufferArrayNonUniformIndexing = true
+descriptorBindingUniformBufferUpdateAfterBind = true
+descriptorBindingSampledImageUpdateAfterBind = true
+descriptorBindingStorageImageUpdateAfterBind = true
+descriptorBindingStorageBufferUpdateAfterBind = true
+descriptorBindingUniformTexelBufferUpdateAfterBind = true
+descriptorBindingStorageTexelBufferUpdateAfterBind = true
+descriptorBindingUpdateUnusedWhilePending = true
+descriptorBindingPartiallyBound = true
+descriptorBindingVariableDescriptorCount = true
+runtimeDescriptorArray = true
+shaderStorageImageWriteWithoutFormat = true
+shaderStorageImageReadWithoutFormat = true
+shaderFloat64 = true
+shaderFloat16 = true
+shaderInt64 = true
+# shaderInt8/shaderInt16/shaderFloat16 stay advertised: they gate narrow
+# *arithmetic/type* use, which the width-agnostic operand path and the
+# qualified sg_*_{i8,i16,f16}_n subgroup corpus cohort support (results are
+# observed through i32/f32 SSBO storage, not narrow storage).  The broken
+# half — narrow *storage* below — is gated by the separate
+# VkPhysicalDevice16/8BitStorageFeatures bits.
+shaderInt16 = true
+shaderInt8 = true
+dualSrcBlend = true
+# Vulkan 1.1 core features
+# Sub-word (8/16-bit) *buffer/push-constant* storage IS implemented: the
+# TP2 narrow-element LSU packs esz in {1,2}-byte elements into the
+# 32-bit-word external datapath — byte-granular component offsets
+# (comp*esz stride), per-byte write strobes, and sign-extension of
+# signed-INT loads — across UNIFORM/SBUF buffers and push constants.
+# Verified bit-exact against the lavapipe oracle on the narrowssbo{,_v},
+# narrowubo, narrowpush and narrowssbo8 shwave corpus vectors, and
+# against the spirv_model oracle on the io16 vertex-IO vector
+# (storageInputOutput16's f16/i16/u16 record lanes convert at the LSU
+# lane edge; fragment IO shares the same record datapath via FSIN/VARY
+# strides).  The arithmetic features shaderInt8/16/Float16 stay
+# advertised — they are independent capabilities gated on the
+# register/ALU path, not this storage path.
+storageBuffer16BitAccess = true
+uniformAndStorageBuffer16BitAccess = true
+storagePushConstant16 = true
+storageInputOutput16 = true
+multiview = true
+variablePointersStorageBuffer = true
+variablePointers = true
+samplerYcbcrConversion = true
+shaderDrawParameters = true
+# Vulkan 1.2 core features
+samplerMirrorClampToEdge = true
+drawIndirectCount = true
+# 8-bit buffer/push-constant storage shares the same narrow-element LSU
+# (esz=1 byte lanes) -> advertised together with the 16-bit buffer
+# features above.
+storageBuffer8BitAccess = true
+uniformAndStorageBuffer8BitAccess = true
+storagePushConstant8 = true
+scalarBlockLayout = true
+imagelessFramebuffer = true
+uniformBufferStandardLayout = true
+separateDepthStencilLayouts = true
+hostQueryReset = true
+timelineSemaphore = true
+bufferDeviceAddress = true
+vulkanMemoryModel = true
+vulkanMemoryModelDeviceScope = true
+# Vulkan 1.2 VkPhysicalDeviceVulkan12Features.  Subgroup ops accept and
+# produce 8/16-bit int and 16-bit float operands: the shwave operand
+# path is width-agnostic (va_q carries the canonical narrow register
+# word the declared shaderInt8/shaderInt16/shaderFloat16 features
+# already produce), permute/vote ops move the 32-bit word opaquely, and
+# int reduce shares the baseline narrow-int ALU convention while f16
+# reduce widens/narrows explicitly.  Evidence: sg_*_{add,mul,min,max}
+# f16 + i8/i16 reduce vectors plus the sg_*_n real-OpTypeInt-8/16 reduce
+# cohort in tools/shader/sg_reduce_spv.py.  Owed: the +only= shwave
+# cohort run is the qualification gate for the permute-op narrow forms.
+shaderSubgroupExtendedTypes = true
+descriptorIndexing = true
+shaderOutputViewportIndex = true
+shaderOutputLayer = true
+shaderBufferInt64Atomics = true
+shaderSharedInt64Atomics = true
+# Vulkan 1.3 core features
+inlineUniformBlock = true
+pipelineCreationCacheControl = true
+privateData = true
+shaderDemoteToHelperInvocation = true
+shaderTerminateInvocation = true
+subgroupSizeControl = true
+computeFullSubgroups = true
+subgroupBroadcastDynamicId = true
+synchronization2 = true
+shaderIntegerDotProduct = true
+shaderZeroInitializeWorkgroupMemory = true
+dynamicRendering = true
+maintenance4 = true
+# Vulkan 1.4 core features
+shaderSubgroupRotate = true
+shaderSubgroupRotateClustered = true
+shaderFloatControls2 = true
+shaderExpectAssume = true
+rectangularLines = true
+bresenhamLines = true
+stippledBresenhamLines = true
+vertexAttributeInstanceRateDivisor = true
+vertexAttributeInstanceRateZeroDivisor = true
+indexTypeUint8 = true
+dynamicRenderingLocalRead = true
+maintenance5 = true
+maintenance6 = true
+hostImageCopy = true
+pushDescriptor = true
+fragmentShaderBarycentric = true
+depthClampZeroOne = true
+depthClampControl = true
+depthClipControl = true
+robustBufferAccess2 = true
+robustImageAccess = true
+robustImageAccess2 = true
+nullDescriptor = true
+pipelineRobustness = true
+shaderSubgroupUniformControlFlow = true
+shaderMaximalReconvergence = true
+shaderQuadControl = true
+provokingVertexLast = true
+graphicsPipelineLibrary = true
+pipelineFragmentShadingRate = true
+primitiveFragmentShadingRate = true
+attachmentFragmentShadingRate = true
+# The tile lock is not yet connected to shader execution and retirement.
+fragmentShaderPixelInterlock = false
+fragmentShaderSampleInterlock = false
+conditionalRendering = true
+
+[limits]
+# VkPhysicalDeviceLimits — Vulkan 1.4 minimums matched to widened RTL.
+maxBoundDescriptorSets = 8
+maxPerStageDescriptorSamplers = 64
+maxPerStageDescriptorUniformBuffers = 64
+maxPerStageDescriptorStorageBuffers = 64
+maxPerStageDescriptorSampledImages = 64
+maxPerStageDescriptorStorageImages = 64
+maxPerStageDescriptorInputAttachments = 8
+maxPerStageResources = 200
+maxDescriptorSetSamplers = 128
+maxDescriptorSetUniformBuffers = 96
+maxDescriptorSetUniformBuffersDynamic = 16
+maxDescriptorSetStorageBuffers = 96
+maxDescriptorSetStorageBuffersDynamic = 16
+maxDescriptorSetSampledImages = 128
+maxDescriptorSetStorageImages = 144
+maxDescriptorSetInputAttachments = 8
+maxImageDimension1D = 4096
+maxImageDimension2D = 8192
+maxImageDimension3D = 256
+maxImageDimensionCube = 4096
+maxImageArrayLayers = 2048
+maxTexelBufferElements = 65536
+maxPushConstantsSize = 256
+maxComputeWorkGroupSize = [256, 256, 64]
+maxComputeWorkGroupCount = [65535, 65535, 65535]
+maxComputeWorkGroupInvocations = 256
+maxComputeSharedMemorySize = 16384
+minUniformBufferOffsetAlignment = 256
+minStorageBufferOffsetAlignment = 256
+minTexelBufferOffsetAlignment = 16
+minTexelOffset = -8
+maxTexelOffset = 7
+minTexelGatherOffset = -8
+maxTexelGatherOffset = 7
+nonCoherentAtomSize = 64
+bufferImageGranularity = 64
+discreteQueuePriorities = 2
+framebufferColorSampleCounts = 7
+framebufferDepthSampleCounts = 7
+framebufferStencilSampleCounts = 7
+framebufferNoAttachmentsSampleCounts = 7
+sampledImageColorSampleCounts = 7
+sampledImageIntegerSampleCounts = 7
+sampledImageDepthSampleCounts = 7
+sampledImageStencilSampleCounts = 7
+storageImageSampleCounts = 7
+maxSampleMaskWords = 1
+maxFragmentCombinedOutputResources = 16
+maxViewports = 16
+maxViewportDimensions = [8192, 8192]
+viewportBoundsRange = [-16384.0, 16383.0]
+maxColorAttachments = 8
+maxFramebufferWidth = 8192
+maxFramebufferHeight = 8192
+maxFramebufferLayers = 2048
+maxVertexInputAttributes = 16
+maxVertexInputBindings = 16
+maxVertexInputAttributeOffset = 2047
+maxVertexInputBindingStride = 2048
+maxVertexOutputComponents = 64
+maxFragmentInputComponents = 64
+maxFragmentOutputAttachments = 8
+maxTessellationGenerationLevel = 64
+maxTessellationPatchSize = 32
+maxTessellationControlPerVertexInputComponents = 64
+maxTessellationControlPerVertexOutputComponents = 64
+maxTessellationControlPerPatchOutputComponents = 64
+maxTessellationControlTotalOutputComponents = 2048
+maxTessellationEvaluationInputComponents = 64
+maxTessellationEvaluationOutputComponents = 64
+maxGeometryShaderInvocations = 32
+maxGeometryInputComponents = 64
+maxGeometryOutputComponents = 64
+maxGeometryOutputVertices = 256
+maxGeometryTotalOutputComponents = 1024
+maxClipDistances = 8
+maxCullDistances = 8
+maxCombinedClipAndCullDistances = 8
+maxDrawIndexedIndexValue = 0xFFFFFFFF
+maxDrawIndirectCount = 0xFFFFFFFF
+pointSizeRange = [1.0, 64.0]
+lineWidthRange = [1.0, 64.0]
+pointSizeGranularity = 1.0
+lineWidthGranularity = 0.125
+timestampPeriod = 1.0
+timestampComputeAndGraphics = true
+maxSamplerLodBias = 15.0
+maxSamplerAnisotropy = 16.0
+maxSamplerAllocationCount = 4000
+maxMemoryAllocationCount = 4096
+maxUniformBufferRange = 0x01000000
+maxStorageBufferRange = 0x08000000
+mipmapPrecisionBits = 8
+subTexelPrecisionBits = 8
+subPixelPrecisionBits = 8
+minMemoryMapAlignment = 4096
+# Vulkan 1.4 required-minimum completeness — every VkPhysicalDeviceLimits
+# member must be declared (gen_vn_tables.py --audit-profile enforces).
+# Interpolation/viewport fields carry the spec floors; dual-src, sample
+# locations and copy alignment match the declared feature set.
+maxFragmentDualSrcAttachments = 1
+viewportSubPixelBits = 8
+minInterpolationOffset = -0.5
+maxInterpolationOffset = 0.5
+subPixelInterpolationOffsetBits = 4
+strictLines = 0
+standardSampleLocations = 1
+sparseAddressSpaceSize = 0
+optimalBufferCopyOffsetAlignment = 16
+optimalBufferCopyRowPitchAlignment = 16
+
+[memory]
+# VkPhysicalDeviceMemoryProperties: two heaps (§12.3 C).
+#   heap 0 = the device-private arena (top 32 MiB of the 96 MiB
+#            managed SHM window; grew 8 -> 32 MiB on 2026-11-09 so ten
+#            ~1 MiB+1 DEVICE_LOCAL VkDeviceMemory allocations fit —
+#            CTS memory.binding buffer_1048577 was OOM at 8 MiB);
+#            type 0 DEVICE_LOCAL allocations are eager ALLOC_PRIV there
+#   heap 1 = the guest-mappable span (SHM_LEN = 64 MiB);
+#            type 1 DEVICE_LOCAL|HOST_VISIBLE|HOST_COHERENT is lazy at
+#            vkAllocateMemory and backed at first bind or map (§12.3
+#            3d-d): bind ALLOC_HI's a device-chosen extent (DEVBACKED);
+#            MAP_BLOB ALLOC_ATs the kernel offset, relocating the
+#            DEVBACKED extent when it differs
+heap0_size = 0x02000000
+heap1_size = 0x04000000
+type0_flags = "DEVICE_LOCAL"
+type0_heap = 0
+type1_flags = "DEVICE_LOCAL|HOST_VISIBLE|HOST_COHERENT"
+type1_heap = 1
+
+[queue_family0]
+# G1c: GRAPHICS joins now that the raster engine + draw assembly exist.
+queueFlags = "GRAPHICS|COMPUTE|TRANSFER"
+queueCount = 1
+# Free-running 64-bit monotonic timestamp counter in cmdexec (ts_cnt_q,
+# 1 ns period @ 1 GHz).
+timestampValidBits = 64
+minImageTransferGranularity = [1, 1, 1]
+
+[queue_family1]
+# Same ring as family 0.  COMPUTE|TRANSFER without GRAPHICS is the
+# exclusive compute queue CTS getComputeQueue() requires.  Submits
+# share the one engine; this is not a second concurrent executor.
+queueFlags = "COMPUTE|TRANSFER"
+queueCount = 1
+timestampValidBits = 64
+minImageTransferGranularity = [1, 1, 1]
+
+[formats]
+# §12.3 5b: explicit per-format feature table — the truth of what the
+# shader/Xfer paths implement.  Keys:
+#   f      = VkFormatFeatureFlagBits names (VK_FORMAT_FEATURE_*_BIT),
+#            optimal image features
+#   fl     = linear image features (absent means unsupported). Only
+#            ordinary byte-channel transfer layouts are admitted here.
+#   fb     = names for the buffer column only (VERTEX_BUFFER); the
+#            three columns are independent so image-only bits no
+#            longer leak into bufferFeatures
+#   bpp    = texel bytes
+#   comps  = component count (default 4)
+#   srgb   = texels are sRGB-encoded (decode via the generated LUT)
+#   bgr    = B/R channels swapped vs R8G8B8A8 order
+#   half   = fp16 components, flt = fp32 components, uint = raw integers
+# Each entry with 'f' also yields a generated device format id
+# (APU_IMG_FMT_*, in declaration order) used by the descriptor record's
+# fmt field.
+# COLOR_ATTACHMENT (sub-word stage 1): the ROP stores UNORM8 channel
+# bytes at bpp=1 — several pixels share one 8 B write word and the
+# strobes pick the pixel's lane.  No COLOR_ATTACHMENT_BLEND: the
+# sub-word dst decode is not implemented (blendEnable refused
+# UNSUPPORTED); logicOpEnable on a sub-word attachment is refused too.
+R8_UNORM = { fl = "TRANSFER_SRC|TRANSFER_DST", f = "SAMPLED_IMAGE|SAMPLED_IMAGE_FILTER_LINEAR|STORAGE_IMAGE|TRANSFER_SRC|TRANSFER_DST|COLOR_ATTACHMENT", bpp = 1, comps = 1 }
+R8G8_UNORM = { fl = "TRANSFER_SRC|TRANSFER_DST", f = "SAMPLED_IMAGE|SAMPLED_IMAGE_FILTER_LINEAR|STORAGE_IMAGE|TRANSFER_SRC|TRANSFER_DST|COLOR_ATTACHMENT", bpp = 2, comps = 2 }
+# G1c: COLOR_ATTACHMENT on the ROP formats; VERTEX_BUFFER on the
+# float vertex-attribute formats the raster gather reads.  G2a: all
+# four 8-bit colour formats attach + blend; sRGB encodes through the
+# generated APU_SRGB_ENC table.
+R8G8B8A8_UNORM = { fl = "TRANSFER_SRC|TRANSFER_DST", f = "SAMPLED_IMAGE|SAMPLED_IMAGE_FILTER_LINEAR|STORAGE_IMAGE|TRANSFER_SRC|TRANSFER_DST|COLOR_ATTACHMENT|COLOR_ATTACHMENT_BLEND", fb = "VERTEX_BUFFER", bpp = 4 }
+R8G8B8A8_SRGB = { fl = "TRANSFER_SRC|TRANSFER_DST", f = "SAMPLED_IMAGE|SAMPLED_IMAGE_FILTER_LINEAR|TRANSFER_SRC|TRANSFER_DST|COLOR_ATTACHMENT|COLOR_ATTACHMENT_BLEND", bpp = 4, srgb = 1 }
+B8G8R8A8_UNORM = { fl = "TRANSFER_SRC|TRANSFER_DST", f = "SAMPLED_IMAGE|SAMPLED_IMAGE_FILTER_LINEAR|STORAGE_IMAGE|TRANSFER_SRC|TRANSFER_DST|COLOR_ATTACHMENT|COLOR_ATTACHMENT_BLEND", bpp = 4, bgr = 1 }
+B8G8R8A8_SRGB = { fl = "TRANSFER_SRC|TRANSFER_DST", f = "SAMPLED_IMAGE|SAMPLED_IMAGE_FILTER_LINEAR|TRANSFER_SRC|TRANSFER_DST|COLOR_ATTACHMENT|COLOR_ATTACHMENT_BLEND", bpp = 4, bgr = 1, srgb = 1 }
+# COLOR_ATTACHMENT (wide stage 1): the ROP stores four fp16 channels —
+# one whole 8 B beat per pixel, f32->f16 per channel, no UNORM scale.
+# No COLOR_ATTACHMENT_BLEND: the fp16 dst decode is not implemented
+# (blendEnable refused UNSUPPORTED); logicOpEnable refused too.
+R16G16B16A16_SFLOAT = { f = "SAMPLED_IMAGE|SAMPLED_IMAGE_FILTER_LINEAR|STORAGE_IMAGE|TRANSFER_SRC|TRANSFER_DST|COLOR_ATTACHMENT", bpp = 8, half = 1 }
+# COLOR_ATTACHMENT (raw32 stage 2): the ROP stores res_q[0] raw — no
+# UNORM, no clamp; colourWriteMask reduces to the R bit.  No
+# COLOR_ATTACHMENT_BLEND: raw32 never blends (record legality refuses).
+R32_SFLOAT = { f = "SAMPLED_IMAGE|STORAGE_IMAGE|TRANSFER_SRC|TRANSFER_DST|COLOR_ATTACHMENT", fb = "VERTEX_BUFFER", bpp = 4, comps = 1, flt = 1 }
+R32G32_SFLOAT = { f = "SAMPLED_IMAGE|STORAGE_IMAGE|TRANSFER_SRC|TRANSFER_DST", fb = "VERTEX_BUFFER", bpp = 8, comps = 2, flt = 1 }
+# vertex-buffer-only: an 'fb'-without-'f' row gets no APU_IMG_FMT_* id
+R32G32B32_SFLOAT = { fb = "VERTEX_BUFFER", bpp = 12, comps = 3, flt = 1 }
+R32G32B32A32_SFLOAT = { f = "SAMPLED_IMAGE|STORAGE_IMAGE|TRANSFER_SRC|TRANSFER_DST", fb = "VERTEX_BUFFER", bpp = 16, flt = 1 }
+# COLOR_ATTACHMENT (raw32 stage 2): same single-word raw store as
+# R32_SFLOAT; logic op applies bitwise on the whole word.  No
+# COLOR_ATTACHMENT_BLEND (record legality refuses blend on raw32).
+R32_UINT = { f = "SAMPLED_IMAGE|STORAGE_IMAGE|TRANSFER_SRC|TRANSFER_DST|COLOR_ATTACHMENT", bpp = 4, comps = 1, uint = 1 }
+R32G32B32A32_UINT = { f = "SAMPLED_IMAGE|STORAGE_IMAGE|TRANSFER_SRC|TRANSFER_DST", bpp = 16, uint = 1 }
+# depth formats: D32/D16 attach (G2a) and sample (G3a-ii PCF: dref
+# sampling + LINEAR compare in the shwave texture pipe)
+D32_SFLOAT = { f = "DEPTH_STENCIL_ATTACHMENT|SAMPLED_IMAGE|SAMPLED_IMAGE_FILTER_LINEAR|TRANSFER_SRC|TRANSFER_DST", bpp = 4, comps = 1, flt = 1 }
+D16_UNORM = { f = "DEPTH_STENCIL_ATTACHMENT|SAMPLED_IMAGE|SAMPLED_IMAGE_FILTER_LINEAR|TRANSFER_SRC|TRANSFER_DST", bpp = 2, comps = 1 }
+# wired: the raster depth/stencil path consumes device id 14 (D24 in
+# [23:0], stencil in [31:24]).  stencilTestEnable + front/back
+# VkStencilOpState transport (cmdexec w51-54) and the S_DZ_C2 compare/
+# fail/dfail/pass update (f_scmp/f_sop) are implemented for this format;
+# stencil clear still writes the high byte 0 (rast CLEAR packs
+# {8'h00,u24(depth)}), so a non-zero stencil arrives only via pass/fail/
+# dfail ops — verified by the ue_gpos_stencil* sessions.  DEPTH_STENCIL_
+# ATTACHMENT + TRANSFER_SRC advertise attach + copy-readback; no
+# SAMPLED_IMAGE (depth/stencil sampling is a separate path).  Declared
+# after D16 so the id stays 14.
+D24_UNORM_S8_UINT = { f = "DEPTH_STENCIL_ATTACHMENT|TRANSFER_SRC", wired = 1, bpp = 4, comps = 1 }
+# device id 15 (appended: existing ids stay put).  TRANSFER: the xfer
+# copy/fill paths are byte-exact for any 4-byte texel (memory.binding.*).
+# STORAGE_IMAGE (T3): shwave decodes 4 x u8 and stores one byte per
+# channel — sh corpus imgcopy_rgba8ui (load + store, opt/mut arms).
+# SAMPLED_IMAGE (T3): usampler2D texelFetch — sh corpus texfetch_rgba8ui
+# (integer formats are NEAREST-only: no SAMPLED_IMAGE_FILTER_LINEAR).
+# COLOR_ATTACHMENT (T3): the ROP keeps each integer channel's low byte
+# (clear + draw), blend on it is refused UNSUPPORTED — rast case 42.
+# No COLOR_ATTACHMENT_BLEND: integer formats never blend.
+R8G8B8A8_UINT = { f = "SAMPLED_IMAGE|STORAGE_IMAGE|TRANSFER_SRC|TRANSFER_DST|COLOR_ATTACHMENT", fb = "VERTEX_BUFFER|UNIFORM_TEXEL_BUFFER|STORAGE_TEXEL_BUFFER", bpp = 4, uint = 1 }
+# Appended Vulkan 1.4 core formats (IDs 16+; existing IDs 0..15 stay fixed)
+R8_UINT = { f = "SAMPLED_IMAGE|TRANSFER_SRC|TRANSFER_DST", fb = "VERTEX_BUFFER|UNIFORM_TEXEL_BUFFER", bpp = 1, comps = 1, uint = 1 }
+R8_SINT = { f = "SAMPLED_IMAGE|TRANSFER_SRC|TRANSFER_DST", fb = "VERTEX_BUFFER|UNIFORM_TEXEL_BUFFER", bpp = 1, comps = 1 }
+R8_SNORM = { f = "SAMPLED_IMAGE|TRANSFER_SRC|TRANSFER_DST", fb = "VERTEX_BUFFER|UNIFORM_TEXEL_BUFFER", bpp = 1, comps = 1 }
+R8G8_UINT = { f = "SAMPLED_IMAGE|TRANSFER_SRC|TRANSFER_DST", fb = "VERTEX_BUFFER|UNIFORM_TEXEL_BUFFER", bpp = 2, comps = 2, uint = 1 }
+R8G8_SINT = { f = "SAMPLED_IMAGE|TRANSFER_SRC|TRANSFER_DST", fb = "VERTEX_BUFFER|UNIFORM_TEXEL_BUFFER", bpp = 2, comps = 2 }
+R8G8_SNORM = { f = "SAMPLED_IMAGE|TRANSFER_SRC|TRANSFER_DST", fb = "VERTEX_BUFFER|UNIFORM_TEXEL_BUFFER", bpp = 2, comps = 2 }
+R8G8B8A8_SINT = { f = "SAMPLED_IMAGE|STORAGE_IMAGE|TRANSFER_SRC|TRANSFER_DST", fb = "VERTEX_BUFFER|UNIFORM_TEXEL_BUFFER|STORAGE_TEXEL_BUFFER", bpp = 4 }
+R8G8B8A8_SNORM = { f = "SAMPLED_IMAGE|STORAGE_IMAGE|TRANSFER_SRC|TRANSFER_DST", fb = "VERTEX_BUFFER|UNIFORM_TEXEL_BUFFER|STORAGE_TEXEL_BUFFER", bpp = 4 }
+R16_UNORM = { f = "SAMPLED_IMAGE|TRANSFER_SRC|TRANSFER_DST", fb = "VERTEX_BUFFER|UNIFORM_TEXEL_BUFFER", bpp = 2, comps = 1 }
+R16_SNORM = { f = "SAMPLED_IMAGE|TRANSFER_SRC|TRANSFER_DST", fb = "VERTEX_BUFFER|UNIFORM_TEXEL_BUFFER", bpp = 2, comps = 1 }
+R16_UINT = { f = "SAMPLED_IMAGE|TRANSFER_SRC|TRANSFER_DST", fb = "VERTEX_BUFFER|UNIFORM_TEXEL_BUFFER", bpp = 2, comps = 1, uint = 1 }
+R16_SINT = { f = "SAMPLED_IMAGE|TRANSFER_SRC|TRANSFER_DST", fb = "VERTEX_BUFFER|UNIFORM_TEXEL_BUFFER", bpp = 2, comps = 1 }
+R16_SFLOAT = { f = "SAMPLED_IMAGE|SAMPLED_IMAGE_FILTER_LINEAR|TRANSFER_SRC|TRANSFER_DST", fb = "VERTEX_BUFFER|UNIFORM_TEXEL_BUFFER", bpp = 2, comps = 1, half = 1 }
+R16G16_UNORM = { f = "SAMPLED_IMAGE|TRANSFER_SRC|TRANSFER_DST", fb = "VERTEX_BUFFER|UNIFORM_TEXEL_BUFFER", bpp = 4, comps = 2 }
+R16G16_SNORM = { f = "SAMPLED_IMAGE|TRANSFER_SRC|TRANSFER_DST", fb = "VERTEX_BUFFER|UNIFORM_TEXEL_BUFFER", bpp = 4, comps = 2 }
+R16G16_UINT = { f = "SAMPLED_IMAGE|TRANSFER_SRC|TRANSFER_DST", fb = "VERTEX_BUFFER|UNIFORM_TEXEL_BUFFER", bpp = 4, comps = 2, uint = 1 }
+R16G16_SINT = { f = "SAMPLED_IMAGE|TRANSFER_SRC|TRANSFER_DST", fb = "VERTEX_BUFFER|UNIFORM_TEXEL_BUFFER", bpp = 4, comps = 2 }
+R16G16_SFLOAT = { f = "SAMPLED_IMAGE|SAMPLED_IMAGE_FILTER_LINEAR|TRANSFER_SRC|TRANSFER_DST", fb = "VERTEX_BUFFER|UNIFORM_TEXEL_BUFFER", bpp = 4, comps = 2, half = 1 }
+R16G16B16A16_UNORM = { f = "SAMPLED_IMAGE|TRANSFER_SRC|TRANSFER_DST", fb = "VERTEX_BUFFER|UNIFORM_TEXEL_BUFFER", bpp = 8 }
+R16G16B16A16_SNORM = { f = "SAMPLED_IMAGE|TRANSFER_SRC|TRANSFER_DST", fb = "VERTEX_BUFFER|UNIFORM_TEXEL_BUFFER", bpp = 8 }
+R16G16B16A16_UINT = { f = "SAMPLED_IMAGE|STORAGE_IMAGE|TRANSFER_SRC|TRANSFER_DST", fb = "VERTEX_BUFFER|UNIFORM_TEXEL_BUFFER|STORAGE_TEXEL_BUFFER", bpp = 8, uint = 1 }
+R16G16B16A16_SINT = { f = "SAMPLED_IMAGE|STORAGE_IMAGE|TRANSFER_SRC|TRANSFER_DST", fb = "VERTEX_BUFFER|UNIFORM_TEXEL_BUFFER|STORAGE_TEXEL_BUFFER", bpp = 8 }
+R32_SINT = { f = "SAMPLED_IMAGE|STORAGE_IMAGE|TRANSFER_SRC|TRANSFER_DST", fb = "VERTEX_BUFFER|UNIFORM_TEXEL_BUFFER|STORAGE_TEXEL_BUFFER", bpp = 4, comps = 1 }
+R32G32_UINT = { f = "SAMPLED_IMAGE|STORAGE_IMAGE|TRANSFER_SRC|TRANSFER_DST", fb = "VERTEX_BUFFER|UNIFORM_TEXEL_BUFFER|STORAGE_TEXEL_BUFFER", bpp = 8, comps = 2, uint = 1 }
+R32G32_SINT = { f = "SAMPLED_IMAGE|STORAGE_IMAGE|TRANSFER_SRC|TRANSFER_DST", fb = "VERTEX_BUFFER|UNIFORM_TEXEL_BUFFER|STORAGE_TEXEL_BUFFER", bpp = 8, comps = 2 }
+R32G32B32A32_SINT = { f = "SAMPLED_IMAGE|STORAGE_IMAGE|TRANSFER_SRC|TRANSFER_DST", fb = "VERTEX_BUFFER|UNIFORM_TEXEL_BUFFER|STORAGE_TEXEL_BUFFER", bpp = 16 }
+S8_UINT = { f = "DEPTH_STENCIL_ATTACHMENT|TRANSFER_SRC|TRANSFER_DST", bpp = 1, comps = 1 }
+D32_SFLOAT_S8_UINT = { f = "DEPTH_STENCIL_ATTACHMENT|TRANSFER_SRC|TRANSFER_DST", bpp = 5, comps = 1, flt = 1 }
+# Desktop BC1-BC7 block-compressed texture formats (Source 2 / CS2 / UE5;
+# hardware decode-on-miss via g6lc_apu_bc_dec.sv + g6lc_apu_tex_unit.sv).
+# bpp stores the 4x4 block size in bytes (8 B for BC1/BC4, 16 B for BC2/3/5/6H/7).
+BC1_RGB_UNORM_BLOCK = { f = "SAMPLED_IMAGE|SAMPLED_IMAGE_FILTER_LINEAR|TRANSFER_SRC|TRANSFER_DST", bpp = 8, comps = 3 }
+BC1_RGB_SRGB_BLOCK = { f = "SAMPLED_IMAGE|SAMPLED_IMAGE_FILTER_LINEAR|TRANSFER_SRC|TRANSFER_DST", bpp = 8, comps = 3, srgb = 1 }
+BC1_RGBA_UNORM_BLOCK = { f = "SAMPLED_IMAGE|SAMPLED_IMAGE_FILTER_LINEAR|TRANSFER_SRC|TRANSFER_DST", bpp = 8 }
+BC1_RGBA_SRGB_BLOCK = { f = "SAMPLED_IMAGE|SAMPLED_IMAGE_FILTER_LINEAR|TRANSFER_SRC|TRANSFER_DST", bpp = 8, srgb = 1 }
+BC2_UNORM_BLOCK = { f = "SAMPLED_IMAGE|SAMPLED_IMAGE_FILTER_LINEAR|TRANSFER_SRC|TRANSFER_DST", bpp = 16 }
+BC2_SRGB_BLOCK = { f = "SAMPLED_IMAGE|SAMPLED_IMAGE_FILTER_LINEAR|TRANSFER_SRC|TRANSFER_DST", bpp = 16, srgb = 1 }
+BC3_UNORM_BLOCK = { f = "SAMPLED_IMAGE|SAMPLED_IMAGE_FILTER_LINEAR|TRANSFER_SRC|TRANSFER_DST", bpp = 16 }
+BC3_SRGB_BLOCK = { f = "SAMPLED_IMAGE|SAMPLED_IMAGE_FILTER_LINEAR|TRANSFER_SRC|TRANSFER_DST", bpp = 16, srgb = 1 }
+BC4_UNORM_BLOCK = { f = "SAMPLED_IMAGE|SAMPLED_IMAGE_FILTER_LINEAR|TRANSFER_SRC|TRANSFER_DST", bpp = 8, comps = 1 }
+BC4_SNORM_BLOCK = { f = "SAMPLED_IMAGE|SAMPLED_IMAGE_FILTER_LINEAR|TRANSFER_SRC|TRANSFER_DST", bpp = 8, comps = 1 }
+BC5_UNORM_BLOCK = { f = "SAMPLED_IMAGE|SAMPLED_IMAGE_FILTER_LINEAR|TRANSFER_SRC|TRANSFER_DST", bpp = 16, comps = 2 }
+BC5_SNORM_BLOCK = { f = "SAMPLED_IMAGE|SAMPLED_IMAGE_FILTER_LINEAR|TRANSFER_SRC|TRANSFER_DST", bpp = 16, comps = 2 }
+BC6H_UFLOAT_BLOCK = { f = "SAMPLED_IMAGE|SAMPLED_IMAGE_FILTER_LINEAR|TRANSFER_SRC|TRANSFER_DST", bpp = 16, comps = 3, half = 1 }
+BC6H_SFLOAT_BLOCK = { f = "SAMPLED_IMAGE|SAMPLED_IMAGE_FILTER_LINEAR|TRANSFER_SRC|TRANSFER_DST", bpp = 16, comps = 3, half = 1 }
+BC7_UNORM_BLOCK = { f = "SAMPLED_IMAGE|SAMPLED_IMAGE_FILTER_LINEAR|TRANSFER_SRC|TRANSFER_DST", bpp = 16 }
+BC7_SRGB_BLOCK = { f = "SAMPLED_IMAGE|SAMPLED_IMAGE_FILTER_LINEAR|TRANSFER_SRC|TRANSFER_DST", bpp = 16, srgb = 1 }
+
+[device_extensions]
+# vkEnumerateDeviceExtensionProperties elements.  In the Venus model the
+# renderer's KHR_external_memory_fd is how device memory becomes a
+# guest-mappable blob (host alloc exported as an fd, mmap'd into the
+# host-visible window).  LibreCore's aperture blob — RESOURCE_CREATE_BLOB
+# (blob_id = memory id) mapping the memory's pages onto the SHM window —
+# is that mechanism natively; no fd ever crosses the wire
+# (vkGetMemoryFdKHR / vkGetMemoryFdPropertiesKHR are guest-side Mesa
+# calls, vn_renderer_bo_export_dma_buf is a kernel ioctl).  This is a
+# truthful capability statement, not a vacuous name.
+"VK_KHR_external_memory_fd" = 1
+# KHR_driver_properties (promoted to Vulkan 1.2): the device answers the
+# query — VkPhysicalDeviceDriverProperties rides the props2 chain with
+# the zero_bodies entry above — so the capability statement is truthful;
+# Mesa sanitizes the real values (driverName "venus", driverID
+# VK_DRIVER_ID_MESA_VENUS) over the wire body before the app sees them.
+"VK_KHR_driver_properties" = 1
+# VK_KHR_copy_commands2 (spec v1, promoted to core in Vulkan 1.3 — the
+# extension is the only way a <=1.2 apiVersion device exposes the six
+# vkCmd*2 transfer commands; vk.xml <extension number="338"> lists exactly
+# vkCmd{CopyBuffer,CopyImage,CopyBufferToImage,CopyImageToBuffer,BlitImage,
+# ResolveImage}2 and nothing else — the *Clear*2 commands are core-1.3, not
+# this extension).  Capability is truthful: ctypes 207-211 are decoded and
+# routed to the xfer engine (c8ba5b89e, leaf-verified 11/11 paired sessions);
+# ResolveImage2 (ctype 212) is decoded but excluded from xfer routing
+# (I2I != MSAA resolve) and is unreachable on this device because
+# sampleCounts=1 means no multisampled image can be created — there is no
+# valid vkCmdResolveImage2 input to service.  Mesa lowers nothing here; it
+# sends the distinct *2 ctypes over the wire.
+"VK_KHR_copy_commands2" = 1
+# X11 / DRI3 / Present / Wayland zero-copy WSI stack (dma-buf + LINEAR
+# DRM format modifier + sync-fd external semaphores & fences; pairs with
+# virtio-gpu RESOURCE_ASSIGN_UUID + SET_SCANOUT_BLOB in g6lc_apu_vgctl).
+"VK_EXT_external_memory_dma_buf" = 1
+"VK_EXT_image_drm_format_modifier" = 2
+"VK_KHR_external_semaphore_fd" = 1
+"VK_KHR_external_fence_fd" = 1
+# Vulkan 1.4 & CTS-inferred device extensions (specVersions verified vs vk.xml)
+"VK_KHR_depth_clamp_zero_one" = 1
+"VK_EXT_depth_clamp_control" = 1
+"VK_EXT_depth_clip_control" = 1
+"VK_KHR_fragment_shader_barycentric" = 1
+"VK_EXT_robustness2" = 1
+"VK_KHR_robustness2" = 1
+"VK_EXT_extended_dynamic_state3" = 2
+"VK_EXT_provoking_vertex" = 1
+"VK_KHR_pipeline_library" = 1
+"VK_EXT_graphics_pipeline_library" = 1
+"VK_KHR_shader_subgroup_uniform_control_flow" = 1
+"VK_KHR_shader_maximal_reconvergence" = 1
+"VK_KHR_shader_quad_control" = 1
+"VK_EXT_pipeline_robustness" = 1
+"VK_KHR_maintenance7" = 1
+"VK_KHR_fragment_shading_rate" = 2
+"VK_EXT_conditional_rendering" = 2
+
+[subgroup]
+# VkPhysicalDeviceSubgroupProperties — ShaderLanes = 8 SIMT lanes (scalable via --sku/--shader-lanes).
+subgroupSize = 8
+supportedStages = "VERTEX|TESSELLATION_CONTROL|TESSELLATION_EVALUATION|GEOMETRY|FRAGMENT|COMPUTE"
+supportedOperations = "BASIC|VOTE|ARITHMETIC|BALLOT|SHUFFLE|SHUFFLE_RELATIVE|CLUSTERED|QUAD|ROTATE|ROTATE_CLUSTERED"
+quadOperationsInAllStages = true
+
+[multiview]
+maxMultiviewViewCount = 6
+maxMultiviewInstanceIndex = 0x07FFFFFF
+
+[properties]
+maxTimelineSemaphoreValueDifference = 0x7FFFFFFF
+# Largest VkBuffer must fit one heap-backed vkAllocateMemory (no sparse
+# binding advertised): heap1 guest window = 64 MiB.
+maxBufferSize = 0x4000000
+maxPushDescriptors = 32
+maxVertexAttribDivisor = 0xFFFFFFFF
+supportedDepthResolveModes = 1
+supportedStencilResolveModes = 1
+maxInlineUniformBlockSize = 256
+maxPerStageDescriptorInlineUniformBlocks = 4
+maxDescriptorSetInlineUniformBlocks = 4
+maxInlineUniformTotalSize = 256
+
+[maintenance3]
+# VkPhysicalDeviceMaintenance3Properties — a single vkAllocateMemory is
+# backed by exactly one heap, so the bound is the larger heap span:
+# heap1 (guest-mappable, ALLOC_HI-backed lazy type-1) = 64 MiB >
+# heap0 (eager type-0 private arena) = 32 MiB.  APU_SHM_BYTES = 128 MiB
+# is the whole aperture; the managed window is heap0+heap1 = 96 MiB.
+maxPerSetDescriptors = 4096
+maxMemoryAllocationSize = 0x4000000
+
+[image_format_props]
+# VkImageFormatProperties body for a supported 2D image. maxResourceSize is
+# bounded by the largest heap-backed allocation (heap1 = 64 MiB).
+maxMipLevels = 14
+maxArrayLayers = 2048
+maxResourceSize = 0x4000000
+sampleCounts = 7
+
+[cap."vkAllocateMemory"]
+# Chained pNext members captured into the op record's imm[] for the
+# front-end executor's allocation policy (handleTypes must subset
+# OPAQUE_FD, allocate-flags must be 0 or DEVICE_ADDRESS).
+fields = ["VkExportMemoryAllocateInfo.handleTypes",
+          "VkMemoryAllocateFlagsInfo.flags"]
+
+[cap."vkCreateSemaphore"]
+# Vulkan 1.2 timeline semaphore create-info capture (semaphoreType:
+# 0=BINARY, 1=TIMELINE; initialValue captured in payload/imm).
+fields = ["VkSemaphoreTypeCreateInfo.semaphoreType"]
+
+[flag_masks]
+# FLAGS decode rejects any bit outside these masks (per field type).
+# "ALL" = every spec-defined enum bit — protocol-validity only; semantic
+# support is the executor's decision (e.g. APU_VN_FMT_USAGE for image
+# format properties), so format/usage probes may ask any combination.
+VkBufferUsageFlags = "ALL"
+VkImageUsageFlags = "ALL"
+# Descriptor-indexing binding flags (UPDATE_AFTER_BIND, PARTIALLY_BOUND,
+# VARIABLE_DESCRIPTOR_COUNT, UPDATE_UNUSED_WHILE_PENDING) admitted.
+VkDescriptorBindingFlags = "ALL"
+
+[capset_venus]
+# struct virgl_renderer_capset_venus (Mesa 26.0.8 src/virtio/virtio-gpu/
+# venus_hw.h): 10 u32 + vk_extension_mask1[32] = 40 words / 160 bytes.
+# Emitted as APU_VN_CAPSET_WORDS / APU_VN_CAPSET[] in the package.
+wire_format_version = 1
+supports_blob_id_0 = 1
+allow_vk_wait_syncs = 1
+supports_multiple_timelines = 1
+use_guest_vram = 0
+# vk_extension_mask1[0] bit0 = "mask valid"; no renderer extensions claimed.
+vk_extension_mask1_bit0_valid = 1
+
+[bounds]
+# ARRAY op faults above these counts. Keyed by the array's element struct name;
+# 'default' covers everything else. Blob bounds are in bytes keyed by field.
+VkSubmitInfo = 4            # submits <= 4
+VkCommandStreamDescriptionMESA = 8   # streams per ExecuteCommandStreams
+VkCommandStreamDependencyMESA = 8    # dependencies per ExecuteCommandStreams
+size_t = 8                  # pReplyPositions
+VkCommandBuffer = 16        # command buffers per submit <= 16
+VkWriteDescriptorSet = 64   # descriptor writes <= 64 per call
+VkDescriptorSetLayoutBinding = 64
+VkAttachmentDescription = 8
+VkAttachmentDescription2 = 8
+VkAttachmentReference = 8
+VkAttachmentReference2 = 8
+VkSubpassDescription = 8
+VkSubpassDescription2 = 8
+VkClearAttachment = 8
+VkVertexInputBindingDescription = 16
+VkVertexInputAttributeDescription = 16
+VkMappedMemoryRange = 16    # memory ranges <= 16
+VkFence = 16                # fences <= 16
+VkDescriptorImageInfo = 64
+VkDescriptorBufferInfo = 64
+VkBufferView = 64
+VkDescriptorPoolSize = 64
+VkBufferCopy = 1024
+VkImageCopy = 256
+VkBufferImageCopy = 256
+VkImageBlit = 256
+VkImageResolve = 256
+VkClearRect = 256
+# *2 region structs (VK_KHR_copy_commands2): same element layout as the
+# base region types plus sType/pNext; bounds mirror the base entries so
+# array_bound() resolves the same element cap instead of the default.
+VkBufferCopy2 = 1024
+VkImageCopy2 = 256
+VkBufferImageCopy2 = 256
+VkImageBlit2 = 256
+VkImageResolve2 = 256
+VkViewport = 16
+VkRect2D = 16
+VkSpecializationMapEntry = 1024
+VkGraphicsPipelineCreateInfo = 8
+VkComputePipelineCreateInfo = 8
+VkPipelineShaderStageCreateInfo = 8
+VkSubpassDependency = 64
+VkSubpassDependency2 = 64
+VkDescriptorSetLayout = 64
+VkDescriptorSet = 64
+VkBuffer = 16               # vkCmdBindVertexBuffers pBuffers
+VkDeviceSize = 16           # pOffsets pairs with pBuffers
+VkDescriptorPoolSizeGroup = 64
+uint32_t = 64               # generic u32 arrays (queue indices, offsets)
+default = 256
+
+[blob_bounds]
+# BLOB op byte-count ceilings keyed by member name; 'default' otherwise.
+pCode = 262144              # 65536 words of SPIR-V
+pData = 1048576             # vkCmdUpdateBuffer / query results staging
+pValues = 256               # vkCmdPushConstants <= maxPushConstantsSize
+pInitialData = 1048576      # pipeline cache data
+default = 1048576
+
+# ---------------------------------------------------------------------------
+# §7b payload keep-lists.  fields = dotted member paths; struct-array and
+# plain-struct members enter the path, pointer hops are transparent (so
+# 'pBindings.binding' names a member of *pCreateInfo).  Each listed field
+# marks its U32/U64/HANDLE/BLOB/PTR op with KEEP (ROM a[7]): the decoder
+# streams the words on the payload port in decode order.  See the
+# "Payload layouts" section of g6lc_apu_vn_tables.md.
+
+[keep.vkCreateDescriptorSetLayout]
+# Staged binding: {binding,type,count,flags,immutableCount,sampler[2*count]}.
+# The frontend snapshots immutable sampler state into layout-owned ObjPay.
+# (bindingCount rides the op record; the front prepends it on objpay write)
+# DI-H2: a VkDescriptorSetLayoutBindingFlagsCreateInfo pNext prefixes pay
+# with {bindingCount, pBindingFlags[]} so vnfront can mark the
+# VARIABLE_DESCRIPTOR_COUNT binding.  Self-delimiting: the struct's own
+# bindingCount heads the prefix.
+fields = ["pBindings.binding", "pBindings.descriptorType",
+          "pBindings.descriptorCount", "pBindings.stageFlags",
+          "pBindings.pImmutableSamplers",
+          "VkDescriptorSetLayoutBindingFlagsCreateInfo.bindingCount",
+          "VkDescriptorSetLayoutBindingFlagsCreateInfo.pBindingFlags"]
+
+[keep.vkCreatePipelineLayout]
+# {setLayout handles (2w each), per push range {stageFlags, offset, size}}
+fields = ["pSetLayouts", "pPushConstantRanges.stageFlags",
+          "pPushConstantRanges.offset", "pPushConstantRanges.size"]
+
+[keep.vkCreateComputePipelines]
+# per element, vk.xml order: module id (2w), pSpecializationInfo
+# presence (1w).  Pointer hops are transparent, so the body fields
+# are named under stage: mapEntryCount, per entry {constantID,
+# offset, size(2w)}, dataSize(2w), pData words, then layout id (2w).
+# A null pSpecializationInfo omits the body (5-word element).
+fields = ["pCreateInfos.layout", "pCreateInfos.stage.module",
+          "pCreateInfos.stage.pSpecializationInfo",
+          "pCreateInfos.stage.mapEntryCount",
+          "pCreateInfos.stage.pMapEntries.constantID",
+          "pCreateInfos.stage.pMapEntries.offset",
+          "pCreateInfos.stage.pMapEntries.size",
+          "pCreateInfos.stage.dataSize",
+          "pCreateInfos.stage.pData"]
+
+[keep.vkCreateDescriptorPool]
+# §12.3 F5: {type, descriptorCount} pairs — the front sums the counts
+# into the pool's aperture record-store capacity
+fields = ["pPoolSizes.type", "pPoolSizes.descriptorCount"]
+
+[keep.vkAllocateDescriptorSets]
+# {set layout ids (2w each)}
+# DI-H2: a VkDescriptorSetVariableDescriptorCountAllocateInfo pNext
+# prefixes pay with {descriptorSetCount, pDescriptorCounts[]} — one
+# actual count per set, consumed by vnfront for per-set sizing.  The
+# struct's descriptorSetCount heads the prefix (0 => all actuals 0).
+fields = ["pSetLayouts",
+          "VkDescriptorSetVariableDescriptorCountAllocateInfo.descriptorSetCount",
+          "VkDescriptorSetVariableDescriptorCountAllocateInfo.pDescriptorCounts"]
+
+# Handles legal-null on the wire: decode role OPTIONAL (skips the
+# HANDLE_ZERO fault).  VkDescriptorImageInfo.{sampler,imageView} are
+# vk.xml noautovalidity "ignored otherwise" — real Mesa sends the
+# unused member verbatim as 0 (SAMPLER writes post imageView=0,
+# {SAMPLED,STORAGE}_IMAGE writes post sampler=0).  The front still
+# resolves the member the descriptor type actually needs and poisons
+# the set on a miss.
+[optional_handles.vkUpdateDescriptorSets]
+fields = ["pDescriptorWrites.pImageInfo.sampler",
+          "pDescriptorWrites.pImageInfo.imageView"]
+
+[keep.vkUpdateDescriptorSets]
+# per write {dstSet (2w), dstBinding, dstArrayElement, descriptorCount,
+#            descriptorType, per pImageInfo {sampler (2w), imageView
+#            (2w), imageLayout}, per pBufferInfo {buffer (2w), offset
+#            (2w), range (2w)}}; per copy {srcSet (2w), srcBinding,
+#            srcArrayElement, dstSet (2w), dstBinding, dstArrayElement,
+#            descriptorCount}.  The pImageInfo array precedes
+#            pBufferInfo in decode order, so an image-descriptor write
+#            stages 5 words per element where a buffer write stages 6.
+fields = ["pDescriptorWrites.dstSet", "pDescriptorWrites.dstBinding",
+          "pDescriptorWrites.dstArrayElement",
+          "pDescriptorWrites.descriptorCount",
+          "pDescriptorWrites.descriptorType",
+          "pDescriptorWrites.pImageInfo.sampler",
+          "pDescriptorWrites.pImageInfo.imageView",
+          "pDescriptorWrites.pImageInfo.imageLayout",
+          "pDescriptorWrites.pBufferInfo.buffer",
+          "pDescriptorWrites.pBufferInfo.offset",
+          "pDescriptorWrites.pBufferInfo.range",
+          "pDescriptorWrites.pTexelBufferView",
+          "pDescriptorCopies.srcSet", "pDescriptorCopies.srcBinding",
+          "pDescriptorCopies.srcArrayElement",
+          "pDescriptorCopies.dstSet", "pDescriptorCopies.dstBinding",
+          "pDescriptorCopies.dstArrayElement",
+          "pDescriptorCopies.descriptorCount"]
+
+[keep.vkCmdBindDescriptorSets]
+# {descriptor-set ids (2w each), dynamic offsets}; the record stores the
+# resolved handles instead of the ids
+fields = ["pDescriptorSets", "pDynamicOffsets"]
+
+[keep.vkCmdPushConstants]
+# {offset, size, value words}
+fields = ["offset", "size", "pValues"]
+
+# §12.3 C/5a: Xfer operand payloads — the record's imm[] cannot carry
+# the U64 operands, so they (and UpdateBuffer's data) stage into the
+# cmdrec arena; imm[7] = arena base.
+[keep.vkCmdCopyBuffer]
+# per pRegions element {srcOffset (2w), dstOffset (2w), size (2w)};
+# regionCount stays in rec.imm[0]
+fields = ["pRegions.srcOffset", "pRegions.dstOffset", "pRegions.size"]
+
+[keep.vkCmdFillBuffer]
+# {dstOffset (2w), size (2w)}; the fill pattern stays in rec.imm[0]
+fields = ["dstOffset", "size"]
+
+[keep.vkCmdUpdateBuffer]
+# {dstOffset (2w), dataSize (2w), pData words}
+fields = ["dstOffset", "dataSize", "pData"]
+
+# 3d-b: the *Memory2 bind commands carry their resource/memory handles
+# inside the pBindInfos array elements — per-element handles cannot fit
+# the fixed q-slots (the generator maps both to slot 7 and the memory
+# wins).  Keep {resource, memory, memoryOffset} per element so vnfront
+# can walk the staged triples and LOOKUP/SETBIND each itself;
+# bindInfoCount stays in imm[0].
+[keep.vkBindBufferMemory2]
+# per pBindInfos element {buffer (2w), memory (2w), memoryOffset (2w)}
+fields = ["pBindInfos.buffer", "pBindInfos.memory",
+          "pBindInfos.memoryOffset"]
+
+[keep.vkBindImageMemory2]
+# per pBindInfos element {image (2w), memory (2w), memoryOffset (2w)}
+fields = ["pBindInfos.image", "pBindInfos.memory",
+          "pBindInfos.memoryOffset"]
+
+# §12.3 5b: image transfer operands — the record's imm[] holds only the
+# scalar header (regionCount, imageLayout); the region bodies stage in
+# the cmdrec arena at rec.imm[7].
+[keep.vkCmdCopyBufferToImage]
+# per pRegions element {bufferOffset (2w), bufferRowLength,
+# bufferImageHeight, imageSubresource {aspectMask, mipLevel,
+# baseArrayLayer, layerCount}, imageOffset {x,y,z}, imageExtent
+# {width,height,depth}} = 14 words; regionCount in rec.imm[0],
+# dstImageLayout in imm
+fields = ["pRegions.bufferOffset", "pRegions.bufferRowLength",
+          "pRegions.bufferImageHeight",
+          "pRegions.imageSubresource.aspectMask",
+          "pRegions.imageSubresource.mipLevel",
+          "pRegions.imageSubresource.baseArrayLayer",
+          "pRegions.imageSubresource.layerCount",
+          "pRegions.imageOffset.x", "pRegions.imageOffset.y",
+          "pRegions.imageOffset.z", "pRegions.imageExtent.width",
+          "pRegions.imageExtent.height", "pRegions.imageExtent.depth"]
+
+[keep.vkCmdCopyImageToBuffer]
+# same VkBufferImageCopy element layout
+fields = ["pRegions.bufferOffset", "pRegions.bufferRowLength",
+          "pRegions.bufferImageHeight",
+          "pRegions.imageSubresource.aspectMask",
+          "pRegions.imageSubresource.mipLevel",
+          "pRegions.imageSubresource.baseArrayLayer",
+          "pRegions.imageSubresource.layerCount",
+          "pRegions.imageOffset.x", "pRegions.imageOffset.y",
+          "pRegions.imageOffset.z", "pRegions.imageExtent.width",
+          "pRegions.imageExtent.height", "pRegions.imageExtent.depth"]
+
+[keep.vkCmdCopyImage]
+# per pRegions element {srcSubresource 4w, srcOffset 3w,
+# dstSubresource 4w, dstOffset 3w, extent 3w} = 17 words
+fields = ["pRegions.srcSubresource.aspectMask",
+          "pRegions.srcSubresource.mipLevel",
+          "pRegions.srcSubresource.baseArrayLayer",
+          "pRegions.srcSubresource.layerCount",
+          "pRegions.srcOffset.x", "pRegions.srcOffset.y",
+          "pRegions.srcOffset.z",
+          "pRegions.dstSubresource.aspectMask",
+          "pRegions.dstSubresource.mipLevel",
+          "pRegions.dstSubresource.baseArrayLayer",
+          "pRegions.dstSubresource.layerCount",
+          "pRegions.dstOffset.x", "pRegions.dstOffset.y",
+          "pRegions.dstOffset.z", "pRegions.extent.width",
+          "pRegions.extent.height", "pRegions.extent.depth"]
+
+[keep.vkCmdBlitImage]
+# per pRegions element {srcSubresource 4w, srcOffsets[2] 6w,
+# dstSubresource 4w, dstOffsets[2] 6w} = 20 words; regionCount, the
+# layouts and filter stay in rec.imm[].  The xfer BLIT op rewrites an
+# unscaled region into the CopyImage 17-word layout (T1).
+fields = ["pRegions.srcSubresource.aspectMask",
+          "pRegions.srcSubresource.mipLevel",
+          "pRegions.srcSubresource.baseArrayLayer",
+          "pRegions.srcSubresource.layerCount",
+          "pRegions.srcOffsets.x", "pRegions.srcOffsets.y",
+          "pRegions.srcOffsets.z",
+          "pRegions.dstSubresource.aspectMask",
+          "pRegions.dstSubresource.mipLevel",
+          "pRegions.dstSubresource.baseArrayLayer",
+          "pRegions.dstSubresource.layerCount",
+          "pRegions.dstOffsets.x", "pRegions.dstOffsets.y",
+          "pRegions.dstOffsets.z"]
+
+[keep.vkCmdClearColorImage]
+# {pColor 4w (the union's selected uint32 arm), per pRanges element
+# {aspectMask, baseMipLevel, levelCount, baseArrayLayer, layerCount}
+# = 5w}; rangeCount and imageLayout stay in rec.imm[]
+fields = ["uint32", "pRanges.aspectMask", "pRanges.baseMipLevel",
+          "pRanges.levelCount", "pRanges.baseArrayLayer",
+          "pRanges.layerCount"]
+
+[keep.vkCmdClearDepthStencilImage]
+# per pRanges element {aspectMask, baseMipLevel, levelCount,
+# baseArrayLayer, layerCount} = 5w; depth, stencil, rangeCount and
+# imageLayout stay in rec.imm[] (imm[1], imm[2], imm[3], imm[0])
+fields = ["pRanges.aspectMask", "pRanges.baseMipLevel",
+          "pRanges.levelCount", "pRanges.baseArrayLayer",
+          "pRanges.layerCount"]
+
+# ---------------------------------------------------------------------------
+# G1c graphics payload keep-lists.  vkCmdDraw/vkCmdDrawIndexed's counts are
+# scalar immediates and already land in rec.imm; vkCmdBindIndexBuffer's
+# buffer handle is a top-level q-slot and lands in rec.handle — its u64
+# offset decodes into a q-slot (never the record), so it rides the arena.
+
+[keep.vkCreateGraphicsPipelines]
+# per element, vk.xml decode order: stageCount, per stage {stage,
+# module id (2w)}, pVertexInputState presence, bindingCount, per
+# binding {binding, stride, inputRate}, attrCount, per attr
+# {location, binding, format, offset}, pInputAssemblyState presence,
+# topology, primitiveRestartEnable, pViewportState presence +
+# viewportCount +
+# pViewports presence + the six VkViewport floats +
+# scissorCount + pScissors presence + the four VkRect2D ints
+# (static viewport/scissor bake into the pipeline ObjPay; absent or
+# dynamic state leaves the record's flags clear), pRasterizationState
+# presence, cullMode, frontFace,
+# pDepthStencilState presence + its four enables/op,
+# pColorBlendState presence + attachmentCount + the eight fields per
+# attachment + the 4-word blendConstants blob, pDynamicState
+# presence + dynamicStateCount + the dynamicStates blob, then the
+# layout id (2w) — layout follows the state structs in the
+# create-info wire order — then subpass (the declared subpass index
+# parks in the pipeline object's aux[9:8] and is matched against the
+# active render-pass subpass at draw assembly).  Pointee members drop
+# the pointer hop from
+# the path (pVertexInputState/pInputAssemblyState/pViewportState/
+# pViewports/pScissors/pRasterizationState/
+# pDepthStencilState/pColorBlendState/pDynamicState are transparent).
+fields = ["pCreateInfos.stageCount",
+          "pCreateInfos.pStages.stage",
+          "pCreateInfos.pStages.module",
+          "pCreateInfos.pVertexInputState",
+          "pCreateInfos.vertexBindingDescriptionCount",
+          "pCreateInfos.pVertexBindingDescriptions.binding",
+          "pCreateInfos.pVertexBindingDescriptions.stride",
+          "pCreateInfos.pVertexBindingDescriptions.inputRate",
+          "pCreateInfos.vertexAttributeDescriptionCount",
+          "pCreateInfos.pVertexAttributeDescriptions.location",
+          "pCreateInfos.pVertexAttributeDescriptions.binding",
+          "pCreateInfos.pVertexAttributeDescriptions.format",
+          "pCreateInfos.pVertexAttributeDescriptions.offset",
+          "pCreateInfos.pInputAssemblyState",
+          "pCreateInfos.topology",
+          "pCreateInfos.primitiveRestartEnable",
+          "pCreateInfos.pViewportState",
+          "pCreateInfos.viewportCount",
+          "pCreateInfos.pViewports",
+          "pCreateInfos.pViewports.x",
+          "pCreateInfos.pViewports.y",
+          "pCreateInfos.pViewports.width",
+          "pCreateInfos.pViewports.height",
+          "pCreateInfos.pViewports.minDepth",
+          "pCreateInfos.pViewports.maxDepth",
+          "pCreateInfos.scissorCount",
+          "pCreateInfos.pScissors",
+          "pCreateInfos.pScissors.offset.x",
+          "pCreateInfos.pScissors.offset.y",
+          "pCreateInfos.pScissors.extent.width",
+          "pCreateInfos.pScissors.extent.height",
+          "pCreateInfos.pRasterizationState",
+          "pCreateInfos.depthClampEnable",
+          "pCreateInfos.rasterizerDiscardEnable",
+          "pCreateInfos.polygonMode",
+          "pCreateInfos.cullMode",
+          "pCreateInfos.frontFace",
+          "pCreateInfos.depthBiasEnable",
+          "pCreateInfos.depthBiasConstantFactor",
+          "pCreateInfos.depthBiasClamp",
+          "pCreateInfos.depthBiasSlopeFactor",
+          "pCreateInfos.lineWidth",
+          "pCreateInfos.pMultisampleState",
+          "pCreateInfos.rasterizationSamples",
+          "pCreateInfos.sampleShadingEnable",
+          "pCreateInfos.alphaToCoverageEnable",
+          "pCreateInfos.alphaToOneEnable",
+          "pCreateInfos.pDepthStencilState",
+          "pCreateInfos.depthTestEnable",
+          "pCreateInfos.depthWriteEnable",
+          "pCreateInfos.depthCompareOp",
+          "pCreateInfos.depthBoundsTestEnable",
+          "pCreateInfos.stencilTestEnable",
+          "pCreateInfos.front.failOp",
+          "pCreateInfos.front.passOp",
+          "pCreateInfos.front.depthFailOp",
+          "pCreateInfos.front.compareOp",
+          "pCreateInfos.front.compareMask",
+          "pCreateInfos.front.writeMask",
+          "pCreateInfos.front.reference",
+          "pCreateInfos.back.failOp",
+          "pCreateInfos.back.passOp",
+          "pCreateInfos.back.depthFailOp",
+          "pCreateInfos.back.compareOp",
+          "pCreateInfos.back.compareMask",
+          "pCreateInfos.back.writeMask",
+          "pCreateInfos.back.reference",
+          "pCreateInfos.minDepthBounds",
+          "pCreateInfos.maxDepthBounds",
+          "pCreateInfos.pColorBlendState",
+          "pCreateInfos.logicOpEnable",
+          "pCreateInfos.logicOp",
+          "pCreateInfos.attachmentCount",
+          "pCreateInfos.pAttachments.blendEnable",
+          "pCreateInfos.pAttachments.srcColorBlendFactor",
+          "pCreateInfos.pAttachments.dstColorBlendFactor",
+          "pCreateInfos.pAttachments.colorBlendOp",
+          "pCreateInfos.pAttachments.srcAlphaBlendFactor",
+          "pCreateInfos.pAttachments.dstAlphaBlendFactor",
+          "pCreateInfos.pAttachments.alphaBlendOp",
+          "pCreateInfos.pAttachments.colorWriteMask",
+          "pCreateInfos.blendConstants",
+          "pCreateInfos.pDynamicState",
+          "pCreateInfos.dynamicStateCount",
+          "pCreateInfos.pDynamicStates",
+          "pCreateInfos.layout",
+          "pCreateInfos.subpass"]
+
+[keep.vkCreateRenderPass]
+# {attachmentCount, per attachment {format, loadOp, storeOp},
+#  subpassCount, per subpass {colorAttachmentCount, per color ref
+#  {attachment}}} — pCreateInfo is a transparent pointer hop.
+fields = ["attachmentCount",
+          "pAttachments.format",
+          "pAttachments.loadOp",
+          "pAttachments.storeOp",
+          "subpassCount",
+          "pSubpasses.colorAttachmentCount",
+          "pSubpasses.pColorAttachments.attachment",
+          "pSubpasses.attachment"]
+
+[keep.vkCreateRenderPass2]
+# same member names on the *2 structs (VkAttachmentDescription2 /
+# VkSubpassDescription2 / VkAttachmentReference2).  The
+# pDepthStencilAttachment pointer hop is transparent, so the depth
+# reference's attachment index lands as pSubpasses.attachment right
+# after the colour-reference words.
+fields = ["attachmentCount",
+          "pAttachments.format",
+          "pAttachments.loadOp",
+          "pAttachments.storeOp",
+          "subpassCount",
+          "pSubpasses.colorAttachmentCount",
+          "pSubpasses.pColorAttachments.attachment",
+          "pSubpasses.attachment"]
+
+[keep.vkCreateFramebuffer]
+# {renderPass id (2w), attachmentCount, per attachment view id (2w),
+#  width, height, layers}
+fields = ["renderPass", "attachmentCount",
+          "pAttachments", "width", "height", "layers"]
+
+[keep.vkCmdBeginRenderPass]
+# {renderPass id (2w), framebuffer id (2w), renderArea {x, y, w, h},
+#  clearValueCount, per clear value the raw union words (u32 tag +
+#  4 colour words)} — the front resolves the two ids into record
+#  handles; the rest stream to the arena verbatim.  pRenderPassBegin
+#  is a transparent pointer hop.
+fields = ["renderPass", "framebuffer",
+          "renderArea.offset.x",
+          "renderArea.offset.y",
+          "renderArea.extent.width",
+          "renderArea.extent.height",
+          "clearValueCount",
+          "pClearValues.color.uint32"]
+
+[keep.vkCmdBeginRenderPass2]
+# same VkRenderPassBeginInfo struct as vkCmdBeginRenderPass
+fields = ["renderPass", "framebuffer",
+          "renderArea.offset.x",
+          "renderArea.offset.y",
+          "renderArea.extent.width",
+          "renderArea.extent.height",
+          "clearValueCount",
+          "pClearValues.color.uint32"]
+
+[keep.vkCmdSetBlendConstants]
+# G2a: the four float blend constants ride the arena verbatim;
+# cmdexec snapshots them for pipelines that declare BLEND_CONSTANTS
+# dynamic.
+fields = ["blendConstants"]
+
+[keep.vkCmdBindVertexBuffers]
+# {buffer ids (2w each) then offsets (2w each)} — the front resolves
+# each buffer id at record time and streams {handle, offset lo,
+# offset hi} triples to the arena; firstBinding/bindingCount stay in
+# rec.imm.
+fields = ["pBuffers", "pOffsets"]
+
+[keep.vkCmdSetViewport]
+# per pViewports element {x, y, width, height, minDepth, maxDepth}
+fields = ["pViewports.x", "pViewports.y", "pViewports.width",
+          "pViewports.height", "pViewports.minDepth",
+          "pViewports.maxDepth"]
+
+[keep.vkCmdBindIndexBuffer]
+# offset is a u64 — it decodes into a q-slot, not rec.imm, so it has
+# to ride the arena (buffer is the record's q-slot handle; indexType
+# stays in rec.imm[0])
+fields = ["offset"]
+
+# §5a G3b-iii: secondary command buffers — the recorded payload is the
+# pCommandBuffers id list (2w each); vnfront resolves each to the
+# object's {gen,slot} handle when it writes the record's PayMem payload
+[keep.vkCmdExecuteCommands]
+fields = ["pCommandBuffers"]
+
+# CmdWaitEvents' payload is the resolved {gen,slot} event-handle list;
+# the barrier bodies behind it are discarded (full-drain semantics)
+[keep.vkCmdWaitEvents]
+fields = ["pEvents"]
+
+[keep.vkCmdSetScissor]
+# per pScissors element {offset.x, offset.y, extent.width,
+# extent.height}
+fields = ["pScissors.offset.x", "pScissors.offset.y",
+          "pScissors.extent.width", "pScissors.extent.height"]
+
+# ---------------------------------------------------------------------------
+# Vulkan 1.2 / 1.3 / 1.4 keep-lists (grouped simplifications onto existing
+# draw, renderpass, transfer, descriptor, and semaphore execution engines).
+
+[keep.vkCmdSetViewportWithCount]
+fields = ["pViewports.x", "pViewports.y", "pViewports.width",
+          "pViewports.height", "pViewports.minDepth",
+          "pViewports.maxDepth"]
+
+[keep.vkCmdSetScissorWithCount]
+fields = ["pScissors.offset.x", "pScissors.offset.y",
+          "pScissors.extent.width", "pScissors.extent.height"]
+
+[keep.vkCmdBindVertexBuffers2]
+fields = ["pBuffers", "pOffsets", "pSizes", "pStrides"]
+
+[keep.vkCmdBindIndexBuffer2]
+fields = ["offset", "size"]
+
+[keep.vkCmdPushConstants2]
+fields = ["offset", "size", "pValues"]
+
+[keep.vkCmdBindDescriptorSets2]
+fields = ["pDescriptorSets", "pDynamicOffsets"]
+
+[optional_handles.vkCmdPushDescriptorSet]
+fields = ["pDescriptorWrites.pImageInfo.sampler",
+          "pDescriptorWrites.pImageInfo.imageView"]
+
+[keep.vkCmdPushDescriptorSet]
+fields = ["pDescriptorWrites.dstBinding",
+          "pDescriptorWrites.dstArrayElement",
+          "pDescriptorWrites.descriptorCount",
+          "pDescriptorWrites.descriptorType",
+          "pDescriptorWrites.pImageInfo.sampler",
+          "pDescriptorWrites.pImageInfo.imageView",
+          "pDescriptorWrites.pImageInfo.imageLayout",
+          "pDescriptorWrites.pBufferInfo.buffer",
+          "pDescriptorWrites.pBufferInfo.offset",
+          "pDescriptorWrites.pBufferInfo.range",
+          "pDescriptorWrites.pTexelBufferView"]
+
+[optional_handles.vkCmdPushDescriptorSet2]
+fields = ["pDescriptorWrites.pImageInfo.sampler",
+          "pDescriptorWrites.pImageInfo.imageView"]
+
+[keep.vkCmdPushDescriptorSet2]
+fields = ["pDescriptorWrites.dstBinding",
+          "pDescriptorWrites.dstArrayElement",
+          "pDescriptorWrites.descriptorCount",
+          "pDescriptorWrites.descriptorType",
+          "pDescriptorWrites.pImageInfo.sampler",
+          "pDescriptorWrites.pImageInfo.imageView",
+          "pDescriptorWrites.pImageInfo.imageLayout",
+          "pDescriptorWrites.pBufferInfo.buffer",
+          "pDescriptorWrites.pBufferInfo.offset",
+          "pDescriptorWrites.pBufferInfo.range",
+          "pDescriptorWrites.pTexelBufferView"]
+
+[optional_handles.vkCmdBeginRendering]
+fields = ["pColorAttachments.imageView",
+          "pColorAttachments.resolveImageView",
+          "imageView",
+          "resolveImageView"]
+
+[keep.vkCmdBeginRendering]
+fields = ["renderArea.offset.x", "renderArea.offset.y",
+          "renderArea.extent.width", "renderArea.extent.height",
+          "layerCount", "viewMask", "colorAttachmentCount",
+          "pColorAttachments.imageView",
+          "pColorAttachments.loadOp",
+          "pColorAttachments.storeOp",
+          "pColorAttachments.clearValue.color.uint32",
+          "pDepthAttachment",
+          "pStencilAttachment",
+          "imageView",
+          "loadOp",
+          "storeOp",
+          "clearValue.color.uint32"]
+
+[keep.vkCmdSetRenderingAttachmentLocations]
+fields = ["colorAttachmentCount", "pColorAttachmentLocations"]
+
+[keep.vkCmdSetRenderingInputAttachmentIndices]
+fields = ["colorAttachmentCount", "pColorAttachmentInputIndices",
+          "pDepthInputAttachmentIndex", "pStencilInputAttachmentIndex"]
+
+[keep.vkCmdCopyBuffer2]
+fields = ["pRegions.srcOffset", "pRegions.dstOffset", "pRegions.size"]
+
+[keep.vkCmdCopyBufferToImage2]
+fields = ["pRegions.bufferOffset", "pRegions.bufferRowLength",
+          "pRegions.bufferImageHeight",
+          "pRegions.imageSubresource.aspectMask",
+          "pRegions.imageSubresource.mipLevel",
+          "pRegions.imageSubresource.baseArrayLayer",
+          "pRegions.imageSubresource.layerCount",
+          "pRegions.imageOffset.x", "pRegions.imageOffset.y",
+          "pRegions.imageOffset.z", "pRegions.imageExtent.width",
+          "pRegions.imageExtent.height", "pRegions.imageExtent.depth"]
+
+[keep.vkCmdCopyImageToBuffer2]
+fields = ["pRegions.bufferOffset", "pRegions.bufferRowLength",
+          "pRegions.bufferImageHeight",
+          "pRegions.imageSubresource.aspectMask",
+          "pRegions.imageSubresource.mipLevel",
+          "pRegions.imageSubresource.baseArrayLayer",
+          "pRegions.imageSubresource.layerCount",
+          "pRegions.imageOffset.x", "pRegions.imageOffset.y",
+          "pRegions.imageOffset.z", "pRegions.imageExtent.width",
+          "pRegions.imageExtent.height", "pRegions.imageExtent.depth"]
+
+[keep.vkCmdCopyImage2]
+fields = ["pRegions.srcSubresource.aspectMask",
+          "pRegions.srcSubresource.mipLevel",
+          "pRegions.srcSubresource.baseArrayLayer",
+          "pRegions.srcSubresource.layerCount",
+          "pRegions.srcOffset.x", "pRegions.srcOffset.y",
+          "pRegions.srcOffset.z",
+          "pRegions.dstSubresource.aspectMask",
+          "pRegions.dstSubresource.mipLevel",
+          "pRegions.dstSubresource.baseArrayLayer",
+          "pRegions.dstSubresource.layerCount",
+          "pRegions.dstOffset.x", "pRegions.dstOffset.y",
+          "pRegions.dstOffset.z", "pRegions.extent.width",
+          "pRegions.extent.height", "pRegions.extent.depth"]
+
+[keep.vkCmdBlitImage2]
+fields = ["pRegions.srcSubresource.aspectMask",
+          "pRegions.srcSubresource.mipLevel",
+          "pRegions.srcSubresource.baseArrayLayer",
+          "pRegions.srcSubresource.layerCount",
+          "pRegions.srcOffsets.x", "pRegions.srcOffsets.y",
+          "pRegions.srcOffsets.z",
+          "pRegions.dstSubresource.aspectMask",
+          "pRegions.dstSubresource.mipLevel",
+          "pRegions.dstSubresource.baseArrayLayer",
+          "pRegions.dstSubresource.layerCount",
+          "pRegions.dstOffsets.x", "pRegions.dstOffsets.y",
+          "pRegions.dstOffsets.z"]
+
+[keep.vkCmdResolveImage]
+fields = ["pRegions.srcSubresource.aspectMask",
+          "pRegions.srcSubresource.mipLevel",
+          "pRegions.srcSubresource.baseArrayLayer",
+          "pRegions.srcSubresource.layerCount",
+          "pRegions.srcOffset.x", "pRegions.srcOffset.y",
+          "pRegions.srcOffset.z",
+          "pRegions.dstSubresource.aspectMask",
+          "pRegions.dstSubresource.mipLevel",
+          "pRegions.dstSubresource.baseArrayLayer",
+          "pRegions.dstSubresource.layerCount",
+          "pRegions.dstOffset.x", "pRegions.dstOffset.y",
+          "pRegions.dstOffset.z", "pRegions.extent.width",
+          "pRegions.extent.height", "pRegions.extent.depth"]
+
+[keep.vkCmdResolveImage2]
+fields = ["pRegions.srcSubresource.aspectMask",
+          "pRegions.srcSubresource.mipLevel",
+          "pRegions.srcSubresource.baseArrayLayer",
+          "pRegions.srcSubresource.layerCount",
+          "pRegions.srcOffset.x", "pRegions.srcOffset.y",
+          "pRegions.srcOffset.z",
+          "pRegions.dstSubresource.aspectMask",
+          "pRegions.dstSubresource.mipLevel",
+          "pRegions.dstSubresource.baseArrayLayer",
+          "pRegions.dstSubresource.layerCount",
+          "pRegions.dstOffset.x", "pRegions.dstOffset.y",
+          "pRegions.dstOffset.z", "pRegions.extent.width",
+          "pRegions.extent.height", "pRegions.extent.depth"]
+
+[keep.vkCmdWaitEvents2]
+fields = ["pEvents"]
+
+[keep.vkQueueSubmit2]
+fields = ["pSubmits.pWaitSemaphoreInfos.semaphore",
+          "pSubmits.pWaitSemaphoreInfos.value",
+          "pSubmits.pCommandBufferInfos.commandBuffer",
+          "pSubmits.pSignalSemaphoreInfos.semaphore",
+          "pSubmits.pSignalSemaphoreInfos.value"]
+
+[keep.vkWaitSemaphores]
+fields = ["pSemaphores", "pValues"]
+
+[keep.vkSignalSemaphore]
+fields = ["semaphore", "value"]

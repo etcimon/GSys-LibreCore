@@ -1,0 +1,125 @@
+; intdot.spvasm — shaderIntegerDotProduct coverage (OpSDot/OpUDot/OpSUDot
+; + the three AccSat variants).  Hand-written: glslang 15.1.0 has no
+; GL_EXT_integer_dot_product, so coverage needs the .spvasm source.
+; Scalar packed operands (4x8Bit in each u32 word) — the only form the
+; wave engine implements; PackedVectorFormat4x8Bit is REQUIRED by
+; spirv-val for scalar packed operands.
+;   src[3i+0]=lhs  src[3i+1]=rhs  src[3i+2]=acc   (u32 packed lanes)
+;   dst[6i+0..5] = SDot UDot SUDot SDotAccSat UDotAccSat SUDotAccSat
+; Assembled with `spirv-as --target-env vulkan1.3`.
+               OpCapability Shader
+               OpCapability DotProductInput4x8BitPackedKHR
+               OpCapability DotProductKHR
+               OpExtension "SPV_KHR_integer_dot_product"
+          %1 = OpExtInstImport "GLSL.std.450"
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main" %_ %gl_LocalInvocationIndex %__0
+               OpExecutionMode %main LocalSize 32 1 1
+               OpSource GLSL 460
+               OpName %main "main"
+               OpName %gl_LocalInvocationIndex "gl_LocalInvocationIndex"
+               OpName %In "In"
+               OpMemberName %In 0 "src"
+               OpName %_ ""
+               OpName %Out "Out"
+               OpMemberName %Out 0 "dst"
+               OpName %__0 ""
+               OpDecorate %gl_LocalInvocationIndex BuiltIn LocalInvocationIndex
+               OpDecorate %_runtimearr_uint ArrayStride 4
+               OpDecorate %In Block
+               OpMemberDecorate %In 0 NonWritable
+               OpMemberDecorate %In 0 Offset 0
+               OpDecorate %_ NonWritable
+               OpDecorate %_ Binding 0
+               OpDecorate %_ DescriptorSet 0
+               OpDecorate %_runtimearr_uint_0 ArrayStride 4
+               OpDecorate %Out Block
+               OpMemberDecorate %Out 0 NonReadable
+               OpMemberDecorate %Out 0 Offset 0
+               OpDecorate %__0 NonReadable
+               OpDecorate %__0 Binding 1
+               OpDecorate %__0 DescriptorSet 0
+       %void = OpTypeVoid
+          %3 = OpTypeFunction %void
+       %uint = OpTypeInt 32 0
+      %int = OpTypeInt 32 1
+%_ptr_Input_uint = OpTypePointer Input %uint
+%gl_LocalInvocationIndex = OpVariable %_ptr_Input_uint Input
+%_runtimearr_uint = OpTypeRuntimeArray %uint
+         %In = OpTypeStruct %_runtimearr_uint
+%_ptr_StorageBuffer_In = OpTypePointer StorageBuffer %In
+          %_ = OpVariable %_ptr_StorageBuffer_In StorageBuffer
+%_ptr_StorageBuffer_uint = OpTypePointer StorageBuffer %uint
+%_runtimearr_uint_0 = OpTypeRuntimeArray %uint
+        %Out = OpTypeStruct %_runtimearr_uint_0
+%_ptr_StorageBuffer_Out = OpTypePointer StorageBuffer %Out
+        %__0 = OpVariable %_ptr_StorageBuffer_Out StorageBuffer
+      %int_0 = OpConstant %int 0
+      %uint_0 = OpConstant %uint 0
+     %uint_1 = OpConstant %uint 1
+     %uint_3 = OpConstant %uint 3
+     %uint_6 = OpConstant %uint 6
+       %main = OpFunction %void None %3
+          %5 = OpLabel
+        ; i = LocalInvocationIndex; ai=3i bi=3i+1 ci=3i+2 oi=6i
+         %11 = OpLoad %uint %gl_LocalInvocationIndex
+         %21 = OpIMul %uint %11 %uint_3
+         %31 = OpIAdd %uint %21 %uint_1
+         %41 = OpIAdd %uint %31 %uint_1
+         %51 = OpIMul %uint %11 %uint_6
+        ; load src[ai], src[bi], src[ci] as uint scalars
+         %61 = OpAccessChain %_ptr_StorageBuffer_uint %_ %int_0 %21
+         %a = OpLoad %uint %61
+         %71 = OpAccessChain %_ptr_StorageBuffer_uint %_ %int_0 %31
+         %b = OpLoad %uint %71
+         %81 = OpAccessChain %_ptr_StorageBuffer_uint %_ %int_0 %41
+         %c = OpLoad %uint %81
+        ; signed views (bitcast preserves the packed lane bits)
+         %ai_v = OpBitcast %int %a
+         %bi_v = OpBitcast %int %b
+         %ci_v = OpBitcast %int %c
+        ; ---- OpSDot: (int,int) -> int -> dst[oi+0] ----
+         %251 = OpSDot %int %ai_v %bi_v PackedVectorFormat4x8BitKHR
+         %261 = OpBitcast %uint %251
+         %271 = OpAccessChain %_ptr_StorageBuffer_uint %__0 %int_0 %51
+               OpStore %271 %261
+        ; ---- OpUDot: (uint,uint) -> uint -> dst[oi+1] ----
+         %361 = OpUDot %uint %a %b PackedVectorFormat4x8BitKHR
+         %371 = OpIAdd %uint %51 %uint_1
+         %381 = OpAccessChain %_ptr_StorageBuffer_uint %__0 %int_0 %371
+               OpStore %381 %361
+        ; ---- OpSUDot: (int lhs, uint rhs) -> int -> dst[oi+2] ----
+         %461 = OpSUDot %int %ai_v %b PackedVectorFormat4x8BitKHR
+         %471 = OpBitcast %uint %461
+         %481 = OpIAdd %uint %51 %uint_1
+         %491 = OpIAdd %uint %481 %uint_1
+         %501 = OpAccessChain %_ptr_StorageBuffer_uint %__0 %int_0 %491
+               OpStore %501 %471
+        ; ---- OpSDotAccSat: (int,int,int acc) -> int -> dst[oi+3] ----
+         %581 = OpSDotAccSat %int %ai_v %bi_v %ci_v PackedVectorFormat4x8BitKHR
+         %591 = OpBitcast %uint %581
+         %601 = OpIAdd %uint %51 %uint_1
+         %611 = OpIAdd %uint %601 %uint_1
+         %621 = OpIAdd %uint %611 %uint_1
+         %631 = OpAccessChain %_ptr_StorageBuffer_uint %__0 %int_0 %621
+               OpStore %631 %591
+        ; ---- OpUDotAccSat: (uint,uint,uint acc) -> uint -> dst[oi+4] ----
+         %701 = OpUDotAccSat %uint %a %b %c PackedVectorFormat4x8BitKHR
+         %711 = OpIAdd %uint %51 %uint_1
+         %721 = OpIAdd %uint %711 %uint_1
+         %731 = OpIAdd %uint %721 %uint_1
+         %741 = OpIAdd %uint %731 %uint_1
+         %751 = OpAccessChain %_ptr_StorageBuffer_uint %__0 %int_0 %741
+               OpStore %751 %701
+        ; ---- OpSUDotAccSat: (int lhs, uint rhs, int acc) -> int -> dst[oi+5] ----
+         %811 = OpSUDotAccSat %int %ai_v %b %ci_v PackedVectorFormat4x8BitKHR
+         %821 = OpBitcast %uint %811
+         %831 = OpIAdd %uint %51 %uint_1
+         %841 = OpIAdd %uint %831 %uint_1
+         %851 = OpIAdd %uint %841 %uint_1
+         %861 = OpIAdd %uint %851 %uint_1
+         %871 = OpIAdd %uint %861 %uint_1
+         %881 = OpAccessChain %_ptr_StorageBuffer_uint %__0 %int_0 %871
+               OpStore %881 %821
+               OpReturn
+               OpFunctionEnd

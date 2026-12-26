@@ -1,0 +1,11 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_float64 : enable
+layout(local_size_x=1, local_size_y=1, local_size_z=1) in;
+layout(set=0,binding=0) buffer InBuf { float invalue[4]; };
+layout(set=0,binding=1) buffer OutBuf { uint result[4]; };
+void main() {
+    for (int i = 0; i < 4; i++) {
+        float64_t f64 = float64_t(invalue[i]);
+        result[i] = (isnan(f64) ? 1u : 0u) + (isinf(f64) ? 1u : 0u);
+    }
+}

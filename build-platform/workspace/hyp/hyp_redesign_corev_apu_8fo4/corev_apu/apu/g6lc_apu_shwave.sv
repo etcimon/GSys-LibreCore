@@ -3112,7 +3112,7 @@ module g6lc_apu_shwave
 
     for (genvar l = 0; l < LAN; l++) begin : g_lane
       for (genvar c = 0; c < VEC; c++) begin : g_comp
-        fpnew_fma #(
+        g6lc_apu_fpnew_fma #(
           .FpFormat(fpnew_pkg::FP32), .NumPipeRegs(1),
           .PipeConfig(fpnew_pkg::BEFORE),
           .TagType(logic), .AuxType(logic)
@@ -3147,7 +3147,7 @@ module g6lc_apu_shwave
         .out_valid_o(dq_ov[l]), .out_ready_i(1'b1),
         .busy_o(), .reg_ena_i('0), .early_out_valid_o()
       );
-      fpnew_cast_multi #(
+      g6lc_apu_fpnew_cast_multi #(
         // fmt_logic_t is [0:4]: index 0 (FP32) is the MSB;
         // ifmt_logic_t is [0:3]: index 2 (INT32)
         .FpFmtConfig(5'b10000), .IntFmtConfig(4'b0010),

@@ -1,0 +1,14 @@
+#version 460
+// TP7 multi-core shader-cluster probe: one word encodes all four
+// dispatch builtins so a striped vkCmdDispatch / vkCmdDispatchBase can be
+// checked bit-exactly for global WorkGroupID.x, NumWorkGroups.x,
+// LocalInvocationID.x and the GlobalInvocationID.x store index.
+//   dst[GID.x] = (WorkGroupID.x << 16) | (NumWorkGroups.x << 8) | LocalInvocationID.x
+layout(local_size_x = 8) in;
+layout(set = 0, binding = 0) buffer Dst { uint dst[]; };
+void main() {
+    dst[gl_GlobalInvocationID.x] =
+        (gl_WorkGroupID.x << 16) |
+        (gl_NumWorkGroups.x << 8) |
+        gl_LocalInvocationID.x;
+}

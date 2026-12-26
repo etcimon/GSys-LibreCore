@@ -1545,8 +1545,8 @@ module g6lc_apu_rast_cluster
       // aperture port 0 with pixel pipe 0 via a 2:1 burst-lock arbiter
       // (spec: "lightweight 2:1 RR onto mp[0]").  When MpPorts==PW the
       // remaining PW-1 ports are dedicated 1:1 to pixel pipes 1..PW-1;
-      // any other MpPorts falls back to a single NE-wide shared arbiter on
-      // port 0 (correct, just less parallel — GeomFeEn is opt-in).
+      // intermediate port counts stripe pixel owners over the available
+      // ports, while the single-port configuration keeps its original RR.
       if (MpPorts == PW) begin : g_mp_ded
         // ports 1..PW-1: dedicated 1:1 to pixel engines 1..PW-1; port 0 is
         // the 2:1 burst-lock {engine0, i_geom_fe(PW)} below.  One always_comb
@@ -1599,6 +1599,12 @@ module g6lc_apu_rast_cluster
             mp0_pend_q <= 1'b0;
           end
         end
+      end else if (MpPorts > 1 && MpPorts < PW) begin : g_mp_stripes
+        g6lc_apu_rast_ports #(.Clients(NE), .Ports(MpPorts)) i_mp (
+          .clk_i, .rst_ni, .valid_i(mpv), .ready_o(mpr), .req_i(mpre),
+          .rsp_valid_o(mpsv), .rsp_o(mpsp), .mp_valid_o(mp_req_valid_o),
+          .mp_ready_i(mp_req_ready_i), .mp_req_o, .mp_rsp_valid_i, .mp_rsp_i
+        );
       end else begin : g_mp_sh
         // ---- fallback: all NE engines share aperture port 0 ------------
         // Same fair round-robin NR1 burst-lock as g_multi's g_mp_sh, widened
@@ -1680,6 +1686,16 @@ module g6lc_apu_rast_cluster
           assign rop_mp_req_valid_o[p] = ropv[p];
           assign rop_mp_req_o[p]       = ropreq[p];
         end
+      end else if (MpPorts > 1 && MpPorts < PW) begin : g_rop_stripes
+        assign ropr[PW] = 1'b1;
+        assign roprspv[PW] = 1'b0;
+        assign roprsp[PW] = '0;
+        g6lc_apu_rast_ports #(.Clients(PW), .Ports(MpPorts)) i_rop (
+          .clk_i, .rst_ni, .valid_i(ropv[PW-1:0]), .ready_o(ropr[PW-1:0]),
+          .req_i(ropreq[0:PW-1]), .rsp_valid_o(roprspv[PW-1:0]), .rsp_o(roprsp[0:PW-1]),
+          .mp_valid_o(rop_mp_req_valid_o), .mp_ready_i(rop_mp_req_ready_i),
+          .mp_req_o(rop_mp_req_o), .mp_rsp_valid_i(rop_mp_rsp_valid_i), .mp_rsp_i(rop_mp_rsp_i)
+        );
       end else begin : g_rop_sh
         // fallback: PW pixel engines share rop aperture port 0.
         logic [PW-1:0] rop_hi_mask_q;

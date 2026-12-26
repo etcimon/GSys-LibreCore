@@ -185,7 +185,7 @@ module g6lc_apu_mathelper #(
     wire        fma_ov;
     assign fma_iv = (st_q == S_MAC_ISS) && is_fp;
 
-    fpnew_fma #(
+    g6lc_apu_fpnew_fma #(
       .FpFormat(fpnew_pkg::FP32), .NumPipeRegs(2),
       .PipeConfig(fpnew_pkg::DISTRIBUTED),
       .TagType(logic), .AuxType(logic)

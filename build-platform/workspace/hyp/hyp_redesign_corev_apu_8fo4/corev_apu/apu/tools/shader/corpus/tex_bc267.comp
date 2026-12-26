@@ -1,0 +1,37 @@
+#version 450
+// BC2 / BC4_SNORM / BC5_SNORM / BC6H / BC7 end-to-end coverage —
+// sample BC2_UNORM, BC4_SNORM, BC5_SNORM, BC6H_UFLOAT, BC6H_SFLOAT
+// and BC7_UNORM blocks through combined image-samplers with NEAREST
+// and LINEAR filtering, plus one OpImageFetch (texelFetch) on the
+// BC7 LINEAR image.  The image formats live in the descriptor
+// records; this module is format-agnostic.  The 32x16 images are
+// 8x4 blocks; coordinates are chosen to straddle 4x4 block
+// boundaries so LINEAR filtering gathers texels from two blocks.
+layout(local_size_x = 8) in;
+layout(set = 0, binding = 0) uniform sampler2D t_bc2n;   // BC2   UNORM NEAREST
+layout(set = 0, binding = 1) uniform sampler2D t_bc2l;   // BC2   UNORM LINEAR
+layout(set = 0, binding = 2) uniform sampler2D t_bc4s;   // BC4   SNORM LINEAR
+layout(set = 0, binding = 3) uniform sampler2D t_bc5s;   // BC5   SNORM LINEAR
+layout(set = 0, binding = 4) uniform sampler2D t_bc6un;  // BC6H  UFLOAT NEAREST
+layout(set = 0, binding = 5) uniform sampler2D t_bc6sl;  // BC6H  SFLOAT LINEAR
+layout(set = 0, binding = 6) uniform sampler2D t_bc7l;   // BC7   UNORM LINEAR
+layout(set = 0, binding = 7) buffer Out { vec4 o[]; } ob;
+
+void main() {
+    int i = int(gl_GlobalInvocationID.x);
+    // Spread u/v across the 32x16 image; several land on half-texel
+    // positions that straddle the 4-texel block grid.
+    vec2 uv = vec2(0.06 + float(i) * 0.115,
+                   0.05 + float((i * 3 + 1) & 7) * 0.115);
+    // texelFetch coords: x sweeps 0..31 hitting every in-block x
+    // offset (i*4 + (i&3)), y stays in 0..15.
+    ivec2 tc = ivec2((i * 4 + (i & 3)) & 31, (i * 3) & 15);
+    ob.o[i]      = textureLod(t_bc2n, uv, 0.0);   // BC2   NEAREST
+    ob.o[8 + i]  = textureLod(t_bc2l, uv, 0.0);   // BC2   LINEAR
+    ob.o[16 + i] = textureLod(t_bc4s, uv, 0.0);   // BC4_S LINEAR
+    ob.o[24 + i] = textureLod(t_bc5s, uv, 0.0);   // BC5_S LINEAR
+    ob.o[32 + i] = textureLod(t_bc6un, uv, 0.0);  // BC6H_U NEAREST
+    ob.o[40 + i] = textureLod(t_bc6sl, uv, 0.0);  // BC6H_S LINEAR
+    ob.o[48 + i] = textureLod(t_bc7l, uv, 0.0);   // BC7   LINEAR
+    ob.o[56 + i] = texelFetch(t_bc7l, tc, 0);     // BC7 OpImageFetch
+}
