@@ -241,6 +241,7 @@ module instr_queue
   // replayed, nothing is consumed; the epoch bump already restarted the stream.
   // Wire-flattened valid/rank/overflow/rest_addr cones (zero multi-assign hop chain! <18 FO4!)
   wire win_live_w = (push_epoch_i == epoch_i);
+  wire win_live;
   assign win_live = win_live_w;
 
   wire [NrSlot-1:0] taken_w, branch_mask_w, valid_w;
@@ -280,6 +281,7 @@ module instr_queue
       4'hc: vc_hi4 = 3'd2; 4'hd: vc_hi4 = 3'd3; 4'he: vc_hi4 = 3'd3; default: vc_hi4 = 3'd4;
     endcase
   end
+  wire [ShamtW-1:0] valid_count;
   assign valid_count = ShamtW'(vc_lo4) + ShamtW'(vc_hi4);
 
   wire [NrSlot-1:0] slot_ovf_w;

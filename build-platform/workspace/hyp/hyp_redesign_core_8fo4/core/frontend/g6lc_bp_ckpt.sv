@@ -327,6 +327,7 @@ assign pop_slot  = pop_idx_i[IDX_W-1:0];
       4'hc: pc_hi4 = 3'd2; 4'hd: pc_hi4 = 3'd3; 4'he: pc_hi4 = 3'd3; default: pc_hi4 = 3'd4;
     endcase
   end
+  wire [PUSH_CNT_W-1:0] push_cnt;
   assign push_cnt = PUSH_CNT_W'(pc_lo4) + PUSH_CNT_W'(pc_hi4);
   logic [NR_PUSH-1:0][PUSH_CNT_W-1:0] push_rank;
   for (genvar k = 0; k < NR_PUSH; k++) begin : gen_push_rank

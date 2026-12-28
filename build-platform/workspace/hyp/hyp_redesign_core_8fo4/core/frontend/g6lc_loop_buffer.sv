@@ -250,6 +250,7 @@ module g6lc_loop_buffer
     assign lookup_eq_hit_w = (lookup_vaddr_i == hit_vaddr_q);
     assign fill_eq_cur_w   = (fill_vaddr_i == fill_cur_q);
   end
+  wire lookup_eq_cur, lookup_eq_hit, fill_eq_cur;
   assign lookup_eq_cur = lookup_eq_cur_w;
   assign lookup_eq_hit = lookup_eq_hit_w;
   assign fill_eq_cur   = fill_eq_cur_w;
