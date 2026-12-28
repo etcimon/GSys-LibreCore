@@ -26,6 +26,12 @@ codes. The `fp_mac` C++ oracle separately checks pipeline behavior.
 `+review_rate_math` divider checks. This is not architectural F or Zfh
 compliance testing.
 
+The Hyp8 `atomics_aw`, `lrsc` and `litedram_wrap` benches sample between
+DUT edges; `run-lrsc-oracle.sh` requires a disjoint-address SC failure with
+one reservation, not just any nonzero status (`#ext:zalrsc`). For MC8 system
+and peripheral replay see `verif/regress/remote/hyp8/AI_MC8.md`. The
+peripheral manifest covers subsystem tests, not OpenWrt driver traffic.
+
 ## Storamic M0 — bounded protocol and configuration evidence
 
 The optional `storamic-remote-leaf` build-platform suite invokes

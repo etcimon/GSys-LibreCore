@@ -140,44 +140,17 @@ module tb_g6lc_axi_lrsc;
     slv.ar_region = '0; slv.ar_user = '0;
   endtask
 
+  // Drive and sample between DUT edges. After a new drive, allow one ps
+  // for combinational READY/VALID to settle before the next rising edge.
   task automatic tick;
-    @(posedge clk);
+    @(negedge clk);
     cycles++;
   endtask
-
-  // ---------------------------------------------------------------------------
-  // This testbench cannot be built by the pinned remote Verilator 5.008.
-  // ---------------------------------------------------------------------------
-  // The `#0;` settle points below are rejected outright:
-  //   %Error-ZERODLY: #0 delays do not schedule process resumption in the
-  //                   Inactive region
-  // 15 sites here, 5 in tb_g6lc_ai_atomics_aw.sv, 19 in
-  // tb_g6lc_ai_litedram_wrap.sv -- so the whole unit-TB family is unavailable
-  // on the proxy, and the cycle counts recorded for `ai-dram-atomics` came
-  // from some other tool and are not reproducible there.
-  //
-  // Two cheap substitutions were tried and BOTH FAIL, identically:
-  //
-  //   #0;  ->  #1;                 hs_ar "timeout AR" at t=4145000
-  //   #0;  ->  @(negedge clk);     hs_ar "timeout AR" at t=4145000
-  //
-  // Same timestamp for both, deep in the sequence rather than at the first
-  // handshake, and after the 8-deep AR-backpressure scenario. So the settle
-  // point is not the discriminator: something in the R/B drain accounting
-  // (`got`, `nr`/`nw`, the `r_go`/`b_go` gating of mem.r_valid/mem.b_valid)
-  // depends on resuming *pre*-NBA, and `nar` never falls back below MaxOut,
-  // which starves the next hs_ar. Recorded so the next attempt does not
-  // re-derive it: this needs the drain loops restructured around a defined
-  // sampling point, not a delay swapped out.
-  //
-  // Until then the citable exclusive-monitor evidence is harness-level
-  // (ai-dual-core-excl, ai-dual-core-lrsc-disjoint on Variane), and
-  // run-lrsc-oracle.sh reports SKIP rather than pretending to a verdict.
 
   task automatic hs_ar(input int unsigned lim);
     int unsigned tlim;
     tlim = cycles + lim;
-    #0;
+    #1ps;
     while (!slv.ar_ready && cycles < tlim) tick;
     if (!slv.ar_ready) begin $error("timeout AR"); errors++; end
     else tick;
@@ -187,7 +160,7 @@ module tb_g6lc_axi_lrsc;
   task automatic hs_aw(input int unsigned lim);
     int unsigned tlim;
     tlim = cycles + lim;
-    #0;
+    #1ps;
     while (!slv.aw_ready && cycles < tlim) tick;
     if (!slv.aw_ready) begin $error("timeout AW"); errors++; end
     else tick;
@@ -197,7 +170,7 @@ module tb_g6lc_axi_lrsc;
   task automatic hs_w(input int unsigned lim);
     int unsigned tlim;
     tlim = cycles + lim;
-    #0;
+    #1ps;
     while (!slv.w_ready && cycles < tlim) tick;
     if (!slv.w_ready) begin $error("timeout W"); errors++; end
     else tick;
@@ -241,7 +214,7 @@ module tb_g6lc_axi_lrsc;
     begin
       int unsigned k;
       for (k = 0; k < 16; k++) begin
-        #0;
+        #1ps;
         if (slv.ar_ready) begin $error("9th AR ready"); errors++; end
         tick;
       end
@@ -254,7 +227,7 @@ module tb_g6lc_axi_lrsc;
       int unsigned tlim, s;
       got = '0; tlim = cycles + 400;
       while ((got != 8'hFF) && cycles < tlim) begin
-        #0;
+        #1ps;
         if (slv.r_valid) begin
           s = int'(slv.r_id);
           if (s > 7) begin $error("R id=%h", slv.r_id); errors++; end
@@ -280,7 +253,7 @@ module tb_g6lc_axi_lrsc;
     begin
       int unsigned k;
       for (k = 0; k < 16; k++) begin
-        #0;
+        #1ps;
         if (slv.aw_ready) begin $error("9th AW ready"); errors++; end
         tick;
       end
@@ -293,7 +266,7 @@ module tb_g6lc_axi_lrsc;
       int unsigned tlim, s;
       got = '0; tlim = cycles + 400;
       while ((got != 8'hFF) && cycles < tlim) begin
-        #0;
+        #1ps;
         if (slv.b_valid) begin
           s = int'(slv.b_id);
           if (s > 7) begin $error("B id=%h", slv.b_id); errors++; end
@@ -310,7 +283,7 @@ module tb_g6lc_axi_lrsc;
       int unsigned idle;
       idle = 0;
       while (idle < 16) begin
-        #0;
+        #1ps;
         if (slv.b_valid) idle = 0;
         else idle++;
         tick;
@@ -325,7 +298,7 @@ module tb_g6lc_axi_lrsc;
       begin
         int unsigned tlim;
         tlim = cycles + 400;
-        #0; while (!slv.r_valid && cycles < tlim) tick;
+        #1ps; while (!slv.r_valid && cycles < tlim) tick;
         if (!slv.r_valid || slv.r_resp !== 2'b01) begin
           $error("LR resp=%h", slv.r_resp); errors++;
         end
@@ -336,7 +309,7 @@ module tb_g6lc_axi_lrsc;
       begin
         int unsigned tlim;
         tlim = cycles + 400;
-        #0;
+        #1ps;
         while ((!(slv.b_valid && slv.b_id == 6'h11)) && cycles < tlim) tick;
         if (!slv.b_valid || slv.b_id !== 6'h11 || slv.b_resp !== 2'b01) begin
           $error("SC ok id=%h resp=%h", slv.b_id, slv.b_resp); errors++;
@@ -358,7 +331,7 @@ module tb_g6lc_axi_lrsc;
       begin
         int unsigned tlim;
         tlim = cycles + 400;
-        #0; while (!slv.r_valid && cycles < tlim) tick;
+        #1ps; while (!slv.r_valid && cycles < tlim) tick;
         if (!slv.r_valid || slv.r_resp !== 2'b01) begin
           $error("split LR resp=%h", slv.r_resp); errors++;
         end
@@ -368,7 +341,7 @@ module tb_g6lc_axi_lrsc;
       begin
         int unsigned tlim;
         tlim = cycles + 400;
-        #0;
+        #1ps;
         while ((!(slv.b_valid && slv.b_id == 6'h3F)) && cycles < tlim) tick;
         if (!slv.b_valid || slv.b_id !== 6'h3F || slv.b_resp !== 2'b01) begin
           $error("split SC id=%h resp=%h", slv.b_id, slv.b_resp); errors++;
@@ -388,21 +361,21 @@ module tb_g6lc_axi_lrsc;
       begin
         int unsigned tlim;
         tlim = cycles + 400;
-        #0; while (!slv.r_valid && cycles < tlim) tick;
+        #1ps; while (!slv.r_valid && cycles < tlim) tick;
         tick;
       end
       issue_aw_w(6'h03, 64'h8000_5000, 64'hBEEF, 1'b0);
       begin
         int unsigned tlim;
         tlim = cycles + 400;
-        #0; while (!slv.b_valid && cycles < tlim) tick;
+        #1ps; while (!slv.b_valid && cycles < tlim) tick;
         tick;
       end
       issue_aw_w(6'h22, 64'h8000_5000, 64'h2222, 1'b1);
       begin
         int unsigned tlim;
         tlim = cycles + 400;
-        #0; while ((!(slv.b_valid && slv.b_id == 6'h22)) && cycles < tlim) tick;
+        #1ps; while ((!(slv.b_valid && slv.b_id == 6'h22)) && cycles < tlim) tick;
         if (!slv.b_valid || slv.b_id !== 6'h22 || slv.b_resp !== 2'b00) begin
           $error("SC fail id=%h resp=%h", slv.b_id, slv.b_resp); errors++;
         end
@@ -430,7 +403,7 @@ module tb_g6lc_axi_lrsc;
       begin
         int unsigned tlim;
         tlim = cycles + 400;
-        #0; while (!slv.r_valid && cycles < tlim) tick;
+        #1ps; while (!slv.r_valid && cycles < tlim) tick;
         tick;
       end
       // B reserves a different line, inside A's LR..SC window.
@@ -438,7 +411,7 @@ module tb_g6lc_axi_lrsc;
       begin
         int unsigned tlim;
         tlim = cycles + 400;
-        #0; while (!slv.r_valid && cycles < tlim) tick;
+        #1ps; while (!slv.r_valid && cycles < tlim) tick;
         tick;
       end
       // A's SC must still succeed.
@@ -446,7 +419,7 @@ module tb_g6lc_axi_lrsc;
       begin
         int unsigned tlim;
         tlim = cycles + 400;
-        #0; while ((!(slv.b_valid && slv.b_id == 6'h12)) && cycles < tlim) tick;
+        #1ps; while ((!(slv.b_valid && slv.b_id == 6'h12)) && cycles < tlim) tick;
         if (!slv.b_valid || slv.b_id !== 6'h12 || slv.b_resp !== 2'b01) begin
           $error("disjoint SC A id=%h resp=%h (expected EXOKAY; a peer LR to another address must not clear this reservation)",
                  slv.b_id, slv.b_resp);
@@ -459,7 +432,7 @@ module tb_g6lc_axi_lrsc;
       begin
         int unsigned tlim;
         tlim = cycles + 400;
-        #0; while ((!(slv.b_valid && slv.b_id == 6'h13)) && cycles < tlim) tick;
+        #1ps; while ((!(slv.b_valid && slv.b_id == 6'h13)) && cycles < tlim) tick;
         if (!slv.b_valid || slv.b_id !== 6'h13 || slv.b_resp !== 2'b01) begin
           $error("disjoint SC B id=%h resp=%h (expected EXOKAY)", slv.b_id, slv.b_resp);
           errors++;
@@ -482,21 +455,21 @@ module tb_g6lc_axi_lrsc;
       begin
         int unsigned tlim;
         tlim = cycles + 400;
-        #0; while (!slv.r_valid && cycles < tlim) tick;
+        #1ps; while (!slv.r_valid && cycles < tlim) tick;
         tick;
       end
       issue_ar(6'h15, 64'h8000_7200, 1'b1);
       begin
         int unsigned tlim;
         tlim = cycles + 400;
-        #0; while (!slv.r_valid && cycles < tlim) tick;
+        #1ps; while (!slv.r_valid && cycles < tlim) tick;
         tick;
       end
       issue_aw_w(6'h14, 64'h8000_7200, 64'h9999, 1'b1);
       begin
         int unsigned tlim;
         tlim = cycles + 400;
-        #0; while ((!(slv.b_valid && slv.b_id == 6'h14)) && cycles < tlim) tick;
+        #1ps; while ((!(slv.b_valid && slv.b_id == 6'h14)) && cycles < tlim) tick;
         first_ok = slv.b_valid && (slv.b_resp === 2'b01);
         tick;
       end
@@ -504,7 +477,7 @@ module tb_g6lc_axi_lrsc;
       begin
         int unsigned tlim;
         tlim = cycles + 400;
-        #0; while ((!(slv.b_valid && slv.b_id == 6'h15)) && cycles < tlim) tick;
+        #1ps; while ((!(slv.b_valid && slv.b_id == 6'h15)) && cycles < tlim) tick;
         second_ok = slv.b_valid && (slv.b_resp === 2'b01);
         tick;
       end

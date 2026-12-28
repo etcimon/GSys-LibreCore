@@ -34,6 +34,24 @@ software interfaces. No new ISA, CSR, config field or device-tree entry
 is involved. The MAC is a separate leaf, not an MC8 execution witness.
 Physical timing, fanout, power and area still need backend measurements.
 
+## MC8 structural screen
+
+Run `verif/regress/remote/hyp8/screen_mc8_fo4.py mc-param-map.json NEW_DIR
+--tool PATH_TO_SV_TIMING` with the checkpoint configuration described in
+[the qualification record](../../verif/regress/remote/hyp8/AI_MC8.md).
+The part7v screen covered 653 flist sources and 22 independent leaves.
+All 2,065 single-cycle AI module-local estimates are below 20 FO4, peaking
+at 19.804355 in `g6lc_ai_inval_queue`. The MAC fell from 31.55 to about
+17.22; the aligner and PMU rate logic measure 6.4 and 9.0 respectively.
+
+The full screen **fails**: 611/22,178 module-local paths (peak 97.85)
+and 526/1,004 cross-module estimates (peak 119.3) reach 20 FO4. The
+MAC/FMA estimate alone is 27.75. The HPDcache CMO priority rewrite keeps
+refill ahead of invalidate without adding state, but the adjacent min/max
+bundle now screens at 25.5; the AMO ALU remains at 32.89. These are not
+STA results. Board SHA-256:
+`e9d8cd5e71c22d190c7a8288161693f66e6b00429e304b0bbbef4bf945341d04`.
+
 ## Pipeline contracts
 
 - Floating dot decode occupies a new registered stage. The integer result and

@@ -129,15 +129,17 @@ module tb_g6lc_ai_atomics_aw;
     slv.ar_user  = '0;
   endtask
 
+  // Drive and sample between DUT edges. After a new drive, allow one ps
+  // for combinational READY/VALID to settle before the next rising edge.
   task automatic tick;
-    @(posedge clk);
+    @(negedge clk);
     cycles++;
   endtask
 
   task automatic hs_aw(input int unsigned lim);
     int unsigned tlim;
     tlim = cycles + lim;
-    #0;
+    #1ps;
     while (!slv.aw_ready && cycles < tlim) tick;
     if (!slv.aw_ready) begin
       $error("timeout AW id=%h", slv.aw_id);
@@ -150,7 +152,7 @@ module tb_g6lc_ai_atomics_aw;
   task automatic hs_w(input int unsigned lim);
     int unsigned tlim;
     tlim = cycles + lim;
-    #0;
+    #1ps;
     while (!slv.w_ready && cycles < tlim) tick;
     if (!slv.w_ready) begin
       $error("timeout W");
@@ -199,7 +201,7 @@ module tb_g6lc_ai_atomics_aw;
     begin
       int unsigned k;
       for (k = 0; k < 16; k++) begin
-        #0;
+        #1ps;
         if (slv.aw_ready) begin
           $error("2nd AW ready while LRSC still in first write");
           errors++;
@@ -217,7 +219,7 @@ module tb_g6lc_ai_atomics_aw;
     begin
       int unsigned tlim;
       tlim = cycles + 400;
-      #0;
+      #1ps;
       while (!slv.b_valid && cycles < tlim) tick;
       if (!slv.b_valid || slv.b_id !== ID_W'(1)) begin
         $error("B0 id=%h", slv.b_id);
@@ -234,7 +236,7 @@ module tb_g6lc_ai_atomics_aw;
     begin
       int unsigned tlim;
       tlim = cycles + 400;
-      #0;
+      #1ps;
       while (!slv.b_valid && cycles < tlim) tick;
       if (!slv.b_valid || slv.b_id !== ID_W'(2)) begin
         $error("B1 id=%h", slv.b_id);

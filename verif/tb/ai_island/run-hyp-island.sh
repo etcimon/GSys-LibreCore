@@ -331,10 +331,17 @@ SIM_PGO="${HYP_SIM_PGO:-0}"
 # host-SIMD/march set and the per-mode -std are merged below.
 VLT_CXXFLAGS=""
 [[ -n "$CPP" ]] && VLT_CXXFLAGS="-std=c++17"
+fast_opt=-O3
+if [[ "$TOP" == tb_g6lc_ai_gemm_concurrent ]]; then
+  # Large timed stimulus: avoid GCC spending most of the build optimizing
+  # the coroutine. The bank-layout and phase checks require assertions.
+  fast_opt=-O1
+  OPT_VLT+=(--assert)
+fi
 if [[ "$VLT_OPT" == "1" ]]; then
   OPT_VLT+=(--unroll-count 256 --unroll-stmts 131072
             --x-initial fast --inline-mult 500 --output-split-cfuncs 2000
-            -MAKEFLAGS "OPT_FAST=-O3 OPT_SLOW=-O1 OPT_GLOBAL=-O2")
+            -MAKEFLAGS "OPT_FAST=$fast_opt OPT_SLOW=-O1 OPT_GLOBAL=-O2")
   VLT_CXXFLAGS="${VLT_CXXFLAGS} -march=native -DVL_SIMD_PREFER_512 -fno-semantic-interposition"
 fi
 for cd in ${CXX_DEFS[@]+"${CXX_DEFS[@]}"}; do VLT_CXXFLAGS="${VLT_CXXFLAGS} -D$cd"; done
@@ -427,6 +434,7 @@ EOF
   run_sim generate; gen_rc=$?
   printf 'use' >"$PGO_DIR/phase"
   pgo_make use || exit 1
+  sha256sum "$BIN" >"$OUT/model.sha256" || exit 1
   log "sim-pgo gcda profiles: $(find "$PGO_DIR/profile" -name '*.gcda' 2>/dev/null | wc -l)"
   run_sim final >"$OUT/run-final.log" 2>&1; rc=$?
   cat "$OUT/run-final.log"
@@ -446,6 +454,7 @@ else
       -Mdir "$OUT" -o "$TOP" >"$OUT/build.log" 2>&1 || { log "BUILD FAIL"; tail -45 "$OUT/build.log"; exit 1; }
     BIN="$OUT/$TOP"
   fi
+  sha256sum "$BIN" >"$OUT/model.sha256" || exit 1
   # Wall-clock cap so a hung DUT cannot burn unbounded sim time (island_dma
   # once spun >1h on a completion that never arrived).  HYP_SIM_TIMEOUT=0
   # disables the cap.  rc=124 marks a timeout distinctly from a $fatal.

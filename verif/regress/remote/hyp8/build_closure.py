@@ -115,13 +115,8 @@ def digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser()
-    ap.add_argument('out')
-    ap.add_argument('--mc', action='store_true', help='also close over the mc flist')
-    args = ap.parse_args()
-    out = Path(args.out).resolve()
-    flists = list(FLISTS) + ([FLIST_MC] if args.mc else [])
+def collect_files(mc: bool) -> tuple[list[str], set[str]]:
+    flists = list(FLISTS) + ([FLIST_MC] if mc else [])
     rels: set[str] = set(flists)
     for fl in flists:
         for raw in (ROOT / fl).read_text(encoding="utf-8").splitlines():
@@ -151,6 +146,16 @@ def main() -> int:
         for f in ROOT.glob(pat):
             if f.is_file():
                 rels.add(f.relative_to(ROOT).as_posix())
+    return flists, rels
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument('out')
+    ap.add_argument('--mc', action='store_true', help='also close over the mc flist')
+    args = ap.parse_args()
+    out = Path(args.out).resolve()
+    flists, rels = collect_files(args.mc)
     if out.exists():
         shutil.rmtree(out)
     files = {}

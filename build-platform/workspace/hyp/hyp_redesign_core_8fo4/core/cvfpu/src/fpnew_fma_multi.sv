@@ -13,6 +13,7 @@
 // SPDX-License-Identifier: SHL-0.51
 
 // Author: Stefan Mach <smach@iis.ee.ethz.ch>
+// Modified by: Etienne Cimon
 
 `include "common_cells/registers.svh"
 
@@ -1232,6 +1233,8 @@ module fpnew_fma_multi #(
   // -----------------
   logic [WIDTH-1:0]     regular_result;
   fpnew_pkg::status_t   regular_status;
+  logic [WIDTH-1:0]     result_d;
+  fpnew_pkg::status_t   status_d;
 
   // A146 byte-sliced regular_result & result_d!
   for (genvar bg = 0; bg < (WIDTH + 7) / 8; bg++) begin : gen_res_out_b

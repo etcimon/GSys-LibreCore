@@ -552,6 +552,21 @@ module tb_g6lc_ai_gemm_concurrent
         .axi_req_o    ( eng_req[i] ),
         .axi_resp_i   ( checked_resp[i] )
     );
+
+  end
+
+  for (genvar g = 0; g < N_ENGINES; g++) begin : gen_check_banks
+    // The flat-panel pitch is latched per job. At time zero it does not
+    // describe a row, and a fixed four-byte stride is wrong for INT4/8.
+    wire [31:0] row_bytes = gen_eng[g].i_gemm.k_bytes;
+    always @(posedge clk) begin
+      if (rst_ni && done_v[g] && !err_v[g]) begin
+        assert (row_bytes > 0 &&
+                gen_eng[g].i_gemm.a_bank_addr(0, row_bytes - 1) < gen_eng[g].i_gemm.a_bank_addr(1, 0) &&
+                gen_eng[g].i_gemm.b_bank_addr(row_bytes - 1, 0) < gen_eng[g].i_gemm.b_bank_addr(0, 1))
+          else $fatal(1, "engine %0d: operand rows alias in tile SRAM", g);
+      end
+    end
   end
 
   initial clk = 0;
@@ -1336,7 +1351,10 @@ module tb_g6lc_ai_gemm_concurrent
     prev_cy = 0;
     prev_r = 0;
     prev_hits = 0;
-    for (int unsigned f = 0; f < OPP_FRACTIONS; f++) begin
+    // Keep the exit inside the body, same as the EXPERIMENTS loop: the
+    // pinned fork unrolls the counted form into OPP_FRACTIONS copies.
+    for (int unsigned f = 0; ; f++) begin
+      if (f == OPP_FRACTIONS) break;
       hits = opp_fraction(f);
       run_opportunistic(numfmt, pattern, bpe, is_packed, hits);
       if (f == 0) begin
@@ -2187,11 +2205,6 @@ module tb_g6lc_ai_gemm_concurrent
     assert ((JOB_K * 4) % 64 == 0)
       else $fatal(1, "JOB_K=%0d gives INT4 a %0d-byte row stride: lda/ldb = JOB_K must make every format's row a whole number of 64-bit words, so JOB_K must be a multiple of 16",
                   JOB_K, (JOB_K * 4) / 8);
-    assert (int'(gen_eng[0].i_gemm.a_bank_addr(0, 4 * GEMM_MAXDIM - 1)) <
-            int'(gen_eng[0].i_gemm.a_bank_addr(1, 0)) &&
-            int'(gen_eng[0].i_gemm.b_bank_addr(4 * GEMM_MAXDIM - 1, 0)) <
-            int'(gen_eng[0].i_gemm.b_bank_addr(0, 1)))
-      else $fatal(1, "multi-byte operand rows alias in tile SRAM");
     errors = 0;
     cycles = 0;
     inject_r_error = '0;
@@ -2257,7 +2270,10 @@ module tb_g6lc_ai_gemm_concurrent
     // translation unit, so the object build was one serial g++ no matter what
     // -j said.  A runtime-indexed loop emits the body once.  The order and
     // arguments below are exactly the previous call sequence.
-    for (int unsigned e = 0; e < EXPERIMENTS; e++) begin
+    // Keep the exit inside the body: the pinned fork unrolls the counted
+    // form into 18 copies, overflowing GCC's coroutine state numbering.
+    for (int unsigned e = 0; ; e++) begin
+      if (e == EXPERIMENTS) break;
       signed_data = exp_signed(e);
       run_experiment(exp_fmt(e), exp_pattern(exp_fmt(e)), exp_bpe(exp_fmt(e)),
                      exp_fmt(e) == 3'd1, exp_shared(e));

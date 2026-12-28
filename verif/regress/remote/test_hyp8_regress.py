@@ -313,20 +313,24 @@ class EngineHelpersTest(unittest.TestCase):
         self.assertEqual(v, "FAIL")
 
     def test_ai_scoreboard(self):
-        text = (
-            "===== bench_a\n  -> PASS (rc=0)\n"
-            "===== bench_b\n  -> FAIL (rc=1)\n"
-            "===== bench_c\n  -> SKIP (rc=3)\n")
-        v, note = rhr._ai_scoreboard(text, 1, {})
-        self.assertEqual(v, "FAIL")
-        self.assertIn("bench_b", note)
-        v, note = rhr._ai_scoreboard(
-            text.replace("bench_b\n  -> FAIL", "bench_b\n  -> PASS"), 0, {})
-        self.assertEqual(v, "PASS")
-        # known-bad bench excluded from bad list
-        v, note = rhr._ai_scoreboard(text, 1, {"bench_b": "TOOLCHAIN-LIMIT"})
-        self.assertEqual(v, "PASS")
-        self.assertIn("known=1", note)
+        prefix = ("===== bench_a\n  -> PASS (rc=0)\n"
+                  "================ SUITE SUMMARY ================\n"
+                  "VERDICT      NAME\nPASS         bench_a (resumed)\n")
+        good = (prefix + "PASS-XERR    dram_class2\n"
+                "PASS=1 FAIL=0 SKIP=0 BUILD-FAIL=0 PASS-XERR=1\n")
+        self.assertEqual(rhr._ai_scoreboard(good, 0)[0], "PASS")
+        self.assertEqual(rhr._ai_scoreboard(good, 124)[0], "FAIL")
+        self.assertEqual(rhr._ai_scoreboard(prefix, 0)[0], "BUILD-FAIL")
+        self.assertEqual(rhr._ai_scoreboard(good.replace("PASS=1", "PASS=2"), 0)[0],
+                         "BUILD-FAIL")
+        skipped = prefix + "SKIP         lrsc\nPASS=1 FAIL=0 SKIP=1 BUILD-FAIL=0 PASS-XERR=0\n"
+        for rc in (0, 4):
+            self.assertEqual(rhr._ai_scoreboard(skipped, rc)[0], "SKIP-TB")
+        failed = (prefix + "BUILD-FAIL   gemm_concurrent\n"
+                  "PASS=1 FAIL=0 SKIP=0 BUILD-FAIL=1 PASS-XERR=0\n")
+        verdict, note = rhr._ai_scoreboard(failed, 0)
+        self.assertEqual(verdict, "FAIL")
+        self.assertIn("gemm_concurrent", note)
 
 
 if __name__ == "__main__":

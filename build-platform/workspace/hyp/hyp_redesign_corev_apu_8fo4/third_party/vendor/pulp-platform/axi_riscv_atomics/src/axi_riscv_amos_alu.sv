@@ -11,6 +11,7 @@
 // specific language governing permissions and limitations under the License.
 
 // AXI RISC-V Atomic Operations (AMOs) ALU
+// Modified by: Etienne Cimon
 module axi_riscv_amos_alu # (
     parameter int unsigned DATA_WIDTH = 0
 ) (
@@ -42,14 +43,11 @@ module axi_riscv_amos_alu # (
             // b as swap and compare a==b (limited). Double-word: compare full a to
             // high/low n/a — word path is the Verilator smoke target.
             if (DATA_WIDTH >= 64) begin
-                automatic logic [31:0] cas_cmp  = amo_operand_b_i[63:32];
-                automatic logic [31:0] cas_swap = amo_operand_b_i[31:0];
-                automatic logic [31:0] cas_mem  = amo_operand_a_i[31:0];
                 // Preserve upper half of the 64-bit lane; CAS the low word.
                 // (Word AMOs are issued at natural alignment; high-half word CAS
                 //  still works if the adapter places the pack in the active lane.)
-                if (cas_mem == cas_cmp) begin
-                    amo_result_o = {amo_operand_a_i[DATA_WIDTH-1:32], cas_swap};
+                if (amo_operand_a_i[31:0] == amo_operand_b_i[63:32]) begin
+                    amo_result_o = {amo_operand_a_i[DATA_WIDTH-1:32], amo_operand_b_i[31:0]};
                 end else begin
                     amo_result_o = amo_operand_a_i;
                 end

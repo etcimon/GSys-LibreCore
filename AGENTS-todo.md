@@ -1,5 +1,14 @@
 # AGENTS workflow todo / pending-log
 
+- [ ] **Hyp8 MC8 qualification:** keep `hyp8-w16-part7v-mc8-sto` and
+  `hyp8-w16-part7v-qualification` separate from peripheral leaf evidence.
+  Check all eight harts, L1/L2/L3 prefetch traffic, PMU deltas, Storamic
+  boot and guest UART results. The MC file list lacks CAN, and the harness
+  ties off USB connection and PCIe receive pins. Do not infer device traffic
+  from the DTB or the 114 peripheral bench outcomes. Resolve the remaining
+  inter-module and system timing paths before claiming <20 FO4 system-wide.
+  See `verif/regress/remote/hyp8/AI_MC8.md`.
+
 
 
 

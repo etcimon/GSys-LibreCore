@@ -51,7 +51,9 @@ MC_SNAPSHOT_TARGETS = frozenset({
 WARN_POLICY = [
     '-Werror-PINMISSING', '-Werror-IMPLICIT', '-Wno-fatal',
     '-Wno-PINCONNECTEMPTY', '-Wno-ASSIGNDLY', '-Wno-DECLFILENAME',
-    '-Wno-UNUSED', '-Wno-UNOPTFLAT', '-Wno-BLKANDNBLK', '-Wno-style',
+    # Record scheduling diagnostics even for diagnostic model builds.
+    # The separate full-testharness qualification gate rejects UNOPTFLAT.
+    '-Wno-UNUSED', '-Wwarn-UNOPTFLAT', '-Wno-BLKANDNBLK', '-Wno-style',
 ]
 # (name, closure-relative .S path, expected tohost address) triples: the
 # harness tests live in the materialized workspace tree, the directed
@@ -210,8 +212,9 @@ def census(log):
 
 def lint_failed(rc, warnings):
     """Tool failures and RTL $error are fatal; other diagnostics need review."""
-    return (rc != 0 or warnings.get('%Error', 0) != 0
-            or warnings.get('%Warning-USERERROR', 0) != 0)
+    return (rc != 0 or any(n for key, n in warnings.items() if key.startswith('%Error'))
+            or any(warnings.get('%Warning-' + cls, 0)
+                   for cls in ('USERERROR', 'IMPLICIT', 'PINMISSING', 'LATCH')))
 
 
 def main():
@@ -374,6 +377,8 @@ def main():
         # cover the composition being built. Use the same words parameter as
         # the build so large boot-memory windows elaborate exactly once here.
         sto_defs = ['-DG6LC_STORAMIC_CKPT']
+        if os.environ.get('HYP8_STORAMIC_CKPT_NO_BOOT_CLEAR') == '1':
+            sto_defs.append('-DG6LC_STORAMIC_CKPT_NO_BOOT_CLEAR')
         if os.environ.get('HYP8_STORAMIC_MEDIA') == '1':
             sto_defs.extend(['-DG6LC_STORAMIC_MEDIA', '+incdir+verif/regress/remote/hyp8'])
         if os.environ.get('HYP8_STORAMIC_MODEL', '1') != '0':

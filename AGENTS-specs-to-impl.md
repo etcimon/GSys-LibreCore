@@ -24,6 +24,11 @@ In `build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/ai_island
 These are accelerator-local calculations, not changes to F, Zfh, counter
 CSRs or the ISA advertised to software.
 
+For Hyp8 integration, `fpnew_fma_multi` restores typed result/status nets,
+`axi_riscv_amos_alu` compares the same word-CAS slices directly, and
+`hpdcache_ctrl` gives a valid refill priority over invalidate-all for CMO
+tracking. These overlay lint repairs introduce no new ISA or DTS capability.
+
 ## Storamic M0 — optional memory-backend refusal foundation
 
 This is a SoC memory attachment, not a new instruction or an ISA compliance

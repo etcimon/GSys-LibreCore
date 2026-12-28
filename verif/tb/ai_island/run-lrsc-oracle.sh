@@ -26,7 +26,7 @@ cd "$ROOT"
 
 if ! command -v verilator >/dev/null 2>&1; then
   echo "SKIP no verilator"
-  exit 0
+  exit 4
 fi
 
 AXI="$ROOT/vendor/pulp-platform/axi"
@@ -47,20 +47,12 @@ build_and_run() {
       "$ROOT/verif/tb/ai_island/tb_g6lc_axi_lrsc.sv" \
       --top-module tb_g6lc_axi_lrsc \
       -Mdir "$out" -o "tb-$tag" >"$out/build.log" 2>&1; then
-    if grep -q 'ZERODLY' "$out/build.log"; then
-      echo "[lrsc-oracle] SKIP $tag: this Verilator rejects the TB's #0 settle"
-      echo "[lrsc-oracle]      points (%Error-ZERODLY). Pre-existing and shared"
-      echo "[lrsc-oracle]      with tb_g6lc_ai_atomics_aw / _litedram_wrap; see"
-      echo "[lrsc-oracle]      the header of tb_g6lc_axi_lrsc.sv for the two"
-      echo "[lrsc-oracle]      substitutions already tried and why they fail."
-      return 98
-    fi
     echo "[lrsc-oracle] BUILD FAILED $tag"
     tail -25 "$out/build.log"
     return 99
   fi
   echo "[lrsc-oracle] run $tag"
-  "$out/tb-$tag" 2>&1 | tail -8
+  "$out/tb-$tag" 2>&1 | tee "$out/run.log" | tail -8
   return "${PIPESTATUS[0]}"
 }
 
@@ -71,18 +63,13 @@ RC_SINGLE=$?
 
 echo "[lrsc-oracle] ---------------------------------------"
 echo "[lrsc-oracle] table(NRes=8) rc=$RC_TABLE  single(NRes=1) rc=$RC_SINGLE"
-if [[ $RC_TABLE -eq 98 || $RC_SINGLE -eq 98 ]]; then
-  echo "[lrsc-oracle] SKIP unit TB unbuildable on this Verilator; the"
-  echo "[lrsc-oracle]      harness-level oracle stands instead:"
-  echo "[lrsc-oracle]      ai-dual-core-lrsc-disjoint PASS tohost=1 on NRes=2,"
-  echo "[lrsc-oracle]      FAIL tohost=9 on +define+G6LC_AI_LRSC_SINGLE_RES."
-  exit 0
-fi
 if [[ $RC_TABLE -eq 99 || $RC_SINGLE -eq 99 ]]; then
   echo "[lrsc-oracle] FAIL a polarity did not build"
   exit 1
 fi
-if [[ $RC_TABLE -eq 0 && $RC_SINGLE -ne 0 ]]; then
+if [[ $RC_TABLE -eq 0 && $RC_SINGLE -ne 0 ]] && \
+    grep -q '^PASS g6lc_axi_lrsc ' "${LRSC_ORACLE_OUT:-/tmp/g6lc-lrsc}-table/run.log" && \
+    grep -q 'disjoint SC A id=' "${LRSC_ORACLE_OUT:-/tmp/g6lc-lrsc}-single/run.log"; then
   echo "[lrsc-oracle] PASS oracle valid: table passes, single reservation fails"
   exit 0
 fi

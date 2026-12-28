@@ -18,26 +18,31 @@ else
 fi
 if ! command -v "$VERILATOR" >/dev/null 2>&1 && [[ ! -x "$VERILATOR" ]]; then
   echo "SKIP no verilator"
-  exit 0
+  exit 4
 fi
 mkdir -p "$OUT"
 
 run_th_lint() {
   local name="$1" flist="$2" cfg="$3"; shift 3
   local fmat="$OUT/${name}.f" log="$OUT/${name}.lint.log" fat="$OUT/${name}.fatal.log"
+  local rc=0
   sed "s|\${CVA6_REPO_DIR}|$ROOT|g; s|\${HPDCACHE_DIR}|$ROOT/core/cache_subsystem/hpdcache|g; s|\${TARGET_CFG}|$cfg|g" \
-    "$ROOT/verif/regress/remote/hyp8/$flist" > "$fmat"
-  "$VERILATOR" --lint-only --no-timing "$ROOT/verilator_config.vlt" -Wno-fatal \
+    "$ROOT/verif/regress/remote/hyp8/$flist" > "$fmat" || return 1
+  "$VERILATOR" --lint-only --no-timing --assert "$ROOT/verilator_config.vlt" -Wno-fatal \
     -Werror-PINMISSING -Werror-IMPLICIT -Werror-LATCH \
-    -Wno-UNUSED -Wno-DECLFILENAME -Wno-PINCONNECTEMPTY -Wno-UNOPTFLAT \
+    -Wno-UNUSED -Wno-DECLFILENAME -Wno-PINCONNECTEMPTY -Wwarn-UNOPTFLAT \
     -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC -Wno-WIDTHCONCAT -Wno-CASEINCOMPLETE \
     -Wno-UNSIGNED -Wno-VARHIDDEN -Wno-SYMRSVDWORD -Wno-TIMESCALEMOD \
     -Wno-SELRANGE -Wno-LITENDIAN -Wno-ASSIGNDLY -Wno-BLKANDNBLK -Wno-style \
-    "$@" --top-module g6lc_testharness -f "$fmat" > "$log" 2>&1 || true
-  if grep -E '%Error|%Warning-(WIDTH|IMPLICIT|MULTIDRIVEN|LATCH):' "$log" > "$fat"; then
+    "$@" --top-module g6lc_testharness -f "$fmat" > "$log" 2>&1 || rc=$?
+  if grep -E '%Error|%Warning-(WIDTH|IMPLICIT|MULTIDRIVEN|LATCH|USERERROR|PINMISSING|UNOPTFLAT):' "$log" > "$fat"; then
     echo "hyp8 testharness lint ($name): fatal diagnostics ($(wc -l < "$fat")):"
     head -40 "$fat"
-    exit 1
+    return 1
+  fi
+  if (( rc )); then
+    echo "hyp8 testharness lint ($name): tool exited $rc" >&2
+    return "$rc"
   fi
   echo "hyp8 testharness lint ($name): clean of fatal classes; $(grep -c '%Warning' "$log" || true) warnings"
 }
@@ -47,9 +52,11 @@ case "$MODE" in
   --smt2)   run_th_lint smt2   Flist.hyp8_sim g6lc64_hyp8 -DG6LC_HYP8_SMT2 ;;
   --mc)     run_th_lint mc     Flist.hyp8_mc_sim g6lc64_hyp8_mc -DG6LC_HYP8_MC ;;
   --all)
-    run_th_lint scalar Flist.hyp8_sim g6lc64_hyp8
-    run_th_lint smt2   Flist.hyp8_sim g6lc64_hyp8 -DG6LC_HYP8_SMT2
-    run_th_lint mc     Flist.hyp8_mc_sim g6lc64_hyp8_mc -DG6LC_HYP8_MC
+    status=0
+    run_th_lint scalar Flist.hyp8_sim g6lc64_hyp8 || status=1
+    run_th_lint smt2   Flist.hyp8_sim g6lc64_hyp8 -DG6LC_HYP8_SMT2 || status=1
+    run_th_lint mc     Flist.hyp8_mc_sim g6lc64_hyp8_mc -DG6LC_HYP8_MC || status=1
+    exit "$status"
     ;;
   *) echo "Usage: $0 [--scalar|--smt2|--mc|--all]" >&2; exit 2 ;;
 esac

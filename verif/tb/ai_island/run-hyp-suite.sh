@@ -13,39 +13,61 @@
 #   bash verif/tb/ai_island/run-hyp-suite.sh [filter-substring]
 #
 # Per-bench logs land in $HYP_SUITE_OUT/<name>/{build.log,run.log,console}.
+# Resume requires HYP_INPUT_ID from a pinned source/toolchain bundle. Without
+# one, preserve previous attempts and run again rather than reuse stale logs.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 RUN="$HERE/run-hyp-island.sh"
 OUTROOT="${HYP_SUITE_OUT:-/tmp/hyp-ai-suite}"
 FILTER="${1:-}"
-mkdir -p "$OUTROOT"
+mkdir -p "$OUTROOT" || exit 2
 
-pass=0; fail=0; bfail=0; skip=0; bench_idx=0
-declare -a RESULTS
+pass=0; xerr=0; fail=0; bfail=0; skip=0; bench_idx=0
+RESULTS=()
 SHARDS="${HYP_SHARDS:-1}"
 SHARD_ID="${HYP_SHARD_ID:-0}"
+if [[ ! $SHARDS =~ ^[1-9][0-9]*$ || ! $SHARD_ID =~ ^(0|[1-9][0-9]*)$ ]] || (( SHARD_ID >= SHARDS )); then
+  echo "Invalid shard $SHARD_ID/$SHARDS" >&2
+  exit 2
+fi
+if [[ ${HYP_LINT_ONLY:-0} == 1 ]]; then
+  echo "The suite requires simulation. Use run-hyp-island.sh for lint only." >&2
+  exit 2
+fi
 
-# Benches whose self-checking TB is a documented toolchain limitation on the
-# pinned Verilator 5.008 (the "AI-X4 family"), NOT an RTL defect.  The prod
-# runners (run-pe-dot.sh, run-lrsc-oracle.sh) report SKIP for the same reason;
-# the underlying DUTs are covered by harness-level goldens / sibling benches.
-#   pe_dot        : packed stimulus arrays never re-trigger the comb copy into
-#                   the unpacked ports -> stale first-drive sum (3840=0xF00).
-#   atomics_aw    : TB uses #0 settle points -> %Error-ZERODLY at build.
-#   litedram_wrap : TB uses #0 settle points -> %Error-ZERODLY at build.
-#   lrsc          : TB uses #0 settle points -> %Error-ZERODLY at build.
-#   dram_bw/dram_channels : instantiate g6lc_ai_litedram_wrap, which $errors
-#                   unless G6LC_HAVE_LITEDRAM is defined after `litedram_gen
-#                   --sim`.  The generated LiteDRAM model is a fetched vendor
-#                   artifact (vendor/litex/litedram) not present in this env.
-tb_limited_reason() {
-  case "$1" in
-    pe_dot)        echo "stale packed-stimulus (AI-X4); covered by pe_dot_pipe/gemm" ;;
-    atomics_aw)    echo "TB #0 settle -> ZERODLY; AXI atomics covered by lrsc oracle/dram" ;;
-    litedram_wrap) echo "TB #0 settle -> ZERODLY; DRAM wrap covered by dram_bw/channels" ;;
-    lrsc)          echo "TB #0 settle -> ZERODLY; LRSC covered by dual-core oracle" ;;
-    *) return 1 ;;
-  esac
+grade_run() {
+  local name="$1" out="$2" rc="$3" expect="$4" log="$2/run.log"
+  if [[ ${HYP_SIM_PGO:-0} == 1 ]]; then
+    log="$out/run-final.log"
+  fi
+  if [[ ! -f "$log" ]]; then
+    echo BUILD-FAIL
+  elif [[ -n "$expect" ]]; then
+    # A refusal must be the actual runtime error, not a mention in the log.
+    if (( rc != 0 && rc != 124 )) &&
+       grep -F -m1 '%Error' "$log" | grep -F '%Error:' | grep -Fq -- "$expect" &&
+       ! grep -Eq '(^|[[:space:]])(FAIL|PASS|SUCCESS|SKIP)([[:space:]:]|$)' "$log"; then
+      echo PASS-XERR
+    else
+      echo FAIL
+    fi
+  elif (( rc != 0 )) || grep -Eq '%Error|(^|[[:space:]])(FAIL|FAILED|FATAL|ERROR)([[:space:]:]|$)' "$log"; then
+    echo FAIL
+  elif grep -Eq '^SKIP([[:space:]:]|$)' "$log"; then
+    echo SKIP
+  elif [[ "$name" == pe_dot ]]; then
+    if grep -qx 'PASS tb_g6lc_ai_pe_dot checks=1523' "$log"; then echo PASS; else echo FAIL; fi
+  elif [[ "$name" == desc_island ]]; then
+    if grep -qx 'PASS RATE_MATH checks=272' "$log" && grep -q '^PASS tb_g6lc_ai_desc_island' "$log"; then echo PASS; else echo FAIL; fi
+  elif [[ "$name" == gemm_concurrent ]]; then
+    if grep -q '^PASS g6lc_ai_gemm_concurrent ' "$log" && [[ $(grep -c 'CONC_PMU fmt=' "$log") == 18 ]]; then echo PASS; else echo FAIL; fi
+  elif [[ "$name" == policy_steer_cpp ]]; then
+    if grep -qx 'AI_POLICY_STEER PASS' "$log"; then echo PASS; else echo FAIL; fi
+  elif grep -Eq '(^|[[:space:]_])(PASS|SUCCESS)([[:space:]]|$)' "$log"; then
+    echo PASS
+  else
+    echo FAIL
+  fi
 }
 
 run_one() {
@@ -55,16 +77,21 @@ run_one() {
   if [[ "$SHARDS" -gt 1 ]] && (( (bench_idx-1) % SHARDS != SHARD_ID )); then return 0; fi
   [[ -n "$FILTER" && "$name" != *"$FILTER"* ]] && return 0
   local out="$OUTROOT/$name"
-  mkdir -p "$out"
-  # Resume: skip benches that already produced a PASS verdict. Use the
-  # runner's authoritative "sim rc=0" console marker — a bare "PASS" substring
-  # in run.log false-positives on incidental lines (e.g. "CORE_CONFIG PASS")
-  # that coexist with a real FAIL.
-  if [[ "${HYP_RESUME:-0}" == "1" && -f "$out/console" ]] && \
-     grep -qs "sim rc=0" "$out/console" 2>/dev/null; then
-    RESULTS+=("PASS $name (resumed)")
-    ((pass++)); echo "  -> PASS(resume)  $name"; return 0
+  local id="${HYP_INPUT_ID:-}" verdict rc prior archive
+  if [[ "${HYP_RESUME:-0}" == 1 && -n "$id" && -f "$out/receipt" ]] &&
+     read -r prior rc < "$out/receipt" && [[ $prior == "$id" && $rc =~ ^[0-9]+$ ]]; then
+    verdict=$(grade_run "$name" "$out" "$rc" "$expect")
+    if [[ $verdict == PASS || $verdict == PASS-XERR ]]; then
+      RESULTS+=("$verdict $name (resumed)")
+      if [[ $verdict == PASS ]]; then ((pass++)); else ((xerr++)); fi
+      echo "  -> $verdict(resume)  $name"; return 0
+    fi
   fi
+  if [[ -e "$out" ]]; then
+    archive=$(mktemp -d "$OUTROOT/.previous-$name.XXXXXX") || exit 2
+    mv -- "$out" "$archive/attempt" || exit 2
+  fi
+  mkdir "$out" || exit 2
   local -a args=(--top "$top")
   [[ "$all" == "1" ]] && args+=(--all-island)
   if [[ "$srcs" == *"@storamic"* ]]; then
@@ -80,41 +107,22 @@ run_one() {
   # shellcheck disable=SC2086
   args+=($srcs)
   echo "===== $name  (top=$top mode=$mode all=$all) ====="
-  HYP_OUT="$out" HYP_DEFINE="$defs" HYP_SIM_ARGS="$simargs" bash "$RUN" "${args[@]}" >"$out/console" 2>&1
-  local rc=$?
-  local verdict
-  if [[ $rc -eq 0 ]] && grep -qs "PASS\|SUCCESS\|sim rc=0" "$out/run.log" 2>/dev/null; then
-    verdict=PASS
-  elif grep -qsi "SKIP" "$out/run.log" "$out/console" 2>/dev/null; then
-    verdict=SKIP
-  elif [[ -f "$out/run.log" ]]; then
-    verdict=FAIL
-  else
-    verdict=BUILD-FAIL
-  fi
-  # Expected-refusal negative test: `expect` is a substring that must appear in
-  # run.log.  These benches assert the RTL *rejects* a bad configuration; the
-  # $error/$fatal abort is the pass condition, not a failure.  (dram_class2:
-  # DramClass=2 LPDDR5 must elaborate the "has no PHY" refusal.)
-  if [[ ("$verdict" == "FAIL" || "$verdict" == "BUILD-FAIL") && -n "$expect" ]] && \
-     grep -qs "$expect" "$out/run.log" 2>/dev/null; then
-    verdict="PASS-XERR"
-  fi
-  # Downgrade a known toolchain-limited bench to SKIP-TB only when it failed
-  # for the documented signature (ZERODLY in the build log, or the stale
-  # 3840 first-drive sum); any other failure stays a real FAIL.
-  if [[ "$verdict" == "FAIL" || "$verdict" == "BUILD-FAIL" ]]; then
-    local why; why="$(tb_limited_reason "$name" || true)"
-    if [[ -n "$why" ]]; then
-      if [[ "$verdict" == "BUILD-FAIL" ]] && grep -qs "ZERODLY" "$out"/*.log "$out"/console 2>/dev/null; then
-        verdict="SKIP-TB"; echo "  -> $verdict($why)  (rc=$rc)  log=$out"
-      elif [[ "$verdict" == "FAIL" ]] && grep -qsE "3840|stale|re-evaluate|G6LC_HAVE_LITEDRAM" "$out/run.log" 2>/dev/null; then
-        verdict="SKIP-TB"; echo "  -> $verdict($why)  (rc=$rc)  log=$out"
-      fi
-    fi
-  fi
+  # The 5.008 fork otherwise loses packed stimulus changes at the unpacked
+  # PE ports. Keep the more expensive signal visibility local to this bench.
+  local vlt_args="${HYP_VLT_ARGS:-}"
+  [[ "$name" != pe_dot ]] || vlt_args+=" --public-flat-rw"
+  HYP_VLT_ARGS="$vlt_args" HYP_OUT="$out" HYP_DEFINE="$defs" HYP_SIM_ARGS="$simargs" bash "$RUN" "${args[@]}" >"$out/console" 2>&1
+  rc=$?
+  verdict=$(grade_run "$name" "$out" "$rc" "$expect")
+  [[ -z "$id" ]] || printf '%s %s\n' "$id" "$rc" >"$out/receipt" || exit 2
   RESULTS+=("$verdict $name")
-  case "$verdict" in PASS|PASS-XERR) ((pass++));; FAIL) ((fail++));; SKIP|SKIP-TB) ((skip++));; *) ((bfail++));; esac
+  case "$verdict" in
+    PASS) ((pass++));;
+    PASS-XERR) ((xerr++));;
+    FAIL) ((fail++));;
+    SKIP) ((skip++));;
+    *) ((bfail++));;
+  esac
   echo "  -> $verdict  (rc=$rc)  log=$out"
 }
 
@@ -153,7 +161,7 @@ run_one gemm_backend        tb_g6lc_ai_gemm_backend        sv 0 "g6lc_ai_cap_win
 run_one cluster_dispatch    tb_g6lc_ai_cluster_dispatch    sv 0 "g6lc_ai_cluster_dispatch.sv g6lc_ai_gemm_arplan.sv g6lc_ai_gemm_seq.sv g6lc_ai_mul_seq.sv g6lc_ai_pe_dot.sv g6lc_ai_pe_dot_float.sv g6lc_ai_pe_dot_float_pipe.sv g6lc_ai_pe_dot_pipe.sv g6lc_ai_tile_sram.sv g6lc_ai_gemm_fp32_add.sv g6lc_ai_gemm_span.sv g6lc_ai_gemm_store_plan.sv dram:g6lc_ai_dram_backend.sv dram:g6lc_ai_dram_join.sv dram:g6lc_ai_dram_channels.sv dram:g6lc_ai_litedram_wrap.sv"
 run_one dram_backend_stripe tb_g6lc_ai_dram_backend_stripe sv 0 "dram:g6lc_ai_dram_backend.sv"
 run_one dram_bw             tb_g6lc_ai_dram_bw             sv 0 "dram:g6lc_ai_litedram_wrap.sv litcore:litedram_core.v" "+define+G6LC_HAVE_LITEDRAM"
-run_one litedram_wrap       tb_g6lc_ai_litedram_wrap       sv 0 "dram:g6lc_ai_litedram_wrap.sv"
+run_one litedram_wrap       tb_g6lc_ai_litedram_wrap       sv 0 "dram:g6lc_ai_litedram_wrap.sv litcore:litedram_core.v" "+define+G6LC_HAVE_LITEDRAM"
 run_one dram_channels       tb_g6lc_ai_dram_channels       sv 0 "dram:g6lc_ai_dram_channels.sv dram:g6lc_ai_litedram_wrap.sv litcore:litedram_core.v" "+define+G6LC_HAVE_LITEDRAM"
 run_one dram_join           tb_g6lc_ai_dram_join           sv 0 "dram:g6lc_ai_dram_backend.sv dram:g6lc_ai_dram_join.sv dram:g6lc_ai_dram_channels.sv dram:g6lc_ai_litedram_wrap.sv"
 run_one dram_join_wide      tb_g6lc_ai_dram_join_wide      sv 0 "dram:g6lc_ai_dram_backend.sv dram:g6lc_ai_dram_join.sv dram:g6lc_ai_dram_channels.sv dram:g6lc_ai_litedram_wrap.sv"
@@ -168,7 +176,7 @@ run_one island              tb_g6lc_ai_island              sv 1 ""
 # tb_g6lc_ai_island_dma is PORT-BASED (clk/rst/req/we/addr in, rdata/rvalid/irq
 # out); driven by ai_island_dma_main.cpp -> island_dma_cpp below. sv-mode hangs.
 run_one island_wide         tb_g6lc_ai_island_wide        sv 1 ""
-run_one desc_island         tb_g6lc_ai_desc_island        sv 1 ""
+run_one desc_island         tb_g6lc_ai_desc_island        sv 1 "" "" "+review_rate_math"
 run_one desc_reuse          tb_g6lc_ai_desc_reuse         sv 1 ""
 run_one desc_stripe         tb_g6lc_ai_desc_stripe        sv 1 ""
 run_one throughput          tb_g6lc_ai_throughput         sv 1 ""
@@ -201,4 +209,8 @@ echo "================ SUITE SUMMARY ================"
 printf '%-12s %s\n' VERDICT NAME
 for r in "${RESULTS[@]}"; do printf '%-12s %s\n' "${r%% *}" "${r#* }"; done
 echo "---------------------------------------------"
-echo "PASS=$pass FAIL=$fail SKIP=$skip BUILD-FAIL=$bfail"
+echo "PASS=$pass FAIL=$fail SKIP=$skip BUILD-FAIL=$bfail PASS-XERR=$xerr"
+(( ${#RESULTS[@]} > 0 )) || { echo "No matching benches" >&2; exit 2; }
+(( fail == 0 && bfail == 0 )) || exit 1
+(( skip == 0 )) || exit 4
+exit 0

@@ -20,6 +20,9 @@ headline view: it deliberately carries **no file references and no line numbers*
 The standalone MAC input converter is combinationally equivalent for
 all format codes. Directed divider checks cover final rates, not every
 input or all pipeline state. No ISA chapter is promoted.
+Component checks cover disjoint LR/SC, AXI backpressure and peripheral
+interfaces. They do not establish multicore memory ordering, operating-system
+driver coverage or system timing closure.
 
 ## Storamic memory/storage — foundation only
 

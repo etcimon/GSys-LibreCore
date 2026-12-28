@@ -1,4 +1,5 @@
 // hyp8 provenance: AS-IS (sv-timing emit at the 8-FO4 budget)
+// Modified by: Etienne Cimon
 /*
  *  Copyright 2023,2024 Commissariat a l'Energie Atomique et aux Energies Alternatives (CEA)
  *  Copyright 2025 Univ. Grenoble Alpes, Inria, TIMA Laboratory
@@ -1677,16 +1678,9 @@ import hpdcache_pkg::*;
         cmo_valid_max_set_d = hpdcache_set_t'(v_max);
     end
 
-    always_comb
-    begin : cmo_valid_set_en_comb
-        unique if (refill_write_dir_i && refill_dir_entry_i.valid) begin
-            cmo_valid_set_en_d = 1'b1;
-        end else if (cmo_inval_all_i) begin
-            cmo_valid_set_en_d = 1'b0;
-        end else begin
-            cmo_valid_set_en_d = cmo_valid_set_en_q;
-        end
-    end
+    // A valid refill takes priority over a simultaneous invalidate-all.
+    assign cmo_valid_set_en_d = (refill_write_dir_i && refill_dir_entry_i.valid) ? 1'b1 :
+                                cmo_inval_all_i ? 1'b0 : cmo_valid_set_en_q;
 
     always_ff @(posedge clk_i or negedge rst_ni)
     begin : cmo_valid_ff

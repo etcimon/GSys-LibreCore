@@ -469,6 +469,7 @@ SPDX-FileComment = "r31-r39 aligns metadata with the existing declarations; no s
 
 [[annotations]]
 paths = [
+  "build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/ai_island/g6lc_ai_fp_mac.sv",
   "build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/ai_island/g6lc_ai_gemm_fp32_add.sv",
   "build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/ai_island/g6lc_ai_gemm_span.sv",
   "build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/ai_island/g6lc_ai_gemm_store_plan.sv"

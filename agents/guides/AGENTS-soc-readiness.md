@@ -4,6 +4,9 @@ For the Hyp8 FP MAC, run the `hyp8_fp_widen.ys` combinational miter as
 well as the `fp_mac` pipeline bench. Require the 272 rate checks from
 `desc_island` for PMU changes; a reset-only proof cannot check the quotient.
 Keep module-local FO4, cross-module estimates and physical STA separate.
+For MC8 see [AI and MC8 qualification](../../verif/regress/remote/hyp8/AI_MC8.md).
+Check the runtime executable identity as well as the driver. Prefetch enables
+are not traffic, and a firmware image is not an eight-hart boot witness.
 
 For APU pixel ordering, run both default-off module rejection and opt-in
 ShaderCore retirement checks. A leaf result does not establish primitive

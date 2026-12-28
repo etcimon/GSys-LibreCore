@@ -40,8 +40,8 @@ Environment overrides: ``HYP8_VLT_ROOT``, ``HYP8_GCC_BIN``,
 
 Verdict protocol per bench: ``<out>/<bench>/verdict.json`` +
 ``build.log``/``sim.log``/``bench.log``; a ``VERDICT <v> <name> <wall>s
-<note>`` line is printed for each bench.  Exit status is 0 iff no
-unexpected FAIL/BUILD-FAIL was observed.
+<note>`` line is printed for each bench. Unexpected FAIL/BUILD-FAIL exits 1;
+an otherwise successful run with an incomplete AI shard exits 4.
 
 Example (from the dev host):
 
@@ -62,6 +62,7 @@ import shlex
 import subprocess
 import sys
 import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -161,7 +162,6 @@ class BenchSpec:
     bash_timeout: int = 2400
     rules: str = "rc"
     env_required: list = field(default_factory=list)
-    known_bad: dict = field(default_factory=dict)
     note: str = ""
 
 
@@ -254,7 +254,6 @@ def build_registry(root: Path) -> list:
     # =========================================================================
     # bash benches
     # =========================================================================
-    AI_KNOWN_BAD = {"gemm_concurrent": "TOOLCHAIN-LIMIT"}
     for i in range(6):
         bash("bb_ai_island_s%d" % i, "ai_island", 1 if i != 3 else 0,
              ["bash", "verif/tb/ai_island/run-hyp-suite.sh"],
@@ -262,7 +261,7 @@ def build_registry(root: Path) -> list:
                         "HYP_SUITE_OUT": "@@OUT@@/suite",
                         "HYP_BUILD_JOBS": "2", "HYP_SIM_TIMEOUT": "1500",
                         "HYP_VLT": "verilator"},
-             bash_timeout=7200, rules="ai", known_bad=AI_KNOWN_BAD)
+             bash_timeout=7200, rules="ai")
 
     HYP_APU_REL = APU_REL + "/corev_apu"
     for tag, bench, extra, tier in [
@@ -1148,42 +1147,25 @@ def run_flist(spec: BenchSpec, out: Path, tc: Toolchain) -> dict:
     return _record(out, spec, verdict, time.time() - t0, note)
 
 
-def _ai_scoreboard(text: str, rc: int, known_bad: dict) -> tuple:
-    """Parse the run-hyp-suite.sh per-bench verdict stream."""
-    pairs = []
-    cur = None
-    for line in text.splitlines():
-        m = re.match(r"=====+\s+(\S+)", line)
-        if m:
-            cur = m.group(1)
-            continue
-        m = re.match(r"\s*->\s+(\S+)\s*\(rc=(\d+)\)", line)
-        if m and cur:
-            pairs.append((cur, m.group(1), m.group(2)))
-            cur = None
-    if not pairs:
-        verd = re.findall(
-            r"->\s*(PASS-XERR|PASS|FAIL|BUILD-FAIL|SKIP-TB|SKIP)\s+\(rc=",
-            text)
-        pairs = [("?", v, "?") for v in verd]
-    from collections import Counter
-    cnt = Counter(v for _, v, _ in pairs)
-    bad, known = [], 0
-    for name, v, _rc in pairs:
-        if v in ("FAIL", "BUILD-FAIL"):
-            if name in known_bad:
-                known += 1
-            else:
-                bad.append(name)
-    nb = len(pairs)
-    note = ("benches=%d pass=%d fail=%d skip=%d bfail=%d xerr=%d known=%d"
-            % (nb, cnt.get("PASS", 0), cnt.get("FAIL", 0),
-               cnt.get("SKIP", 0) + cnt.get("SKIP-TB", 0),
-               cnt.get("BUILD-FAIL", 0), cnt.get("PASS-XERR", 0), known))
+def _ai_scoreboard(text: str, rc: int) -> tuple:
+    """Require the terminal table, including resumed benches, not just progress lines."""
+    summary = text.partition("================ SUITE SUMMARY ================")[2]
+    rows = re.findall(r"^(PASS|FAIL|SKIP|BUILD-FAIL|PASS-XERR) +(\S+)(?: \(resumed\))?$",
+                      summary, re.M)
+    counts = Counter(v for v, _ in rows)
+    footer = " ".join(f"{v}={counts[v]}" for v in
+                      ("PASS", "FAIL", "SKIP", "BUILD-FAIL", "PASS-XERR"))
+    note = f"benches={len(rows)} rc={rc} {footer}"
+    if not rows or len(set(name for _, name in rows)) != len(rows) or \
+            not summary.rstrip().endswith("\n" + footer):
+        return "BUILD-FAIL", note + " incomplete or inconsistent summary"
+    bad = [name for v, name in rows if v in ("FAIL", "BUILD-FAIL")]
     if bad:
-        return "FAIL", note + " bad=%s" % ",".join(bad[:4])
-    if nb == 0:
-        return "BUILD-FAIL", note + " rc=%d no-verdicts" % rc
+        return "FAIL", note + " bad=" + ",".join(bad[:4])
+    if rc not in (0, 4):
+        return "FAIL", note
+    if rc == 4 or counts["SKIP"]:
+        return "SKIP-TB", note
     return "PASS", note
 
 
@@ -1201,7 +1183,7 @@ def run_bash(spec: BenchSpec, out: Path, tc: Toolchain) -> dict:
     wall = time.time() - t0
     text = log.read_text(errors="replace") if log.exists() else ""
     if spec.rules == "ai":
-        verdict, note = _ai_scoreboard(text, rc, spec.known_bad)
+        verdict, note = _ai_scoreboard(text, rc)
     elif spec.rules == "sf":
         if rc == 0 and ("RTL_REVIEW_PASS" in text or "SF_TOTAL" in text):
             verdict, note = "PASS", "rc=0"
@@ -1326,10 +1308,9 @@ def run_local(specs, args, tc: Toolchain) -> int:
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
         futs = {pool.submit(run_bench, s, out_root, tc): s for s in specs}
         for fut in as_completed(futs):
-            try:
-                rec = fut.result()
-            except Exception:
+            if fut.cancelled():
                 continue
+            rec = fut.result()
             results.append(rec)
             if args.fail_fast and not stop \
                     and rec["verdict"] in ("FAIL", "BUILD-FAIL") \
@@ -1352,7 +1333,11 @@ def run_local(specs, args, tc: Toolchain) -> int:
     if args.json_out:
         Path(args.json_out).write_text(json.dumps(payload, indent=2))
         print("wrote %s" % args.json_out)
-    return 1 if summary["unexpected_failures"] else 0
+    if summary["unexpected_failures"]:
+        return 1
+    if any(r["stratum"] == "ai_island" and r["verdict"] == "SKIP-TB" for r in results):
+        return 4
+    return 0
 
 
 # ---------------------------------------------------------------------------

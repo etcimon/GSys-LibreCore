@@ -119,10 +119,11 @@ module tb_g6lc_usb3_link;
 
     // feed back through RX
     done_seen = 0;
-    fork
-      feed_rx(1'b0);
-    join_none
-    wait (done_seen);
+    feed_rx(1'b0);
+    repeat (8) begin
+      if (!done_seen) @(negedge clk);
+    end
+    if (!done_seen) $fatal(1, "USB3 clean header did not complete");
     repeat (2) @(negedge clk);
     if (!crcok_seen) begin
       $display("FAIL usb3link: crc not ok on clean packet");
@@ -139,10 +140,11 @@ module tb_g6lc_usb3_link;
 
     // negative: corrupted byte 5
     done_seen = 0;
-    fork
-      feed_rx(1'b1);
-    join_none
-    wait (done_seen);
+    feed_rx(1'b1);
+    repeat (8) begin
+      if (!done_seen) @(negedge clk);
+    end
+    if (!done_seen) $fatal(1, "USB3 corrupt header did not complete");
     repeat (2) @(negedge clk);
     if (crcok_seen) begin
       $display("FAIL usb3link: corrupted packet passed crc");

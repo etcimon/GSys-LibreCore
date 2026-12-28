@@ -84,8 +84,10 @@ module tb_g6lc_ai_litedram_wrap;
     dram.ar_user  = '0;
   endtask
 
+  // Drive and sample between DUT edges. After a new drive, allow one ps
+  // for combinational READY/VALID to settle before the next rising edge.
   task automatic tick;
-    @(posedge clk);
+    @(negedge clk);
     cycles++;
   endtask
 
@@ -94,7 +96,7 @@ module tb_g6lc_ai_litedram_wrap;
   task automatic hs_aw_w(input int unsigned lim);
     int unsigned tlim;
     tlim = cycles + lim;
-    #0;
+    #1ps;
     while (!(dram.aw_ready && dram.w_ready) && cycles < tlim) tick;
     if (!(dram.aw_ready && dram.w_ready)) begin
       $error("timeout AW/W id=%h addr=%h", dram.aw_id, dram.aw_addr);
@@ -108,7 +110,7 @@ module tb_g6lc_ai_litedram_wrap;
   task automatic hs_aw(input int unsigned lim);
     int unsigned tlim;
     tlim = cycles + lim;
-    #0;
+    #1ps;
     while (!dram.aw_ready && cycles < tlim) tick;
     if (!dram.aw_ready) begin
       $error("timeout AW");
@@ -121,7 +123,7 @@ module tb_g6lc_ai_litedram_wrap;
   task automatic hs_w(input int unsigned lim);
     int unsigned tlim;
     tlim = cycles + lim;
-    #0;
+    #1ps;
     while (!dram.w_ready && cycles < tlim) tick;
     if (!dram.w_ready) begin
       $error("timeout W");
@@ -133,7 +135,7 @@ module tb_g6lc_ai_litedram_wrap;
   task automatic hs_ar(input int unsigned lim);
     int unsigned tlim;
     tlim = cycles + lim;
-    #0;
+    #1ps;
     while (!dram.ar_ready && cycles < tlim) tick;
     if (!dram.ar_ready) begin
       $error("timeout AR");
@@ -146,7 +148,7 @@ module tb_g6lc_ai_litedram_wrap;
   task automatic wait_b(input logic [ID_W-1:0] id, input int unsigned lim);
     int unsigned tlim;
     tlim = cycles + lim;
-    #0;
+    #1ps;
     while (!dram.b_valid && cycles < tlim) tick;
     if (!dram.b_valid) begin
       $error("timeout B id=%h", id);
@@ -165,7 +167,7 @@ module tb_g6lc_ai_litedram_wrap;
   );
     int unsigned tlim;
     tlim = cycles + lim;
-    #0;
+    #1ps;
     while (!dram.b_valid && cycles < tlim) tick;
     if (!dram.b_valid) begin
       $error("timeout B id=%h", id);
@@ -292,7 +294,7 @@ module tb_g6lc_ai_litedram_wrap;
       int unsigned tlim;
       tlim = cycles + 100000;
       while ((!(got_c && got_i)) && cycles < tlim) begin
-        #0;
+        #1ps;
         if (dram.r_valid) begin
           if (dram.r_id == CORE_ID) begin
             if (got_c) begin
@@ -341,7 +343,7 @@ module tb_g6lc_ai_litedram_wrap;
       int unsigned tlim;
       tlim = cycles + 150000;
       while ((c_n < nbeats || i_n < nbeats) && cycles < tlim) begin
-        #0;
+        #1ps;
         if (dram.r_valid) begin
           if (dram.r_id == CORE_ID) begin
             exp = {32'hC0DE_0000, 16'(CORE_ID), 16'(c_n)};
@@ -427,7 +429,7 @@ module tb_g6lc_ai_litedram_wrap;
     begin
       int unsigned tlim;
       tlim = cycles + 100000;
-      #0;
+      #1ps;
       while (!dram.r_valid && cycles < tlim) tick;
     end
     if (!dram.r_valid) begin
@@ -498,7 +500,7 @@ module tb_g6lc_ai_litedram_wrap;
       begin
         int unsigned tlim;
         tlim = cycles + 40000;
-        #0;
+        #1ps;
         while (!dram.r_valid && cycles < tlim) tick;
       end
       if (!dram.r_valid) begin
@@ -561,7 +563,7 @@ module tb_g6lc_ai_litedram_wrap;
       begin
         int unsigned tlim;
         tlim = cycles + 120000;
-        #0;
+        #1ps;
         while (!dram.r_valid && cycles < tlim) tick;
       end
       exp = {32'hC0DE_0000, 16'(id), 16'(beat)};
@@ -632,7 +634,7 @@ module tb_g6lc_ai_litedram_wrap;
       begin
         int unsigned tlim;
         tlim = cycles + 120000;
-        #0;
+        #1ps;
         while (!dram.r_valid && cycles < tlim) tick;
       end
       exp = {32'hC0DE_0000, 16'(id), 16'(beat)};
@@ -676,7 +678,7 @@ module tb_g6lc_ai_litedram_wrap;
     begin
       int unsigned tlim;
       tlim = cycles + 100000;
-      #0;
+      #1ps;
       while (!dram.r_valid && cycles < tlim) tick;
     end
     if (!dram.r_valid) begin
@@ -790,7 +792,7 @@ module tb_g6lc_ai_litedram_wrap;
     begin
       int unsigned tlim;
       tlim = cycles + 100000;
-      #0;
+      #1ps;
       while (!dram.r_valid && cycles < tlim) tick;
     end
     if (!dram.r_valid) begin
@@ -838,7 +840,7 @@ module tb_g6lc_ai_litedram_wrap;
     begin
       int unsigned tlim;
       tlim = cycles + 100000;
-      #0;
+      #1ps;
       while (!dram.r_valid && cycles < tlim) tick;
     end
     if (!dram.r_valid) begin
@@ -881,7 +883,7 @@ module tb_g6lc_ai_litedram_wrap;
       begin
         int unsigned k;
         for (k = 0; k < 16; k++) begin
-          #0;
+          #1ps;
           if (dram.ar_ready) begin
             $error("9th AR ready with 8 slots live");
             errors++;
@@ -896,7 +898,7 @@ module tb_g6lc_ai_litedram_wrap;
         int unsigned tlim;
         tlim = cycles + 200000;
         while ((got != 8'hFF) && cycles < tlim) begin
-          #0;
+          #1ps;
           if (dram.r_valid) begin
             s = int'(dram.r_id);
             if (s > 7) begin
@@ -945,7 +947,7 @@ module tb_g6lc_ai_litedram_wrap;
       begin
         int unsigned k;
         for (k = 0; k < 16; k++) begin
-          #0;
+          #1ps;
           if (dram.aw_ready) begin
             $error("9th AW ready with 8 slots live");
             errors++;
@@ -961,7 +963,7 @@ module tb_g6lc_ai_litedram_wrap;
         int unsigned tlim;
         tlim = cycles + 200000;
         while ((got != 8'hFF) && cycles < tlim) begin
-          #0;
+          #1ps;
           if (dram.b_valid) begin
             s = int'(dram.b_id);
             if (s > 7) begin
