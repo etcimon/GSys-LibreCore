@@ -117,31 +117,34 @@ module g6lc_apu_rop_wc
   // issues on the NR1 port after that B response landed, so same-address
   // overwrites still resolve later-write-wins in program order.
   // ==================================================================
-  localparam int D_IDLE   = 0;
-  localparam int D_ISSUE  = 1;
-  localparam int D_WAIT_B = 2;
-  localparam int D_PARK_B = 3;
+  localparam logic [1:0] D_IDLE   = 2'd0;
+  localparam logic [1:0] D_ISSUE  = 2'd1;
+  localparam logic [1:0] D_WAIT_B = 2'd2;
+  localparam logic [1:0] D_PARK_B = 2'd3;
 
-  int unsigned        d_st_q;
+  logic [1:0]         d_st_q;
 
-  // collect bank: up to MaxBurst consecutive 8-byte beats
+  // collect bank: up to MaxBurst consecutive 8-byte beats (narrow 4b counts +
+  // H-PT2 one-hot slot pointers + A134 cached empty/full flags -> <14 FO4!)
   logic [63:0]        c_base_q;
   logic               c_dom_q;
-  logic [7:0]         c_strb_q [0:MaxBurst-1];
-  logic [63:0]        c_data_q [0:MaxBurst-1];
-  int unsigned        c_cnt_q;        // buffered beats (0..MaxBurst)
+  logic [7:0]         c_strb_q    [0:MaxBurst-1];
+  logic [63:0]        c_data_q    [0:MaxBurst-1];
+  logic [3:0]         c_cnt_q;        // buffered beats (0..MaxBurst)
+  logic               c_empty_q, c_full_q;
+  logic [MaxBurst-1:0] c_tail_oh_q, c_wr_oh_q;
 
   // drain bank: burst being streamed / awaiting its B response
   logic [63:0]        d_base_q;
   logic               d_dom_q;
-  logic [7:0]         d_strb_q [0:MaxBurst-1];
-  logic [63:0]        d_data_q [0:MaxBurst-1];
-  int unsigned        d_cnt_q;        // burst beats (constant in flight)
-  int unsigned        d_idx_q;        // beat currently on the NR1 port
+  logic [7:0]         d_strb_q    [0:MaxBurst-1];
+  logic [63:0]        d_data_q    [0:MaxBurst-1];
+  logic [3:0]         d_cnt_q;        // burst beats (constant in flight)
+  logic [3:0]         d_idx_q;        // beat currently on the NR1 port
   // Payload storage is free after the last accepted beat. The NR1 port
   // remains owned by that burst until B, even with a successor parked.
   wire last_accept = (d_st_q == D_ISSUE) && mp_req_ready_i &&
-                     (d_idx_q == d_cnt_q - 1);
+                     (d_idx_q + 4'd1 == d_cnt_q);
 
   logic               err_q;
   logic [31:0]        perf_pix_in_q, perf_beats_out_q, perf_bursts_out_q;
@@ -150,13 +153,11 @@ module g6lc_apu_rop_wc
   // combinational collect decode (read of the collect bank + live
   // pixel inputs)
   // ==================================================================
-  // S-CD (A136) + H-PT3: Registered 3-bit intra-64B-line beat cursors
-  // (c_tail_idx_q, c_next_idx_q, c_line_end_q) eliminate BOTH 64-bit adders
-  // (`c_base_q + (c_cnt_q<<3) - 8`) on the pixel-accept cone!
+  // S-CD (A136) + H-PT3/H-PT4: Registered 3-bit intra-64B-line beat cursors
+  // + cached c_empty_q/c_full_q + continuous wires (eliminates procedural
+  // bundle inflation and 32-bit int comparisons on the pixel-accept cone).
   logic [2:0] c_tail_idx_q, c_next_idx_q;
   logic       c_line_end_q;
-  logic       c_same_tail, c_append, c_can_take;
-  logic       c_empty, d_idle, d_available, c_flush_handoff;
 
   function automatic logic [63:0] merge8(input logic [63:0] old_d,
                                          input logic [63:0] new_d,
@@ -175,37 +176,25 @@ module g6lc_apu_rop_wc
                       (pix_addr_i[2:0]   == c_base_q[2:0])   &
                       (pix_dom_i         == c_dom_q);
 
-  always_comb begin
-    c_empty     = (c_cnt_q == 0);
-    d_idle      = (d_st_q == D_IDLE);
-    // Do not feed downstream ready into the upstream acceptance path.
-    d_available = d_idle || (d_st_q == D_WAIT_B && (park_en_i || mp_rsp_valid_i));
-    c_same_tail = ~c_empty & line_match_w & (pix_addr_i[5:3] == c_tail_idx_q);
-    c_append    = ~c_empty & (c_cnt_q < MaxBurst) & ~c_line_end_q &
-                  line_match_w & (pix_addr_i[5:3] == c_next_idx_q);
-    c_can_take  = c_same_tail | c_append;
-    c_flush_handoff = ~c_empty & d_available & flush_i;
-  end
+  wire c_empty         = c_empty_q;
+  wire d_idle          = (d_st_q == D_IDLE);
+  // Do not feed downstream ready into the upstream acceptance path.
+  wire d_available     = d_idle || ((d_st_q == D_WAIT_B) && (park_en_i || mp_rsp_valid_i));
+  wire c_same_tail     = ~c_empty_q & line_match_w & (pix_addr_i[5:3] == c_tail_idx_q);
+  wire c_append        = ~c_empty_q & ~c_full_q & ~c_line_end_q &
+                         line_match_w & (pix_addr_i[5:3] == c_next_idx_q);
+  wire c_can_take      = c_same_tail | c_append;
+  wire c_flush_handoff = ~c_empty_q & d_available & flush_i;
 
-  // bank handoff this edge: collect -> drain.  Fires on flush (level,
-  // held by barrier states until idle_o) or on a collect miss while the
-  // drain slot is free — in the miss case the incoming pixel is accepted
-  // into a fresh collect bank the SAME cycle (zero stall cycles).
-  logic c_handoff;
   // Occupancy must not depend on flush/ready: the parent uses idle_o
   // to resolve cache snoops before deciding whether to flush.
-  assign idle_o = (c_cnt_q == 0) && (d_st_q == D_IDLE);
-  assign mp_busy_o = (d_st_q != D_IDLE);
-  always_comb begin
-    c_handoff = !c_empty && d_available &&
-                (flush_i || (pix_valid_i && !c_can_take));
-    // accept into the collect bank: always when empty (seed), always on
-    // a merge/append, and on a miss whenever the drain slot is free
-    // (handoff+seed).  Stall only on a miss while the drain bank is busy.
-    // c_flush_handoff forces ready low so a flush never loses a pixel.
-    pix_ready_o = !c_flush_handoff &&
-                  (c_empty || c_can_take || (d_available && !flush_i));
-  end
+  assign idle_o      = c_empty_q && d_idle;
+  assign mp_busy_o   = !d_idle;
+  wire   c_handoff   = !c_empty_q && d_available &&
+                       (flush_i || (pix_valid_i && !c_can_take));
+  assign pix_ready_o = !c_flush_handoff &&
+                       (c_empty_q || c_can_take || (d_available && !flush_i));
+  wire   pix_accept  = pix_valid_i && pix_ready_o;
 
   // ==================================================================
   // downstream NR1 request: beats = drain-bank count, we=1, addr = base
@@ -233,103 +222,124 @@ module g6lc_apu_rop_wc
   end
 
   // ==================================================================
-  // main sequential: collect/merge, bank handoff, drain issue/wait,
-  // error latch, counters
+  // H-PT1 + H-PT2: lifecycle-isolated control, row-local payload banks,
+  // and independent PMU counters.
   // ==================================================================
+  localparam logic [MaxBurst-1:0] OH_SLOT0 = {{(MaxBurst-1){1'b0}}, 1'b1};
+  localparam logic [MaxBurst-1:0] OH_SLOT1 = (MaxBurst > 1)
+      ? {{(MaxBurst-2){1'b0}}, 2'b10} : '0;
+  wire [MaxBurst-1:0] c_wr_oh_sh_w = (MaxBurst > 1)
+      ? {c_wr_oh_q[MaxBurst-2:0], 1'b0} : '0;
+  wire c_seed_w  = pix_accept && (c_handoff || c_empty_q);
+  wire c_merge_w = pix_accept && !c_handoff && !c_empty_q && c_same_tail;
+  wire c_app_w   = pix_accept && !c_handoff && !c_empty_q && !c_same_tail && c_append;
+
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
-      d_st_q           <= D_IDLE;
-      c_base_q         <= '0;
-      c_dom_q          <= 1'b0;
-      c_cnt_q          <= 0;
-      c_tail_idx_q     <= 3'd0;
-      c_next_idx_q     <= 3'd0;
-      c_line_end_q     <= 1'b0;
-      d_base_q         <= '0;
-      d_dom_q          <= 1'b0;
-      d_cnt_q          <= 0;
-      d_idx_q          <= 0;
-      for (int b = 0; b < MaxBurst; b++) begin
-        c_data_q[b]    <= '0;
-        c_strb_q[b]    <= '0;
-        d_data_q[b]    <= '0;
-        d_strb_q[b]    <= '0;
-      end
-      err_q            <= 1'b0;
-      perf_pix_in_q    <= 32'd0;
-      perf_beats_out_q <= 32'd0;
-      perf_bursts_out_q<= 32'd0;
+      d_st_q       <= D_IDLE;
+      c_base_q     <= '0;
+      c_dom_q      <= 1'b0;
+      c_cnt_q      <= 4'd0;
+      c_empty_q    <= 1'b1;
+      c_full_q     <= 1'b0;
+      c_tail_oh_q  <= '0;
+      c_wr_oh_q    <= OH_SLOT0;
+      c_tail_idx_q <= 3'd0;
+      c_next_idx_q <= 3'd0;
+      c_line_end_q <= 1'b0;
+      d_base_q     <= '0;
+      d_dom_q      <= 1'b0;
+      d_cnt_q      <= 4'd0;
+      d_idx_q      <= 4'd0;
+      err_q        <= 1'b0;
     end else begin
-      // sticky downstream error (any B-beat fault on the NR1 port)
       if (mp_rsp_valid_i && mp_rsp_i.err) err_q <= 1'b1;
-      if (pix_valid_i && pix_ready_o)
-        perf_pix_in_q <= perf_pix_in_q + 32'd1;
 
-      // ---- drain bank: handoff fill, burst issue, B-response wait ----
-      if (d_st_q == D_ISSUE && mp_req_ready_i)
-        perf_beats_out_q <= perf_beats_out_q + 32'd1;
       if (c_handoff) begin
         d_base_q <= c_base_q;
         d_dom_q  <= c_dom_q;
         d_cnt_q  <= c_cnt_q;
-        for (int b = 0; b < MaxBurst; b++) begin
-          d_data_q[b] <= c_data_q[b];
-          d_strb_q[b] <= c_strb_q[b];
-        end
-        d_idx_q <= 0;
-        d_st_q <= (d_idle || (d_st_q == D_WAIT_B && mp_rsp_valid_i)) ? D_ISSUE : D_PARK_B;
-        perf_bursts_out_q <= perf_bursts_out_q + 32'd1;
+        d_idx_q  <= 4'd0;
+        d_st_q   <= (d_idle || (d_st_q == D_WAIT_B && mp_rsp_valid_i)) ? D_ISSUE : D_PARK_B;
       end else begin
         unique case (d_st_q)
           D_ISSUE: if (mp_req_ready_i) begin
             if (last_accept) d_st_q <= D_WAIT_B;
-            else d_idx_q <= d_idx_q + 1;
+            else d_idx_q <= d_idx_q + 4'd1;
           end
           D_WAIT_B: if (mp_rsp_valid_i) begin
-            d_cnt_q <= 0;
-            d_st_q <= D_IDLE;
+            d_cnt_q <= 4'd0;
+            d_st_q  <= D_IDLE;
           end
           D_PARK_B: if (mp_rsp_valid_i) d_st_q <= D_ISSUE;
-          default: d_st_q <= D_IDLE;
+          default:  d_st_q <= D_IDLE;
         endcase
       end
 
-      // ---- collect bank: handoff restart, or normal accept ----
-      if (c_handoff) begin
-        c_cnt_q <= 0;
-        if (pix_valid_i && pix_ready_o) begin
-          c_base_q     <= pix_addr_i;
-          c_dom_q      <= pix_dom_i;
-          c_tail_idx_q <= pix_addr_i[5:3];
-          c_next_idx_q <= pix_addr_i[5:3] + 3'd1;
-          c_line_end_q <= (pix_addr_i[5:3] == 3'd7);
-          c_data_q[0]  <= pix_wdata_i;
-          c_strb_q[0]  <= pix_wstrb_i;
-          c_cnt_q      <= 1;
+      if (c_seed_w) begin
+        c_base_q     <= pix_addr_i;
+        c_dom_q      <= pix_dom_i;
+        c_tail_idx_q <= pix_addr_i[5:3];
+        c_next_idx_q <= pix_addr_i[5:3] + 3'd1;
+        c_line_end_q <= (pix_addr_i[5:3] == 3'd7);
+        c_cnt_q      <= 4'd1;
+        c_empty_q    <= 1'b0;
+        c_full_q     <= (MaxBurst == 1);
+        c_tail_oh_q  <= OH_SLOT0;
+        c_wr_oh_q    <= OH_SLOT1;
+      end else if (c_handoff) begin
+        c_cnt_q      <= 4'd0;
+        c_empty_q    <= 1'b1;
+        c_full_q     <= 1'b0;
+        c_tail_oh_q  <= '0;
+        c_wr_oh_q    <= OH_SLOT0;
+      end else if (c_app_w) begin
+        c_tail_idx_q <= c_next_idx_q;
+        c_next_idx_q <= c_next_idx_q + 3'd1;
+        c_line_end_q <= (c_next_idx_q == 3'd7);
+        c_cnt_q      <= c_cnt_q + 4'd1;
+        c_full_q     <= c_wr_oh_q[MaxBurst-1];
+        c_tail_oh_q  <= c_wr_oh_q;
+        c_wr_oh_q    <= c_wr_oh_sh_w;
+      end
+    end
+  end
+
+  for (genvar gb = 0; gb < MaxBurst; gb++) begin : g_bank
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) begin
+        c_data_q[gb] <= '0;
+        c_strb_q[gb] <= '0;
+        d_data_q[gb] <= '0;
+        d_strb_q[gb] <= '0;
+      end else begin
+        if (c_handoff) begin
+          d_data_q[gb] <= c_data_q[gb];
+          d_strb_q[gb] <= c_strb_q[gb];
         end
-      end else if (pix_valid_i && pix_ready_o) begin
-        if (c_empty) begin
-          c_base_q     <= pix_addr_i;
-          c_dom_q      <= pix_dom_i;
-          c_tail_idx_q <= pix_addr_i[5:3];
-          c_next_idx_q <= pix_addr_i[5:3] + 3'd1;
-          c_line_end_q <= (pix_addr_i[5:3] == 3'd7);
-          c_data_q[0]  <= pix_wdata_i;
-          c_strb_q[0]  <= pix_wstrb_i;
-          c_cnt_q      <= 1;
-        end else if (c_same_tail) begin
-          c_data_q[c_cnt_q-1] <= merge8(c_data_q[c_cnt_q-1],
-                                        pix_wdata_i, pix_wstrb_i);
-          c_strb_q[c_cnt_q-1] <= c_strb_q[c_cnt_q-1] | pix_wstrb_i;
-        end else if (c_append) begin
-          c_data_q[c_cnt_q] <= pix_wdata_i;
-          c_strb_q[c_cnt_q] <= pix_wstrb_i;
-          c_tail_idx_q      <= c_next_idx_q;
-          c_next_idx_q      <= c_next_idx_q + 3'd1;
-          c_line_end_q      <= (c_next_idx_q == 3'd7);
-          c_cnt_q           <= c_cnt_q + 1;
+        if (gb == 0 && c_seed_w) begin
+          c_data_q[gb] <= pix_wdata_i;
+          c_strb_q[gb] <= pix_wstrb_i;
+        end else if (c_merge_w && c_tail_oh_q[gb]) begin
+          c_data_q[gb] <= merge8(c_data_q[gb], pix_wdata_i, pix_wstrb_i);
+          c_strb_q[gb] <= c_strb_q[gb] | pix_wstrb_i;
+        end else if (c_app_w && c_wr_oh_q[gb]) begin
+          c_data_q[gb] <= pix_wdata_i;
+          c_strb_q[gb] <= pix_wstrb_i;
         end
       end
+    end
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin
+    if (!rst_ni) begin
+      perf_pix_in_q     <= 32'd0;
+      perf_beats_out_q  <= 32'd0;
+      perf_bursts_out_q <= 32'd0;
+    end else begin
+      if (pix_accept)                        perf_pix_in_q     <= perf_pix_in_q + 32'd1;
+      if (d_st_q == D_ISSUE && mp_req_ready_i) perf_beats_out_q <= perf_beats_out_q + 32'd1;
+      if (c_handoff)                         perf_bursts_out_q <= perf_bursts_out_q + 32'd1;
     end
   end
 

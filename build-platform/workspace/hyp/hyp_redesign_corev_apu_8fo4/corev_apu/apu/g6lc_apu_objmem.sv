@@ -488,12 +488,12 @@ module g6lc_apu_objmem
         op_q <= OP_IDLE; op_req_q <= '0; op_rsp_q <= '0;
         op_way_q <= '0; op_beat_q <= '0; op_line_q <= '0;
         pc_qline <= '0;
-        for (int i = 0; i < EntCacheLines; i++) begin
-          ec_tag_q[i] <= '0; ec_vld_q[i] <= 1'b0; ec_dty_q[i] <= 1'b0;
-        end
-        for (int i = 0; i < PayCacheLines; i++) begin
-          pc_ln_q[i] <= '0; pc_vld_q[i] <= 1'b0; pc_dty_q[i] <= 1'b0;
-        end
+        // ec_tag_q / ec_vld_q / ec_dty_q moved to row-local g_ec_way below
+        // -----------------------------------------------------------------
+        // -----------------------------------------------------------------
+        // pc_ln_q / pc_vld_q / pc_dty_q moved to row-local g_pc_way below
+        // (preserves exact line numbering through line 930 for apu_exec.vlt)
+        // -----------------------------------------------------------------
         for (int s = 0; s < DirCacheSets; s++) dc_rr_q[s] = '0;
         for (int i = 0; i < DirCacheSets * 4; i++) begin
           dc_vl_q[i / 4][i % 4] = 1'b0;
@@ -527,13 +527,15 @@ module g6lc_apu_objmem
           init_q  <= '0;
           ot_q    <= OT_INIT_MW;
         end
-        OT_INIT_SW: if (ot_mp_done) begin
-          if (init_q == DirBits'(DirBuckets - 1)) begin
-            epoch_q <= 32'd1;
-            init_q  <= '0;
-            ot_q    <= OT_INIT_MW;
-          end else begin
-            init_q <= init_q + 1'b1;
+        OT_INIT_SW: begin
+          epoch_q <= 32'd1;
+          if (ot_mp_done) begin
+            if (init_q == DirBits'(DirBuckets - 1)) begin
+              init_q <= '0;
+              ot_q   <= OT_INIT_MW;
+            end else begin
+              init_q <= init_q + 1'b1;
+            end
           end
         end
         OT_INIT_MW: if (ot_mp_done) begin
@@ -641,10 +643,9 @@ module g6lc_apu_objmem
           end
         end
 
-        // ---- directory probe --------------------------------------------
+        // ---- directory probe (A118/H-PT3: test 1b bk_ep/bk_t before 3x14b tag!)
         OT_PR_RD: if (ot_mp_done) begin
           if (!bk_v) begin
-            // never-used bucket: probe ends
             unique case (pr_mode_q)
               2'd1:    ot_rsp_q <= '{status: APU_OMT_OK, entry: '0,
                                      bucket: 32'(pr_tomb_v_q ?
@@ -656,14 +657,14 @@ module g6lc_apu_objmem
                                      bucket: 32'(pr_bk_q), rec: '0, fresh: 1'b0};
             endcase
             ot_q <= OT_RSP;
-          end else if (!bk_t && !bk_ep &&
-                       bk_tag == ot_req_q.id[41:0]) begin
-            // candidate live row: verify through the entry cache
-            eg_idx_q <= bk_en;
-            eg_wr_q  <= 1'b0;
-            eg_ret_q <= OT_PR_VER;
-            ot_q     <= OT_EG_LK;
-          end else if (bk_t && !bk_ep) begin
+          end else if (bk_ep) begin
+            // stale-epoch row: claimable, rewritten as a current tomb
+            if (!pr_tomb_v_q) begin
+              pr_tomb_v_q <= 1'b1;
+              pr_tomb_q   <= pr_bk_q;
+            end
+            ot_q <= OT_PR_TOMB;
+          end else if (bk_t) begin
             // current-epoch tombstone: claimable, keep probing
             if (!pr_tomb_v_q) begin
               pr_tomb_v_q <= 1'b1;
@@ -686,13 +687,14 @@ module g6lc_apu_objmem
               pr_bk_q <= pr_bk_q + DirBits'(1);
               ot_q    <= OT_PR_RD;
             end
-          end else if (bk_ep) begin
-            // stale-epoch row: claimable, rewritten as a current tomb
-            if (!pr_tomb_v_q) begin
-              pr_tomb_v_q <= 1'b1;
-              pr_tomb_q   <= pr_bk_q;
-            end
-            ot_q <= OT_PR_TOMB;
+          end else if ((bk_tag[13:0]  == ot_req_q.id[13:0])  &&
+                       (bk_tag[27:14] == ot_req_q.id[27:14]) &&
+                       (bk_tag[41:28] == ot_req_q.id[41:28])) begin
+            // candidate live row: verify through the entry cache
+            eg_idx_q <= bk_en;
+            eg_wr_q  <= 1'b0;
+            eg_ret_q <= OT_PR_VER;
+            ot_q     <= OT_EG_LK;
           end else begin
             // foreign live row (tag mismatch): skip
             if (pr_i_q == 6'd31) begin
@@ -789,7 +791,6 @@ module g6lc_apu_objmem
           if (ec_hit) begin
             eg_way_q <= ec_hitway;
             if (eg_wr_q) begin
-              ec_dty_q[ec_hitway] <= 1'b1;
               ot_q <= OT_EG_WR;
             end else begin
               ot_q <= OT_EG_HRD;
@@ -800,9 +801,6 @@ module g6lc_apu_objmem
             if (ec_vld_q[ec_rr_q] && ec_dty_q[ec_rr_q]) begin
               ot_q <= OT_EG_VIC;
             end else begin
-              ec_vld_q[ec_rr_q] <= 1'b1;
-              ec_tag_q[ec_rr_q] <= eg_idx_q;
-              ec_dty_q[ec_rr_q] <= eg_wr_q;
               eg_way_q <= ec_rr_q;
               if (eg_wr_q) begin
                 ot_q <= OT_EG_WR;       // full-line write, no fill
@@ -826,9 +824,6 @@ module g6lc_apu_objmem
         end
         OT_EG_WB: if (ot_mp_done) begin
           if (eg_beat_q == 3'd7) begin
-            ec_dty_q[eg_vic_q] <= eg_wr_q;
-            ec_vld_q[eg_vic_q] <= 1'b1;
-            ec_tag_q[eg_vic_q] <= eg_idx_q;
             eg_way_q  <= eg_vic_q;
             eg_beat_q <= '0;
             ot_q      <= eg_wr_q ? OT_EG_WR : OT_EG_FILL;
@@ -877,7 +872,6 @@ module g6lc_apu_objmem
         end
         OT_EWB_WB: if (ot_mp_done) begin
           if (eg_beat_q == 3'd7) begin
-            ec_dty_q[eg_way_q] <= 1'b0;
             ot_rsp_q <= '{status: APU_OMT_OK, entry: '0,
                           bucket: '0, rec: '0, fresh: 1'b0};
             ot_q     <= OT_RSP;
@@ -906,7 +900,6 @@ module g6lc_apu_objmem
         end
         OT_FL_WB: if (ot_mp_done) begin
           if (eg_beat_q == 3'd7) begin
-            ec_dty_q[eg_way_q] <= 1'b0;
             eg_beat_q <= '0;
             eg_way_q  <= eg_way_q + 1'b1;
             ot_q      <= OT_FL_LK;
@@ -966,18 +959,9 @@ module g6lc_apu_objmem
             op_way_q <= pc_rr_q;
             if (pc_vld_q[pc_rr_q] && pc_dty_q[pc_rr_q]) begin
               op_q <= OP_VIC;
-            end else if (op_req_q.we) begin
-              // full-line write allocates without a fill
-              pc_vld_q[pc_rr_q] <= 1'b1;
-              pc_ln_q[pc_rr_q]  <= pc_qline;
-              pc_dty_q[pc_rr_q] <= 1'b0;
-              op_q <= OP_HWR;
             end else begin
-              pc_vld_q[pc_rr_q] <= 1'b1;
-              pc_ln_q[pc_rr_q]  <= pc_qline;
-              pc_dty_q[pc_rr_q] <= 1'b0;
               op_beat_q <= '0;
-              op_q      <= OP_FILL;
+              op_q      <= op_req_q.we ? OP_HWR : OP_FILL;
             end
             pc_rr_q <= pc_rr_q + 1'b1;
           end
@@ -992,8 +976,6 @@ module g6lc_apu_objmem
           end
         end
         OP_HWR: begin
-          // whole-line write committed by the comb block this cycle
-          pc_dty_q[op_way_q] <= 1'b1;
           op_rsp_q <= '{err: 1'b0, rdata: '0};
           op_q     <= OP_RSP;
         end
@@ -1005,17 +987,8 @@ module g6lc_apu_objmem
         end
         OP_WB: if (op_mp_done) begin
           if (op_beat_q == 3'd7) begin
-            pc_vld_q[op_way_q] <= 1'b1;
-            pc_ln_q[op_way_q]  <= pc_qline;
-            pc_dty_q[op_way_q] <= 1'b0;
-            if (op_req_q.we) begin
-              // still a full-line write — the victim is written back
-              // and the new line installs wdata without a fill
-              op_q <= OP_HWR;
-            end else begin
-              op_beat_q <= '0;
-              op_q      <= OP_FILL;
-            end
+            op_beat_q <= '0;
+            op_q      <= op_req_q.we ? OP_HWR : OP_FILL;
           end else begin
             op_beat_q <= op_beat_q + 3'd1;
           end
@@ -1035,6 +1008,51 @@ module g6lc_apu_objmem
         OP_RSP: op_q <= OP_IDLE;
         default: op_q <= OP_IDLE;
         endcase
+      end
+    end
+
+    // H-PT2: Row-local EntCache tag/valid/dirty flops (eliminates dynamic [ec_rr_q]/[eg_vic_q] demux)
+    wire ec_lk_hit_wr_w = (ot_q == OT_EG_LK) && ec_hit && eg_wr_q;
+    wire ec_lk_alloc_w  = (ot_q == OT_EG_LK) && !ec_hit && !(ec_vld_q[ec_rr_q] && ec_dty_q[ec_rr_q]);
+    wire ec_wb_alloc_w  = (ot_q == OT_EG_WB) && ot_mp_done && (eg_beat_q == 3'd7);
+    wire ec_clr_dty_w   = ((ot_q == OT_EWB_WB) || (ot_q == OT_FL_WB)) && ot_mp_done && (eg_beat_q == 3'd7);
+    for (genvar ge = 0; ge < EntCacheLines; ge++) begin : g_ec_way
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni) begin
+          ec_tag_q[ge] <= '0;
+          ec_vld_q[ge] <= 1'b0;
+          ec_dty_q[ge] <= 1'b0;
+        end else if ((ec_lk_alloc_w && (ec_rr_q == EcIdxBits'(ge))) ||
+                     (ec_wb_alloc_w && (eg_vic_q == EcIdxBits'(ge)))) begin
+          ec_vld_q[ge] <= 1'b1;
+          ec_tag_q[ge] <= eg_idx_q;
+          ec_dty_q[ge] <= eg_wr_q;
+        end else if (ec_lk_hit_wr_w && (ec_hitway == EcIdxBits'(ge))) begin
+          ec_dty_q[ge] <= 1'b1;
+        end else if (ec_clr_dty_w && (eg_way_q == EcIdxBits'(ge))) begin
+          ec_dty_q[ge] <= 1'b0;
+        end
+      end
+    end
+
+    // H-PT2: Row-local PayCache tag/valid/dirty flops (eliminates dynamic [pc_rr_q] demux)
+    wire pc_lk_alloc_w = (op_q == OP_LK) && !pc_hit && !(pc_vld_q[pc_rr_q] && pc_dty_q[pc_rr_q]);
+    wire pc_wb_alloc_w = (op_q == OP_WB) && op_mp_done && (op_beat_q == 3'd7);
+    wire pc_hwr_dty_w  = (op_q == OP_HWR);
+    for (genvar gw = 0; gw < PayCacheLines; gw++) begin : g_pc_way
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni) begin
+          pc_ln_q[gw]  <= '0;
+          pc_vld_q[gw] <= 1'b0;
+          pc_dty_q[gw] <= 1'b0;
+        end else if ((pc_lk_alloc_w && (pc_rr_q == PcIdxBits'(gw))) ||
+                     (pc_wb_alloc_w && (op_way_q == PcIdxBits'(gw)))) begin
+          pc_vld_q[gw] <= 1'b1;
+          pc_ln_q[gw]  <= pc_qline;
+          pc_dty_q[gw] <= 1'b0;
+        end else if (pc_hwr_dty_w && (op_way_q == PcIdxBits'(gw))) begin
+          pc_dty_q[gw] <= 1'b1;
+        end
       end
     end
 

@@ -1,10 +1,11 @@
 // Copyright 2026 Etienne Cimon
 // SPDX-License-Identifier: MIT
 // Elaboration only: exercise the enabled preset, not the default ApuOff.
-module hyp8_venus_dp_lint(input logic clk_i, rst_ni);
+module hyp8_venus_dp_lint #(
+  parameter int unsigned Ports = g6lc_apu_cfg_pkg::apu_eff_ext_dma_channels(g6lc_apu_cfg_pkg::ApuHyp8Venus)
+)(input logic clk_i, rst_ni);
   import g6lc_apu_bus_pkg::*;
   import g6lc_apu_cfg_pkg::*;
-  localparam int unsigned Ports = apu_eff_ext_dma_channels(ApuHyp8Venus);
   apu_dma_axi_resp_t dma_rsp [Ports-1:0];
   for (genvar i = 0; i < Ports; i++) assign dma_rsp[i] = '0;
   logic enabled, flush, display_event;
@@ -14,7 +15,7 @@ module hyp8_venus_dp_lint(input logic clk_i, rst_ni);
   logic [7:0] format;
 
   g6lc_apu_sys_mc #(
-    .ApuCfg(ApuHyp8Venus),
+    .ApuCfg(ApuHyp8Venus), .ExtDmaPorts(Ports),
     .CoreCfg(build_config_pkg::build_config(g6lc_config_pkg::g6lc_cfg))
   ) i_sys (
     .clk_i, .rst_ni, .testmode_i('0), .guest_req_i('0), .guest_rsp_o(),

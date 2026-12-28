@@ -48,7 +48,9 @@ module g6lc_apu_dma_write
     state_e state_q;
     apu_dma_write_req_t req_q;
     apu_dma_mapping_t mapping_q;
-    apu_dma_status_e status_q, check_status, check_status_q;
+    apu_dma_status_e status_q, check_status_s2_w;
+    logic [64:0] chk_win_off_q, chk_win_rem_q, chk_req_rem_q;
+    logic        chk_bad_res_q, chk_bad_perm_q, chk_stale_q, chk_limit_q, chk_win_zero_q;
     logic [63:0] cursor_q, packet_q, wdata_q;
     logic [31:0] received_q, sent_q;
     logic [3:0] packet_bytes_q, step_q, input_bytes, plan_step;
@@ -66,7 +68,17 @@ module g6lc_apu_dma_write
     assign cpl_o = cpl_valid_o ? apu_dma_write_cpl_t'{status: status_q,
       resource_id: req_q.resource_id, context_id: req_q.context_id, epoch: req_q.epoch,
       bytes: sent_q, tag: req_q.tag} : apu_dma_write_cpl_t'('0);
-    assign check_status = apu_dma_write_check(ApuCfg, mapping_q, req_q);
+    // H-RL4(b): Split apu_dma_write_check across existing CheckP -> Check states
+    wire chk_bounds_bad_w = chk_win_zero_q || chk_win_off_q[64] || chk_win_rem_q[64] ||
+                            (chk_win_off_q[63:0] > chk_win_rem_q[63:0]) ||
+                            chk_req_rem_q[64] || (chk_req_rem_q[63:0] == 64'd0) ||
+                            ({32'd0, req_q.bytes} > chk_req_rem_q[63:0]);
+    assign check_status_s2_w = chk_bad_res_q    ? APU_DMA_BAD_RESOURCE
+                             : chk_bad_perm_q   ? APU_DMA_PERMISSION
+                             : chk_stale_q      ? APU_DMA_STALE
+                             : chk_limit_q      ? APU_DMA_LIMIT
+                             : chk_bounds_bad_w ? APU_DMA_BOUNDS
+                             : APU_DMA_OK;
     // S-CH (H-PT6): O(1) contiguous low-bit prefix check + constant-shift
     // byte steering (eliminates 4 runtime variable shifters + multiplies!).
     logic keep_ok_w;
@@ -155,19 +167,48 @@ module g6lc_apu_dma_write
       axi_req_o.b_ready = state_q == Response || (fault_q && state_q != Issue);
     end
 
+    // Constant-shift packet advance (step_q is strictly {1,2,4,8}, 0 variable shifters)
+    logic [63:0] pkt_next_w;
+    always_comb begin
+      unique case (step_q)
+        4'd1:    pkt_next_w = {8'h0,  packet_q[63:8]};
+        4'd2:    pkt_next_w = {16'h0, packet_q[63:16]};
+        4'd4:    pkt_next_w = {32'h0, packet_q[63:32]};
+        default: pkt_next_w = 64'h0;
+      endcase
+    end
+
+    // H-PT1 + H-RL6: Lifecycle-isolated sent_q with 16+16 carry-select (<12 FO4)
+    wire [16:0] snt_lo_w = {1'b0, sent_q[15:0]} + {13'h0, step_q};
+    wire [15:0] snt_hi_w = sent_q[31:16] + 16'd1;
+    wire        snt_en_w = (state_q == Issue) && w_pending_q && axi_rsp_i.w_ready;
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) sent_q <= '0;
+      else if (snt_en_w)
+        sent_q <= {snt_lo_w[16] ? snt_hi_w : sent_q[31:16], snt_lo_w[15:0]};
+      else if (req_valid_i && req_ready_o)
+        sent_q <= '0;
+    end
+
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q <= Idle;
         req_q <= '0;
         mapping_q <= '0;
         status_q <= APU_DMA_OK;
-        check_status_q <= APU_DMA_OK;
+        chk_win_off_q  <= '0;
+        chk_win_rem_q  <= '0;
+        chk_req_rem_q  <= '0;
+        chk_bad_res_q  <= 1'b0;
+        chk_bad_perm_q <= 1'b0;
+        chk_stale_q    <= 1'b0;
+        chk_limit_q    <= 1'b0;
+        chk_win_zero_q <= 1'b0;
         cursor_q <= '0;
         packet_q <= '0;
         wdata_q <= '0;
         wstrb_q <= '0;
         received_q <= '0;
-        sent_q <= '0;
         packet_bytes_q <= '0;
         step_q <= '0;
         size_q <= '0;
@@ -186,20 +227,28 @@ module g6lc_apu_dma_write
               req_q <= req_i;
               mapping_q <= mapping_i;
               received_q <= 0;
-              sent_q <= 0;
               status_q <= APU_DMA_OK;
               state_q <= CheckP;
             end
           end
           CheckP: begin
-            check_status_q <= check_status;
+            chk_bad_res_q  <= !ApuCfg.Enable || !ApuCfg.DmaWriteEn ||
+                              !mapping_q.valid || (mapping_q.resource_id == 0) ||
+                              (mapping_q.resource_id != req_q.resource_id);
+            chk_bad_perm_q <= !mapping_q.permissions[1] || (mapping_q.context_id != req_q.context_id);
+            chk_stale_q    <= (mapping_q.epoch != req_q.epoch);
+            chk_limit_q    <= (req_q.bytes == 0) || (req_q.bytes > ApuCfg.DmaWriteMaxBytes);
+            chk_win_zero_q <= (mapping_q.bytes == 0);
+            chk_win_off_q  <= {1'b0, mapping_q.base}       - {1'b0, ApuCfg.DmaWindowBase};
+            chk_win_rem_q  <= {1'b0, ApuCfg.DmaWindowBytes} - {1'b0, mapping_q.bytes};
+            chk_req_rem_q  <= {1'b0, mapping_q.bytes}      - {1'b0, req_q.offset};
             cursor_q       <= mapping_q.base + req_q.offset;
             state_q        <= kill ? Done : Check;
           end
           Check: begin
             if (kill) state_q <= Done;
-            else if (check_status_q != APU_DMA_OK) begin
-              status_q <= check_status_q;
+            else if (check_status_s2_w != APU_DMA_OK) begin
+              status_q <= check_status_s2_w;
               state_q <= Done;
             end else begin
               state_q <= Load;
@@ -214,7 +263,7 @@ module g6lc_apu_dma_write
               end else begin
                 packet_q <= data_i.data;
                 packet_bytes_q <= input_bytes;
-                received_q <= received_q + 32'(input_bytes);
+                received_q <= received_q + {28'h0, input_bytes};
                 state_q <= Plan;
               end
             end
@@ -233,10 +282,7 @@ module g6lc_apu_dma_write
           end
           Issue: begin
             if (aw_pending_q && axi_rsp_i.aw_ready) aw_pending_q <= 0;
-            if (w_pending_q && axi_rsp_i.w_ready) begin
-              w_pending_q <= 0;
-              sent_q <= sent_q + 32'(step_q);
-            end
+            if (w_pending_q && axi_rsp_i.w_ready) w_pending_q <= 0;
             if (aw_done && w_done) state_q <= Response;
             if (axi_rsp_i.b_valid) begin
               status_q <= APU_DMA_PROTOCOL;
@@ -253,8 +299,8 @@ module g6lc_apu_dma_write
               state_q <= Done;
             end else if (kill || status_q != APU_DMA_OK) state_q <= Done;
             else begin
-              cursor_q <= cursor_q + 64'(step_q);
-              packet_q <= packet_q >> (32'(step_q) * 8);
+              cursor_q <= cursor_q + {60'h0, step_q};
+              packet_q <= pkt_next_w;
               packet_bytes_q <= packet_bytes_q - step_q;
               if (packet_bytes_q != step_q) state_q <= Plan;
               else if (received_q == req_q.bytes) state_q <= Done;
@@ -274,6 +320,8 @@ module g6lc_apu_dma_write
     end
 
     `ifndef SYNTHESIS
+    assert property (@(posedge clk_i) disable iff (!rst_ni)
+      state_q == Check |-> check_status_s2_w == apu_dma_write_check(ApuCfg, mapping_q, req_q));
     assert property (@(posedge clk_i) disable iff (!rst_ni)
       axi_req_o.aw_valid && !axi_rsp_i.aw_ready |=> axi_req_o.aw_valid && $stable(axi_req_o.aw));
     assert property (@(posedge clk_i) disable iff (!rst_ni)

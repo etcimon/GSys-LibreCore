@@ -7,21 +7,20 @@
 // traffic can be replayed on both and compared cycle-for-cycle.
 //
 // Protocol notes exercised here (same mp contract as tb_g6lc_apu_apmem):
-//  - dom=1 addr is an aperture offset; the record carve [0x10000,0x20000)
-//    and vertex window [0x20000,...) are served from ch0 tc_sram only.
+//  - dom=1 addr is an aperture offset; the record carve [rec_base,+64 KiB)
+//    and vertex window [rec_base+128 KiB,...) are served from ch0 tc_sram.
 //  - dom=0 addr is an absolute guest address -> always channel 0.
 //  - dom=1 non-carve -> channel = addr[6] (64-byte line interleave).
 //  - a port stays bound to one channel while it has open transactions;
 //    a carve request bound to ch1 stalls until the port drains.
 //  - flush drops unissued work; committed AXI work drains (drain_q then
 //    holds every port on its last channel until both slices idle).
-module tb_g6lc_apu_apmem_cluster;
+module tb_g6lc_apu_apmem_cluster #(parameter int unsigned VTC = 16);
   import g6lc_apu_mp_pkg::*;
   import g6lc_apu_bus_pkg::*;
 
   localparam int unsigned N    = 4;    // mp ports per cluster
   localparam int unsigned MOP  = 4;    // MemOutstPerPort
-  localparam int unsigned VTC  = 8;    // VtxCacheEntries (ch0 only)
   localparam int unsigned MEMW = 8192; // 64 KiB per AXI slave
 
   bit clk = 0, rst_n = 0;
@@ -47,17 +46,16 @@ module tb_g6lc_apu_apmem_cluster;
   apu_dma_axi_req_t  axi_req0 [0:0], axi_req1 [1:0], axi_req2 [3:0];
   apu_dma_axi_resp_t axi_rsp0 [0:0], axi_rsp1 [1:0], axi_rsp2 [3:0];
 
-  // dom=1 aperture: ap_base=0 so phys == aperture offset.  AXI-visible
-  // region is [0,0x10000); record carve [0x10000,0x20000), vertex
-  // [0x20000,0x204c0) (VtxCacheEntries=8 -> VTX_BYTES=1216).
-  assign guest_base  = 64'h0000_0100_0000_0000;
-  assign guest_bytes = 64'h0000_0000_0010_0000;   // 1 MiB guest window
-  assign ap_base     = 64'h0;
-  assign ap_bytes    = 64'h0000_0000_0002_1000;   // 132 KiB aperture
-  assign rec_base    = 64'h0000_0000_0001_0000;
-  assign rec_en      = 1'b1;
-  assign vtx_base    = 64'h0000_0000_0002_0000;
-  assign vtx_en      = 1'b1;
+  // Normal base then a relocated private allocation straddling 64 KiB.
+  bit relocate, disable_vtx;
+  assign guest_base = 64'h0000_0100_0000_0000;
+  assign guest_bytes = 64'h10_0000;
+  assign ap_base = '0;
+  assign ap_bytes = 64'h8_0000;
+  assign rec_base = relocate ? 64'h1_f000 : 64'h1_0000;
+  assign rec_en = 1'b1;
+  assign vtx_base = apu_mp_vtx_base(rec_base[31:0]);
+  assign vtx_en = !disable_vtx && (VTC != 0);
 
   g6lc_apu_apmem_cluster #(.Enable(1'b1), .N(N), .VtxCacheEntries(VTC),
       .SlotsEn(1'b1), .MemOutstPerPort(MOP), .MemChannels(1)) dut0 (
@@ -333,6 +331,61 @@ module tb_g6lc_apu_apmem_cluster;
       end
   endtask
 
+  function automatic int unsigned axi_reads();
+    return slv3.ar_n + slv4.ar_n + slv5.ar_n + slv6.ar_n;
+  endfunction
+  function automatic int unsigned axi_writes();
+    return slv3.aw_n + slv4.aw_n + slv5.aw_n + slv6.aw_n;
+  endfunction
+  task automatic check_dram(input logic [63:0] a);
+    int unsigned nr, nw;
+    apu_mp_rsp_t r;
+    nr=axi_reads(); nw=axi_writes();
+    issue(2,1,1,1,a,64'h5a5a_0000 + a,'1); wait_rsp(2,1,r);
+    check(!r.err && r.last && axi_writes()==nw+1,"adjacent word AW");
+    rdq(2,1,a,r);
+    check(!r.err && r.last && r.rdata===64'h5a5a_0000 + a && axi_reads()==nr+1,"adjacent word AR");
+  endtask
+  task automatic check_windows();
+    logic [63:0] start_addr, end_addr, spot[8];
+    int unsigned nr, nw;
+    apu_mp_rsp_t r;
+    start_addr=rec_base+64'h20000;
+    end_addr=start_addr + 64'(VTC)*168;
+    check(vtx_base==start_addr,"vertex follows 128 KiB allocation");
+    check_dram(rec_base+64'h10000);
+    check_dram(start_addr-8);
+    check_dram(end_addr);
+    if(VTC!=0) begin
+      spot[0]=rec_base; spot[1]=rec_base+64'hfff8;
+      spot[2]=start_addr; spot[3]=start_addr+8; spot[4]=start_addr+160;
+      spot[5]=end_addr-168; spot[6]=end_addr-160; spot[7]=end_addr-8;
+      nr=axi_reads(); nw=axi_writes();
+      for(int i=0;i<8;i++) begin
+        issue(2,0,1,1,spot[i],64'h1234_0000+64'(i),'1); wait_rsp(2,0,r);
+        check(!r.err && r.last,"window write response");
+      end
+      for(int i=0;i<8;i++) begin
+        rdq(2,2,spot[i],r);
+        check(!r.err && r.last && r.rdata===64'h1234_0000+64'(i),"tag/record isolation");
+      end
+      // Last legal two-beat read, then one crossing each exclusive end.
+      for(int k=0;k<2;k++) begin
+        automatic logic [63:0] lim = (k==0) ? rec_base+64'h10000 : end_addr;
+        wrq(2,0,lim-16,64'ha55a,8'hff);
+        issue_b(2,0,1,0,2,lim-16,'0,'0);
+        wait_rsp(2,0,r); check(!r.err && !r.last && r.rdata===64'ha55a,"legal penultimate");
+        wait_rsp(2,0,r); check(!r.err && r.last && r.rdata===(k==0 ? 64'h1234_0001 : 64'h1234_0007),"legal last");
+        issue_b(2,0,1,0,2,lim-8,'0,'0);
+        wait_rsp(2,0,r); check(r.err && r.last,"cross-window burst rejected");
+      end
+      check(nr==axi_reads() && nw==axi_writes(),"no AXI on SRAM hits or crossing faults");
+      @(negedge clk); disable_vtx=1;
+      check_dram(start_addr);
+      @(negedge clk); disable_vtx=0;
+    end
+  endtask
+
   // ---- stimulus --------------------------------------------------------
   initial begin
     for (int d = 0; d < NDUT; d++) begin
@@ -519,11 +572,13 @@ module tb_g6lc_apu_apmem_cluster;
       automatic int unsigned x2a=slv2.ar_n, x2w=slv2.aw_n;
       automatic apu_mp_rsp_t r;
       wrq(1, 3, 64'h0001_0000, 64'ha5a5_5a5a_1234_5678, 8'hff);  // rec carve
-      wrq(1, 0, 64'h0002_0000, 64'hc0de_f00d_1234_5678, 8'hff);  // vtx carve
+      if (VTC != 0) wrq(1, 0, 64'h0003_0000, 64'hc0de_f00d_1234_5678, 8'hff);  // vtx carve
       rdq(1, 3, 64'h0001_0000, r);
       check(r.err===1'b0 && r.rdata===64'ha5a5_5a5a_1234_5678, "T5 rec carve rd");
-      rdq(1, 0, 64'h0002_0000, r);
-      check(r.err===1'b0 && r.rdata===64'hc0de_f00d_1234_5678, "T5 vtx carve rd");
+      if (VTC != 0) begin
+        rdq(1, 0, 64'h0003_0000, r);
+        check(r.err===1'b0 && r.rdata===64'hc0de_f00d_1234_5678, "T5 vtx carve rd");
+      end
       check(slv1.ar_n==x1a && slv1.aw_n==x1w &&
             slv2.ar_n==x2a && slv2.aw_n==x2w,
             "T5 carve produced no AXI on either channel");
@@ -715,11 +770,13 @@ module tb_g6lc_apu_apmem_cluster;
       automatic apu_mp_rsp_t r;
       automatic logic [63:0] gaddr = guest_base + 64'h2000;
       wrq(2, 0, 64'h0001_0000, 64'ha5a5_5a5a_1234_5678, 8'hff);  // rec carve
-      wrq(2, 1, 64'h0002_0000, 64'hc0de_f00d_1234_5678, 8'hff);  // vtx carve
+      if (VTC != 0) wrq(2, 1, 64'h0003_0000, 64'hc0de_f00d_1234_5678, 8'hff);  // vtx carve
       rdq(2, 0, 64'h0001_0000, r);
       check(r.err===1'b0 && r.rdata===64'ha5a5_5a5a_1234_5678, "T12 rec carve rd");
-      rdq(2, 1, 64'h0002_0000, r);
-      check(r.err===1'b0 && r.rdata===64'hc0de_f00d_1234_5678, "T12 vtx carve rd");
+      if (VTC != 0) begin
+        rdq(2, 1, 64'h0003_0000, r);
+        check(r.err===1'b0 && r.rdata===64'hc0de_f00d_1234_5678, "T12 vtx carve rd");
+      end
       // dom=0 guest-absolute -> ch0
       issue(2, 2, 1'b0, 1'b0, gaddr, '0, '0);
       wait_rsp(2, 2, r);
@@ -770,6 +827,48 @@ module tb_g6lc_apu_apmem_cluster;
       rdq(2,3,64'h15C0,r3);
       check(r3.err===1'b0 && r3.rdata===expw(64'h15C0), "T13 post-flush ch3");
     end
+
+    // ---- T14: committed multi-beat write survives a flush pulse --------
+    // dut1 (MemChannels=2) port0 streams an 8-beat write that binds to ch1
+    // (slv2).  wr_hold stalls the slave so the burst's AW+W sit offered but
+    // unaccepted — once the AW is on the wire the burst is committed and
+    // irrevocable.  Mid-stream (4 beats captured, 4 still in the req
+    // stream) a one-cycle flush pulses: the slice must keep draining the
+    // committed burst — buffered skid beats AND the late req beats —
+    // rather than dropping the tail and stranding the W channel.  This is
+    // the drain_q path: flush releases at slice idle, not at flush deassert.
+    begin
+      automatic apu_mp_rsp_t r;
+      automatic int i=0, aw=slv2.aw_n, w=slv2.w_n, b=slv2.b_n;
+      automatic bit acc;
+      @(negedge clk); wr_hold=1;
+      req_valid[1][0]=1;
+      while (i<8) begin
+        req[1][0]='{dom:1'b1,we:1'b1,beats:4'd8,addr:64'h1840,wdata:64'hce00+64'(i),wstrb:'1};
+        @(posedge clk); acc=req_ready[1][0]; @(negedge clk);
+        if(acc) i++;
+        if (i==4 && wr_hold) begin
+          check(axi_req1[1].aw_valid && axi_req1[1].w_valid,"held write before flush");
+          req_valid[1][0]=0;
+          flush=1; @(negedge clk); flush=0; wr_hold=0;
+          req_valid[1][0]=1;
+        end
+      end
+      req_valid[1][0]=0;
+      wait_rsp(1,0,r); check(!r.err && r.last,"T14 committed write survived flush");
+      check(slv2.aw_n==aw+1 && slv2.w_n==w+8 && slv2.b_n==b+1,"T14 burst counts");
+      for(int k=0;k<8;k++) begin
+        rdq(1,0,64'h1840+64'(k)*8,r);
+        check(!r.err && r.rdata==64'hce00+64'(k),"T14 buffered/tail data");
+      end
+    end
+
+    @(negedge clk); while(!idle[2]) @(negedge clk);
+    check_windows();
+    @(negedge clk); while(!idle[2]) @(negedge clk);
+    relocate=1;
+    @(negedge clk); check_windows();
+    $display("VERTEX entries=%0d scratch=%h base=%h",VTC,rec_base,vtx_base);
 
     check(n_fail == 0, "all checks passed");
     if (n_fail == 0)

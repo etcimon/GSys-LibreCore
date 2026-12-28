@@ -226,15 +226,13 @@ module g6lc_apu_alu64 #(
     logic [6:0]  idiv_i_q;
     logic [63:0] idiv_r_q, idiv_q_q, idiv_d_q, idiv_res_q;
     logic        idiv_as_q, idiv_bs_q, idiv_sg_q, idiv_md_q, idiv_sm_q, idiv_neg_q;
-    logic [127:0] idiv_sh;
+    logic [63:0]  idiv_r_sh;
     logic [64:0]  idiv_dif;
-    logic         idiv_sub;
     logic [63:0]  idiv_r_nx, idiv_q_nx;
-    assign idiv_sh   = {idiv_r_q, idiv_q_q} << 1;
-    assign idiv_dif  = {1'b0, idiv_sh[127:64]} - {1'b0, idiv_d_q};
-    assign idiv_sub  = ~idiv_dif[64];
-    assign idiv_r_nx = idiv_sub ? idiv_dif[63:0] : idiv_sh[127:64];
-    assign idiv_q_nx = idiv_sh[63:0] | {63'h0, idiv_sub};
+    assign idiv_r_sh = {idiv_r_q[62:0], idiv_q_q[63]};
+    assign idiv_dif  = {1'b0, idiv_r_sh} - {1'b0, idiv_d_q};
+    assign idiv_r_nx = idiv_dif[64] ? idiv_r_sh : idiv_dif[63:0];
+    assign idiv_q_nx = {idiv_q_q[62:0], ~idiv_dif[64]};
     wire is_idiv64_sg = (opc_i == 16'd135 || opc_i == 16'd138 ||
                          opc_i == 16'd139);
     wire is_idiv64_md = (opc_i != 16'd134 && opc_i != 16'd135);

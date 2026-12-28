@@ -69,7 +69,8 @@ module g6lc_apu_vnpump
   parameter int unsigned AliveTickLog2 = 20,
   // FP0 frame counters: decode/poll/park/xfer/ctl class breakdown, read
   // hierarchically by benches (no port; 0 = no cells)
-  parameter bit          PerfClassEn = 1'b0
+  parameter bit          PerfClassEn = 1'b0,
+  parameter int unsigned ShaderLanes  = 8
 ) (
   input  logic            clk_i,
   input  logic            rst_ni,
@@ -344,34 +345,102 @@ module g6lc_apu_vnpump
     // (last-polled tail ahead of the consumed head), or a fatal ring
     // makes the wait moot (the re-run then takes StFatal).  Single
     // fused scan — park_take evaluates this once per parked entry.
-    // H-PT2 parallel genvar semaphore-wait readiness (0 64-iter serial loop!)
+    // H-PT2 + H-PT4: parallel genvar semaphore & ring lookups (0 serial loops, calls=0!)
     logic [63:0] t_hnd_q;
-    wire [31:0] t_sem_rid_w = sem_rid_of(t_hnd_q);
+    logic [SEM_N-1:0] sem_hit_v, sem_free_v;
+    for (genvar gs = 0; gs < SEM_N; gs++) begin : g_sem_hit
+      assign sem_hit_v[gs]  = sem_q[gs].valid && (sem_q[gs].handle == t_hnd_q);
+      assign sem_free_v[gs] = !sem_q[gs].valid;
+    end
+    function automatic logic [3:0] f_prio16(input logic [15:0] v);
+      unique casez (v)
+        16'bzzzz_zzzz_zzzz_zzz1: return 4'd0;
+        16'bzzzz_zzzz_zzzz_zz10: return 4'd1;
+        16'bzzzz_zzzz_zzzz_z100: return 4'd2;
+        16'bzzzz_zzzz_zzzz_1000: return 4'd3;
+        16'bzzzz_zzzz_zzz1_0000: return 4'd4;
+        16'bzzzz_zzzz_zz10_0000: return 4'd5;
+        16'bzzzz_zzzz_z100_0000: return 4'd6;
+        16'bzzzz_zzzz_1000_0000: return 4'd7;
+        16'bzzzz_zzz1_0000_0000: return 4'd8;
+        16'bzzzz_zz10_0000_0000: return 4'd9;
+        16'bzzzz_z100_0000_0000: return 4'd10;
+        16'bzzzz_1000_0000_0000: return 4'd11;
+        16'bzzz1_0000_0000_0000: return 4'd12;
+        16'bzz10_0000_0000_0000: return 4'd13;
+        16'bz100_0000_0000_0000: return 4'd14;
+        default:                 return 4'd15;
+      endcase
+    endfunction
+    logic       sem_hit_any_q, sem_slot_ok_q;
+    logic [3:0] sem_hit_idx_q, sem_slot_idx_q;
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) begin
+        sem_hit_any_q  <= 1'b0;
+        sem_slot_ok_q  <= 1'b0;
+        sem_hit_idx_q  <= '0;
+        sem_slot_idx_q <= '0;
+      end else begin
+        sem_hit_any_q  <= (|sem_hit_v);
+        sem_slot_ok_q  <= (|sem_hit_v) || (|sem_free_v);
+        sem_hit_idx_q  <= f_prio16(sem_hit_v);
+        sem_slot_idx_q <= (|sem_hit_v) ? f_prio16(sem_hit_v) : f_prio16(sem_free_v);
+      end
+    end
+    logic       sem_hit_any_w, sem_slot_ok_w;
+    logic [3:0] sem_slot_idx_w;
+    assign sem_hit_any_w  = sem_hit_any_q;
+    assign sem_slot_ok_w  = sem_slot_ok_q;
+    assign sem_slot_idx_w = sem_slot_idx_q;
+    logic [31:0] t_sem_rid_w;
+    assign t_sem_rid_w = sem_hit_any_q ? sem_q[sem_hit_idx_q].rid : 32'h0;
+
     logic [Rings-1:0] sem_fat_v, sem_pend_v, tsem_fat_v, tsem_pend_v;
     logic [Rings-1:0] semall_fat_v, semall_pend_v;
     for (genvar i = 0; i < Rings; i++) begin : g_sem_rdy
       wire hit  = ring_q[i].live && (ring_q[i].rid == park_q[Rings].srid);
       wire thit = ring_q[i].live && (ring_q[i].rid == t_sem_rid_w);
-      assign sem_fat_v[i]   = hit  && ring_q[i].fatal;
-      assign sem_pend_v[i]  = hit  && !ring_q[i].fatal && (ring_q[i].tail > ring_q[i].head);
-      assign tsem_fat_v[i]  = thit && ring_q[i].fatal;
-      assign tsem_pend_v[i] = thit && !ring_q[i].fatal && (ring_q[i].tail > ring_q[i].head);
-      // device-only semaphore wait: no rid filter — any live ring's
-      // unconsumed submissions or fatal state gates the wait
-      assign semall_fat_v[i]  = ring_q[i].live && ring_q[i].fatal;
-      assign semall_pend_v[i] = ring_q[i].live && !ring_q[i].fatal &&
-                                (ring_q[i].tail > ring_q[i].head);
+      assign sem_fat_v[i]    = hit  && ring_q[i].fatal;
+      assign sem_pend_v[i]   = hit  && !ring_q[i].fatal && (ring_q[i].tail > ring_q[i].head);
+      assign tsem_fat_v[i]   = thit && ring_q[i].fatal;
+      assign tsem_pend_v[i]  = thit && !ring_q[i].fatal && (ring_q[i].tail > ring_q[i].head);
+      assign semall_fat_v[i] = ring_q[i].live && ring_q[i].fatal;
+      assign semall_pend_v[i]= ring_q[i].live && !ring_q[i].fatal &&
+                               (ring_q[i].tail > ring_q[i].head);
     end
-    wire sem_rdy_w  = (park_q[Rings].live && park_q[Rings].is_sem)
-                      ? (!(|sem_pend_v) || (|sem_fat_v)) : 1'b0;
-    wire tsem_rdy_w = !(|tsem_pend_v) || (|tsem_fat_v);
-    wire semall_rdy_w = !(|semall_pend_v) || (|semall_fat_v);
+    logic sem_rdy_q, semall_rdy_q, semall_fat_q;
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) begin
+        sem_rdy_q    <= 1'b0;
+        semall_rdy_q <= 1'b0;
+        semall_fat_q <= 1'b0;
+      end else begin
+        sem_rdy_q    <= (park_q[Rings].live && park_q[Rings].is_sem)
+                        ? (!(|sem_pend_v) || (|sem_fat_v)) : 1'b0;
+        semall_rdy_q <= !(|semall_pend_v) || (|semall_fat_v);
+        semall_fat_q <= |semall_fat_v;
+      end
+    end
+    wire sem_rdy_w    = sem_rdy_q;
+    wire tsem_rdy_w   = !(|tsem_pend_v) || (|tsem_fat_v);
+    wire tsem_fat_w   = |tsem_fat_v;
+    wire semall_rdy_w = semall_rdy_q;
 
-    // H-PT2 parallel genvar park-resume eligibility + binary-tree f_ctz64 select (0 65-iter serial loop!)
+    // H-PT2 + H-RL1: 1-cycle staged park-resume candidate (severs f_ctz64 -> park_q[park_idx]!)
     logic             park_take;
     logic [RIdxW:0]   park_idx;
-    logic             park_any;
-    logic [Rings:0]   park_live_v, park_elig_v;
+    logic             park_any, park_any_q;
+    logic             park_cand_v_q;
+    logic [RIdxW:0]   park_cand_idx_q;
+    logic [Rings:0]   park_live_v, park_elig_v, park_r_ok_q;
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) park_r_ok_q <= '0;
+      else begin
+        for (int k = 0; k <= Rings; k++)
+          park_r_ok_q[k] <= !ring_q[park_q[k].wring].live ||
+                            (64'({32'h0, ring_q[park_q[k].wring].head}) >= park_q[k].seqno);
+      end
+    end
     for (genvar i = 0; i <= Rings; i++) begin : g_park_elig
       assign park_live_v[i] = park_q[i].live;
       assign park_elig_v[i] = park_q[i].live &&
@@ -381,21 +450,23 @@ module g6lc_apu_vnpump
                ? ((i == Rings) && sem_rdy_w)
              : park_q[i].is_semall
                ? ((i == Rings) && semall_rdy_w)
-               : (!ring_q[park_q[i].wring].live ||
-                  64'({32'h0, ring_q[park_q[i].wring].head}) >= park_q[i].seqno));
+               : park_r_ok_q[i]);
     end
-    assign park_any  = |park_live_v;
-    assign park_take = |park_elig_v;
-    wire [6:0] park_lo_idx = g6lc_apu_bitops_pkg::f_ctz64(64'(park_elig_v[Rings-1:0]));
-    assign park_idx  = park_elig_v[Rings] ? (RIdxW+1)'(Rings)
-                                          : (RIdxW+1)'(park_lo_idx);
+    wire [6:0] park_lo_idx   = g6lc_apu_bitops_pkg::f_ctz64(64'(park_elig_v[Rings-1:0]));
+    wire [RIdxW:0] park_raw_idx = park_elig_v[Rings] ? (RIdxW+1)'(Rings)
+                                                     : (RIdxW+1)'(park_lo_idx);
+    assign park_any  = park_any_q;
+    assign park_take = park_cand_v_q && park_q[park_cand_idx_q].live &&
+                       !ctx_kill_valid_i && !devlost_valid_i;
+    assign park_idx  = park_cand_idx_q;
 
-    // execbuffer desc table (guest read-space walk) + H-RL1 precomputed prefix offsets
+    // execbuffer desc table + H-RL1 precomputed adjusted bases (addr - off, 0 gm_sub subtractor!)
     apu_vg_desc_t [APU_VG_MAX_DESC-1:0] xs_d_q;
     logic [3:0]   xs_n_q;
     logic [31:0]  xs_boff_q;
     logic [31:0]  xs_off_q [APU_VG_MAX_DESC];
     logic [31:0]  xs_end_q [APU_VG_MAX_DESC];
+    logic [63:0]  xs_adj_q [APU_VG_MAX_DESC];
 
     // reply window
     logic        rep_live_q;
@@ -483,7 +554,8 @@ module g6lc_apu_vnpump
 
     g6lc_apu_vnfront #(.Enable(1'b1),
                        .PayStageWords(PayStageWords),
-                       .PerfClassEn(PerfClassEn)) i_fr (
+                       .PerfClassEn(PerfClassEn),
+                       .ShaderLanes(ShaderLanes)) i_fr (
       .clk_i(clk_i), .rst_ni(rst_ni), .testmode_i(testmode_i),
       .start_i(fr_start_q),
       .cs_base_i(16'h0), .cs_len_i(cmd_words_q[depth_q]),
@@ -534,22 +606,48 @@ module g6lc_apu_vnpump
 
     // ---- FSM ---------------------------------------------------------------
     typedef enum logic [5:0] {
-      StIdle, StPollFire, StPollCap, StPollNext, StPollGap, StIdleWr,
-      StDecFire, StDecWait, StFrontWait,
-      StTrFire, StTrCap, StTrExec, StTrDo,
-      StOtReq, StOtCpl, StOtDo, StCreate,
-      StWinNext, StWaitVq, StWaitR, StWaitSem,
-      StXsTuple, StXsRep, StXsOpen, StCrRingP,
-      StApWr, StHeadWr, StStatWr, StNext, StDecNext, StXsDone,
-      StFatal, StFatalWr, StFatalNext, StFatalWr2
+      StIdle, StPollPrep, StPollFire, StPollCap, StPollCapD, StPollNext, StPollGap, StIdleWr,
+      StDecFire, StDecWait, StDecDisp, StFrontWait, StFrontDone,
+      StTrFire, StTrCap, StTrPrep, StTrExec, StTrRof, StTrDo,
+      StOtReq, StOtCpl, StOtPrep0, StOtPrep, StOtDo, StCreate,
+      StWinNext, StWaitVq, StWaitR, StWaitSem0, StWaitSem, StSemRdy,
+      StXsTuple, StXsRep, StXsOpen, StCrRingP0, StCrRingP, StCrRingGo,
+      StApWr, StHeadWr, StStatWr, StNext0, StNext, StDecNext, StXsDone,
+      StFatal0, StFatal, StFatalWr, StFatalNext0, StFatalNext, StFatalWr2
     } state_e;
-    state_e state_q;
-    state_e tr_ret_q;
+    state_e state_q, state_op_q;
+    state_e tr_ret_q, rof_ret_q;
     logic [63:0] cr_off_q, cr_sz_q;
     logic [31:0] cr_idl0_q, cr_idl1_q, cr_hd_q, cr_tl_q, cr_st_q;
-    logic [31:0] cr_bof_q,  cr_bsz_q,  cr_eof_q, cr_esz_q;
+    logic [31:0] cr_bof_q,  cr_bsz_q,  cr_eof_q, cr_esz_q, cr_idl_clmp_q;
     logic [7:0]  cr_free_q;
-    logic        cr_nofree_q, cr_dup_q;
+    logic        cr_nofree_q, cr_dup_q, cr_hnd_z_q, cr_bad0_q, cr_bad1_q, cr_bad_q, ot_off_ok_q;
+    logic [63:0] blob_rem_q, blob_cr_rem_q;
+    logic        pcap_err_q, pcap_gt_q;
+    logic [31:0] pcap_rd_q, pcap_bytes_q;
+    logic        std_rstrm_q, st0_rstrm_q;
+    logic [7:0]  std_ctx_q, st0_ctx_q;
+    logic [RIdxW-1:0] std_ridx_q, st0_ridx_q;
+    logic [8:0]  gap_goal_q, gap_nxt_q;
+    logic [APU_VG_AP_WORD_W-1:0] cr_base_w_q, cr_end_w_q, ot_boff_w_q;
+    logic [Rings-1:0] cr_ovl_q;
+    logic        poll_live_q, poll_fat_q, poll_park_q, poll_idle_q, poll_ito_hit_q, poll_last_q;
+    logic [7:0]  poll_ctx_q, bg_cand_ctx_q, mp_p_bctx_q;
+    logic [31:0] poll_head_q, poll_icnt_p1_q, fr_rep_b_q;
+    logic [APU_VG_AP_WORD_W-1:0] poll_stat_w_q, poll_tail_w_q;
+    logic        dec_is_tr_q, dec_is_b4_q, dec_w_gt_q, dec_flt_q, fr_flt_q;
+    logic        b3_bad_q, fb_gt_vq_q, fc_le_vq_q, f6_rid_z_q, ot_fit_ok_q;
+    logic [63:0] f6_hnd_q, tr_w23_q, tr_w45_q;
+    logic [31:0] f6_rid_q;
+    logic        rof_hit_q, rof_fat_q, rof_idle_q, rof_eok_q, rof_hge_q;
+    logic [RIdxW-1:0] rof_idx_q;
+    logic [APU_VG_AP_WORD_W-1:0] rof_extra_q, rof_stat_q;
+    logic        sem_imp_q, sem_wait_rdy_q, sem_wait_fat_q;
+    logic [3:0]  sem_slot_q;
+    logic [31:0] sem_rid_q;
+    logic        std_rlive_q, std_ridle_q, st0_ridle_q;
+    logic [31:0] std_rhead_q;
+    logic [APU_VG_AP_WORD_W-1:0] std_rstat_q, std_rhead_w_q, st0_rstat_q;
     // pragma translate_off
 `ifndef SYNTHESIS
     // +pump_fatal_trace: name the state (and decoder fault) that
@@ -591,10 +689,16 @@ module g6lc_apu_vnpump
         (xs_n_q > 4'd1) && !xs_d_q[1].write && (mp_p_gmboff_q >= xs_off_q[1]) && (mp_p_gmboff_q < xs_end_q[1]),
         (xs_n_q > 4'd0) && !xs_d_q[0].write && (mp_p_gmboff_q >= xs_off_q[0]) && (mp_p_gmboff_q < xs_end_q[0])
     };
-    wire [1:0]  gm_sel_w  = gm_hit_w[0] ? 2'd0 : gm_hit_w[1] ? 2'd1 : gm_hit_w[2] ? 2'd2 : gm_hit_w[3] ? 2'd3 : 2'd0;
-    wire [31:0] gm_sub_w  = (|gm_hit_w) ? (mp_p_gmboff_q - xs_off_q[gm_sel_w]) : mp_p_gmboff_q;
-    wire [63:0] gm_addr_w = xs_d_q[gm_sel_w].addr + {32'h0, gm_sub_w};
-    wire [63:0] ap_addr_w = {(62-APU_VG_AP_WORD_W)'(1'b0), apw(mp_p_apboff_q), 2'b00};
+    wire [1:0]  gm_sel_w  = gm_hit_w[0] ? 2'd0 : gm_hit_w[1] ? 2'd1 : gm_hit_w[2] ? 2'd2 : 2'd3;
+    wire [63:0] gm_base_w = (|gm_hit_w) ? xs_adj_q[gm_sel_w] : xs_d_q[2'd0].addr;
+    wire [63:0] gm_addr_w = gm_base_w + {32'h0, mp_p_gmboff_q};
+    logic [APU_VG_AP_WORD_W-1:0] ap_word_w;
+    assign ap_word_w = (st_q[depth_q].kind == SK_RING)
+                     ? (ring_q[st_q[depth_q].ring].buf_w +
+                        APU_VG_AP_WORD_W'(((st_q[depth_q].base_head + mp_p_apboff_q) &
+                                           (ring_q[st_q[depth_q].ring].buf_size - 32'd1)) >> 2))
+                     : (st_q[depth_q].base_w + APU_VG_AP_WORD_W'(mp_p_apboff_q >> 2));
+    wire [63:0] ap_addr_w = {(62-APU_VG_AP_WORD_W)'(1'b0), ap_word_w, 2'b00};
 
     // combined decoder read strobe (vndec or vnfront cs)
     logic        cs_re;
@@ -602,33 +706,36 @@ module g6lc_apu_vnpump
     assign cs_re   = dec_re | fr_cre;
     assign cs_addr = dec_re ? dec_addr : fr_caddr;
     logic cs_via_gm;
-    assign cs_via_gm = st_q[depth_q].kind == SK_LIN_GM;
+    assign cs_via_gm = (st_q[depth_q].kind == SK_LIN_GM);
+
+    // ---- low-fanout state_op_q decodes (separate 1-bit wire from 32-bit rd_boff select!) ----
+    logic pst_pollf_w, pst_trf_w, pst_trf_sel_w, pst_pwe_w;
+    logic pst_otreq_w, pst_otcpl_w, pst_idle_w, pst_gap_w, pst_xsd_w;
+    assign pst_pollf_w   = (state_op_q == StPollFire);
+    assign pst_trf_w     = (state_op_q == StTrFire);
+    assign pst_trf_sel_w = (state_q == StTrFire);
+    assign pst_pwe_w     = (state_op_q == StApWr)    || (state_op_q == StIdleWr) ||
+                           (state_op_q == StHeadWr)  || (state_op_q == StStatWr) ||
+                           ((state_op_q == StFatalWr)  && std_rstrm_q) ||
+                           ((state_op_q == StFatalWr2) && st0_rstrm_q);
+    assign pst_otreq_w   = (state_op_q == StOtReq);
+    assign pst_otcpl_w   = (state_op_q == StOtCpl);
+    assign pst_idle_w    = (state_op_q == StIdle);
+    assign pst_gap_w     = (state_op_q == StPollGap);
+    assign pst_xsd_w     = (state_op_q == StXsDone);
 
     // ---- pump's own aperture/guest access ------------------------------------
     logic pump_re, pump_we, pump_gm;
     logic [APU_VG_AP_WORD_W-1:0] pump_addr;
-    // A85 3-input CSA + A122 PushSelect: eliminates chained (tb_base + tb_i) -> + pos CPA!
     logic [31:0] rd_boff;
     wire  [31:0] rd_tr_boff_w = st_q[depth_q].pos + {14'h0, tb_base_q, 2'b00} + {14'h0, tb_i, 2'b00};
     wire  [31:0] rd_cs_boff_w = st_q[depth_q].pos + {14'h0, cs_addr, 2'b00};
-    assign rd_boff = (state_q == StTrFire) ? rd_tr_boff_w : rd_cs_boff_w;
-
-    assign pump_re = (state_q == StPollFire &&
-                      ring_q[poll_q].live && !ring_q[poll_q].fatal &&
-                      !ring_q[poll_q].parked) ||
-                     ((state_q == StTrFire) && !cs_via_gm);
-    assign pump_gm = (state_q == StTrFire) && cs_via_gm;
-    assign pump_we = (state_q == StApWr)   || (state_q == StIdleWr) ||
-                     (state_q == StHeadWr) || (state_q == StStatWr) ||
-                     (state_q == StFatalWr) || (state_q == StFatalWr2);
-    always_comb begin
-      pump_addr = '0;
-      unique case (state_q)
-        StPollFire: pump_addr = ring_q[poll_q].tail_w;
-        StTrFire:   pump_addr = apw(rd_boff);
-        default:    pump_addr = wr_addr_q;
-      endcase
-    end
+    assign rd_boff   = pst_trf_sel_w ? rd_tr_boff_w : rd_cs_boff_w;
+    assign pump_re   = (pst_pollf_w && poll_live_q && !poll_fat_q && !poll_park_q) ||
+                       (pst_trf_w && !cs_via_gm);
+    assign pump_gm   = pst_trf_w && cs_via_gm;
+    assign pump_we   = pst_pwe_w;
+    assign pump_addr = poll_tail_w_q;
 
     // ---- shared mp port arbitration ------------------------------------------
     // One request outstanding.  Fixed pick order: pump writes, front
@@ -686,23 +793,21 @@ module g6lc_apu_vnpump
     logic [RIdxW-1:0]          bg_cand_idx_q;
     logic [APU_VG_AP_WORD_W-1:0] bg_cand_addr_q;
     logic [31:0]               bg_cand_data_q;
-    wire bg_cand_live_w = bg_cand_v_q && ring_q[bg_cand_idx_q].live &&
-                          !(ctx_kill_valid_i && (ring_q[bg_cand_idx_q].ctx == ctx_kill_id_i)) &&
-                          (bg_cand_fat_q ? fatal_pend_q[bg_cand_idx_q]
-                                         : (alive_pend_q[bg_cand_idx_q] && !ring_q[bg_cand_idx_q].fatal));
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         bg_cand_v_q    <= 1'b0;
         bg_cand_fat_q  <= 1'b0;
         bg_cand_idx_q  <= '0;
+        bg_cand_ctx_q  <= '0;
         bg_cand_addr_q <= '0;
         bg_cand_data_q <= '0;
-      end else if ((mp_acc_w && src == OW_BWR) || bg_done) begin
+      end else if ((mp_acc_w && g_bwr_w) || bg_done || ctx_kill_valid_i) begin
         bg_cand_v_q <= 1'b0;
       end else if (bg_any_fat || bg_any_alv) begin
         bg_cand_v_q    <= 1'b1;
         bg_cand_fat_q  <= bg_any_fat;
         bg_cand_idx_q  <= bg_idx_raw_w;
+        bg_cand_ctx_q  <= ring_q[bg_idx_raw_w].ctx;
         bg_cand_addr_q <= ring_q[bg_idx_raw_w].status_w;
         bg_cand_data_q <= APU_VNRING_ALIVE |
                           (bg_any_fat ? APU_VNRING_FATAL : 32'h0) |
@@ -711,12 +816,13 @@ module g6lc_apu_vnpump
         bg_cand_v_q <= 1'b0;
       end
     end
-    assign bg_we    = bg_cand_live_w;
+    assign bg_we    = bg_cand_v_q;
     assign bg_fatal = bg_cand_fat_q;
     assign bg_idx   = bg_cand_idx_q;
     assign bg_addr  = bg_cand_addr_q;
     assign bg_data  = bg_cand_data_q;
-    // H-RL4 2-stage registered mp launch pipe (mp_p_*_q -> mp_buf_*_q: cuts 74-FO4 gm_addr cone!)
+
+    // H-PT3 + H-RL4: flat parallel grants + one-hot OR mp launch (cuts 8-tier priority chain 35.4 -> < 9 FO4!)
     logic        mp_req_w, mp_we_w, mp_dom_w, mp_gm_w, mp_ap_w;
     logic [63:0] mp_addr_w, mp_wdata_w;
     logic [7:0]  mp_wstrb_w;
@@ -726,7 +832,8 @@ module g6lc_apu_vnpump
     owner_e      mp_p_src_q;
     owner_e      mp_buf_src_q;
 
-    wire        mp_acc_w  = !mp_p_v_q && !mp_buf_v_q && (rsp_owner_q == OW_NONE);
+    logic mp_acc_w;
+    assign mp_acc_w  = !mp_p_v_q && !mp_buf_v_q && (rsp_owner_q == OW_NONE);
 
     assign mp_req_o   = mp_buf_v_q;
     assign mp_we_o    = mp_buf_we_q;
@@ -734,6 +841,16 @@ module g6lc_apu_vnpump
     assign mp_addr_o  = mp_buf_addr_q;
     assign mp_wdata_o = mp_buf_wdata_q;
     assign mp_wstrb_o = mp_buf_wstrb_q;
+
+    logic g_pwr_w, g_frw_w, g_fap_w, g_bwr_w, g_dec_w, g_frd_w, g_prd_w, g_pgm_w;
+    assign g_pwr_w = mp_acc_w && pump_we;
+    assign g_frw_w = mp_acc_w && !pump_we && fr_rwe;
+    assign g_fap_w = mp_acc_w && !pump_we && !fr_rwe && fap_req;
+    assign g_bwr_w = mp_acc_w && !pump_we && !fr_rwe && !fap_req && bg_we;
+    assign g_dec_w = mp_acc_w && !pump_we && !fr_rwe && !fap_req && !bg_we && dec_re;
+    assign g_frd_w = mp_acc_w && !pump_we && !fr_rwe && !fap_req && !bg_we && !dec_re && fr_cre;
+    assign g_prd_w = mp_acc_w && !pump_we && !fr_rwe && !fap_req && !bg_we && !cs_re && pump_re;
+    assign g_pgm_w = mp_acc_w && !pump_we && !fr_rwe && !fap_req && !bg_we && !cs_re && !pump_re && pump_gm;
 
     always_comb begin
       src        = OW_NONE;
@@ -745,70 +862,62 @@ module g6lc_apu_vnpump
       mp_addr_w  = '0;
       mp_wdata_w = '0;
       mp_wstrb_w = '0;
-      if (!mp_acc_w) begin end
-      else if (pump_we) begin
-        src        = OW_PWR;
-        mp_req_w   = 1'b1;
-        mp_we_w    = 1'b1;
-        mp_dom_w   = 1'b1;
-        mp_addr_w  = {(62-APU_VG_AP_WORD_W)'(1'b0), wr_addr_q, 2'b00};
-        mp_wdata_w = {2{wr_data_q}};
-        mp_wstrb_w = wr_addr_q[0] ? 8'hF0 : 8'h0F;
-      end else if (fr_rwe) begin
-        src        = OW_FRW;
-        mp_req_w   = 1'b1;
-        mp_we_w    = 1'b1;
-        mp_dom_w   = 1'b1;
-        mp_addr_w  = {(62-APU_VG_AP_WORD_W)'(1'b0), fr_waddr, 2'b00};
-        mp_wdata_w = {2{fr_wdata}};
-        mp_wstrb_w = fr_waddr[0] ? 8'hF0 : 8'h0F;
-      end else if (fap_req) begin
-        src        = OW_FAP;
-        mp_req_w   = 1'b1;
-        mp_we_w    = fap_we;
-        mp_dom_w   = 1'b1;
-        mp_addr_w  = {32'h0, fap_addr};
-        mp_wdata_w = fap_wdata;
-        mp_wstrb_w = fap_wstrb;
-      end else if (bg_we) begin
-        src        = OW_BWR;
-        mp_req_w   = 1'b1;
-        mp_we_w    = 1'b1;
-        mp_dom_w   = 1'b1;
-        mp_addr_w  = {(62-APU_VG_AP_WORD_W)'(1'b0), bg_addr, 2'b00};
-        mp_wdata_w = {2{bg_data}};
-        mp_wstrb_w = bg_addr[0] ? 8'hF0 : 8'h0F;
-      end else if (cs_re) begin
-        src       = dec_re ? OW_DEC : OW_FRD;
-        mp_req_w  = 1'b1;
-        mp_we_w   = 1'b0;
-        mp_dom_w  = !cs_via_gm;
-        mp_gm_w   =  cs_via_gm;
-        mp_ap_w   = !cs_via_gm;
-      end else if (pump_re) begin
-        src       = OW_PRD;
-        mp_req_w  = 1'b1;
-        mp_we_w   = 1'b0;
-        mp_dom_w  = 1'b1;
-        mp_ap_w   = (state_q == StTrFire);
-        mp_addr_w = {(62-APU_VG_AP_WORD_W)'(1'b0), pump_addr, 2'b00};
-      end else if (pump_gm) begin
-        src       = OW_PRD;
-        mp_req_w  = 1'b1;
-        mp_we_w   = 1'b0;
-        mp_dom_w  = 1'b0;
-        mp_gm_w   = 1'b1;
-      end
+      unique case ({g_pwr_w, g_frw_w, g_fap_w, g_bwr_w, g_dec_w, g_frd_w, g_prd_w, g_pgm_w})
+        8'b1000_0000: begin
+          src        = OW_PWR;
+          mp_req_w   = 1'b1; mp_we_w = 1'b1; mp_dom_w = 1'b1;
+          mp_addr_w  = {(62-APU_VG_AP_WORD_W)'(1'b0), wr_addr_q, 2'b00};
+          mp_wdata_w = {wr_data_q, wr_data_q};
+          mp_wstrb_w = wr_addr_q[0] ? 8'hF0 : 8'h0F;
+        end
+        8'b0100_0000: begin
+          src        = OW_FRW;
+          mp_req_w   = 1'b1; mp_we_w = 1'b1; mp_dom_w = 1'b1;
+          mp_addr_w  = {(62-APU_VG_AP_WORD_W)'(1'b0), fr_waddr, 2'b00};
+          mp_wdata_w = {fr_wdata, fr_wdata};
+          mp_wstrb_w = fr_waddr[0] ? 8'hF0 : 8'h0F;
+        end
+        8'b0010_0000: begin
+          src        = OW_FAP;
+          mp_req_w   = 1'b1; mp_we_w = fap_we; mp_dom_w = 1'b1;
+          mp_addr_w  = {32'h0, fap_addr};
+          mp_wdata_w = fap_wdata;
+          mp_wstrb_w = fap_wstrb;
+        end
+        8'b0001_0000: begin
+          src        = OW_BWR;
+          mp_req_w   = 1'b1; mp_we_w = 1'b1; mp_dom_w = 1'b1;
+          mp_addr_w  = {(62-APU_VG_AP_WORD_W)'(1'b0), bg_cand_addr_q, 2'b00};
+          mp_wdata_w = {bg_cand_data_q, bg_cand_data_q};
+          mp_wstrb_w = bg_cand_addr_q[0] ? 8'hF0 : 8'h0F;
+        end
+        8'b0000_1000: begin
+          src      = OW_DEC;
+          mp_req_w = 1'b1; mp_dom_w = !cs_via_gm; mp_gm_w = cs_via_gm; mp_ap_w = !cs_via_gm;
+        end
+        8'b0000_0100: begin
+          src      = OW_FRD;
+          mp_req_w = 1'b1; mp_dom_w = !cs_via_gm; mp_gm_w = cs_via_gm; mp_ap_w = !cs_via_gm;
+        end
+        8'b0000_0010: begin
+          src       = OW_PRD;
+          mp_req_w  = 1'b1; mp_dom_w = 1'b1; mp_ap_w = pst_trf_w;
+          mp_addr_w = {(62-APU_VG_AP_WORD_W)'(1'b0), pump_addr, 2'b00};
+        end
+        8'b0000_0001: begin
+          src      = OW_PRD;
+          mp_req_w = 1'b1; mp_gm_w = 1'b1;
+        end
+        default: ;
+      endcase
     end
 
-    // response routing: the pending request's owner sees rvalid; the
-    // 32-bit payload is the half selected by the issued address bit 2
     logic [31:0] mp_rd32;
     assign mp_rd32    = rsp_hi_q ? mp_rdata_i[63:32] : mp_rdata_i[31:0];
-    assign dec_rdy    = mp_acc_w && src == OW_DEC;
-    assign fr_cs_rdy  = mp_acc_w && src == OW_FRD;
-    assign fr_rep_rdy = mp_acc_w && src == OW_FRW;
-    assign fap_rdy    = mp_acc_w && src == OW_FAP;
+    assign dec_rdy    = g_dec_w;
+    assign fr_cs_rdy  = g_frd_w;
+    assign fr_rep_rdy = g_frw_w;
+    assign fap_rdy    = g_fap_w;
     assign fap_done   = mp_rvalid_i && rsp_owner_q == OW_FAP;
     assign dec_rv       = mp_rvalid_i && rsp_owner_q == OW_DEC;
     assign fr_cs_rv     = mp_rvalid_i && rsp_owner_q == OW_FRD;
@@ -846,23 +955,14 @@ module g6lc_apu_vnpump
                            id: APU_VG_ID_TAG | {32'h0, t_rid_q},
                            kind: 6'(APU_VN_KIND_APU_BLOB_SHMEM),
                            default: '0};
-    assign pump_ot_v = state_q == StOtReq;
-    assign pump_ot_cpl_rdy = state_q == StOtCpl;
-
-    // the idle-poll sweep reports busy so observers see a sweep in
-    // progress, but the inter-round backoff wait is quiescent: a
-    // completed sweep that found no work deasserts busy_o exactly
-    // where the un-paced loop used to pass through StIdle
-    assign busy_o = state_q != StIdle && state_q != StPollGap;
-    // a parked execbuffer stream keeps vgctl waiting (xs_active) and
-    // parks claim the execbuffer slot: a second in-flight vq stream
-    // would collide with the saved stack on resume
-    assign xs_ready_o = state_q == StIdle && rst_ni &&
-                        !park_q[Rings].live;
-    assign xs_done_o = state_q == StXsDone;
-    assign xs_fault_o = fatal_stream_q;
-    assign xs_active_o = (st_q[0].live && st_q[0].kind == SK_LIN_GM) ||
-                         park_q[Rings].live;
+    assign pump_ot_v       = pst_otreq_w;
+    assign pump_ot_cpl_rdy = pst_otcpl_w;
+    assign busy_o          = !pst_idle_w && !pst_gap_w;
+    assign xs_ready_o      = pst_idle_w && rst_ni && !park_q[Rings].live;
+    assign xs_done_o       = pst_xsd_w;
+    assign xs_fault_o      = fatal_stream_q;
+    assign xs_active_o     = (st_q[0].live && st_q[0].kind == SK_LIN_GM) ||
+                             park_q[Rings].live;
     for (genvar g = 0; g < Rings; g++) begin : g_ring_obs
       assign ring_active_o[g] = ring_q[g].live && !ring_q[g].fatal;
       // aperture status image: {ALIVE,FATAL,IDLE} (bit2/bit1/bit0)
@@ -913,6 +1013,45 @@ module g6lc_apu_vnpump
       return v != 32'h0 && (v & (v - 32'd1)) == 32'h0;
     endfunction
 
+    // H-PT2: parallel ring_of / ring_free / ring_overlap / pow2nz wires (0 serial loops, calls=0!)
+    logic [Rings-1:0] rof_v, rfree_v, cr_ovl_v;
+    wire [APU_VG_AP_WORD_W-1:0] cr_lo_w = blob_base_w_q + APU_VG_AP_WORD_W'(cr_off_q[31:0] >> 2);
+    wire [APU_VG_AP_WORD_W-1:0] cr_hi_w = blob_base_w_q + APU_VG_AP_WORD_W'((cr_off_q[31:0] + cr_sz_q[31:0]) >> 2);
+    for (genvar gr = 0; gr < Rings; gr++) begin : g_ring_scan
+      assign rof_v[gr]   = ring_q[gr].live && (ring_q[gr].handle == t_hnd_q) &&
+                           (ring_q[gr].ctx == st_q[depth_q].ctx);
+      assign rfree_v[gr] = !ring_q[gr].live;
+      assign cr_ovl_v[gr]= ring_q[gr].live &&
+                           (((cr_lo_w <= ring_q[gr].tail_w) && (ring_q[gr].tail_w < cr_hi_w)) ||
+                            ((cr_lo_w <= ring_q[gr].buf_w)  && (ring_q[gr].buf_w  < cr_hi_w)) ||
+                            ((ring_q[gr].buf_w <= cr_lo_w)  &&
+                             (cr_lo_w < (ring_q[gr].buf_w + APU_VG_AP_WORD_W'(ring_q[gr].buf_size >> 2)))));
+    end
+    wire       rof_hit_w   = |rof_v;
+    wire [6:0] rof_ctz_w   = g6lc_apu_bitops_pkg::f_ctz64(64'(rof_v));
+    wire [RIdxW-1:0] rof_idx_w = rof_ctz_w[RIdxW-1:0];
+    wire       rfree_any_w = |rfree_v;
+    wire [6:0] rfree_ctz_w = g6lc_apu_bitops_pkg::f_ctz64(64'(rfree_v));
+    wire [RIdxW-1:0] rfree_idx_w = rfree_ctz_w[RIdxW-1:0];
+    wire       cr_pow2_w   = (|cr_bsz_q) && ((cr_bsz_q & (cr_bsz_q - 32'd1)) == 32'h0);
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) begin
+        park_any_q      <= 1'b0;
+        park_cand_v_q   <= 1'b0;
+        park_cand_idx_q <= '0;
+      end else begin
+        park_any_q <= |park_live_v;
+        if (ctx_kill_valid_i || devlost_valid_i ||
+            ((state_q == StIdle || state_q == StPollGap) && park_take)) begin
+          park_cand_v_q <= 1'b0;
+        end else begin
+          park_cand_v_q   <= |park_elig_v;
+          park_cand_idx_q <= park_raw_idx;
+        end
+      end
+    end
+
     // H-RL1 hoisted descriptor prefix lengths (zero blocking locals inside always_ff!)
     wire [31:0] xs_l0_w = (xs_ndesc_i > 4'd0 && !xs_desc_i[0].write) ? xs_desc_i[0].len : 32'h0;
     wire [31:0] xs_l1_w = (xs_ndesc_i > 4'd1 && !xs_desc_i[1].write) ? xs_desc_i[1].len : 32'h0;
@@ -925,7 +1064,7 @@ module g6lc_apu_vnpump
 
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
-        state_q <= StIdle;
+        begin state_q <= StIdle; state_op_q <= StIdle; end
         for (int i = 0; i < Rings; i++) ring_q[i] <= '{default: '0};
         // Rings+1 slots unrolls past Verilator's 64-iteration limit at
         // Rings=64 (BLKLOOPINIT drops NBA in rolled loops): the exec
@@ -939,6 +1078,7 @@ module g6lc_apu_vnpump
           xs_d_q[i] <= '{default: '0};
           xs_off_q[i] <= '0;
           xs_end_q[i] <= '0;
+          xs_adj_q[i] <= '0;
         end
         xs_n_q <= '0; xs_boff_q <= '0;
         rep_live_q <= 1'b0; rep_base_w_q <= '0;
@@ -947,7 +1087,35 @@ module g6lc_apu_vnpump
           tbuf[0][i] <= '0; tbuf[1][i] <= '0;
         end
         tb_i <= '0; tb_base_q <= '0; tb_n_q <= '0;
-        tr_ret_q <= StIdle;
+        tr_ret_q <= StIdle; rof_ret_q <= StIdle;
+        cr_off_q <= '0; cr_sz_q <= '0; cr_idl0_q <= '0; cr_idl1_q <= '0;
+        cr_hd_q <= '0; cr_tl_q <= '0; cr_st_q <= '0; cr_bof_q <= '0;
+        cr_bsz_q <= '0; cr_eof_q <= '0; cr_esz_q <= '0; cr_idl_clmp_q <= '0;
+        cr_free_q <= '0; cr_nofree_q <= 1'b0; cr_dup_q <= 1'b0; cr_hnd_z_q <= 1'b0;
+        cr_bad0_q <= 1'b0; cr_bad1_q <= 1'b0; cr_bad_q <= 1'b0; ot_off_ok_q <= 1'b0;
+        blob_rem_q <= '0; blob_cr_rem_q <= '0;
+        pcap_err_q <= 1'b0; pcap_gt_q <= 1'b0; pcap_rd_q <= '0; pcap_bytes_q <= '0;
+        std_rstrm_q <= 1'b0; st0_rstrm_q <= 1'b0;
+        std_ctx_q <= '0; st0_ctx_q <= '0; std_ridx_q <= '0; st0_ridx_q <= '0;
+        gap_goal_q <= 9'd1; gap_nxt_q <= 9'd2;
+        cr_base_w_q <= '0; cr_end_w_q <= '0; ot_boff_w_q <= '0; cr_ovl_q <= '0;
+        poll_live_q <= 1'b0; poll_fat_q <= 1'b0; poll_park_q <= 1'b0;
+        poll_idle_q <= 1'b0; poll_ito_hit_q <= 1'b0; poll_last_q <= 1'b0;
+        poll_ctx_q <= '0; mp_p_bctx_q <= '0;
+        poll_head_q <= '0; poll_icnt_p1_q <= '0; fr_rep_b_q <= '0;
+        poll_stat_w_q <= '0; poll_tail_w_q <= '0;
+        dec_is_tr_q <= 1'b0; dec_is_b4_q <= 1'b0; dec_w_gt_q <= 1'b0;
+        dec_flt_q <= 1'b0; fr_flt_q <= 1'b0;
+        b3_bad_q <= 1'b0; fb_gt_vq_q <= 1'b0; fc_le_vq_q <= 1'b0;
+        f6_rid_z_q <= 1'b0; ot_fit_ok_q <= 1'b0;
+        f6_hnd_q <= '0; tr_w23_q <= '0; tr_w45_q <= '0; f6_rid_q <= '0;
+        rof_hit_q <= 1'b0; rof_fat_q <= 1'b0; rof_idle_q <= 1'b0;
+        rof_eok_q <= 1'b0; rof_hge_q <= 1'b0;
+        rof_idx_q <= '0; rof_extra_q <= '0; rof_stat_q <= '0;
+        sem_imp_q <= 1'b0; sem_wait_rdy_q <= 1'b0; sem_wait_fat_q <= 1'b0;
+        sem_slot_q <= '0; sem_rid_q <= '0;
+        std_rlive_q <= 1'b0; std_ridle_q <= 1'b0; st0_ridle_q <= 1'b0;
+        std_rhead_q <= '0; std_rstat_q <= '0; std_rhead_w_q <= '0; st0_rstat_q <= '0;
         cmd_words_q <= '{default: '0}; cmd_type_q <= '{default: '0};
         cmd_cn_q <= '{default: '0};
         t_hnd_q <= '0; t_val_q <= '0; t_off64_q <= '0; t_size64_q <= '0;
@@ -971,7 +1139,10 @@ module g6lc_apu_vnpump
         fatal_pend_q <= '0;
       end else begin
         dec_start_q <= 1'b0;
-        fr_start_q <= 1'b0;
+        fr_start_q  <= 1'b0;
+        gap_goal_q  <= (gap_q == 9'd0) ? 9'd1 : gap_q;
+        gap_nxt_q   <= (gap_q == 9'd0) ? 9'd2 :
+                       (gap_q >= 9'(PollGapMax / 2)) ? 9'(PollGapMax) : {gap_q[7:0], 1'b0};
         // 2-stage registered mp launch pipe: mp_p_*_q -> mp_buf_*_q
         if (mp_rvalid_i)
           rsp_owner_q <= OW_NONE;
@@ -980,16 +1151,18 @@ module g6lc_apu_vnpump
           rsp_owner_q <= mp_buf_src_q;
           rsp_hi_q    <= mp_buf_addr_q[2];
         end else if (mp_p_v_q && !mp_buf_v_q) begin
-          mp_p_v_q       <= 1'b0;
-          mp_buf_v_q     <= 1'b1;
-          mp_buf_we_q    <= mp_p_we_q;
-          mp_buf_dom_q   <= mp_p_dom_q;
-          mp_buf_addr_q  <= mp_p_gm_q ? gm_addr_w : (mp_p_ap_q ? ap_addr_w : mp_p_addr_q);
-          mp_buf_wdata_q <= mp_p_wdata_q;
-          mp_buf_wstrb_q <= mp_p_wstrb_q;
-          mp_buf_src_q   <= mp_p_src_q;
+          mp_p_v_q <= 1'b0;
+          if (!(mp_p_src_q == OW_BWR && ctx_kill_valid_i && (mp_p_bctx_q == ctx_kill_id_i))) begin
+            mp_buf_v_q     <= 1'b1;
+            mp_buf_we_q    <= mp_p_we_q;
+            mp_buf_dom_q   <= mp_p_dom_q;
+            mp_buf_addr_q  <= mp_p_gm_q ? gm_addr_w : (mp_p_ap_q ? ap_addr_w : mp_p_addr_q);
+            mp_buf_wdata_q <= mp_p_wdata_q;
+            mp_buf_wstrb_q <= mp_p_wstrb_q;
+            mp_buf_src_q   <= mp_p_src_q;
+          end
         end else if (mp_acc_w && mp_req_w) begin
-          mp_p_v_q      <= 1'b1;
+          mp_p_v_q      <= !(g_bwr_w && ctx_kill_valid_i && (bg_cand_ctx_q == ctx_kill_id_i));
           mp_p_we_q     <= mp_we_w;
           mp_p_dom_q    <= mp_dom_w;
           mp_p_gm_q     <= mp_gm_w;
@@ -1000,7 +1173,8 @@ module g6lc_apu_vnpump
           mp_p_wdata_q  <= mp_wdata_w;
           mp_p_wstrb_q  <= mp_wstrb_w;
           mp_p_src_q    <= src;
-          if (src == OW_BWR) bg_idx_q <= bg_idx;
+          mp_p_bctx_q   <= bg_cand_ctx_q;
+          if (g_bwr_w) bg_idx_q <= bg_idx;
         end
 
         // ring ALIVE heartbeat: every AliveTick cycles every live ring
@@ -1047,6 +1221,12 @@ module g6lc_apu_vnpump
           if (park_q[Rings].live &&
               park_q[Rings].st0.ctx == devlost_ctx_i)
             park_q[Rings].live <= 1'b0;
+          if (poll_ctx_q == devlost_ctx_i)
+            poll_fat_q <= 1'b1;
+          if (std_ctx_q == devlost_ctx_i)
+            std_rstrm_q <= 1'b0;
+          if (st0_ctx_q == devlost_ctx_i)
+            st0_rstrm_q <= 1'b0;
         end
 
         // §12.3 5b-r2 CTX_DESTROY: retire every live ring of the dead
@@ -1076,6 +1256,14 @@ module g6lc_apu_vnpump
           if (park_q[Rings].live &&
               park_q[Rings].st0.ctx == ctx_kill_id_i)
             park_q[Rings].live <= 1'b0;
+          if (poll_ctx_q == ctx_kill_id_i)
+            poll_live_q <= 1'b0;
+          if (st_q[depth_q].ctx == ctx_kill_id_i)
+            std_rlive_q <= 1'b0;
+          if (std_ctx_q == ctx_kill_id_i)
+            std_rstrm_q <= 1'b0;
+          if (st0_ctx_q == ctx_kill_id_i)
+            st0_rstrm_q <= 1'b0;
         end
 
         unique case (state_q)
@@ -1096,117 +1284,122 @@ module g6lc_apu_vnpump
                 ring_q[park_q[park_idx].st0.ring].parked <= 1'b0;
               park_q[park_idx].live <= 1'b0;
               fatal_stream_q <= 1'b0;
-              state_q <= StDecFire;
+              begin state_q <= StDecFire; state_op_q <= StDecFire; end
             end else if (xs_valid_i) begin
               gap_q <= '0; gap_cnt_q <= '0;   // new work: no backoff
               xs_d_q <= xs_desc_i;
               xs_n_q <= xs_ndesc_i;
               xs_boff_q <= xs_off_i;
-              xs_off_q[0] <= 32'h0;    xs_end_q[0] <= xs_e0_w;
-              xs_off_q[1] <= xs_e0_w;  xs_end_q[1] <= xs_e1_w;
-              xs_off_q[2] <= xs_e1_w;  xs_end_q[2] <= xs_e2_w;
-              xs_off_q[3] <= xs_e2_w;  xs_end_q[3] <= xs_e3_w;
+              xs_off_q[0] <= 32'h0;    xs_end_q[0] <= xs_e0_w; xs_adj_q[0] <= xs_desc_i[0].addr;
+              xs_off_q[1] <= xs_e0_w;  xs_end_q[1] <= xs_e1_w; xs_adj_q[1] <= xs_desc_i[1].addr - {32'h0, xs_e0_w};
+              xs_off_q[2] <= xs_e1_w;  xs_end_q[2] <= xs_e2_w; xs_adj_q[2] <= xs_desc_i[2].addr - {32'h0, xs_e1_w};
+              xs_off_q[3] <= xs_e2_w;  xs_end_q[3] <= xs_e3_w; xs_adj_q[3] <= xs_desc_i[3].addr - {32'h0, xs_e2_w};
               st_q[0] <= '{live: 1'b1, kind: SK_LIN_GM, ring: '0,
                            base_head: '0, base_w: '0,
                            bytes: xs_bytes_i, pos: '0,
                            ctx: xs_ctx_i, ring_stream: 1'b0};
               depth_q <= 1'b0;
               fatal_stream_q <= 1'b0;
-              state_q <= StDecFire;
+              begin state_q <= StDecFire; state_op_q <= StDecFire; end
             end else begin
               poll_q <= '0;
-              state_q <= StPollFire;
+              begin state_q <= StPollPrep; state_op_q <= StPollPrep; end
             end
           end
 
-          // ---- idle poll loop ----------------------------------------------
-          StPollFire: begin
-            // mp request on ring_q[poll_q].tail_w while in this state;
-            // parked rings hold their in-flight window in park_q and
-            // must not be re-polled (head/pos would desync)
-            if (ring_q[poll_q].live && !ring_q[poll_q].fatal &&
-                !ring_q[poll_q].parked) begin
-              if (mp_acc_w && src == OW_PRD)
-                state_q <= StPollCap;
-            end else if (ring_q[poll_q].live && !ring_q[poll_q].fatal) begin
-              // parked on a seqno wait: the ring cannot be re-polled
-              // without desyncing head/pos, but a guest blocked on
-              // that wait still needs ALIVE re-asserted — refresh on
-              // the same idle_to cadence, without the IDLE bit
-              if (ring_q[poll_q].idle_cnt + 32'd1 >=
-                  ring_q[poll_q].idle_to) begin
-                ring_q[poll_q].idle_cnt <= '0;
-                wr_addr_q <= ring_q[poll_q].status_w;
-                wr_data_q <= APU_VNRING_ALIVE |
-                             (ring_q[poll_q].idle ? APU_VNRING_IDLE
-                                                  : 32'h0);
-                state_q   <= StIdleWr;
-              end else begin
-                ring_q[poll_q].idle_cnt <=
-                  ring_q[poll_q].idle_cnt + 32'd1;
-                if (poll_q == RIdxW'(Rings - 1)) state_q <= StPollGap;
-                else poll_q <= poll_q + RIdxW'(1);
-              end
-            end else if (poll_q == RIdxW'(Rings - 1))
-              state_q <= StPollGap;   // idle round complete
-            else
-              poll_q <= poll_q + RIdxW'(1);
+          // ---- idle poll loop (2-stage: StPollPrep snapshots ring_q[poll_q]!) ---
+          StPollPrep: begin
+            poll_live_q    <= ring_q[poll_q].live &&
+                              !(ctx_kill_valid_i && (ring_q[poll_q].ctx == ctx_kill_id_i));
+            poll_fat_q     <= ring_q[poll_q].fatal ||
+                              (devlost_valid_i && (ring_q[poll_q].ctx == devlost_ctx_i));
+            poll_park_q    <= ring_q[poll_q].parked;
+            poll_idle_q    <= ring_q[poll_q].idle;
+            poll_ctx_q     <= ring_q[poll_q].ctx;
+            poll_stat_w_q  <= ring_q[poll_q].status_w;
+            poll_tail_w_q  <= ring_q[poll_q].tail_w;
+            poll_head_q    <= ring_q[poll_q].head;
+            poll_icnt_p1_q <= ring_q[poll_q].idle_cnt + 32'd1;
+            poll_ito_hit_q <= ((ring_q[poll_q].idle_cnt + 32'd1) >= ring_q[poll_q].idle_to);
+            poll_last_q    <= (poll_q == RIdxW'(Rings - 1));
+            begin state_q <= StPollFire; state_op_q <= StPollFire; end
           end
-          StPollCap: begin
-            if (pump_rd_done) begin
-              // cache the observed guest tail: the semaphore-resource
-              // wait's pending predicate (tail > head) is evaluated
-              // combinationally in park_take, so the value must live
-              // in a register refreshed on every successful poll
-              if (!mp_err_i) ring_q[poll_q].tail <= mp_rd32;
-              if (mp_err_i) begin
-                // aperture miss on the ring tail: FATAL like a decode
-                // fault, keep polling the rest
-                ring_q[poll_q].fatal <= 1'b1;
-                state_q <= StPollNext;
-              end else if (mp_rd32 > ring_q[poll_q].head) begin
-                st_q[0] <= '{live: 1'b1, kind: SK_RING, ring: poll_q,
-                             base_head: ring_q[poll_q].head,
-                             base_w: '0,
-                             bytes: mp_rd32 - ring_q[poll_q].head,
-                             pos: '0, ctx: ring_q[poll_q].ctx,
-                             ring_stream: 1'b1};
-                depth_q <= 1'b0;
-                fatal_stream_q <= 1'b0;
+
+          StPollFire: begin
+            if (poll_live_q && !poll_fat_q && !poll_park_q) begin
+              if (g_prd_w)
+                begin state_q <= StPollCap; state_op_q <= StPollCap; end
+            end else if (poll_live_q && !poll_fat_q) begin
+              if (poll_ito_hit_q) begin
                 ring_q[poll_q].idle_cnt <= '0;
-                gap_q <= '0; gap_cnt_q <= '0;   // new tail: no backoff
-                state_q <= StDecFire;
+                wr_addr_q <= poll_stat_w_q;
+                wr_data_q <= APU_VNRING_ALIVE | (poll_idle_q ? APU_VNRING_IDLE : 32'h0);
+                begin state_q <= StIdleWr; state_op_q <= StIdleWr; end
               end else begin
-                if (ring_q[poll_q].idle_cnt + 32'd1 >=
-                    ring_q[poll_q].idle_to) begin
-                  // periodic ALIVE|IDLE refresh (the guest ring watchdog
-                  // clears ALIVE while it waits and needs re-assertion);
-                  // re-arm the counter so writes happen every idle_to
-                  // rounds, not every round
-                  ring_q[poll_q].idle <= 1'b1;
-                  ring_q[poll_q].idle_cnt <= '0;
-                  wr_addr_q <= ring_q[poll_q].status_w;
-                  wr_data_q <= APU_VNRING_ALIVE | APU_VNRING_IDLE;
-                  state_q <= StIdleWr;
-                end else begin
-                  ring_q[poll_q].idle_cnt <=
-                    ring_q[poll_q].idle_cnt + 32'd1;
-                  state_q <= StPollNext;
+                ring_q[poll_q].idle_cnt <= poll_icnt_p1_q;
+                if (poll_last_q) begin state_q <= StPollGap; state_op_q <= StPollGap; end
+                else begin
+                  poll_q  <= poll_q + RIdxW'(1);
+                  begin state_q <= StPollPrep; state_op_q <= StPollPrep; end
                 end
               end
+            end else if (poll_last_q) begin
+              begin state_q <= StPollGap; state_op_q <= StPollGap; end
+            end else begin
+              poll_q  <= poll_q + RIdxW'(1);
+              begin state_q <= StPollPrep; state_op_q <= StPollPrep; end
+            end
+          end
+
+          StPollCap: begin
+            if (pump_rd_done) begin
+              pcap_err_q   <= mp_err_i;
+              pcap_rd_q    <= mp_rd32;
+              pcap_gt_q    <= (mp_rd32 > poll_head_q);
+              pcap_bytes_q <= mp_rd32 - poll_head_q;
+              begin state_q <= StPollCapD; state_op_q <= StPollCapD; end
+            end
+          end
+
+          StPollCapD: begin
+            if (!pcap_err_q) ring_q[poll_q].tail <= pcap_rd_q;
+            if (pcap_err_q) begin
+              ring_q[poll_q].fatal <= 1'b1;
+              begin state_q <= StPollNext; state_op_q <= StPollNext; end
+            end else if (pcap_gt_q) begin
+              st_q[0] <= '{live: 1'b1, kind: SK_RING, ring: poll_q,
+                           base_head: poll_head_q,
+                           base_w: '0,
+                           bytes: pcap_bytes_q,
+                           pos: '0, ctx: poll_ctx_q,
+                           ring_stream: 1'b1};
+              depth_q <= 1'b0;
+              fatal_stream_q <= 1'b0;
+              ring_q[poll_q].idle_cnt <= '0;
+              gap_q <= '0; gap_cnt_q <= '0;
+              begin state_q <= StDecFire; state_op_q <= StDecFire; end
+            end else if (poll_ito_hit_q) begin
+              ring_q[poll_q].idle     <= 1'b1;
+              ring_q[poll_q].idle_cnt <= '0;
+              wr_addr_q <= poll_stat_w_q;
+              wr_data_q <= APU_VNRING_ALIVE | APU_VNRING_IDLE;
+              begin state_q <= StIdleWr; state_op_q <= StIdleWr; end
+            end else begin
+              ring_q[poll_q].idle_cnt <= poll_icnt_p1_q;
+              begin state_q <= StPollNext; state_op_q <= StPollNext; end
             end
           end
           StIdleWr: begin
             if (pump_wr_done) begin
               if (mp_err_i) fatal_stream_q <= 1'b1;
-              state_q <= StPollNext;
+              begin state_q <= StPollNext; state_op_q <= StPollNext; end
             end
           end
           StPollNext: begin
-            if (poll_q == RIdxW'(Rings - 1)) state_q <= StPollGap;
+            if (poll_last_q) begin state_q <= StPollGap; state_op_q <= StPollGap; end
             else begin
-              poll_q <= poll_q + RIdxW'(1);
-              state_q <= StPollFire;
+              poll_q  <= poll_q + RIdxW'(1);
+              begin state_q <= StPollPrep; state_op_q <= StPollPrep; end
             end
           end
           // §12.3 E: inter-round backoff — sit here for `gap_q` cycles
@@ -1223,290 +1416,290 @@ module g6lc_apu_vnpump
                 ring_q[park_q[park_idx].st0.ring].parked <= 1'b0;
               park_q[park_idx].live <= 1'b0;
               fatal_stream_q <= 1'b0;
-              state_q <= StDecFire;
+              begin state_q <= StDecFire; state_op_q <= StDecFire; end
             end else if (xs_valid_i) begin
               gap_q <= '0; gap_cnt_q <= '0;
-              state_q <= StIdle;
-            end else if (gap_cnt_q + 9'd1 <
-                         (gap_q == 9'd0 ? 9'd1 : gap_q)) begin
+              begin state_q <= StIdle; state_op_q <= StIdle; end
+            end else if (gap_cnt_q + 9'd1 < gap_goal_q) begin
               gap_cnt_q <= gap_cnt_q + 9'd1;
             end else begin
               gap_cnt_q <= '0;
-              // a parked wait must not starve behind the backoff —
-              // cap the gap at the base while any entry is parked
-              gap_q     <= park_any                        ? 9'd0 :
-                           (gap_q == 9'd0)                 ? 9'd2 :
-                           (gap_q >= 9'(PollGapMax / 2))   ? 9'(PollGapMax)
-                                                          : {gap_q[7:0], 1'b0};
+              gap_q     <= park_any ? 9'd0 : gap_nxt_q;
               poll_q    <= '0;
-              state_q   <= StPollFire;
+              begin state_q <= StPollPrep; state_op_q <= StPollPrep; end
             end
           end
 
           // ---- decode the command at the stream cursor ----------------------
           StDecFire: begin
             dec_start_q <= 1'b1;
-            state_q <= StDecWait;
+            begin state_q <= StDecWait; state_op_q <= StDecWait; end
           end
           StDecWait: begin
             if (dec_done) begin
-              cmd_type_q[depth_q] <= dec_op.cmd_type;
+              cmd_type_q[depth_q]  <= dec_op.cmd_type;
               cmd_words_q[depth_q] <= dec_op.words;
-              cmd_cn_q[depth_q] <= dec_op.chain_n;
-              if (dec_op.fault != APU_VN_FAULT_NONE)
-                state_q <= StFatal;
-              else if ((dec_op.cmd_type <= 32'(TW - 1)) &&
-                  APU_VN_ACT[dec_op.cmd_type[8:0]].act_class
-                  == APU_VN_ACT_TRANSPORT) begin
-                tb_i <= '0;
-                tb_base_q <= '0;
-                tr_ret_q <= StTrExec;
-                if (dec_op.cmd_type == 32'hB4) begin
-                  // ExecuteCommandStreams is cursor-driven: stage the
-                  // 5-word header only; stream tuples and reply
-                  // positions are fetched on demand so the record is
-                  // never bounded by TBUF
-                  tb_n_q  <= 7'd5;
-                  state_q <= StTrFire;
-                end else if (dec_op.words > 16'(TBUF)) begin
-                  state_q <= StFatal;
-                end else begin
-                  tb_n_q  <= 7'(dec_op.words);
-                  state_q <= StTrFire;
-                end
+              cmd_cn_q[depth_q]    <= dec_op.chain_n;
+              dec_flt_q            <= (dec_op.fault != APU_VN_FAULT_NONE);
+              dec_is_tr_q          <= (dec_op.cmd_type <= 32'(TW - 1)) &&
+                                      (APU_VN_ACT[dec_op.cmd_type[8:0]].act_class == APU_VN_ACT_TRANSPORT);
+              dec_is_b4_q          <= (dec_op.cmd_type == 32'hB4);
+              dec_w_gt_q           <= (dec_op.words > 16'(TBUF));
+              begin state_q <= StDecDisp; state_op_q <= StDecDisp; end
+            end
+          end
+          StDecDisp: begin
+            if (dec_flt_q) begin
+              begin state_q <= StFatal0; state_op_q <= StFatal0; end
+            end else if (dec_is_tr_q) begin
+              tb_i      <= '0;
+              tb_base_q <= '0;
+              tr_ret_q  <= StTrPrep;
+              if (dec_is_b4_q) begin
+                tb_n_q  <= 7'd5;
+                begin state_q <= StTrFire; state_op_q <= StTrFire; end
+              end else if (dec_w_gt_q) begin
+                begin state_q <= StFatal0; state_op_q <= StFatal0; end
               end else begin
-                fr_start_q <= 1'b1;
-                state_q <= StFrontWait;
+                tb_n_q  <= 7'(cmd_words_q[depth_q]);
+                begin state_q <= StTrFire; state_op_q <= StTrFire; end
               end
+            end else begin
+              fr_start_q <= 1'b1;
+              begin state_q <= StFrontWait; state_op_q <= StFrontWait; end
             end
           end
 
           // ---- vnfront executes a regular command ----------------------------
           StFrontWait: begin
             if (fr_done) begin
-              if (fr_fault != APU_VN_FAULT_NONE) begin
-                state_q <= StFatal;
-              end else begin
-                rep_pos_q <= rep_pos_q + 32'(fr_repn) * 32'd4;
-                state_q <= StNext;
-              end
+              fr_flt_q   <= (fr_fault != APU_VN_FAULT_NONE);
+              fr_rep_b_q <= {14'h0, fr_repn, 2'b00};
+              begin state_q <= StFrontDone; state_op_q <= StFrontDone; end
+            end
+          end
+          StFrontDone: begin
+            if (fr_flt_q) begin
+              begin state_q <= StFatal0; state_op_q <= StFatal0; end
+            end else begin
+              rep_pos_q <= rep_pos_q + fr_rep_b_q;
+              begin state_q <= StNext0; state_op_q <= StNext0; end
             end
           end
 
           // ---- transport: stage the whole command into tbuf ------------------
           StTrFire: begin
-            if (mp_acc_w && src == OW_PRD)
-              state_q <= StTrCap;
+            if (g_prd_w || g_pgm_w)
+              begin state_q <= StTrCap; state_op_q <= StTrCap; end
           end
           StTrCap: begin
             if (pump_rd_done) begin
               if (mp_err_i) begin
-                state_q <= StFatal;      // memory fault = decode fault
+                begin state_q <= StFatal0; state_op_q <= StFatal0; end
               end else begin
                 tbuf[depth_q][tb_i] <= mp_rd32;
                 tb_i <= tb_i + 6'd1;
                 if (tb_i + 7'd1 >= tb_n_q)
-                  state_q <= tr_ret_q;
+                  begin state_q <= tr_ret_q; state_op_q <= tr_ret_q; end
                 else
-                  state_q <= StTrFire;
+                  begin state_q <= StTrFire; state_op_q <= StTrFire; end
               end
             end
           end
 
-          // ---- transport dispatch (args at fixed wire offsets) ---------------
-          // layouts mirror vn_golden.py::TransportModel.t_cmd
+          // 1-cycle operand pre-stage before StTrExec (kills dynamic tbuf[cmd_words-k] & 64b compares!)
+          StTrPrep: begin
+            automatic logic [5:0] w1 = 6'(cmd_words_q[depth_q] - 16'd1);
+            automatic logic [5:0] w2 = 6'(cmd_words_q[depth_q] - 16'd2);
+            automatic logic [5:0] w3 = 6'(cmd_words_q[depth_q] - 16'd3);
+            tr_w23_q   <= {tbuf[depth_q][3], tbuf[depth_q][2]};
+            tr_w45_q   <= {tbuf[depth_q][5], tbuf[depth_q][4]};
+            f6_hnd_q   <= {tbuf[depth_q][w2], tbuf[depth_q][w3]};
+            f6_rid_q   <= tbuf[depth_q][w1];
+            f6_rid_z_q <= (tbuf[depth_q][w1] == 32'd0);
+            b3_bad_q   <= !rep_live_q || ({tbuf[depth_q][3], tbuf[depth_q][2]} > {32'h0, rep_size_q});
+            fb_gt_vq_q <= ({tbuf[depth_q][5], tbuf[depth_q][4]} > vq_seqno_q);
+            fc_le_vq_q <= ({tbuf[depth_q][3], tbuf[depth_q][2]} <= vq_seqno_q);
+            begin state_q <= StTrExec; state_op_q <= StTrExec; end
+          end
+
           StTrExec: begin
             unique case (cmd_type_q[depth_q])
-              32'hB2: begin // SetReply {rid w4, off w5-6, size w7-8}
-                t_rid_q <= tbuf[depth_q][4];
-                t_off64_q <= {tbuf[depth_q][6], tbuf[depth_q][5]};
+              32'hB2: begin
+                t_rid_q    <= tbuf[depth_q][4];
+                t_off64_q  <= {tbuf[depth_q][6], tbuf[depth_q][5]};
                 t_size64_q <= {tbuf[depth_q][8], tbuf[depth_q][7]};
-                state_q <= StOtReq;
+                begin state_q <= StOtReq; state_op_q <= StOtReq; end
               end
-              32'hB3: begin // SeekReply {pos w2-3}
-                if (!rep_live_q || {tbuf[depth_q][3], tbuf[depth_q][2]} > 64'(rep_size_q))
-                  state_q <= StFatal;
+              32'hB3: begin
+                if (b3_bad_q)
+                  begin state_q <= StFatal0; state_op_q <= StFatal0; end
                 else begin
-                  rep_pos_q <= 32'({tbuf[depth_q][3], tbuf[depth_q][2]});
-                  state_q <= StNext;
+                  rep_pos_q <= tr_w23_q[31:0];
+                  begin state_q <= StNext0; state_op_q <= StNext0; end
                 end
               end
-              32'hB4: begin // ExecuteCommandStreams
-                // cursor-driven: the 5-word header is already staged;
-                // a stream count wider than 16 bits cannot fit any
-                // legal record (words are 16-bit), so it faults like
-                // a truncated stream.  xs_rp_q = 7 + 5*cnt positions
-                // the reply-position u64 array one multiply here only.
+              32'hB4: begin
                 if (depth_q || tbuf[depth_q][2] == 32'h0 ||
                     tbuf[depth_q][2][31:16] != 16'h0)
-                  state_q <= StFatal;
+                  begin state_q <= StFatal0; state_op_q <= StFatal0; end
                 else begin
                   xs_cnt_q  <= tbuf[depth_q][2][15:0];
                   xs_i_q    <= '0;
                   xs_tb_q   <= 16'd5;
                   xs_rp_q   <= 16'd7 +
-                               16'd5 * tbuf[depth_q][2][15:0];
+                               ({tbuf[depth_q][2][13:0], 2'b00} + tbuf[depth_q][2][15:0]);
                   tb_i      <= '0;
                   tb_base_q <= 16'd5;
                   tb_n_q    <= 7'd5;
                   tr_ret_q  <= StXsTuple;
-                  state_q   <= StTrFire;
+                  begin state_q <= StTrFire; state_op_q <= StTrFire; end
                 end
               end
-              32'hBC: begin // CreateRing
-                // self fields start at f = 9 + 4*chain_n:
-                //   f+0 flags, f+1 resourceId, f+2 off, f+4 size,
-                //   f+6 idleTo, f+8 head, f+10 tail, f+12 status,
-                //   f+14 buf, f+16 bufSize, f+18 extra, f+20 extraSize
-                t_hnd_q <= {tbuf[depth_q][3], tbuf[depth_q][2]};
+              32'hBC: begin
+                t_hnd_q <= tr_w23_q;
                 t_rid_q <= tbuf[depth_q][10 + 4 * cmd_cn_q[depth_q]];
-                state_q <= StOtReq;
+                begin state_q <= StOtReq; state_op_q <= StOtReq; end
               end
-              32'hBD: begin // DestroyRing {hnd w2-3}
-                t_hnd_q <= {tbuf[depth_q][3], tbuf[depth_q][2]};
-                state_q <= StTrDo;
+              32'hBD, 32'hBE: begin
+                t_hnd_q   <= tr_w23_q;
+                rof_ret_q <= StTrDo;
+                begin state_q <= StTrRof; state_op_q <= StTrRof; end
               end
-              32'hBE: begin // NotifyRing {hnd w2-3}
-                t_hnd_q <= {tbuf[depth_q][3], tbuf[depth_q][2]};
-                state_q <= StTrDo;
+              32'hBF: begin
+                t_hnd_q   <= tr_w23_q;
+                t_off64_q <= tr_w45_q;
+                t_val_q   <= {32'h0, tbuf[depth_q][6]};
+                rof_ret_q <= StTrDo;
+                begin state_q <= StTrRof; state_op_q <= StTrRof; end
               end
-              32'hBF: begin // WriteRingExtra {hnd w2-3, off w4-5, val w6}
-                t_hnd_q <= {tbuf[depth_q][3], tbuf[depth_q][2]};
-                t_off64_q <= {tbuf[depth_q][5], tbuf[depth_q][4]};
-                t_val_q <= 64'(tbuf[depth_q][6]);
-                state_q <= StTrDo;
+              32'hFB: begin
+                if (fb_gt_vq_q)
+                  vq_seqno_q <= tr_w45_q;
+                begin state_q <= StNext0; state_op_q <= StNext0; end
               end
-              32'hFB: begin // SubmitVirtqueueSeqno {ring w2-3, seq w4-5}
-                if ({tbuf[depth_q][5], tbuf[depth_q][4]} > vq_seqno_q)
-                  vq_seqno_q <= {tbuf[depth_q][5], tbuf[depth_q][4]};
-                state_q <= StNext;
-              end
-              32'hFC: begin // WaitVirtqueueSeqno {seq w2-3}
-                if ({tbuf[depth_q][3], tbuf[depth_q][2]} <= vq_seqno_q)
-                  state_q <= StNext;
+              32'hFC: begin
+                if (fc_le_vq_q)
+                  begin state_q <= StNext0; state_op_q <= StNext0; end
                 else
-                  state_q <= StWaitVq;
+                  begin state_q <= StWaitVq; state_op_q <= StWaitVq; end
               end
-              32'hFD: begin // WaitRingSeqno {ring w2-3, seq w4-5}
-                t_hnd_q <= {tbuf[depth_q][3], tbuf[depth_q][2]};
-                t_val_q <= {tbuf[depth_q][5], tbuf[depth_q][4]};
-                state_q <= StWaitR;
+              32'hFD: begin
+                t_hnd_q   <= tr_w23_q;
+                t_val_q   <= tr_w45_q;
+                rof_ret_q <= StWaitR;
+                begin state_q <= StTrRof; state_op_q <= StTrRof; end
               end
-              32'hF5: begin // vkWaitSemaphoreResourceMESA {sem u64 @ w4-5}
-                t_hnd_q <= {tbuf[depth_q][5], tbuf[depth_q][4]};
-                state_q <= StWaitSem;
+              32'hF5: begin
+                t_hnd_q <= tr_w45_q;
+                begin state_q <= StWaitSem0; state_op_q <= StWaitSem0; end
               end
-              32'hF6: begin // vkImportSemaphoreResourceMESA
-                // the semaphore u64 and resourceId u32 close the
-                // record after the pNext chain (len(w)==cmd_words_q):
-                // sem = {w[-2], w[-3]}, resourceId = w[-1].  The tbuf
-                // index is TBUF-wide ($clog2(40)=6), so the 16-bit
-                // word-count arithmetic is narrowed to 6 bits.
-                t_hnd_q <= {tbuf[depth_q][6'(cmd_words_q[depth_q] - 16'd2)],
-                            tbuf[depth_q][6'(cmd_words_q[depth_q] - 16'd3)]};
-                t_rid_q <= tbuf[depth_q][6'(cmd_words_q[depth_q] - 16'd1)];
-                // resourceId 0 is the signaled sync-fd payload sentinel:
-                // Mesa vn_queue.c sends it unconditionally for
-                // IMPORTED_SYNC_FD and virglrenderer asserts
-                // resourceId==0 with no blob lookup (imports a signaled
-                // sync_fd -1 payload).  Bind directly through StOtDo's
-                // 0xF6 arm — it consumes only t_hnd_q/t_rid_q, never the
-                // ObjTab-resolved blob window — skipping the LOOKUP that
-                // would fault on an absent blob 0.
-                state_q <= (tbuf[depth_q][6'(cmd_words_q[depth_q] - 16'd1)]
-                            == 32'd0) ? StOtDo : StOtReq;
+              32'hF6: begin
+                t_hnd_q <= f6_hnd_q;
+                t_rid_q <= f6_rid_q;
+                if (f6_rid_z_q) begin state_q <= StOtPrep0; state_op_q <= StOtPrep0; end
+                else            begin state_q <= StOtReq;   state_op_q <= StOtReq;   end
               end
-              default: state_q <= StFatal;
+              default: begin state_q <= StFatal0; state_op_q <= StFatal0; end
             endcase
           end
 
-          // per-command direct actions
+          StTrRof: begin
+            rof_hit_q   <= rof_hit_w;
+            rof_idx_q   <= rof_idx_w;
+            rof_fat_q   <= ring_q[rof_idx_w].fatal;
+            rof_idle_q  <= ring_q[rof_idx_w].idle;
+            rof_stat_q  <= ring_q[rof_idx_w].status_w;
+            rof_extra_q <= ring_q[rof_idx_w].extra_w + APU_VG_AP_WORD_W'(t_off64_q >> 2);
+            rof_eok_q   <= (~(|t_off64_q[63:32])) &&
+                           (({1'b0, t_off64_q[31:0]} + 33'd4) <= {1'b0, ring_q[rof_idx_w].extra_size});
+            rof_hge_q   <= ({32'h0, ring_q[rof_idx_w].head} >= t_val_q);
+            begin state_q <= rof_ret_q; state_op_q <= rof_ret_q; end
+          end
+
           StTrDo: begin
-            unique case (cmd_type_q[depth_q])
-              32'hBD: begin // DestroyRing
-                if (ring_of(t_hnd_q, st_q[depth_q].ctx) < 0) state_q <= StFatal;
-                else begin
-                  ring_q[ring_of(t_hnd_q, st_q[depth_q].ctx)].live <= 1'b0;
-                  state_q <= StNext;
+            if (!rof_hit_q) begin
+              begin state_q <= StFatal0; state_op_q <= StFatal0; end
+            end else begin
+              unique case (cmd_type_q[depth_q])
+                32'hBD: begin
+                  ring_q[rof_idx_q].live <= 1'b0;
+                  begin state_q <= StNext0; state_op_q <= StNext0; end
                 end
-              end
-              32'hBE: begin // NotifyRing: clear IDLE (|= ~IDLE)
-                if (ring_of(t_hnd_q, st_q[depth_q].ctx) < 0) state_q <= StFatal;
-                else begin
-                  ring_q[ring_of(t_hnd_q, st_q[depth_q].ctx)].idle_cnt <= '0;
-                  ring_q[ring_of(t_hnd_q, st_q[depth_q].ctx)].idle <= 1'b0;
+                32'hBE: begin
+                  ring_q[rof_idx_q].idle_cnt <= '0;
+                  ring_q[rof_idx_q].idle     <= 1'b0;
                   gap_q <= '0; gap_cnt_q <= '0;
-                  wr_addr_q <= ring_q[ring_of(t_hnd_q, st_q[depth_q].ctx)].status_w;
-                  wr_data_q <= APU_VNRING_ALIVE |
-                               (ring_q[ring_of(t_hnd_q, st_q[depth_q].ctx)].fatal
-                                ? APU_VNRING_FATAL : 32'h0);
-                  state_q <= StApWr;
+                  wr_addr_q <= rof_stat_q;
+                  wr_data_q <= APU_VNRING_ALIVE | (rof_fat_q ? APU_VNRING_FATAL : 32'h0);
+                  begin state_q <= StApWr; state_op_q <= StApWr; end
                 end
-              end
-              32'hBF: begin // WriteRingExtra
-                if (ring_of(t_hnd_q, st_q[depth_q].ctx) < 0) state_q <= StFatal;
-                else if (t_off64_q + 64'd4 >
-                         64'(ring_q[ring_of(t_hnd_q, st_q[depth_q].ctx)].extra_size))
-                  state_q <= StFatal;
-                else begin
-                  wr_addr_q <= ring_q[ring_of(t_hnd_q, st_q[depth_q].ctx)].extra_w +
-                               APU_VG_AP_WORD_W'(t_off64_q >> 2);
-                  wr_data_q <= 32'(t_val_q);
-                  state_q <= StApWr;
+                32'hBF: begin
+                  if (!rof_eok_q)
+                    begin state_q <= StFatal0; state_op_q <= StFatal0; end
+                  else begin
+                    wr_addr_q <= rof_extra_q;
+                    wr_data_q <= t_val_q[31:0];
+                    begin state_q <= StApWr; state_op_q <= StApWr; end
+                  end
                 end
-              end
-              default: state_q <= StFatal;
-            endcase
+                default: begin state_q <= StFatal0; state_op_q <= StFatal0; end
+              endcase
+            end
           end
 
-          // ---- ObjTab blob resolve (SetReply/ExecStreams/CreateRing) --------
-          // hold valid until ready: the ObjTab port is arbitrated and
-          // may not accept on the first cycle
-          StOtReq: if (ot_req_ready_i) state_q <= StOtCpl;
+          StOtReq: if (ot_req_ready_i) begin state_q <= StOtCpl; state_op_q <= StOtCpl; end
           StOtCpl: begin
             if (ot_cpl_valid_i) begin
               if (ot_cpl_i.status != APU_OBJTAB_OK)
-                state_q <= StFatal;
+                begin state_q <= StFatal0; state_op_q <= StFatal0; end
               else begin
                 blob_base_w_q <=
                   APU_VG_AP_WORD_W'((ot_cpl_i.entry.bind_offset - APU_VG_SHM_BASE) >> 2);
                 blob_size_q <= ot_cpl_i.entry.size;
-                state_q <= StOtDo;
+                ot_off_ok_q <= (t_off64_q <= ot_cpl_i.entry.size);
+                blob_rem_q  <= ot_cpl_i.entry.size - t_off64_q;
+                begin state_q <= StOtPrep; state_op_q <= StOtPrep; end
               end
             end
           end
+          StOtPrep0: begin
+            begin state_q <= StOtPrep; state_op_q <= StOtPrep; end
+          end
+          StOtPrep: begin
+            ot_fit_ok_q <= ot_off_ok_q && (t_size64_q <= blob_rem_q);
+            ot_boff_w_q <= blob_base_w_q + APU_VG_AP_WORD_W'(t_off64_q >> 2);
+            sem_imp_q   <= (t_hnd_q != 64'h0) && sem_slot_ok_w;
+            sem_slot_q  <= sem_slot_idx_w;
+            cr_hnd_z_q  <= (t_hnd_q == 64'h0);
+            begin state_q <= StOtDo; state_op_q <= StOtDo; end
+          end
           StOtDo: begin
             unique case (cmd_type_q[depth_q])
-              32'hB2: begin // SetReply: window must fit the blob
-                if (t_off64_q + t_size64_q > blob_size_q)
-                  state_q <= StFatal;
+              32'hB2: begin
+                if (!ot_fit_ok_q)
+                  begin state_q <= StFatal0; state_op_q <= StFatal0; end
                 else begin
-                  rep_live_q <= 1'b1;
-                  rep_base_w_q <= blob_base_w_q + APU_VG_AP_WORD_W'(t_off64_q >> 2);
-                  rep_size_q <= 32'(t_size64_q);
-                  rep_pos_q <= '0;
-                  state_q <= StNext;
+                  rep_live_q   <= 1'b1;
+                  rep_base_w_q <= ot_boff_w_q;
+                  rep_size_q   <= t_size64_q[31:0];
+                  rep_pos_q    <= '0;
+                  begin state_q <= StNext0; state_op_q <= StNext0; end
                 end
               end
-              32'hB4: begin // window for stream xs_i_q
-                if (t_off64_q + t_size64_q > blob_size_q)
-                  state_q <= StFatal;
+              32'hB4: begin
+                if (!ot_fit_ok_q)
+                  begin state_q <= StFatal0; state_op_q <= StFatal0; end
                 else if (rep_live_q) begin
-                  // positions array: n u64s at record words
-                  // (7+5n+2i) — fetch this stream's pair on demand;
-                  // blob_base_w_q/blob_size_q stay valid across the
-                  // fetch (no ObjTab op in between)
                   tb_i      <= '0;
                   tb_base_q <= xs_rp_q;
                   tb_n_q    <= 7'd2;
                   tr_ret_q  <= StXsRep;
-                  state_q   <= StTrFire;
+                  begin state_q <= StTrFire; state_op_q <= StTrFire; end
                 end else
-                  state_q <= StXsOpen;
+                  begin state_q <= StXsOpen; state_op_q <= StXsOpen; end
               end
               32'hBC: begin
-                // 2-stage CreateRing (42.60 -> <=32.65 FO4): Stage 0 snapshots
-                // the 12 dynamic tbuf[depth_q][K + 4*cmd_cn_q] words + ring_free!
                 cr_off_q    <= {tbuf[depth_q][12 + 4 * cmd_cn_q[depth_q]],
                                 tbuf[depth_q][11 + 4 * cmd_cn_q[depth_q]]};
                 cr_sz_q     <= {tbuf[depth_q][14 + 4 * cmd_cn_q[depth_q]],
@@ -1520,61 +1713,65 @@ module g6lc_apu_vnpump
                 cr_bsz_q    <= tbuf[depth_q][25 + 4 * cmd_cn_q[depth_q]];
                 cr_eof_q    <= tbuf[depth_q][27 + 4 * cmd_cn_q[depth_q]];
                 cr_esz_q    <= tbuf[depth_q][29 + 4 * cmd_cn_q[depth_q]];
-                cr_nofree_q <= (ring_free() < 0);
-                cr_free_q   <= (ring_free() < 0) ? 8'h0 : 8'(ring_free());
-                cr_dup_q    <= (ring_of(t_hnd_q, st_q[depth_q].ctx) >= 0);
-                state_q     <= StCrRingP;
+                cr_nofree_q <= !rfree_any_w;
+                cr_free_q   <= rfree_any_w ? {{(8-RIdxW){1'b0}}, rfree_idx_w} : 8'h0;
+                cr_dup_q    <= rof_hit_w;
+                begin state_q <= StCrRingP0; state_op_q <= StCrRingP0; end
               end
-              32'hF6: begin // ImportSemaphoreResource: blob resolved
-                // APU_OBJTAB_OK above already proved the resourceId is
-                // a live mapped blob (the native blob_of check).  A
-                // null semaphore or a full table with no matching
-                // handle faults; a live handle rebinds in place.
-                if (t_hnd_q == 64'h0 || sem_slot(t_hnd_q) < 0)
-                  state_q <= StFatal;
+              32'hF6: begin
+                if (!sem_imp_q)
+                  begin state_q <= StFatal0; state_op_q <= StFatal0; end
                 else begin
-                  sem_q[sem_slot(t_hnd_q)] <=
-                    '{valid: 1'b1, handle: t_hnd_q, rid: t_rid_q};
-                  state_q <= StNext;
+                  sem_q[sem_slot_q] <= '{valid: 1'b1, handle: t_hnd_q, rid: t_rid_q};
+                  begin state_q <= StNext0; state_op_q <= StNext0; end
                 end
               end
-              default: state_q <= StFatal;
+              default: begin state_q <= StFatal0; state_op_q <= StFatal0; end
             endcase
           end
+          StCrRingP0: begin
+            cr_bad0_q     <= cr_hnd_z_q || cr_nofree_q || cr_dup_q ||
+                             (cr_off_q > blob_size_q) || !cr_pow2_w;
+            cr_bad1_q     <= ({1'b0, cr_hd_q} + 33'd4 > {1'b0, cr_sz_q[31:0]}) ||
+                             ({1'b0, cr_tl_q} + 33'd4 > {1'b0, cr_sz_q[31:0]}) ||
+                             ({1'b0, cr_st_q} + 33'd4 > {1'b0, cr_sz_q[31:0]});
+            blob_cr_rem_q <= blob_size_q - cr_off_q;
+            cr_base_w_q   <= cr_lo_w;
+            cr_end_w_q    <= cr_hi_w;
+            cr_ovl_q      <= cr_ovl_v;
+            cr_idl_clmp_q <= ((|cr_idl1_q) || (cr_idl0_q > IdleToMax)) ? IdleToMax : cr_idl0_q;
+            begin state_q <= StCrRingP; state_op_q <= StCrRingP; end
+          end
           StCrRingP: begin
-            if (t_hnd_q == 64'h0 || cr_nofree_q || cr_dup_q ||
-                (cr_off_q + cr_sz_q > blob_size_q) ||
-                !pow2nz(cr_bsz_q) ||
-                ({1'b0, cr_bof_q} + {1'b0, cr_bsz_q} > {1'b0, cr_sz_q[31:0]}) ||
-                ({1'b0, cr_hd_q}  + 33'd4 > {1'b0, cr_sz_q[31:0]}) ||
-                ({1'b0, cr_tl_q}  + 33'd4 > {1'b0, cr_sz_q[31:0]}) ||
-                ({1'b0, cr_st_q}  + 33'd4 > {1'b0, cr_sz_q[31:0]}) ||
-                ({1'b0, cr_eof_q} + {1'b0, cr_esz_q} > {1'b0, cr_sz_q[31:0]}))
-              state_q <= StFatal;
-            else begin
+            cr_bad_q <= cr_bad0_q || cr_bad1_q || (cr_sz_q > blob_cr_rem_q) ||
+                        ({1'b0, cr_bof_q} + {1'b0, cr_bsz_q} > {1'b0, cr_sz_q[31:0]}) ||
+                        ({1'b0, cr_eof_q} + {1'b0, cr_esz_q} > {1'b0, cr_sz_q[31:0]});
+            begin state_q <= StCrRingGo; state_op_q <= StCrRingGo; end
+          end
+          StCrRingGo: begin
+            if (cr_bad_q) begin
+              begin state_q <= StFatal0; state_op_q <= StFatal0; end
+            end else begin
               gap_q <= '0; gap_cnt_q <= '0;
               for (int g = 0; g < Rings; g++)
-                if (ring_overlap(g,
-                        blob_base_w_q + APU_VG_AP_WORD_W'(cr_off_q[31:0] >> 2),
-                        blob_base_w_q + APU_VG_AP_WORD_W'((cr_off_q[31:0] + cr_sz_q[31:0]) >> 2)))
-                  ring_q[g].live <= 1'b0;
-              ring_q[cr_free_q[$clog2(Rings)-1:0]] <=
+                if (cr_ovl_q[g]) ring_q[g].live <= 1'b0;
+              ring_q[cr_free_q[RIdxW-1:0]] <=
                 '{live: 1'b1, fatal: 1'b0, idle: 1'b0,
                   handle: t_hnd_q,
                   ctx: st_q[depth_q].ctx, head: '0,
-                  head_w:   blob_base_w_q + APU_VG_AP_WORD_W'(cr_off_q[31:0] >> 2) + APU_VG_AP_WORD_W'(cr_hd_q >> 2),
-                  tail_w:   blob_base_w_q + APU_VG_AP_WORD_W'(cr_off_q[31:0] >> 2) + APU_VG_AP_WORD_W'(cr_tl_q >> 2),
-                  status_w: blob_base_w_q + APU_VG_AP_WORD_W'(cr_off_q[31:0] >> 2) + APU_VG_AP_WORD_W'(cr_st_q >> 2),
-                  buf_w:    blob_base_w_q + APU_VG_AP_WORD_W'(cr_off_q[31:0] >> 2) + APU_VG_AP_WORD_W'(cr_bof_q >> 2),
-                  buf_size: cr_bsz_q,
-                  extra_w:  blob_base_w_q + APU_VG_AP_WORD_W'(cr_off_q[31:0] >> 2) + APU_VG_AP_WORD_W'(cr_eof_q >> 2),
+                  head_w:     cr_base_w_q + APU_VG_AP_WORD_W'(cr_hd_q  >> 2),
+                  tail_w:     cr_base_w_q + APU_VG_AP_WORD_W'(cr_tl_q  >> 2),
+                  status_w:   cr_base_w_q + APU_VG_AP_WORD_W'(cr_st_q  >> 2),
+                  buf_w:      cr_base_w_q + APU_VG_AP_WORD_W'(cr_bof_q >> 2),
+                  buf_size:   cr_bsz_q,
+                  extra_w:    cr_base_w_q + APU_VG_AP_WORD_W'(cr_eof_q >> 2),
                   extra_size: cr_esz_q,
-                  idle_to: (|cr_idl1_q || (cr_idl0_q > IdleToMax)) ? IdleToMax : cr_idl0_q,
+                  idle_to:    cr_idl_clmp_q,
                   idle_cnt: '0, parked: 1'b0,
                   rid: t_rid_q, tail: '0};
-              wr_addr_q <= blob_base_w_q + APU_VG_AP_WORD_W'(cr_off_q[31:0] >> 2) + APU_VG_AP_WORD_W'(cr_st_q >> 2);
+              wr_addr_q <= cr_base_w_q + APU_VG_AP_WORD_W'(cr_st_q >> 2);
               wr_data_q <= APU_VNRING_ALIVE;
-              state_q   <= StApWr;
+              begin state_q <= StApWr; state_op_q <= StApWr; end
             end
           end
 
@@ -1586,11 +1783,11 @@ module g6lc_apu_vnpump
             t_rid_q    <= tbuf[depth_q][0];
             t_off64_q  <= {tbuf[depth_q][2], tbuf[depth_q][1]};
             t_size64_q <= {tbuf[depth_q][4], tbuf[depth_q][3]};
-            state_q    <= StOtReq;
+            begin state_q <= StOtReq; state_op_q <= StOtReq; end
           end
           StXsRep: begin
             rep_pos_q <= 32'({tbuf[depth_q][1], tbuf[depth_q][0]});
-            state_q   <= StXsOpen;
+            begin state_q <= StXsOpen; state_op_q <= StXsOpen; end
           end
           StXsOpen: begin
             st_q[1] <= '{live: 1'b1, kind: SK_LIN_AP,
@@ -1600,13 +1797,13 @@ module g6lc_apu_vnpump
                          bytes: 32'(t_size64_q), pos: '0,
                          ctx: st_q[0].ctx, ring_stream: 1'b0};
             depth_q <= 1'b1;
-            state_q <= StDecFire;
+            begin state_q <= StDecFire; state_op_q <= StDecFire; end
           end
 
           // ---- ExecuteCommandStreams iteration -------------------------------
           StWinNext: begin
             if (xs_i_q + 16'd1 >= xs_cnt_q) begin
-              state_q <= StNext;        // outer command done
+              begin state_q <= StNext0; state_op_q <= StNext0; end
             end else begin
               xs_i_q    <= xs_i_q + 16'd1;
               xs_tb_q   <= xs_tb_q + 16'd5;
@@ -1615,52 +1812,42 @@ module g6lc_apu_vnpump
               tb_base_q <= xs_tb_q + 16'd5;
               tb_n_q    <= 7'd5;
               tr_ret_q  <= StXsTuple;
-              state_q   <= StTrFire;
+              begin state_q <= StTrFire; state_op_q <= StTrFire; end
             end
           end
 
-          // ---- seqno waits (re-checked every cycle) ---------------------------
           StWaitVq: begin
-            if ({tbuf[depth_q][3], tbuf[depth_q][2]} <= vq_seqno_q)
-              state_q <= StNext;
+            if (tr_w23_q <= vq_seqno_q)
+              begin state_q <= StNext0; state_op_q <= StNext0; end
             else begin
-              // park and free the FSM — a later SubmitVirtqueueSeqno on
-              // another stream is what satisfies this wait
-              park_q[st_q[0].kind == SK_RING ? int'(st_q[0].ring)
-                                             : Rings] <=
+              park_q[st_q[0].kind == SK_RING ? int'(st_q[0].ring) : Rings] <=
                 '{live: 1'b1, is_vq: 1'b1, is_sem: 1'b0,
                   is_semall: 1'b0,
                   st0: st_q[0], st1: st_q[1],
                   depth: depth_q, wring: '0, srid: '0,
-                  seqno: {tbuf[depth_q][3], tbuf[depth_q][2]}};
+                  seqno: tr_w23_q};
               if (st_q[0].ring_stream)
                 ring_q[st_q[0].ring].parked <= 1'b1;
               st_q[0].live <= 1'b0;
               st_q[1].live <= 1'b0;
               depth_q <= 1'b0;
               poll_q <= '0; gap_q <= '0; gap_cnt_q <= '0;
-              state_q <= StPollFire;
+              begin state_q <= StPollPrep; state_op_q <= StPollPrep; end
             end
           end
+
           StWaitR: begin
-            if (ring_of(t_hnd_q, st_q[depth_q].ctx) < 0)
-              state_q <= StFatal;
-            else if (64'({32'h0,
-                          ring_q[ring_of(t_hnd_q, st_q[depth_q].ctx)].head})
-                     >= t_val_q)
-              state_q <= StNext;
+            if (!rof_hit_q)
+              begin state_q <= StFatal0; state_op_q <= StFatal0; end
+            else if (rof_hge_q)
+              begin state_q <= StNext0; state_op_q <= StNext0; end
             else begin
-              // park and free the FSM — the ring poll that advances
-              // the waited head is this same FSM; spinning here
-              // deadlocked the guest (a ring waiting on its own
-              // future seqno simply parks forever: guest bug)
-              park_q[st_q[0].kind == SK_RING ? int'(st_q[0].ring)
-                                             : Rings] <=
+              park_q[st_q[0].kind == SK_RING ? int'(st_q[0].ring) : Rings] <=
                 '{live: 1'b1, is_vq: 1'b0, is_sem: 1'b0,
                   is_semall: 1'b0,
                   st0: st_q[0], st1: st_q[1],
                   depth: depth_q,
-                  wring: RIdxW'(ring_of(t_hnd_q, st_q[depth_q].ctx)),
+                  wring: rof_idx_q,
                   srid: '0, seqno: t_val_q};
               if (st_q[0].ring_stream)
                 ring_q[st_q[0].ring].parked <= 1'b1;
@@ -1668,95 +1855,61 @@ module g6lc_apu_vnpump
               st_q[1].live <= 1'b0;
               depth_q <= 1'b0;
               poll_q <= '0; gap_q <= '0; gap_cnt_q <= '0;
-              state_q <= StPollFire;
+              begin state_q <= StPollPrep; state_op_q <= StPollPrep; end
             end
           end
 
-          // ---- semaphore-resource wait (vkWaitSemaphoreResourceMESA) -----
-          // the bound resource must have no live fatal ring (device
-          // lost) and no live ring still holding unconsumed
-          // submissions.  Pending parks the stream exactly like
-          // StWaitR: the same FSM must keep draining rings, so the
-          // wait lifts into park_q and re-runs on resume via StDecFire.
+          StWaitSem0: begin
+            begin state_q <= StWaitSem; state_op_q <= StWaitSem; end
+          end
+
           StWaitSem: begin
-            if (sem_of(t_hnd_q) < 0) begin
-              // never imported: a device-only semaphore carries no
-              // per-semaphore signal state to the device (submit
-              // signal/wait arrays are consumed host-side in venus —
-              // vkWaitSemaphores already resolves them as
-              // wait-for-idle).  Wait until every live ring drains;
-              // a fatal ring is device lost.  Reference:
-              // virglrenderer blocks in vkGetSemaphoreFdKHR on the
-              // renderer semaphore — equivalent ordering barrier.
-              if (!semall_rdy_w) begin
-                park_q[st_q[0].kind == SK_RING ? int'(st_q[0].ring)
-                                               : Rings] <=
-                  '{live: 1'b1, is_vq: 1'b0, is_sem: 1'b0,
-                    is_semall: 1'b1,
-                    st0: st_q[0], st1: st_q[1],
-                    depth: depth_q, wring: '0,
-                    srid: '0, seqno: '0};
-                if (st_q[0].ring_stream)
-                  ring_q[st_q[0].ring].parked <= 1'b1;
-                st_q[0].live <= 1'b0;
-                st_q[1].live <= 1'b0;
-                depth_q <= 1'b0;
-                poll_q <= '0; gap_q <= '0; gap_cnt_q <= '0;
-                state_q <= StPollFire;
-              end else if (|semall_fat_v)
-                state_q <= StFatal;
-              else
-                state_q <= StNext;
-            end else if (!tsem_rdy_w) begin
-              park_q[st_q[0].kind == SK_RING ? int'(st_q[0].ring)
-                                             : Rings] <=
-                '{live: 1'b1, is_vq: 1'b0, is_sem: 1'b1,
-                  is_semall: 1'b0,
+            sem_imp_q      <= sem_hit_any_w;
+            sem_rid_q      <= t_sem_rid_w;
+            sem_wait_rdy_q <= sem_hit_any_w ? tsem_rdy_w : semall_rdy_w;
+            sem_wait_fat_q <= sem_hit_any_w ? tsem_fat_w : semall_fat_q;
+            begin state_q <= StSemRdy; state_op_q <= StSemRdy; end
+          end
+
+          StSemRdy: begin
+            if (!sem_wait_rdy_q) begin
+              park_q[st_q[0].kind == SK_RING ? int'(st_q[0].ring) : Rings] <=
+                '{live: 1'b1, is_vq: 1'b0, is_sem: sem_imp_q,
+                  is_semall: !sem_imp_q,
                   st0: st_q[0], st1: st_q[1],
                   depth: depth_q, wring: '0,
-                  srid: sem_rid_of(t_hnd_q), seqno: '0};
+                  srid: sem_imp_q ? sem_rid_q : '0, seqno: '0};
               if (st_q[0].ring_stream)
                 ring_q[st_q[0].ring].parked <= 1'b1;
               st_q[0].live <= 1'b0;
               st_q[1].live <= 1'b0;
               depth_q <= 1'b0;
               poll_q <= '0; gap_q <= '0; gap_cnt_q <= '0;
-              state_q <= StPollFire;
-            end else if (sem_fatal(sem_rid_of(t_hnd_q)))
-              state_q <= StFatal;
+              begin state_q <= StPollPrep; state_op_q <= StPollPrep; end
+            end else if (sem_wait_fat_q)
+              begin state_q <= StFatal0; state_op_q <= StFatal0; end
             else
-              state_q <= StNext;
+              begin state_q <= StNext0; state_op_q <= StNext0; end
           end
 
-          // ---- aperture write commit / ring head store --------------------------
           StApWr: begin
             if (pump_wr_done) begin
               if (mp_err_i) fatal_stream_q <= 1'b1;
-              state_q <= StNext;
+              begin state_q <= StNext0; state_op_q <= StNext0; end
             end
           end
           StHeadWr: begin
             if (pump_wr_done) begin
               if (mp_err_i) begin
-                // a head publish that misses the aperture kills the ring
-                ring_q[st_q[depth_q].ring].fatal <= 1'b1;
+                ring_q[std_ridx_q].fatal <= 1'b1;
                 fatal_stream_q <= 1'b1;
-                state_q <= StDecNext;
-              end else if (st_q[depth_q].ring_stream &&
-                           ring_q[st_q[depth_q].ring].live) begin
-                // §6b liveness: the guest clears ALIVE in the ring's
-                // status word on every wait iteration and aborts if
-                // the renderer never re-asserts it.  An idle-only
-                // refresh never fires while the ring drains a large
-                // backlog — the CTS object_management floods observed
-                // it — so publish ALIVE alongside every consumed head.
-                wr_addr_q <= ring_q[st_q[depth_q].ring].status_w;
-                wr_data_q <= APU_VNRING_ALIVE |
-                             (ring_q[st_q[depth_q].ring].idle
-                              ? APU_VNRING_IDLE : 32'h0);
-                state_q <= StStatWr;
+                begin state_q <= StDecNext; state_op_q <= StDecNext; end
+              end else if (std_rstrm_q && std_rlive_q) begin
+                wr_addr_q <= std_rstat_q;
+                wr_data_q <= APU_VNRING_ALIVE | (std_ridle_q ? APU_VNRING_IDLE : 32'h0);
+                begin state_q <= StStatWr; state_op_q <= StStatWr; end
               end else begin
-                state_q <= StDecNext;
+                begin state_q <= StDecNext; state_op_q <= StDecNext; end
               end
             end
           end
@@ -1764,114 +1917,124 @@ module g6lc_apu_vnpump
           StStatWr: begin
             if (pump_wr_done) begin
               if (mp_err_i) fatal_stream_q <= 1'b1;
-              state_q <= StDecNext;
+              begin state_q <= StDecNext; state_op_q <= StDecNext; end
             end
           end
 
+          StNext0: begin
+            std_ridx_q    <= st_q[depth_q].ring;
+            std_ctx_q     <= st_q[depth_q].ctx;
+            std_rstrm_q   <= st_q[depth_q].ring_stream &&
+                             !(ctx_kill_valid_i && (st_q[depth_q].ctx == ctx_kill_id_i)) &&
+                             !(devlost_valid_i  && (st_q[depth_q].ctx == devlost_ctx_i));
+            std_rlive_q   <= ring_q[st_q[depth_q].ring].live &&
+                             !(ctx_kill_valid_i && (st_q[depth_q].ctx == ctx_kill_id_i));
+            std_ridle_q   <= ring_q[st_q[depth_q].ring].idle;
+            std_rhead_q   <= ring_q[st_q[depth_q].ring].head + {14'h0, cmd_words_q[depth_q], 2'b00};
+            std_rhead_w_q <= ring_q[st_q[depth_q].ring].head_w;
+            std_rstat_q   <= ring_q[st_q[depth_q].ring].status_w;
+            begin state_q <= StNext; state_op_q <= StNext; end
+          end
+
           StNext: begin
-            // side effects complete: publish consumed head for rings
-            st_q[depth_q].pos <= st_q[depth_q].pos +
-                                 32'(cmd_words_q[depth_q]) * 32'd4;
-            // a slot retired by a same-window CreateRing mid-stream
-            // (or guest DestroyRing) must not publish head -- the
-            // words now belong to the ring's new owner
-            if (st_q[depth_q].ring_stream &&
-                ring_q[st_q[depth_q].ring].live && !kill_strm) begin
-              ring_q[st_q[depth_q].ring].head <=
-                ring_q[st_q[depth_q].ring].head +
-                32'(cmd_words_q[depth_q]) * 32'd4;
-              wr_addr_q <= ring_q[st_q[depth_q].ring].head_w;
-              wr_data_q <= ring_q[st_q[depth_q].ring].head +
-                           32'(cmd_words_q[depth_q]) * 32'd4;
-              state_q <= StHeadWr;
+            st_q[depth_q].pos <= st_q[depth_q].pos + {14'h0, cmd_words_q[depth_q], 2'b00};
+            if (std_rstrm_q && std_rlive_q) begin
+              ring_q[std_ridx_q].head <= std_rhead_q;
+              wr_addr_q <= std_rhead_w_q;
+              wr_data_q <= std_rhead_q;
+              begin state_q <= StHeadWr; state_op_q <= StHeadWr; end
             end else begin
-              state_q <= StDecNext;
+              begin state_q <= StDecNext; state_op_q <= StDecNext; end
             end
           end
 
           StDecNext: begin
-            // StNext already advanced pos by this command's size; a
-            // second add would end the stream a command early whenever
-            // the remaining bytes fit inside the last command's size
-            // (ring drains self-heal via re-poll; exec windows lose the
-            // tail commands outright)
             if (st_q[depth_q].pos >= st_q[depth_q].bytes) begin
               st_q[depth_q].live <= 1'b0;
               if (depth_q) begin
                 depth_q <= 1'b0;
-                state_q <= StWinNext;
+                begin state_q <= StWinNext; state_op_q <= StWinNext; end
               end else if (st_q[0].kind != SK_LIN_GM) begin
-                // ring streams — including ones demoted by ctx-kill —
-                // drain silently to idle; xs_done_o/xs_fault_o belong
-                // to execbuffer streams only, so a killed ring must
-                // not pulse a phantom completion to vgctl
                 st_q[0].live <= 1'b0;
-                state_q <= StIdle;
+                begin state_q <= StIdle; state_op_q <= StIdle; end
               end else begin
-                state_q <= StXsDone;
+                begin state_q <= StXsDone; state_op_q <= StXsDone; end
               end
             end else begin
-              state_q <= StDecFire;
+              begin state_q <= StDecFire; state_op_q <= StDecFire; end
             end
           end
-          StXsDone: state_q <= StIdle;
+          StXsDone: begin state_q <= StIdle; state_op_q <= StIdle; end
 
           // ---- fatal ------------------------------------------------------------
+          StFatal0: begin
+            std_ridx_q  <= st_q[depth_q].ring;
+            std_ctx_q   <= st_q[depth_q].ctx;
+            std_rstrm_q <= st_q[depth_q].ring_stream &&
+                           !(ctx_kill_valid_i && (st_q[depth_q].ctx == ctx_kill_id_i)) &&
+                           !(devlost_valid_i  && (st_q[depth_q].ctx == devlost_ctx_i));
+            std_rstat_q <= ring_q[st_q[depth_q].ring].status_w;
+            std_ridle_q <= ring_q[st_q[depth_q].ring].idle;
+            begin state_q <= StFatal; state_op_q <= StFatal; end
+          end
           StFatal: begin
-            if (st_q[depth_q].ring_stream && !kill_strm) begin
-              ring_q[st_q[depth_q].ring].fatal <= 1'b1;
-              wr_addr_q <= ring_q[st_q[depth_q].ring].status_w;
+            if (std_rstrm_q) begin
+              ring_q[std_ridx_q].fatal <= 1'b1;
+              wr_addr_q <= std_rstat_q;
               wr_data_q <= APU_VNRING_ALIVE | APU_VNRING_FATAL |
-                           (ring_q[st_q[depth_q].ring].idle
-                            ? APU_VNRING_IDLE : 32'h0);
-              state_q <= StFatalWr;
+                           (std_ridle_q ? APU_VNRING_IDLE : 32'h0);
+              begin state_q <= StFatalWr; state_op_q <= StFatalWr; end
             end else begin
-              // only execbuffer streams may set xs_fault_o; a ring
-              // stream demoted by ctx-kill (or faulting in a nested
-              // window under a ring outer) drains silently instead
               if (st_q[0].kind == SK_LIN_GM)
                 fatal_stream_q <= 1'b1;
               st_q[depth_q].live <= 1'b0;
-              state_q <= StFatalNext;
+              begin state_q <= StFatalNext0; state_op_q <= StFatalNext0; end
             end
           end
           StFatalWr: begin
-            if (pump_wr_done) begin
-              fatal_stream_q <= 1'b1;
+            if (pump_wr_done || !std_rstrm_q) begin
+              if (std_rstrm_q) fatal_stream_q <= 1'b1;
               st_q[depth_q].live <= 1'b0;
-              state_q <= StFatalNext;
+              begin state_q <= StFatalNext0; state_op_q <= StFatalNext0; end
             end
+          end
+          StFatalNext0: begin
+            st0_ridx_q  <= st_q[0].ring;
+            st0_ctx_q   <= st_q[0].ctx;
+            st0_rstrm_q <= st_q[0].ring_stream &&
+                           !(ctx_kill_valid_i && (st_q[0].ctx == ctx_kill_id_i)) &&
+                           !(devlost_valid_i  && (st_q[0].ctx == devlost_ctx_i));
+            st0_rstat_q <= ring_q[st_q[0].ring].status_w;
+            st0_ridle_q <= ring_q[st_q[0].ring].idle;
+            begin state_q <= StFatalNext; state_op_q <= StFatalNext; end
           end
           StFatalNext: begin
             if (depth_q) begin
-              // a nested-window fault kills the outer stream too
               depth_q <= 1'b0;
               st_q[1].live <= 1'b0;
-              if (st_q[0].ring_stream && !kill_strm0) begin
-                ring_q[st_q[0].ring].fatal <= 1'b1;
-                wr_addr_q <= ring_q[st_q[0].ring].status_w;
+              if (st0_rstrm_q) begin
+                ring_q[st0_ridx_q].fatal <= 1'b1;
+                wr_addr_q <= st0_rstat_q;
                 wr_data_q <= APU_VNRING_ALIVE | APU_VNRING_FATAL |
-                             (ring_q[st_q[0].ring].idle
-                              ? APU_VNRING_IDLE : 32'h0);
-                state_q <= StFatalWr2;
+                             (st0_ridle_q ? APU_VNRING_IDLE : 32'h0);
+                begin state_q <= StFatalWr2; state_op_q <= StFatalWr2; end
+              end else if (st_q[0].kind == SK_LIN_GM) begin
+                begin state_q <= StXsDone; state_op_q <= StXsDone; end
               end else begin
-                // execbuffer outers report; ring outers (live or
-                // ctx-kill demoted) drain silently
-                state_q <= st_q[0].kind == SK_LIN_GM ? StXsDone
-                                                     : StIdle;
+                begin state_q <= StIdle; state_op_q <= StIdle; end
               end
             end else if (st_q[0].kind != SK_LIN_GM) begin
-              state_q <= StIdle;   // ring dead until DestroyRing
+              begin state_q <= StIdle; state_op_q <= StIdle; end
             end else begin
-              state_q <= StXsDone;
+              begin state_q <= StXsDone; state_op_q <= StXsDone; end
             end
           end
           StFatalWr2: begin
-            if (pump_wr_done)
-              state_q <= StIdle;
+            if (pump_wr_done || !st0_rstrm_q)
+              begin state_q <= StIdle; state_op_q <= StIdle; end
           end
 
-          default: state_q <= StIdle;
+          default: begin state_q <= StIdle; state_op_q <= StIdle; end
         endcase
       end
     end

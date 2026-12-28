@@ -165,14 +165,27 @@ module g6lc_apu_vqwalk
     logic [15:0] rd_u16;
     assign rd_u16 = 16'(mp_rsp_i.rdata >> {rd_off_q[2:0], 3'b000});
 
-    // H-RL3 single-adder collapsed ring addresses (eliminates chained 64-bit adders!)
-    logic [63:0] avail_ent_a, used_elem_a;
+    // H-RL3 + A136 pre-registered used-ring element addresses:
+    // used_q and used_pos_q[cur_q] are settled >= 2 cycles before StPubE/StPubL,
+    // severing the 64-bit adder + wdata/wstrb mux from the mp_req_o output cone!
+    logic [63:0] avail_ent_a, used_elem_a, used_elem_q, used_elem_p4_q;
     logic [15:0] nxt_used_idx;
     wire  [17:0] avail_off_w = {1'b0, ring_pos_q[cur_q], 1'b0} + 18'd4;
     wire  [19:0] used_off_w  = {1'b0, used_pos_q[cur_q], 3'b000} + 20'd4;
+    wire  [19:0] used_off4_w = {1'b0, used_pos_q[cur_q], 3'b000} + 20'd8;
     assign avail_ent_a  = avail_q + {46'h0, avail_off_w};
     assign used_elem_a  = used_q  + {44'h0, used_off_w};
     assign nxt_used_idx = used_idx_q[cur_q] + 16'd1;
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) begin
+        used_elem_q    <= '0;
+        used_elem_p4_q <= '0;
+      end else if (state_q != StPubE && state_q != StPubEW && state_q != StPubL) begin
+        used_elem_q    <= used_elem_a;
+        used_elem_p4_q <= used_q + {44'h0, used_off4_w};
+      end
+    end
 
     always_comb begin
       mp_req_valid_o = 1'b0;
@@ -198,17 +211,17 @@ module g6lc_apu_vqwalk
         StPubE: begin
           mp_req_valid_o = 1'b1;
           mp_req_o.we    = 1'b1;
-          mp_req_o.addr  = used_elem_a;
-          mp_req_o.wstrb = used_elem_a[2] ? 8'hF0 : 8'h0F;
-          mp_req_o.wdata = used_elem_a[2] ? {32'(head_q), 32'h0}
+          mp_req_o.addr  = used_elem_q;
+          mp_req_o.wstrb = used_elem_q[2] ? 8'hF0 : 8'h0F;
+          mp_req_o.wdata = used_elem_q[2] ? {32'(head_q), 32'h0}
                                           : {32'h0, 32'(head_q)};
         end
         StPubL: begin
           mp_req_valid_o = 1'b1;
           mp_req_o.we    = 1'b1;
-          mp_req_o.addr  = used_elem_a + 64'd4;
-          mp_req_o.wstrb = used_elem_a[2] ? 8'h0F : 8'hF0;
-          mp_req_o.wdata = used_elem_a[2] ? {32'h0, pub_len_q}
+          mp_req_o.addr  = used_elem_p4_q;
+          mp_req_o.wstrb = used_elem_q[2] ? 8'h0F : 8'hF0;
+          mp_req_o.wdata = used_elem_q[2] ? {32'h0, pub_len_q}
                                           : {pub_len_q, 32'h0};
         end
         StPubI: begin
@@ -257,14 +270,35 @@ module g6lc_apu_vqwalk
     assign d_flags = 16'(mp_rsp_i.rdata[47:32]);
     assign d_next  = 16'(mp_rsp_i.rdata[63:48]);
 
-    // NEXT-loop detection: d_next must not revisit the current index
-    // or any index already walked this chain.
-    logic next_loop;
-    always_comb begin
-      next_loop = (d_next == cur_idx_q);
-      for (int unsigned i = 0; i < APU_VG_MAX_DESC; i++)
-        if (i < ndesc_q && visited_q[i] == d_next)
-          next_loop = 1'b1;
+    // NEXT-loop detection: parallel per-slot compares + hoisted D1 predicates (H-PT2/H-PT4)
+    wire [APU_VG_MAX_DESC-1:0] vis_hit_w;
+    for (genvar gi = 0; gi < APU_VG_MAX_DESC; gi++) begin : g_vis
+      assign vis_hit_w[gi] = (4'(gi) < ndesc_q) &&
+                             (visited_q[gi][7:0]  == d_next[7:0]) &&
+                             (visited_q[gi][15:8] == d_next[15:8]);
+    end
+    wire next_loop      = ((cur_idx_q[7:0] == d_next[7:0]) && (cur_idx_q[15:8] == d_next[15:8])) |
+                          (|vis_hit_w);
+    wire d1_has_ind_w   = |(d_flags & FLG_INDIRECT);
+    wire d1_has_next_w  = |(d_flags & FLG_NEXT);
+    wire d1_bad_next_w  = (ndesc_q == APU_VG_MAX_DESC[3:0] - 4'd1) ||
+                          (d_next >= num_q) || next_loop;
+    wire d1_commit_ok_w = (state_q == StD1W) && !reset_req_i &&
+                          mp_rsp_valid_i && !mp_rsp_i.err;
+
+    for (genvar gi = 0; gi < APU_VG_MAX_DESC; gi++) begin : g_chain_row
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni) begin
+          visited_q[gi] <= '0;
+          chain_q[gi]   <= '0;
+        end else if (d1_commit_ok_w && (ndesc_q[1:0] == 2'(gi))) begin
+          visited_q[gi]     <= cur_idx_q;
+          chain_q[gi].addr  <= d_addr_q;
+          chain_q[gi].len   <= mp_rsp_i.rdata[31:0];
+          chain_q[gi].write <= d_flags[1];
+          chain_q[gi].pad   <= '0;
+        end
+      end
     end
 
     always_ff @(posedge clk_i or negedge rst_ni) begin
@@ -280,8 +314,6 @@ module g6lc_apu_vqwalk
         cur_idx_q    <= '0;
         ndesc_q      <= '0;
         d_addr_q     <= '0;
-        chain_q      <= '{default: '0};
-        visited_q    <= '{default: '0};
         pub_len_q    <= '0;
         rd_off_q     <= '0;
         bus_fault_q  <= 1'b0;
@@ -411,29 +443,14 @@ module g6lc_apu_vqwalk
                   halt_q[cur_q] <= 1'b1;
                   state_q       <= StIdle;
                 end else begin
-                  visited_q[ndesc_q[1:0]]   <= cur_idx_q;
-                  chain_q[ndesc_q[1:0]].addr  <= d_addr_q;
-                  chain_q[ndesc_q[1:0]].len   <=
-                    mp_rsp_i.rdata[31:0];
-                  chain_q[ndesc_q[1:0]].write <= d_flags[1];
-                  chain_q[ndesc_q[1:0]].pad   <= '0;
                   ndesc_q <= ndesc_q + 4'd1;
-                  if ((d_flags & FLG_INDIRECT) != 0) begin
+                  if (d1_has_ind_w || (d1_has_next_w && d1_bad_next_w) ||
+                      (!d1_has_next_w && cur_q)) begin
                     pub_len_q <= '0;
                     state_q   <= StPubE;
-                  end else if ((d_flags & FLG_NEXT) != 0) begin
-                    if (ndesc_q == APU_VG_MAX_DESC[3:0] - 4'd1 ||
-                        d_next >= num_q || next_loop) begin
-                      pub_len_q <= '0;
-                      state_q   <= StPubE;
-                    end else begin
-                      cur_idx_q <= d_next;
-                      state_q   <= StD0;
-                    end
-                  end else if (cur_q) begin
-                    // cursor queue: no hand-off, publish len 0
-                    pub_len_q <= '0;
-                    state_q   <= StPubE;
+                  end else if (d1_has_next_w) begin
+                    cur_idx_q <= d_next;
+                    state_q   <= StD0;
                   end else begin
                     state_q <= StChain;
                   end

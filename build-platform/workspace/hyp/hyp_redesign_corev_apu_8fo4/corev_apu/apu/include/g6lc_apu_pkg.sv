@@ -92,8 +92,8 @@ package g6lc_apu_pkg;
   // it is device-private and unreachable through guest-visible paths.
   // Mirrors g6lc_apu_vg_pkg::APU_VG_MANAGED_BYTES.
   localparam logic [63:0] APU_SHM_MANAGED_BYTES   = 64'h0000_0000_0600_0000;
-  // R3 record store: the rasteriser's record/clip carve (~64 KiB,
-  // APU_RAST_SCRATCH_BYTES) is a candidate for the apmem tc_sram
+  // R3 record store: only the first 64 KiB of the 128 KiB raster scratch
+  // allocation is a candidate for the apmem tc_sram
   // fast-path.  The carve keeps its dynamic vgpages ALLOC_PRIV base —
   // a fixed high aperture offset was rejected because every bench that
   // bypasses apmem (vgtop perf cohort, the small rast unit bench)
@@ -9671,16 +9671,24 @@ package g6lc_apu_pkg;
            ((driver_features & (64'd1 << VIRTIO_F_VERSION_1_BIT)) != 64'h0);
   endfunction
 
+  // H-RL3 + A105: exact 20-bit wraparound & 16-bit power-of-two equivalence
+  // (vq.num <= 32768 -> ring bytes <= 0x8_0000; X + B <= 2^64 iff !(X[63:20]==all1 && X[19:0]+B > 2^20))
   function automatic bit apu_queue_cfg_ok(input apu_vq_state_t vq);
-    logic [63:0] desc_bytes, avail_bytes, used_bytes;
-    desc_bytes = 64'(vq.num) << 4;
-    avail_bytes = (64'(vq.num) << 1) + 64'd6;
-    used_bytes = (64'(vq.num) << 3) + 64'd6;
-    return pow2(32'(vq.num)) && (vq.num <= 16'd32768) &&
-           (vq.desc[3:0] == 0) && (vq.avail[0] == 0) && (vq.used[1:0] == 0) &&
-           (vq.desc <= ~64'd0 - desc_bytes + 64'd1) &&
-           (vq.avail <= ~64'd0 - avail_bytes + 64'd1) &&
-           (vq.used <= ~64'd0 - used_bytes + 64'd1);
+    logic [20:0] db21, ab21, ub21, ds21, as21, us21;
+    logic        num_ok, d_ovf, a_ovf, u_ovf;
+    db21   = {1'b0, vq.num, 4'b0};
+    ab21   = {4'b0, vq.num, 1'b0} + 21'd6;
+    ub21   = {2'b0, vq.num, 3'b0} + 21'd6;
+    ds21   = {1'b0, vq.desc[19:0]}  + db21;
+    as21   = {1'b0, vq.avail[19:0]} + ab21;
+    us21   = {1'b0, vq.used[19:0]}  + ub21;
+    num_ok = (vq.num != 16'h0) && ((vq.num & (vq.num - 16'd1)) == 16'h0) &&
+             (vq.num <= 16'd32768);
+    d_ovf  = (&vq.desc[63:20])  && (ds21 > 21'h10_0000);
+    a_ovf  = (&vq.avail[63:20]) && (as21 > 21'h10_0000);
+    u_ovf  = (&vq.used[63:20])  && (us21 > 21'h10_0000);
+    return num_ok && (vq.desc[3:0] == 4'h0) && !vq.avail[0] && (vq.used[1:0] == 2'h0) &&
+           !d_ovf && !a_ovf && !u_ovf;
   endfunction
 
   localparam int unsigned APU_EXEC_IMEM = APU_EXEC_IMEM_WORDS;

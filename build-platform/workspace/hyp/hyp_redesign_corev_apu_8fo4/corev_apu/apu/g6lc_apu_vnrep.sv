@@ -59,7 +59,8 @@
 module g6lc_apu_vnrep
   import g6lc_apu_vn_pkg::*;
 #(
-  parameter bit Enable = 1'b0
+  parameter bit          Enable       = 1'b0,
+  parameter int unsigned ShaderLanes  = 8
 ) (
   input  logic        clk_i,
   input  logic        rst_ni,
@@ -138,9 +139,9 @@ module g6lc_apu_vnrep
     localparam logic [7:0] S_EXEC  = 8'd4;
 
     typedef enum logic [3:0] {
-      StIdle, StOpF, StOp, StEmit2, StEmit3,
+      StIdle, StIdleChk, StOpF, StOp, StEmit2, StEmit3,
       StConstCp, StBlob, StXbuf,
-      StChainScan, StChkNext,
+      StChainScanF, StChainScan, StChainFetch, StChkNext,
       StDone
     } state_e;
 
@@ -149,7 +150,7 @@ module g6lc_apu_vnrep
     logic [31:0]   result_q;
     logic [15:0]   rep_base_q, rep_len_q;
     logic [15:0]   mpc_q;
-    logic [15:0]   wpos_q;        // words emitted so far
+    logic [15:0]   wpos_q, wpos_sh_q; // words emitted + low-fanout shadow copy!
     logic [15:0]   ecur_q;        // exec_w cursor
     logic [3:0]    cpos_q;        // op.chain[] cursor
     logic [15:0]   cs_base_q;     // command base for RBLOB echo
@@ -191,35 +192,32 @@ module g6lc_apu_vnrep
     assign rom_a  = rom_q[39:32];
     assign rom_b  = rom_q[31:0];
 
-    // recorded node entry (sType lo, decode mpc hi -- only the sType
-    // is used; reply bodies are found by scanning the reply table)
-    logic [47:0]   chain_w;
-    assign chain_w = (cpos_q < op_q.chain_n) &&
-                     (32'(op_q.chain[cpos_q[2:0]]) < APU_VN_CHAIN_WORDS)
-                     ? APU_VN_CHAIN[op_q.chain[cpos_q[2:0]]
-                                    [APU_VN_CHAIN_AW-1:0]] : 48'h0;
+    // recorded node entry + reply-table scan word + profile word (H-RL7 registered ROMs!)
+    logic [47:0]   chain_w, chain_w_q, scan_w, scan_w_q;
+    wire  [47:0]   chain_raw_w = (cpos_q < op_q.chain_n) &&
+                                 (32'(op_q.chain[cpos_q[2:0]]) < APU_VN_CHAIN_WORDS)
+                                 ? APU_VN_CHAIN[op_q.chain[cpos_q[2:0]]
+                                                [APU_VN_CHAIN_AW-1:0]] : 48'h0;
+    wire  [47:0]   scan_raw_w  = (32'(tcur_q) < APU_VN_CHAIN_WORDS)
+                                 ? APU_VN_CHAIN[tcur_q[APU_VN_CHAIN_AW-1:0]] : 48'h0;
+    assign chain_w = chain_w_q;
+    assign scan_w  = scan_w_q;
 
-    // reply-table scan word (0-terminated entries {mpc, sType})
-    logic [47:0]   scan_w;
-    assign scan_w = 32'(tcur_q) < APU_VN_CHAIN_WORDS
-                    ? APU_VN_CHAIN[tcur_q[APU_VN_CHAIN_AW-1:0]] : 48'h0;
+    localparam apu_vn_profile_t Profile = apu_vn_profile(ShaderLanes);
+    logic [31:0]   prof_w, prof_w_q;
+    wire  [15:0]   ridx_p1_w = ridx_q + 16'd1;
+    assign prof_w  = prof_w_q;
 
-    // profile word source: first word at StOp indexes the operand
-    // directly, the copy loop indexes through ridx_q
-    logic [15:0]   prof_idx;
-    assign prof_idx = state_q == StConstCp ? ridx_q : 16'(rom_b[15:0]);
-    logic [31:0]   prof_w;
-    assign prof_w = 32'(prof_idx) < APU_VN_PROFILE_WORDS
-                    ? APU_VN_PROFILE[prof_idx[APU_VN_PROFILE_AW-1:0]]
-                    : 32'h0;
-
-    // H-RL4: pre-registered exec_w pair (latched on StOpF and stepped on StXbuf/R_REXEC,
-    // severing the 51,712-bit exec_w_i dynamic mux from rep_wdata_o!)
-    logic [31:0]   exec_lo_q, exec_hi_q;
-    logic          rc_bad_q;
-    logic [15:0]   rc_ridx_q, rc_cnt_q;
+    // H-RL4: pre-registered exec_w pair + wpos_ok_q + exec_ok_q + emits_word_q + blob0_q
+    logic [31:0]   exec_lo_q, exec_hi_q, src_lo_q, src_hi_q;
+    logic          rc_bad_q, rc_z_q, rc_one_q, rex_z_q, rex_one_q;
+    logic          wpos_ok_q, exec_ok_q, emits_word_q, chain_zero_q;
+    logic [15:0]   rc_ridx_q, rc_cnt_q, blob_off0_q, blob_cnt0_q;
     wire  [47:0]   rom_nxt_w = (32'(mpc_q) < APU_VN_REPLY_ROM_WORDS)
                              ? APU_VN_REPLY_ROM[mpc_q[APU_VN_REPLY_MPC_AW-1:0]] : 48'h0;
+    wire  [7:0]    rn_op_w   = rom_nxt_w[47:40];
+    wire  [7:0]    rn_a_w    = rom_nxt_w[39:32];
+    wire  [31:0]   rn_b_w    = rom_nxt_w[31:0];
     wire  [15:0]   ecur_p1_w = ecur_q + 16'd1;
     wire  [15:0]   ecur_p2_w = ecur_q + 16'd2;
     wire  [31:0]   exec_cur_raw_w = (ecur_q < exec_n_i)    ? exec_w_i[32*ecur_q    +: 32] : 32'h0;
@@ -228,128 +226,105 @@ module g6lc_apu_vnrep
     logic [31:0]   exec_w;
     assign exec_w = exec_lo_q;
 
-    // selected RU32/RU64 source words
-    logic [31:0]   src_lo, src_hi;
+    // Pre-computed RU32/RU64 source words & exec_need in StOpF (from rom_nxt_w)
+    logic [31:0]   src_lo_nxt_w, src_hi_nxt_w, src_lo, src_hi;
     always_comb begin
-      case (rom_a)
-        S_IMM:   src_lo = op_q.imm[rom_b[3:0]];
-        S_Q:     src_lo = op_q.q[rom_b[2:0]][31:0];
-        S_CNT:   src_lo = op_q.cnt[rom_b[1:0]];
-        S_CONST: src_lo = rom_b < APU_VN_CONST_WORDS
-                          ? APU_VN_CONST[rom_b[APU_VN_CONST_AW-1:0]]
-                          : 32'h0;
-        default: src_lo = exec_lo_q;
+      case (rn_a_w)
+        S_IMM:   src_lo_nxt_w = op_q.imm[rn_b_w[3:0]];
+        S_Q:     src_lo_nxt_w = op_q.q[rn_b_w[2:0]][31:0];
+        S_CNT:   src_lo_nxt_w = op_q.cnt[rn_b_w[1:0]];
+        S_CONST: src_lo_nxt_w = rn_b_w < APU_VN_CONST_WORDS
+                                ? APU_VN_CONST[rn_b_w[APU_VN_CONST_AW-1:0]]
+                                : 32'h0;
+        default: src_lo_nxt_w = exec_cur_raw_w;
       endcase
     end
     always_comb begin
-      case (rom_a)
-        S_Q:     src_hi = op_q.q[rom_b[2:0]][63:32];
-        default: src_hi = (rom_a == S_EXEC) ? exec_hi_q : 32'h0;
+      case (rn_a_w)
+        S_Q:     src_hi_nxt_w = op_q.q[rn_b_w[2:0]][63:32];
+        default: src_hi_nxt_w = (rn_a_w == S_EXEC) ? exec_p1_raw_w : 32'h0;
       endcase
     end
+    assign src_lo = src_lo_q;
+    assign src_hi = src_hi_q;
 
-    // EXEC word demand of the current op's first emission
-    logic [7:0]    exec_need;
+    logic [7:0]    exec_need_nxt_w;
     always_comb begin
-      exec_need = 8'd0;
-      if (rom_op == R_RU32 && rom_a == S_EXEC)
-        exec_need = 8'd1;
-      else if (rom_op == R_RU64 && rom_a == S_EXEC)
-        exec_need = 8'd2;
-      else if (rom_op == R_REXBUF)
-        exec_need = 8'd1;
-      else if (rom_op == R_REXEC)
-        exec_need = 8'(rom_b > 32'd64 ? 32'd64 : rom_b);
+      exec_need_nxt_w = 8'd0;
+      if (rn_op_w == R_RU32 && rn_a_w == S_EXEC)
+        exec_need_nxt_w = 8'd1;
+      else if (rn_op_w == R_RU64 && rn_a_w == S_EXEC)
+        exec_need_nxt_w = 8'd2;
+      else if (rn_op_w == R_REXBUF)
+        exec_need_nxt_w = 8'd1;
+      else if (rn_op_w == R_REXEC)
+        exec_need_nxt_w = 8'(rn_b_w > 32'd64 ? 32'd64 : rn_b_w);
     end
 
-    // StOp emits a word for every op except REND/RRET, a zero-count
-    // RCONST/REXEC, and RCHAIN while a node scan is still pending
-    // (the chain terminator emits only when nodes are exhausted).
+    wire emits_word_nxt_w = rn_op_w != R_REND && rn_op_w != R_RRET &&
+                            rn_op_w != 8'h0 &&
+                            !(rn_op_w == R_REXEC && rn_b_w == 32'h0) &&
+                            !(rn_op_w == R_RCONST && rn_b_w[31:16] == 16'h0) &&
+                            !(rn_op_w == R_RCHAIN && cpos_q < op_q.chain_n);
     logic          emits_word;
-    assign emits_word = rom_op != R_REND && rom_op != R_RRET &&
-                        rom_op != 8'h0 &&
-                        !(rom_op == R_REXEC && rom_b == 32'h0) &&
-                        !(rom_op == R_RCONST && rom_b[31:16] == 16'h0) &&
-                        !(rom_op == R_RCHAIN && cpos_q < op_q.chain_n);
+    assign emits_word = emits_word_q;
 
     assign busy_o = state_q != StIdle;
 
     logic          wpos_ok;
-    assign wpos_ok = wpos_q < rep_len_q;
+    assign wpos_ok = wpos_ok_q;
 
-    logic          want_wr;
+    logic          want_wr, raw_want_wr;
     always_comb begin
       cs_re_o     = 1'b0;
       cs_addr_o   = blob_off_q;
-      want_wr     = 1'b0;
+      raw_want_wr = 1'b0;
       rep_addr_o  = rep_base_q + wpos_q;
       rep_wdata_o = 32'h0;
-      case (state_q)
+      unique case (state_q)
         StOp: begin
-          if (wpos_ok) begin
-            case (rom_op)
-              R_RTYPE:   begin want_wr = 1'b1;
-                               rep_wdata_o = op_q.cmd_type; end
-              R_RRESULT: begin want_wr = 1'b1;
-                               rep_wdata_o = result_q; end
-              R_RU32, R_RU64: begin want_wr = 1'b1;
-                               rep_wdata_o = src_lo; end
-              R_RHANDLE: begin want_wr = 1'b1;
-                               rep_wdata_o = op_q.q[rom_a[2:0]][31:0];
-                         end
-              R_RPTR:    begin want_wr = 1'b1;
-                               rep_wdata_o =
-                                 {31'h0, op_q.pres[rom_a[2:0]]}; end
-              R_RCONST:  begin
-                           want_wr = rom_b[31:16] != 16'h0;
-                           rep_wdata_o = prof_w; end
-              R_RCHAIN:  begin want_wr = (cpos_q >= op_q.chain_n);
-                               rep_wdata_o = 32'h0; end
-              R_REXBUF:  begin want_wr = 1'b1; rep_wdata_o = exec_w; end
-              R_REXEC:   begin want_wr = rom_b != 32'h0;
-                               rep_wdata_o = exec_w; end
-              default: ;
-            endcase
-          end
+          case (rom_op)
+            R_RTYPE:        begin raw_want_wr = 1'b1; rep_wdata_o = op_q.cmd_type; end
+            R_RRESULT:      begin raw_want_wr = 1'b1; rep_wdata_o = result_q; end
+            R_RU32, R_RU64: begin raw_want_wr = 1'b1; rep_wdata_o = src_lo; end
+            R_RHANDLE:      begin raw_want_wr = 1'b1; rep_wdata_o = op_q.q[rom_a[2:0]][31:0]; end
+            R_RPTR:         begin raw_want_wr = 1'b1; rep_wdata_o = {31'h0, op_q.pres[rom_a[2:0]]}; end
+            R_RCONST:       begin raw_want_wr = (rom_b[31:16] != 16'h0); rep_wdata_o = prof_w; end
+            R_RCHAIN:       begin raw_want_wr = (cpos_q >= op_q.chain_n); rep_wdata_o = 32'h0; end
+            R_REXBUF:       begin raw_want_wr = 1'b1; rep_wdata_o = exec_w; end
+            R_REXEC:        begin raw_want_wr = (rom_b != 32'h0); rep_wdata_o = exec_w; end
+            default: ;
+          endcase
         end
         StEmit2, StEmit3: begin
-          want_wr     = wpos_ok;
+          raw_want_wr = 1'b1;
           rep_wdata_o = tmp_q;
         end
         StConstCp: begin
-          want_wr     = wpos_ok;
+          raw_want_wr = 1'b1;
           rep_wdata_o = prof_w;
         end
         StBlob: begin
-          // read phase issues one CS word; write phase emits the
-          // word captured at cs_rvalid_i
           cs_re_o     = !blob_ph_q && !rd_pend_q && cnt_q != 16'h0;
           cs_addr_o   = blob_off_q;
-          want_wr     = blob_ph_q && wpos_ok;
-          // payload words (emission index >= 2, after the u64 count
-          // pair) echo VK_NULL_HANDLE for elements marked in
-          // rep_null_mask_i: element i's two id words emit at 2+2i
-          rep_wdata_o = (blob_em_q >= 16'd2 &&
-                         rep_null_mask_i[blob_el])
-                        ? 32'h0 : rd_data_q;
+          raw_want_wr = blob_ph_q;
+          rep_wdata_o = rd_data_q;
         end
         StChainScan: begin
-          // u64(1) presence lo word on a table match
-          want_wr     = scan_w != 48'h0 && scan_w[31:0] == node_st_q &&
-                        wpos_ok;
+          raw_want_wr = (scan_w != 48'h0) && (scan_w[31:0] == node_st_q);
           rep_wdata_o = 32'h1;
         end
         StChkNext: begin
-          // u64(0) terminator lo word when nodes are exhausted
-          want_wr     = cpos_q >= op_q.chain_n && wpos_ok;
+          raw_want_wr = (cpos_q >= op_q.chain_n);
           rep_wdata_o = 32'h0;
         end
         StXbuf: begin
-          want_wr     = wpos_ok;
+          raw_want_wr = 1'b1;
           rep_wdata_o = exec_w;
         end
         default: ;
       endcase
+      want_wr = raw_want_wr && wpos_ok_q;
     end
     assign rep_we_o = want_wr && !wr_pend_q;
     logic wr_done_ok, wr_done_err;
@@ -372,17 +347,86 @@ module g6lc_apu_vnrep
     wire [33:0] xbuf_wn_w = (((((xb_p0_w + xb_p1_w) + (xb_p2_w + xb_p3_w)) +
                               ((xb_p4_w + xb_p5_w) + (xb_p6_w + xb_p7_w)))) + 34'd3) >> 2;
 
+    // H-PT1 + H-PT2: isolated rd_data_q, prof_w_q, ret_stk_q & state_out_q shadow
+    wire [15:0] blob_em_nxt_w = blob_em_q + 16'd1;
+    logic       blob_null_q;
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) begin
+        rd_data_q   <= '0;
+        blob_null_q <= 1'b0;
+      end else begin
+        if (state_q == StOp && rom_op == R_RBLOB)
+          blob_null_q <= 1'b0;
+        else if (state_q == StBlob && blob_ph_q && wpos_ok_q && rep_done_i && !rep_err_i)
+          blob_null_q <= (|blob_em_nxt_w[15:1]) && rep_null_mask_i[5'(blob_em_nxt_w[5:1] - 5'd1)];
+        if (state_q == StBlob && !blob_ph_q && cs_rvalid_i && !cs_err_i)
+          rd_data_q <= blob_null_q ? 32'h0 : cs_rdata_i;
+      end
+    end
+
+    wire [15:0] prof_idx_d_w = (state_q == StOpF) ? rom_nxt_w[15:0]
+                             : (state_q == StOp)  ? rc_ridx_q : ridx_p1_w;
+    wire        prof_ld_w    = (state_q == StOpF) ||
+                               (state_q == StOp && rom_op == R_RCONST) ||
+                               (state_q == StConstCp && rep_done_i);
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) begin
+        prof_w_q <= '0;
+      end else if (prof_ld_w) begin
+        prof_w_q <= (~(|prof_idx_d_w[15:APU_VN_PROFILE_AW]) &&
+                     (prof_idx_d_w[APU_VN_PROFILE_AW-1:0] < APU_VN_PROFILE_AW'(APU_VN_PROFILE_WORDS)))
+                    ? Profile[prof_idx_d_w[APU_VN_PROFILE_AW-1:0]] : 32'h0;
+      end
+    end
+
+    wire emit3_push_w = (state_q == StEmit3) && wpos_ok_q && !ret_sp_q[3] &&
+                        rep_done_i && !rep_err_i;
+    for (genvar gr = 0; gr < 8; gr++) begin : g_rep_stk
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni) ret_stk_q[gr] <= '0;
+        else if (emit3_push_w && (ret_sp_q[2:0] == 3'(gr)))
+          ret_stk_q[gr] <= mpc_q + 16'd1;
+      end
+    end
+
+    wire [15:0] wpos_p1_w    = wpos_q + 16'd1;
+    wire        wpos_p1_ok_w = (wpos_p1_w < rep_len_q);
+    wire [15:0] entry_mpc_w  = APU_VN_REPLY_ENTRY[op_q.reply_prog[6:0]];
+
+    // H-PT1: isolate start_i record capture (~600 bits!) from main FSM
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) begin
+        op_q       <= '{fault: APU_VN_FAULT_NONE, default: '0};
+        result_q   <= '0;
+        rep_base_q <= '0;
+        rep_len_q  <= '0;
+        cs_base_q  <= '0;
+      end else if (state_q == StIdle && start_i) begin
+        op_q       <= op_i;
+        result_q   <= result_i;
+        rep_base_q <= rep_base_i;
+        rep_len_q  <= rep_len_i;
+        cs_base_q  <= cs_base_i;
+      end
+    end
+
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q      <= StIdle;
-        op_q         <= '{fault: APU_VN_FAULT_NONE, default: '0};
-        result_q     <= '0;
-        rep_base_q   <= '0;
-        rep_len_q    <= '0;
-        cs_base_q    <= '0;
         mpc_q        <= '0;
         rom_q        <= '0;
+        chain_w_q    <= '0;
+        scan_w_q     <= '0;
+        src_lo_q     <= '0;
+        src_hi_q     <= '0;
         wpos_q       <= '0;
+        wpos_sh_q    <= '0;
+        wpos_ok_q    <= 1'b0;
+        exec_ok_q    <= 1'b0;
+        emits_word_q <= 1'b0;
+        chain_zero_q <= 1'b0;
+        blob_off0_q  <= '0;
+        blob_cnt0_q  <= '0;
         ecur_q       <= '0;
         cpos_q       <= '0;
         tmp_q        <= '0;
@@ -393,7 +437,6 @@ module g6lc_apu_vnrep
         blob_off_q   <= '0;
         blob_first_q <= 1'b0;
         blob_em_q    <= '0;
-        ret_stk_q    <= '{default: '0};
         ret_sp_q     <= '0;
         fault_q      <= 1'b0;
         done_words_q <= '0;
@@ -403,14 +446,16 @@ module g6lc_apu_vnrep
         rd_pend_q    <= 1'b0;
         wr_pend_q    <= 1'b0;
         blob_ph_q    <= 1'b0;
-        rd_data_q    <= '0;
         exec_lo_q    <= '0;
         exec_hi_q    <= '0;
         rc_bad_q     <= 1'b0;
+        rc_z_q       <= 1'b0;
+        rc_one_q     <= 1'b0;
+        rex_z_q      <= 1'b0;
+        rex_one_q    <= 1'b0;
         rc_ridx_q    <= '0;
         rc_cnt_q     <= '0;
       end else begin
-        // handshake bookkeeping: accept sets pend, response clears it
         if (cs_rvalid_i)      rd_pend_q <= 1'b0;
         else if (cs_re_o && cs_ready_i) begin
           rd_pend_q  <= 1'b1;
@@ -420,75 +465,84 @@ module g6lc_apu_vnrep
         end
         if (rep_done_i)       wr_pend_q <= 1'b0;
         else if (rep_we_o && rep_ready_i) wr_pend_q <= 1'b1;
-        case (state_q)
+        unique case (state_q)
           StIdle: begin
             fault_q <= 1'b0;
             if (start_i) begin
-              op_q       <= op_i;
-              result_q   <= result_i;
-              rep_base_q <= rep_base_i;
-              rep_len_q  <= rep_len_i;
-              cs_base_q  <= cs_base_i;
-              wpos_q     <= '0;
-              ecur_q     <= '0;
-              cpos_q     <= '0;
-              ret_sp_q   <= '0;
-              if (op_i.fault != APU_VN_FAULT_NONE ||
-                  op_i.reply_prog == 8'h0 ||
-                  !op_i.cmd_flags[0] ||
-                  rep_len_i == 16'h0) begin
-                done_words_q <= '0;
-                state_q      <= StDone;
-              end else if (op_i.reply_prog > 8'(APU_VN_REPLY_PROG_MAX) ||
-                           APU_VN_REPLY_ENTRY[op_i.reply_prog[6:0]]
-                           == 16'hFFFF ||
-                           32'(APU_VN_REPLY_ENTRY[op_i.reply_prog[6:0]])
-                           >= APU_VN_REPLY_ROM_WORDS) begin
-                done_words_q <= '0;
-                fault_q      <= 1'b1;
-                state_q      <= StDone;
-              end else begin
-                mpc_q   <= APU_VN_REPLY_ENTRY[op_i.reply_prog[6:0]];
-                state_q <= StOpF;
-              end
+              wpos_q       <= '0;
+              wpos_sh_q    <= '0;
+              wpos_ok_q    <= (rep_len_i != 16'h0);
+              ecur_q       <= '0;
+              cpos_q       <= '0;
+              ret_sp_q     <= '0;
+              done_words_q <= '0;
+              state_q      <= StIdleChk;
+            end
+          end
+
+          StIdleChk: begin
+            if (op_q.fault != APU_VN_FAULT_NONE ||
+                op_q.reply_prog == 8'h0 ||
+                !op_q.cmd_flags[0] ||
+                !wpos_ok_q) begin
+              state_q <= StDone;
+            end else if (op_q.reply_prog > 8'(APU_VN_REPLY_PROG_MAX) ||
+                         entry_mpc_w == 16'hFFFF ||
+                         32'(entry_mpc_w) >= APU_VN_REPLY_ROM_WORDS) begin
+              fault_q <= 1'b1;
+              state_q <= StDone;
+            end else begin
+              mpc_q   <= entry_mpc_w;
+              state_q <= StOpF;
             end
           end
 
           StOpF: begin
-            rom_q     <= rom_nxt_w;
-            rc_bad_q  <= (({1'b0, rom_nxt_w[15:0]} + {1'b0, rom_nxt_w[31:16]}) > 17'(APU_VN_PROFILE_WORDS));
-            rc_ridx_q <= rom_nxt_w[15:0] + 16'd1;
-            rc_cnt_q  <= rom_nxt_w[31:16] - 16'd1;
-            exec_lo_q <= exec_cur_raw_w;
-            exec_hi_q <= exec_p1_raw_w;
-            state_q   <= StOp;
+            rom_q        <= rom_nxt_w;
+            chain_w_q    <= chain_raw_w;
+            chain_zero_q <= (chain_raw_w == 48'h0);
+            src_lo_q     <= src_lo_nxt_w;
+            src_hi_q     <= src_hi_nxt_w;
+            exec_ok_q    <= (({1'b0, ecur_q} + {9'b0, exec_need_nxt_w}) <= {1'b0, exec_n_i});
+            emits_word_q <= emits_word_nxt_w;
+            blob_off0_q  <= cs_base_q + op_q.blob[rn_a_w[0]].off - 16'd2;
+            blob_cnt0_q  <= 16'(op_q.blob[rn_a_w[0]].words) + 16'd1;
+            rc_bad_q     <= (({1'b0, rom_nxt_w[15:0]} + {1'b0, rom_nxt_w[31:16]}) > 17'(APU_VN_PROFILE_WORDS));
+            rc_z_q       <= (rom_nxt_w[31:16] == 16'h0);
+            rc_one_q     <= (rom_nxt_w[31:16] == 16'h1);
+            rex_z_q      <= (rom_nxt_w[31:0] == 32'd0);
+            rex_one_q    <= (rom_nxt_w[31:0] == 32'd1);
+            rc_ridx_q    <= rom_nxt_w[15:0] + 16'd1;
+            rc_cnt_q     <= rom_nxt_w[31:16] - 16'd1;
+            exec_lo_q    <= exec_cur_raw_w;
+            exec_hi_q    <= exec_p1_raw_w;
+            state_q <= StOp;
           end
 
           StOp: begin
             if (32'(mpc_q) >= APU_VN_REPLY_ROM_WORDS) begin
               fault_q      <= 1'b1;
-              done_words_q <= wpos_q;
-              state_q      <= StDone;
-            end else if (emits_word && !wpos_ok) begin
+              done_words_q <= wpos_sh_q;
+              state_q <= StDone;
+            end else if (emits_word && !wpos_ok_q) begin
               fault_q      <= 1'b1;
-              done_words_q <= wpos_q;
-              state_q      <= StDone;
-            end else if ({1'b0, ecur_q} + {1'b0, exec_need} >
-                         {1'b0, exec_n_i}) begin
+              done_words_q <= wpos_sh_q;
+              state_q <= StDone;
+            end else if (!exec_ok_q) begin
               fault_q      <= 1'b1;
-              done_words_q <= wpos_q;
-              state_q      <= StDone;
+              done_words_q <= wpos_sh_q;
+              state_q <= StDone;
             end else begin
               case (rom_op)
                 R_RTYPE, R_RRESULT, R_RU32: begin
                   if (rep_done_i) begin
                     if (rep_err_i) begin
                       fault_q      <= 1'b1;
-                      done_words_q <= wpos_q;
-                      state_q      <= StDone;
+                      done_words_q <= wpos_sh_q;
+                      state_q <= StDone;
                     end else begin
-                      wpos_q  <= wpos_q + 16'd1;
-                      mpc_q   <= mpc_q + 16'd1;
+                      wpos_q <= wpos_p1_w; wpos_sh_q <= wpos_p1_w; wpos_ok_q <= wpos_p1_ok_w;
+                      mpc_q <= mpc_q + 16'd1;
                       state_q <= StOpF;
                       if (rom_op == R_RU32 && rom_a == S_EXEC)
                         ecur_q <= ecur_q + 16'd1;
@@ -499,11 +553,11 @@ module g6lc_apu_vnrep
                   if (rep_done_i) begin
                     if (rep_err_i) begin
                       fault_q      <= 1'b1;
-                      done_words_q <= wpos_q;
-                      state_q      <= StDone;
+                      done_words_q <= wpos_sh_q;
+                      state_q <= StDone;
                     end else begin
-                      wpos_q  <= wpos_q + 16'd1;
-                      tmp_q   <= src_hi;
+                      wpos_q <= wpos_p1_w; wpos_sh_q <= wpos_p1_w; wpos_ok_q <= wpos_p1_ok_w;
+                      tmp_q <= src_hi;
                       state_q <= StEmit2;
                       if (rom_a == S_EXEC)
                         ecur_q <= ecur_q + 16'd2;
@@ -514,11 +568,11 @@ module g6lc_apu_vnrep
                   if (rep_done_i) begin
                     if (rep_err_i) begin
                       fault_q      <= 1'b1;
-                      done_words_q <= wpos_q;
-                      state_q      <= StDone;
+                      done_words_q <= wpos_sh_q;
+                      state_q <= StDone;
                     end else begin
-                      wpos_q  <= wpos_q + 16'd1;
-                      tmp_q   <= op_q.q[rom_a[2:0]][63:32];
+                      wpos_q <= wpos_p1_w; wpos_sh_q <= wpos_p1_w; wpos_ok_q <= wpos_p1_ok_w;
+                      tmp_q <= op_q.q[rom_a[2:0]][63:32];
                       state_q <= StEmit2;
                     end
                   end
@@ -527,12 +581,12 @@ module g6lc_apu_vnrep
                   if (rep_done_i) begin
                     if (rep_err_i) begin
                       fault_q      <= 1'b1;
-                      done_words_q <= wpos_q;
-                      state_q      <= StDone;
+                      done_words_q <= wpos_sh_q;
+                      state_q <= StDone;
                     end else begin
-                      wpos_q  <= wpos_q + 16'd1;
-                      tmp_q   <= 32'h0;
-                      aux_q   <= rom_b[15:0];
+                      wpos_q <= wpos_p1_w; wpos_sh_q <= wpos_p1_w; wpos_ok_q <= wpos_p1_ok_w;
+                      tmp_q <= 32'h0;
+                      aux_q <= rom_b[15:0];
                       state_q <= StEmit2;
                     end
                   end
@@ -540,143 +594,136 @@ module g6lc_apu_vnrep
                 R_RCONST: begin
                   if (rc_bad_q) begin
                     fault_q      <= 1'b1;
-                    done_words_q <= wpos_q + 16'd1;
-                    state_q      <= StDone;
-                  end else if (rom_b[31:16] == 16'h0) begin
-                    mpc_q   <= mpc_q + 16'd1;
+                    done_words_q <= wpos_p1_w;
+                    state_q <= StDone;
+                  end else if (rc_z_q) begin
+                    mpc_q <= mpc_q + 16'd1;
                     state_q <= StOpF;
                   end else if (rep_done_i) begin
                     if (rep_err_i) begin
                       fault_q      <= 1'b1;
-                      done_words_q <= wpos_q;
-                      state_q      <= StDone;
-                    end else if (rom_b[31:16] == 16'h1) begin
-                      wpos_q  <= wpos_q + 16'd1;
-                      mpc_q   <= mpc_q + 16'd1;
+                      done_words_q <= wpos_sh_q;
+                      state_q <= StDone;
+                    end else if (rc_one_q) begin
+                      wpos_q <= wpos_p1_w; wpos_sh_q <= wpos_p1_w; wpos_ok_q <= wpos_p1_ok_w;
+                      mpc_q <= mpc_q + 16'd1;
                       state_q <= StOpF;
                     end else begin
-                      wpos_q  <= wpos_q + 16'd1;
-                      ridx_q  <= rc_ridx_q;
-                      cnt_q   <= rc_cnt_q;
+                      wpos_q <= wpos_p1_w; wpos_sh_q <= wpos_p1_w; wpos_ok_q <= wpos_p1_ok_w;
+                      ridx_q <= rc_ridx_q;
+                      cnt_q  <= rc_cnt_q;
                       state_q <= StConstCp;
                     end
                   end
                 end
                 R_RCHAIN: begin
                   if (cpos_q >= op_q.chain_n) begin
-                    // u64(0) terminator lo word write
                     if (rep_done_i) begin
                       if (rep_err_i) begin
                         fault_q      <= 1'b1;
-                        done_words_q <= wpos_q;
-                        state_q      <= StDone;
+                        done_words_q <= wpos_sh_q;
+                        state_q <= StDone;
                       end else begin
-                        wpos_q  <= wpos_q + 16'd1;
-                        tmp_q   <= 32'h0;
+                        wpos_q <= wpos_p1_w; wpos_sh_q <= wpos_p1_w; wpos_ok_q <= wpos_p1_ok_w;
+                        tmp_q <= 32'h0;
                         state_q <= StEmit2;
                       end
                     end
-                  end else if (chain_w == 48'h0) begin
+                  end else if (chain_zero_q) begin
                     fault_q      <= 1'b1;
-                    done_words_q <= wpos_q;
-                    state_q      <= StDone;
+                    done_words_q <= wpos_sh_q;
+                    state_q <= StDone;
                   end else begin
-                    // scan the reply table (rom_b) for the recorded
-                    // node's sType; request-side nodes are skipped
                     node_st_q <= chain_w[31:0];
                     tcur_q    <= 16'(rom_b);
-                    state_q   <= StChainScan;
+                    state_q <= StChainScanF;
                   end
                 end
                 R_RBLOB: begin
-                  blob_off_q   <= cs_base_q +
-                                  op_q.blob[rom_a[0]].off - 16'd2;
-                  cnt_q        <= 16'(op_q.blob[rom_a[0]].words)
-                                  + 16'd1;
+                  blob_off_q   <= blob_off0_q;
+                  cnt_q        <= blob_cnt0_q;
                   blob_first_q <= 1'b1;
                   blob_ph_q    <= 1'b0;
                   blob_em_q    <= '0;
-                  state_q      <= StBlob;
+                  state_q <= StBlob;
                 end
                 R_REXBUF: begin
-                  // count word write; StEmit2 emits the u64
-                  // high word (0), StXbuf streams the payload
                   if (rep_done_i) begin
                     if (rep_err_i) begin
                       fault_q      <= 1'b1;
-                      done_words_q <= wpos_q;
-                      state_q      <= StDone;
+                      done_words_q <= wpos_sh_q;
+                      state_q <= StDone;
                     end else begin
                       tmp_q      <= 32'h0;
                       xbuf_cnt_q <= exec_w;
                       aux_q      <= rom_b[15:0];
-                      wpos_q     <= wpos_q + 16'd1;
-                      ecur_q     <= ecur_q + 16'd1;
-                      exec_lo_q  <= exec_hi_q;
-                      exec_hi_q  <= exec_p2_raw_w;
-                      state_q    <= StEmit2;
+                      wpos_q <= wpos_p1_w; wpos_sh_q <= wpos_p1_w; wpos_ok_q <= wpos_p1_ok_w;
+                      ecur_q    <= ecur_q + 16'd1;
+                      exec_lo_q <= exec_hi_q;
+                      exec_hi_q <= exec_p2_raw_w;
+                      state_q <= StEmit2;
                     end
                   end
                 end
                 R_REXEC: begin
-                  if (rom_b == 32'd0) begin
-                    mpc_q   <= mpc_q + 16'd1;
+                  if (rex_z_q) begin
+                    mpc_q <= mpc_q + 16'd1;
                     state_q <= StOpF;
                   end else if (rep_done_i) begin
                     if (rep_err_i) begin
                       fault_q      <= 1'b1;
-                      done_words_q <= wpos_q;
-                      state_q      <= StDone;
-                    end else if (rom_b == 32'd1) begin
-                      wpos_q  <= wpos_q + 16'd1;
-                      ecur_q  <= ecur_q + 16'd1;
-                      mpc_q   <= mpc_q + 16'd1;
+                      done_words_q <= wpos_sh_q;
+                      state_q <= StDone;
+                    end else if (rex_one_q) begin
+                      wpos_q <= wpos_p1_w; wpos_sh_q <= wpos_p1_w; wpos_ok_q <= wpos_p1_ok_w;
+                      ecur_q <= ecur_q + 16'd1;
+                      mpc_q  <= mpc_q + 16'd1;
                       state_q <= StOpF;
                     end else begin
-                      wpos_q    <= wpos_q + 16'd1;
+                      wpos_q <= wpos_p1_w; wpos_sh_q <= wpos_p1_w; wpos_ok_q <= wpos_p1_ok_w;
                       ecur_q    <= ecur_q + 16'd1;
                       exec_lo_q <= exec_hi_q;
                       exec_hi_q <= exec_p2_raw_w;
                       cnt_q     <= 16'(rom_b) - 16'd1;
-                      state_q   <= StXbuf;
+                      state_q <= StXbuf;
                     end
                   end
                 end
                 R_REND: begin
-                  done_words_q <= wpos_q;
-                  state_q      <= StDone;
+                  done_words_q <= wpos_sh_q;
+                  state_q <= StDone;
                 end
                 R_RRET: begin
                   if (ret_sp_q != 4'h0) begin
                     ret_sp_q <= ret_sp_q - 4'd1;
                     mpc_q    <= ret_stk_q[ret_sp_q[2:0] - 3'd1];
-                    state_q  <= StOpF;
+                    state_q <= StOpF;
                   end else begin
-                    done_words_q <= wpos_q;
-                    state_q      <= StDone;
+                    done_words_q <= wpos_sh_q;
+                    state_q <= StDone;
                   end
                 end
                 default: begin
                   fault_q      <= 1'b1;
-                  done_words_q <= wpos_q;
-                  state_q      <= StDone;
+                  done_words_q <= wpos_sh_q;
+                  state_q <= StDone;
                 end
               endcase
             end
           end
 
           StEmit2: begin
-            if (!wpos_ok) begin
+            if (!wpos_ok_q) begin
               fault_q      <= 1'b1;
-              done_words_q <= wpos_q;
-              state_q      <= StDone;
+              done_words_q <= wpos_sh_q;
+              state_q <= StDone;
             end else if (rep_done_i) begin
               if (rep_err_i) begin
                 fault_q      <= 1'b1;
-                done_words_q <= wpos_q;
-                state_q      <= StDone;
+                done_words_q <= wpos_sh_q;
+                state_q <= StDone;
               end else begin
-                wpos_q <= wpos_q + 16'd1;
+                wpos_q <= wpos_p1_w; wpos_sh_q <= wpos_p1_w; wpos_ok_q <= wpos_p1_ok_w;
                 case (rom_op)
                   R_RPTR: begin
                     if (!op_q.pres[rom_a[2:0]])
@@ -687,30 +734,28 @@ module g6lc_apu_vnrep
                   end
                   R_RCHAIN: begin
                     if (cpos_q >= op_q.chain_n) begin
-                      mpc_q   <= mpc_q + 16'd1;
+                      mpc_q <= mpc_q + 16'd1;
                       state_q <= StOpF;
                     end else if (chain_w == 48'h0) begin
                       fault_q      <= 1'b1;
-                      done_words_q <= wpos_q + 16'd1;
-                      state_q      <= StDone;
+                      done_words_q <= wpos_p1_w;
+                      state_q <= StDone;
                     end else begin
-                      // third emit = recorded sType, then the body runs
-                      tmp_q   <= node_st_q;
+                      tmp_q <= node_st_q;
                       state_q <= StEmit3;
                     end
                   end
                   R_REXBUF: begin
-                    // Low-FO4 8-bit shift-add ceil(count * elem_bytes / 4) (0 Mul!)
                     if (xbuf_wn_w == 34'd0) begin
-                      mpc_q   <= mpc_q + 16'd1;
+                      mpc_q <= mpc_q + 16'd1;
                       state_q <= StOpF;
                     end else begin
-                      cnt_q   <= xbuf_wn_w[15:0];
+                      cnt_q <= xbuf_wn_w[15:0];
                       state_q <= StXbuf;
                     end
                   end
                   default: begin
-                    mpc_q   <= mpc_q + 16'd1;
+                    mpc_q <= mpc_q + 16'd1;
                     state_q <= StOpF;
                   end
                 endcase
@@ -719,41 +764,40 @@ module g6lc_apu_vnrep
           end
 
           StEmit3: begin
-            if (!wpos_ok || ret_sp_q[3]) begin
+            if (!wpos_ok_q || ret_sp_q[3]) begin
               fault_q      <= 1'b1;
-              done_words_q <= wpos_q;
-              state_q      <= StDone;
+              done_words_q <= wpos_sh_q;
+              state_q <= StDone;
             end else if (rep_done_i) begin
               if (rep_err_i) begin
                 fault_q      <= 1'b1;
-                done_words_q <= wpos_q;
-                state_q      <= StDone;
+                done_words_q <= wpos_sh_q;
+                state_q <= StDone;
               end else begin
-                wpos_q <= wpos_q + 16'd1;
-                ret_stk_q[ret_sp_q[2:0]] <= mpc_q + 16'd1;
+                wpos_q <= wpos_p1_w; wpos_sh_q <= wpos_p1_w; wpos_ok_q <= wpos_p1_ok_w;
                 ret_sp_q <= ret_sp_q + 4'd1;
                 mpc_q    <= chain_tgt_q;
                 cpos_q   <= cpos_q + 4'd1;
-                state_q  <= StOpF;
+                state_q <= StOpF;
               end
             end
           end
 
           StConstCp: begin
-            if (!wpos_ok) begin
+            if (!wpos_ok_q) begin
               fault_q      <= 1'b1;
-              done_words_q <= wpos_q;
-              state_q      <= StDone;
+              done_words_q <= wpos_sh_q;
+              state_q <= StDone;
             end else if (rep_done_i) begin
               if (rep_err_i) begin
                 fault_q      <= 1'b1;
-                done_words_q <= wpos_q;
-                state_q      <= StDone;
+                done_words_q <= wpos_sh_q;
+                state_q <= StDone;
               end else begin
-                wpos_q <= wpos_q + 16'd1;
-                ridx_q <= ridx_q + 16'd1;
+                wpos_q <= wpos_p1_w; wpos_sh_q <= wpos_p1_w; wpos_ok_q <= wpos_p1_ok_w;
+                ridx_q <= ridx_p1_w;
                 if (cnt_q == 16'd1) begin
-                  mpc_q   <= mpc_q + 16'd1;
+                  mpc_q <= mpc_q + 16'd1;
                   state_q <= StOpF;
                 end else begin
                   cnt_q <= cnt_q - 16'd1;
@@ -762,38 +806,32 @@ module g6lc_apu_vnrep
             end
           end
 
-          // serialized read->write pair per emitted word: read phase
-          // issues the CS word (cnt_q counts reads still to issue,
-          // decremented at accept; blob_first_q covers the count-lo
-          // read), the captured word is written out in write phase
           StBlob: begin
             if (!blob_ph_q) begin
               if (cs_rvalid_i) begin
                 if (cs_err_i) begin
                   fault_q      <= 1'b1;
-                  done_words_q <= wpos_q;
-                  state_q      <= StDone;
+                  done_words_q <= wpos_sh_q;
+                  state_q <= StDone;
                 end else begin
-                  rd_data_q <= cs_rdata_i;
                   blob_ph_q <= 1'b1;
                 end
               end
-            end else if (!wpos_ok) begin
+            end else if (!wpos_ok_q) begin
               fault_q      <= 1'b1;
-              done_words_q <= wpos_q;
-              state_q      <= StDone;
+              done_words_q <= wpos_sh_q;
+              state_q <= StDone;
             end else if (rep_done_i) begin
               if (rep_err_i) begin
                 fault_q      <= 1'b1;
-                done_words_q <= wpos_q;
-                state_q      <= StDone;
+                done_words_q <= wpos_sh_q;
+                state_q <= StDone;
               end else begin
-                wpos_q    <= wpos_q + 16'd1;
+                wpos_q <= wpos_p1_w; wpos_sh_q <= wpos_p1_w; wpos_ok_q <= wpos_p1_ok_w;
                 blob_ph_q <= 1'b0;
-                // emits = count pair + payload = words + 2 words
                 if (blob_em_q ==
                     16'(op_q.blob[rom_a[0]].words) + 16'd1) begin
-                  mpc_q   <= mpc_q + 16'd1;
+                  mpc_q <= mpc_q + 16'd1;
                   state_q <= StOpF;
                 end else begin
                   blob_em_q <= blob_em_q + 16'd1;
@@ -803,22 +841,22 @@ module g6lc_apu_vnrep
           end
 
           StXbuf: begin
-            if (!wpos_ok || {1'b0, ecur_q} >= {1'b0, exec_n_i}) begin
+            if (!wpos_ok_q || (ecur_q >= exec_n_i)) begin
               fault_q      <= 1'b1;
-              done_words_q <= wpos_q;
-              state_q      <= StDone;
+              done_words_q <= wpos_sh_q;
+              state_q <= StDone;
             end else if (rep_done_i) begin
               if (rep_err_i) begin
                 fault_q      <= 1'b1;
-                done_words_q <= wpos_q;
-                state_q      <= StDone;
+                done_words_q <= wpos_sh_q;
+                state_q <= StDone;
               end else begin
-                wpos_q    <= wpos_q + 16'd1;
+                wpos_q <= wpos_p1_w; wpos_sh_q <= wpos_p1_w; wpos_ok_q <= wpos_p1_ok_w;
                 ecur_q    <= ecur_q + 16'd1;
                 exec_lo_q <= exec_hi_q;
                 exec_hi_q <= exec_p2_raw_w;
                 if (cnt_q <= 16'd1) begin
-                  mpc_q   <= mpc_q + 16'd1;
+                  mpc_q <= mpc_q + 16'd1;
                   state_q <= StOpF;
                 end else begin
                   cnt_q <= cnt_q - 16'd1;
@@ -827,60 +865,71 @@ module g6lc_apu_vnrep
             end
           end
 
+          StChainScanF: begin
+            scan_w_q <= scan_raw_w;
+            state_q <= StChainScan;
+          end
+
           StChainScan: begin
             if (32'(tcur_q) >= APU_VN_CHAIN_WORDS ||
                 (scan_w != 48'h0 && scan_w[31:0] == node_st_q &&
-                 !wpos_ok)) begin
+                 !wpos_ok_q)) begin
               fault_q      <= 1'b1;
-              done_words_q <= wpos_q;
-              state_q      <= StDone;
+              done_words_q <= wpos_sh_q;
+              state_q <= StDone;
             end else if (scan_w == 48'h0) begin
-              // not a member of this reply table: skip the node
-              cpos_q  <= cpos_q + 4'd1;
-              state_q <= StChkNext;
+              cpos_q <= cpos_q + 4'd1;
+              state_q <= StChainFetch;
             end else if (scan_w[31:0] == node_st_q) begin
               if (rep_done_i) begin
                 if (rep_err_i) begin
                   fault_q      <= 1'b1;
-                  done_words_q <= wpos_q;
-                  state_q      <= StDone;
+                  done_words_q <= wpos_sh_q;
+                  state_q <= StDone;
                 end else begin
-                  wpos_q      <= wpos_q + 16'd1;
+                  wpos_q <= wpos_p1_w; wpos_sh_q <= wpos_p1_w; wpos_ok_q <= wpos_p1_ok_w;
                   tmp_q       <= 32'h0;
                   chain_tgt_q <= scan_w[47:32];
-                  state_q     <= StEmit2;
+                  state_q <= StEmit2;
                 end
               end
             end else begin
               tcur_q <= tcur_q + 16'd1;
+              state_q <= StChainScanF;
             end
+          end
+
+          StChainFetch: begin
+            chain_w_q    <= chain_raw_w;
+            chain_zero_q <= (chain_raw_w == 48'h0);
+            state_q <= StChkNext;
           end
 
           StChkNext: begin
             if (cpos_q >= op_q.chain_n) begin
-              if (!wpos_ok) begin
+              if (!wpos_ok_q) begin
                 fault_q      <= 1'b1;
-                done_words_q <= wpos_q;
-                state_q      <= StDone;
+                done_words_q <= wpos_sh_q;
+                state_q <= StDone;
               end else if (rep_done_i) begin
                 if (rep_err_i) begin
                   fault_q      <= 1'b1;
-                  done_words_q <= wpos_q;
-                  state_q      <= StDone;
+                  done_words_q <= wpos_sh_q;
+                  state_q <= StDone;
                 end else begin
-                  wpos_q  <= wpos_q + 16'd1;
-                  tmp_q   <= 32'h0;
+                  wpos_q <= wpos_p1_w; wpos_sh_q <= wpos_p1_w; wpos_ok_q <= wpos_p1_ok_w;
+                  tmp_q <= 32'h0;
                   state_q <= StEmit2;
                 end
               end
-            end else if (chain_w == 48'h0) begin
+            end else if (chain_zero_q) begin
               fault_q      <= 1'b1;
-              done_words_q <= wpos_q;
-              state_q      <= StDone;
+              done_words_q <= wpos_sh_q;
+              state_q <= StDone;
             end else begin
               node_st_q <= chain_w[31:0];
               tcur_q    <= 16'(rom_b);
-              state_q   <= StChainScan;
+              state_q <= StChainScanF;
             end
           end
 

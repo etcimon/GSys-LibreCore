@@ -157,7 +157,7 @@ module g6lc_apu_objtab
     logic [15:0]        alloc_gen_q;
     // RETIRE_LAZY: the in-flight retire came from a zombie's last
     // UNPIN -> the completion status is ZDONE, not OK
-    logic               ret_zdone_q;
+    logic               ret_zdone_q, res_unpin_zomb_q, res_has_ref_q, res_has_pin_q;
     // unlink subroutine
     apu_objent_mem_t    unl_rec_q;   // the dying entry's record
     logic               unl_kind_q;  // 0 = ctx list, 1 = kind list
@@ -338,7 +338,8 @@ module g6lc_apu_objtab
         res_nogen_q <= 1'b0; res_st_q <= ResMiss; res_slot_q <= '0;
         res_rec_q <= '0; res_hdl_q <= 1'b0;
         hit_slot_q <= '0; wr_rec_q <= '0; wr_slot_q <= '0;
-        ret_zdone_q <= 1'b0;
+        ret_zdone_q <= 1'b0; res_unpin_zomb_q <= 1'b0;
+        res_has_ref_q <= 1'b0; res_has_pin_q <= 1'b0;
         par_rec_q <= '0; par_slot_q <= '0;
         alloc_bucket_q <= '0; alloc_gen_q <= '0;
         unl_rec_q <= '0; unl_kind_q <= 1'b0;
@@ -360,105 +361,87 @@ module g6lc_apu_objtab
           state_q  <= om_ret_q;
         end
 
-        // ---------------- request accept ---------------------------------
+        // ---------------- request accept (A22 parallel unique case) ------
         StIdle: if (req_valid_i) begin
           req_q <= req_i;
-          if (req_i.op == APU_OBJTAB_OP_RESET_CTX) begin
-            // §5a write-back point: flush dirty entry lines before
-            // the ctx-list walk
-            scan_kids_q <= 1'b0;
-            scan_ovl_q  <= 1'b0;
-            scan_bind_q <= 1'b0;
-            pinned_q    <= '0;
-            om_call(APU_OMT_FLUSH, '0, '0, '0, '0, StScanRdInit);
-          end else if (req_i.op == APU_OBJTAB_OP_SCAN_OVL) begin
-            scan_ovl_q <= 1'b1;
-            walk_q     <= mem_head_q;
-            state_q    <= StScanRd;
-          end else if (req_i.op == APU_OBJTAB_OP_SCAN_BIND) begin
-            // §12.3 C alias unbind: read-only walk of req.ctx's list
-            scan_bind_q <= 1'b1;
-            scan_ovl_q  <= 1'b0;
-            walk_q      <= ctx_head_q[cidx(req_i.ctx)];
-            state_q     <= StScanRd;
-          end else if (req_i.op == APU_OBJTAB_OP_RETIRE_KIDS) begin
-            if (32'(req_i.id[15:0]) >= 32'(ObjEntries)) begin
-              cpl_q   <= '{status: APU_OBJTAB_MISS, handle: '0,
-                           entry: '0};
-              state_q <= StCpl;
-            end else begin
+          unique case (req_i.op)
+            APU_OBJTAB_OP_RESET_CTX: begin
+              scan_kids_q <= 1'b0;
+              scan_ovl_q  <= 1'b0;
+              scan_bind_q <= 1'b0;
+              pinned_q    <= '0;
+              om_call(APU_OMT_FLUSH, '0, '0, '0, '0, StScanRdInit);
+            end
+            APU_OBJTAB_OP_SCAN_OVL: begin
+              scan_ovl_q <= 1'b1;
+              walk_q     <= mem_head_q;
+              state_q    <= StScanRd;
+            end
+            APU_OBJTAB_OP_SCAN_BIND: begin
+              scan_bind_q <= 1'b1;
+              scan_ovl_q  <= 1'b0;
+              walk_q      <= ctx_head_q[cidx(req_i.ctx)];
+              state_q     <= StScanRd;
+            end
+            APU_OBJTAB_OP_RETIRE_KIDS: begin
               rtk_slot_q  <= req_i.id[15:0];
               rtk_par_q   <= 1'b0;
               pinned_q    <= '0;
               scan_kids_q <= 1'b1;
               scan_ovl_q  <= 1'b0;
               scan_bind_q <= 1'b0;
-              // the walk covers the parent's ctx list: read the
-              // parent for its ctx
-              om_call(APU_OMT_ERD, '0, '0, req_i.id[15:0], '0,
-                      StScanParInit);
+              if (32'(req_i.id[15:0]) >= 32'(ObjEntries)) begin
+                cpl_q   <= '{status: APU_OBJTAB_MISS, handle: '0, entry: '0};
+                state_q <= StCpl;
+              end else begin
+                om_call(APU_OMT_ERD, '0, '0, req_i.id[15:0], '0, StScanParInit);
+              end
             end
-          end else if (req_i.op == APU_OBJTAB_OP_READSLOT) begin
-            res_id_q    <= req_i.id;
-            res_nogen_q <= 1'b1;
-            res_knd_q   <= req_i.kind != 6'h0;
-            res_ret_q   <= StAfter;
-            res_hdl_q   <= 1'b1;
-            if (32'(req_i.id[15:0]) >= 32'(ObjEntries)) begin
-              res_st_q <= ResMiss;
-              state_q  <= StAfter;
-            end else begin
-              om_call(APU_OMT_ERD, '0, '0, req_i.id[15:0], '0,
-                      StResHEnt);
+            APU_OBJTAB_OP_READSLOT: begin
+              res_id_q    <= req_i.id;
+              res_nogen_q <= 1'b1;
+              res_knd_q   <= req_i.kind != 6'h0;
+              res_ret_q   <= StAfter;
+              res_hdl_q   <= 1'b1;
+              if (32'(req_i.id[15:0]) >= 32'(ObjEntries)) begin
+                res_st_q <= ResMiss;
+                state_q  <= StAfter;
+              end else begin
+                om_call(APU_OMT_ERD, '0, '0, req_i.id[15:0], '0, StResHEnt);
+              end
             end
-          end else if (req_i.op == APU_OBJTAB_OP_ALLOC) begin
-            // CLAIM does the dup-probe + bucket claim in objmem
-            om_call(APU_OMT_CLAIM, req_i.id, '0, '0, '0, StClmGot);
-          end else begin
-            // kind 0 is a wildcard exactly as for READSLOT
-            res_start(req_i.id, 1'b1,
-                      req_i.kind != 6'h0, 1'b0, StAfter);
-          end
+            APU_OBJTAB_OP_ALLOC: begin
+              om_call(APU_OMT_CLAIM, req_i.id, '0, '0, '0, StClmGot);
+            end
+            default: begin
+              res_start(req_i.id, 1'b1, req_i.kind != 6'h0, 1'b0, StAfter);
+            end
+          endcase
         end
 
         // ---------------- resolve returns --------------------------------
         StResHEnt: begin
-          // ERD of a handle-addressed slot (or READSLOT)
-          res_rec_q  <= om_rsp_q.rec;
-          res_slot_q <= res_id_q[15:0];
-          if (!om_rsp_q.rec.live || zomb_blk(om_rsp_q.rec) ||
-              (!res_nogen_q &&
-               om_rsp_q.rec.gen != res_id_q[31:16])) begin
-            res_st_q <= res_nogen_q ? ResMiss : ResGen;
-            state_q  <= res_ret_q;
-          end else if (res_knd_q &&
-                       om_rsp_q.rec.kind != req_q.kind) begin
-            res_st_q <= ResKind;
-            state_q  <= res_ret_q;
-          end else begin
-            res_st_q <= ResOk;
-            state_q  <= res_ret_q;
-          end
+          res_rec_q        <= om_rsp_q.rec;
+          res_slot_q       <= res_id_q[15:0];
+          res_unpin_zomb_q <= om_rsp_q.rec.pad7 && (~|om_rsp_q.rec.pins[7:1]);
+          res_has_ref_q    <= |om_rsp_q.rec.refcnt;
+          res_has_pin_q    <= |om_rsp_q.rec.pins;
+          res_st_q         <= (!om_rsp_q.rec.live || zomb_blk(om_rsp_q.rec) ||
+                               (!res_nogen_q && om_rsp_q.rec.gen != res_id_q[31:16]))
+                              ? (res_nogen_q ? ResMiss : ResGen)
+                              : ((res_knd_q && om_rsp_q.rec.kind != req_q.kind) ? ResKind : ResOk);
+          state_q          <= res_ret_q;
         end
         StResFEnt: begin
-          if (om_rsp_q.status != APU_OMT_OK) begin
-            res_st_q <= ResMiss;
-            state_q  <= res_ret_q;
-          end else begin
-            res_rec_q  <= om_rsp_q.rec;
-            res_slot_q <= om_rsp_q.entry;
-            if (zomb_blk(om_rsp_q.rec)) begin
-              res_st_q <= ResMiss;
-              state_q  <= res_ret_q;
-            end else if (res_knd_q &&
-                         om_rsp_q.rec.kind != req_q.kind) begin
-              res_st_q <= ResKind;
-              state_q  <= res_ret_q;
-            end else begin
-              res_st_q <= ResOk;
-              state_q  <= res_ret_q;
-            end
-          end
+          res_rec_q        <= om_rsp_q.rec;
+          res_slot_q       <= om_rsp_q.entry;
+          res_unpin_zomb_q <= om_rsp_q.rec.pad7 && (~|om_rsp_q.rec.pins[7:1]);
+          res_has_ref_q    <= |om_rsp_q.rec.refcnt;
+          res_has_pin_q    <= |om_rsp_q.rec.pins;
+          res_st_q         <= (om_rsp_q.status != APU_OMT_OK || zomb_blk(om_rsp_q.rec))
+                              ? ResMiss
+                              : ((res_knd_q && om_rsp_q.rec.kind != req_q.kind) ? ResKind : ResOk);
+          state_q          <= res_ret_q;
         end
 
         // ---------------- ALLOC -------------------------------------------
@@ -616,24 +599,22 @@ module g6lc_apu_objtab
                 cpl_q   <= '{status: res_status(res_st_q), handle: '0,
                              entry: '0};
                 state_q <= StCpl;
-              end else if (res_rec_q.refcnt != 16'h0) begin
+              end else if (res_has_ref_q) begin
                 cpl_q   <= '{status: APU_OBJTAB_BUSY_CHILDREN,
                              handle: '0, entry: '0};
                 state_q <= StCpl;
-              end else if (res_rec_q.pins != 8'h0 &&
-                           req_q.op == APU_OBJTAB_OP_RETIRE) begin
-                cpl_q   <= '{status: APU_OBJTAB_PINNED, handle: '0,
-                             entry: '0};
-                state_q <= StCpl;
-              end else if (res_rec_q.pins != 8'h0) begin
-                // G3b-ii RETIRE_LAZY: the id dies now (directory
-                // tombstone) but the entry survives as a zombie until
-                // the last UNPIN retires it
-                cpl_q   <= '{status: APU_OBJTAB_OK,
-                             handle: {res_rec_q.gen, res_slot_q},
-                             entry: ent_of(res_rec_q)};
-                om_call(APU_OMT_EWR, '0, '0, res_slot_q,
-                        set_zombie(res_rec_q), StZombTomb);
+              end else if (res_has_pin_q) begin
+                if (req_q.op == APU_OBJTAB_OP_RETIRE) begin
+                  cpl_q   <= '{status: APU_OBJTAB_PINNED, handle: '0,
+                               entry: '0};
+                  state_q <= StCpl;
+                end else begin
+                  cpl_q   <= '{status: APU_OBJTAB_OK,
+                               handle: {res_rec_q.gen, res_slot_q},
+                               entry: ent_of(res_rec_q)};
+                  om_call(APU_OMT_EWR, '0, '0, res_slot_q,
+                          set_zombie(res_rec_q), StZombTomb);
+                end
               end else begin
                 hit_slot_q  <= res_slot_q;
                 par_slot_q  <= res_rec_q.parent_slot;
@@ -642,17 +623,27 @@ module g6lc_apu_objtab
                 unl_start(res_rec_q, 1'b0, StRetKindChk);
               end
             end
-            APU_OBJTAB_OP_PIN, APU_OBJTAB_OP_UNPIN: begin
+            APU_OBJTAB_OP_PIN: begin
               if (res_st_q != ResOk) begin
                 cpl_q   <= '{status: res_status(res_st_q), handle: '0,
                              entry: '0};
                 state_q <= StCpl;
-              end else if (req_q.op == APU_OBJTAB_OP_UNPIN &&
-                           res_rec_q.pad7 && res_rec_q.pins <= 8'h1) begin
-                // last pin of a zombie: run the full retire sequence;
-                // the directory id was tombstoned by RETIRE_LAZY (or
-                // left for lazy invalidation on the handle form), so
-                // res_hdl_q := 1 suppresses the redundant DTOMB
+              end else begin
+                cpl_q <= '{status: APU_OBJTAB_OK,
+                           handle: {res_rec_q.gen, res_slot_q},
+                           entry: ent_of(res_rec_q)};
+                om_call(APU_OMT_EWR, '0, '0, res_slot_q,
+                        set_pins(res_rec_q,
+                          (res_rec_q.pins == 8'hFF) ? 8'hFF : (res_rec_q.pins + 8'h1)),
+                        StCpl);
+              end
+            end
+            APU_OBJTAB_OP_UNPIN: begin
+              if (res_st_q != ResOk) begin
+                cpl_q   <= '{status: res_status(res_st_q), handle: '0,
+                             entry: '0};
+                state_q <= StCpl;
+              end else if (res_unpin_zomb_q) begin
                 res_rec_q   <= set_pins(res_rec_q, 8'h0);
                 res_hdl_q   <= 1'b1;
                 hit_slot_q  <= res_slot_q;
@@ -666,11 +657,7 @@ module g6lc_apu_objtab
                            entry: ent_of(res_rec_q)};
                 om_call(APU_OMT_EWR, '0, '0, res_slot_q,
                         set_pins(res_rec_q,
-                          req_q.op == APU_OBJTAB_OP_PIN
-                          ? (res_rec_q.pins == 8'hFF ? 8'hFF
-                             : res_rec_q.pins + 8'h1)
-                          : (res_rec_q.pins == 8'h0 ? 8'h0
-                             : res_rec_q.pins - 8'h1)),
+                          res_has_pin_q ? (res_rec_q.pins - 8'h1) : 8'h0),
                         StCpl);
               end
             end
@@ -910,70 +897,63 @@ module g6lc_apu_objtab
         end
         StScanCap: begin
           walk_rec_q <= om_rsp_q.rec;
+          swe_rec_q  <= om_rsp_q.rec;
+          swe_slot_q <= walk_q;
           walk_nxt_q <= scan_ovl_q ? om_rsp_q.rec.kind_next
                                    : om_rsp_q.rec.ctx_next;
           scan_end_q <= {32'h0, om_rsp_q.rec.aux[63:32]} + om_rsp_q.rec.size;
           state_q    <= StScanCmp;
         end
         StScanCmp: begin
-          if (scan_ovl_q) begin
-            // read-only overlap probe over the DEVICE_MEMORY list
-            if (walk_rec_q.live &&
-                walk_q != req_q.id[15:0] &&
-                (walk_rec_q.aux & APU_MEM_DEVBACKED) != 64'h0 &&
-                walk_rec_q.aux[63:32] != APU_MEM_UNBACKED &&
-                64'(walk_rec_q.aux[63:32]) < req_q.size &&
-                req_q.offset < scan_end_q) begin
-              cpl_q   <= '{status: APU_OBJTAB_OK,
-                           handle: {walk_rec_q.gen, walk_q},
-                           entry: ent_of(walk_rec_q)};
-              state_q <= StCpl;
-            end else begin
-              walk_q  <= walk_nxt_q;
-              state_q <= StScanRd;
+          unique case (1'b1)
+            scan_ovl_q: begin
+              if (walk_rec_q.live &&
+                  walk_q != req_q.id[15:0] &&
+                  (walk_rec_q.aux & APU_MEM_DEVBACKED) != 64'h0 &&
+                  walk_rec_q.aux[63:32] != APU_MEM_UNBACKED &&
+                  64'(walk_rec_q.aux[63:32]) < req_q.size &&
+                  req_q.offset < scan_end_q) begin
+                cpl_q   <= '{status: APU_OBJTAB_OK,
+                             handle: {walk_rec_q.gen, walk_q},
+                             entry: ent_of(walk_rec_q)};
+                state_q <= StCpl;
+              end else begin
+                walk_q  <= walk_nxt_q;
+                state_q <= StScanRd;
+              end
             end
-          end else if (scan_bind_q) begin
-            // read-only alias probe over req.ctx's context list:
-            // first live entry of req.kind whose aux[63:32] names the
-            // target VkDeviceMemory {gen,slot}, still mapped
-            // (bind_offset != 0), excluding the requester slot —
-            // UNMAP_BLOB keeps the shared extent alive while another
-            // mapped alias remains (vn_memory_blobs parity)
-            if (om_rsp_q.rec.live &&
-                om_rsp_q.rec.kind == req_q.kind &&
-                om_rsp_q.rec.aux[0] &&
-                om_rsp_q.rec.aux[63:32] == req_q.offset[31:0] &&
-                om_rsp_q.rec.bind_offset != 64'h0 &&
-                {om_rsp_q.rec.gen, walk_q} != req_q.id[31:0]) begin
-              cpl_q   <= '{status: APU_OBJTAB_OK,
-                           handle: {om_rsp_q.rec.gen, walk_q},
-                           entry: ent_of(om_rsp_q.rec)};
-              state_q <= StCpl;
-            end else begin
-              walk_q  <= om_rsp_q.rec.ctx_next;
-              state_q <= StScanRd;
+            scan_bind_q: begin
+              if (walk_rec_q.live &&
+                  walk_rec_q.kind == req_q.kind &&
+                  walk_rec_q.aux[0] &&
+                  (walk_rec_q.aux[47:32] == req_q.offset[15:0]) &&
+                  (walk_rec_q.aux[63:48] == req_q.offset[31:16]) &&
+                  ((|walk_rec_q.bind_offset[31:0]) || (|walk_rec_q.bind_offset[63:32])) &&
+                  ((walk_rec_q.gen != req_q.id[31:16]) || (walk_q != req_q.id[15:0]))) begin
+                cpl_q   <= '{status: APU_OBJTAB_OK,
+                             handle: {walk_rec_q.gen, walk_q},
+                             entry: ent_of(walk_rec_q)};
+                state_q <= StCpl;
+              end else begin
+                walk_q  <= walk_nxt_q;
+                state_q <= StScanRd;
+              end
             end
-          end else if (!om_rsp_q.rec.live ||
-              (scan_kids_q &&
-               om_rsp_q.rec.parent_slot != rtk_slot_q) ||
-              (!scan_kids_q &&
-               om_rsp_q.rec.ctx != req_q.ctx)) begin
-            // survivor: dead node (shouldn't normally appear —
-            // links are maintained), a non-child, or a different
-            // ctx sharing the overflow head — keep it linked
-            state_q <= StScanKeep;
-          end else if (!scan_kids_q &&
-                      om_rsp_q.rec.pins != 8'h0 &&
-                      !om_rsp_q.rec.pad7 &&
-                      om_rsp_q.rec.kind != 6'(KindSweepPins)) begin
-            pinned_q <= pinned_q + 16'h1;
-            state_q  <= StScanKeep;
-          end else begin
-            // kill: dead write, push, kind unlink, parent--
-            swe_rec_q  <= om_rsp_q.rec;
-            swe_slot_q <= walk_q;
-            state_q    <= StScanKill;
-          end
+            default: begin
+              if (!walk_rec_q.live ||
+                  (scan_kids_q ? (walk_rec_q.parent_slot != rtk_slot_q)
+                               : (walk_rec_q.ctx != req_q.ctx))) begin
+                state_q <= StScanKeep;
+              end else if (!scan_kids_q && (|walk_rec_q.pins) &&
+                           !walk_rec_q.pad7 &&
+                           (walk_rec_q.kind != 6'(KindSweepPins))) begin
+                pinned_q <= pinned_q + 16'h1;
+                state_q  <= StScanKeep;
+              end else begin
+                state_q  <= StScanKill;
+              end
+            end
+          endcase
         end
         StScanKeep: begin
           // survivor stays linked: patch its ctx_prev to the last

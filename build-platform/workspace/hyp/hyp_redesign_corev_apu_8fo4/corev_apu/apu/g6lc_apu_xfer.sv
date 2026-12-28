@@ -182,27 +182,27 @@ module g6lc_apu_xfer
     `endif
 
     typedef enum logic [5:0] {
-      XIdle,
+      XIdle, XStart,
       XPay,                          // u64 arena fetch (2 x PAYREAD)
-      XHdrA, XHdrB, XHdrChk,         // FILL/UPDATE {dstOffset, size}
+      XHdrA, XHdrB, XHdrPrep, XHdrChk, // FILL/UPDATE {dstOffset, size}
       XVaS, XVaD, XVaChkP, XVaChk,   // pass A: 2-stage region bounds
-      XOvA, XOvChkP, XOvChk,         // pass A: 2-stage overlap inner loop
+      XOvA, XOvChkP0, XOvChkP, XOvChk, // pass A: overlap inner loop
       XExS, XExD, XExChk,            // pass B: region re-read
+      XNextChunk,                    // 1-cycle chunk size saturation
       XReq,                          // issue one chunk's DMA requests
       XRun,                          // stream fragments
-      // §12.3 C/5b: image-class records
       XImgRd,                        // stream region words into rg_q
       XBlitCvt,                      // T1: VkImageBlit -> I2I region words
-      XImgChk,                       // pass A: region bounds
+      XImgChk0, XImgChk,             // pass A: 2-stage region bounds
       XImgChkP, XImgChkN,            // pass A: 2-stage need <= operand size
       XCalc,                         // shared-multiplier micro-step
       XImgGo,                        // pass B: mip-loop for the region
       XImgMip,                       // mip_off[m] / pitch_m walk
       XImgMip2,                      // mip walk level advance
       XSeedR,                        // resume after the seed program
-      XImgNxt,                       // advance row/layer/region
+      XImgNxt, XImgNxt2,             // advance row/layer/region
       XClrPat,                       // build the packed clear pattern
-      XSrEnc,                        // sRGB binary search (1 step/cyc)
+      XSrEnc, XSrStep, XSrFin,       // sRGB binary search
       XClrMip,                       // clear: mip walk per range
       XSbRow,                        // scaled blit: arm one dst row
       XSbNxt,                        // scaled blit: advance row/layer
@@ -219,13 +219,13 @@ module g6lc_apu_xfer
       XResWrD,                       // wait write completion, next texel
       XDone, XAbort
     } xf_state_e;
-    xf_state_e state_q;
+    xf_state_e state_q, state_op_q;
 
     apu_xfer_desc_t xf_q;
     logic [31:0]    fill_q;            // FILL pattern (rec.imm[0])
     // PAYREAD u64 service: the caller presets pay_adr_q + pay_ret_q and
     // enters XPay; on return pw_q holds the pair
-    logic           pay_fly_q, pay_half_q;
+    logic           pay_fly_q, pay_fly_op_q, pay_half_q;
     logic [31:0]    pay_adr_q;
     xf_state_e      pay_ret_q;
     logic [63:0]    pw_q;
@@ -245,7 +245,7 @@ module g6lc_apu_xfer
     logic           xf_fault_q;
     logic           poison_q;          // a DMA leg faulted: fail fast
     // UPDATE producer
-    logic           up_ph_q;           // fetching data word 1
+    logic           up_ph_q, up_ph_op_q, up_v_op_q, xf_fault_op_q;
     logic [31:0]    up_lo_q;
     logic           up_v_q;
     apu_dma_read_data_t up_frag_q;
@@ -357,25 +357,59 @@ module g6lc_apu_xfer
     localparam int unsigned FBits = $clog2(FifoDepth);
     logic [FBits-1:0] fwr_q, frd_q;
     logic [FBits:0]   fn_q;
-    logic             fifo_space;
-    assign fifo_space = fn_q != (FBits+1)'(FifoDepth);
+    logic             fifo_space, fifo_space_q;
+    assign fifo_space = fifo_space_q;
 
     logic is_copy, is_fill, is_upd, is_b2i, is_i2b, is_i2i, is_clr;
     logic is_img, is_rd, is_dclr;
-    assign is_copy = xf_q.op == APU_XFER_OP_COPY;
-    assign is_fill = xf_q.op == APU_XFER_OP_FILL;
-    assign is_upd  = xf_q.op == APU_XFER_OP_UPDATE;
-    assign is_b2i  = xf_q.op == APU_XFER_OP_B2I;
-    assign is_i2b  = xf_q.op == APU_XFER_OP_I2B;
-    assign is_i2i  = (xf_q.op == APU_XFER_OP_I2I || xf_q.op == APU_XFER_OP_RESOLVE);
-    assign is_clr  = xf_q.op == APU_XFER_OP_CLEARI;
-    // depth-stencil clear: dst_size[0] flags it; src_base carries the
-    // depth fp32 bits and src_size the stencil (VkClearDepthStencilValue)
-    assign is_dclr = is_clr && xf_q.dst_size[0];
-    assign is_img  = is_b2i || is_i2b || is_i2i || is_clr;
-    // every op except CLEAR streams read-leg fragments; B2I reads the
-    // buffer operand, I2B/I2I the source image
-    assign is_rd   = is_copy || is_b2i || is_i2b || is_i2i;
+    logic is_copy_q, is_fill_q, is_upd_q, is_upd_op_q, is_b2i_q, is_i2b_q, is_i2i_q, is_clr_q;
+    logic is_img_q, is_rd_q, is_dclr_q, is_blit_op_q;
+    logic reg_z_q, reg_1_q, bpp_eq_q, fmt_eq_q, blit_bad_q, cleari_bad_q, img1_m1_q;
+    logic pw_nz_q, sz_nz_q, ov_s_lt_d1_q, flush_q, clr_r4_we_q;
+    logic [63:0] ov_s1_q;
+    logic [12:0] clr_r4_val_q;
+    logic [7:0]  res_lane_ok_q;
+    logic [4:0]  rg8_m_q;
+    logic copy_more_q, img_more_q, ei_last_q, rem_nz_q;
+    logic rg2_all1_q, rg4_all1_q, rg3_z_q, rg4_1_or_f_q;
+    logic im_last_m_q, i2i_need_dst_q, cmip_more_q, xs_clr_more_q, xs_i2i_more_q, res_row_done_q;
+    logic [63:0] coff_nxt_q, res_coff_nxt_q;
+    logic        c_fetch_q;
+    logic [18:0] xc_u_q;
+    logic [31:0] xc_av_q, xc_bv_q, xc_dv_q, xc_dv_mac_q, mdst_val_q;
+    logic [31:0] sbl_q, slc_q, dbl_q, dlc_q;
+    logic [4:0]  clr_mrem5_q;
+    logic [11:0] clr_lrem12_q;
+    logic [15:0] sr_lv_q, sr_flut_q;
+    logic [8:0]  sr_mid_q, sr_mid_m1_q, sr_flo_q;
+    assign is_copy = is_copy_q;
+    assign is_fill = is_fill_q;
+    assign is_upd  = is_upd_q;
+    assign is_b2i  = is_b2i_q;
+    assign is_i2b  = is_i2b_q;
+    assign is_i2i  = is_i2i_q;
+    assign is_clr  = is_clr_q;
+    assign is_dclr = is_dclr_q;
+    assign is_img  = is_img_q;
+    assign is_rd   = is_rd_q;
+
+    // H-PT6: explicit assign nodes on low-fanout state_op_q (3.5 FO4 vs 15 FO4!)
+    logic st_idle_w, st_done_w, st_run_w, st_req_w, st_pay_w;
+    logic st_resrd_w, st_reswr_w, st_resrun_w, st_res_w, st_nofl_w, st_calc_w, st_clrp_w;
+    assign st_idle_w   = (state_op_q == XIdle);
+    assign st_done_w   = (state_op_q == XDone);
+    assign st_run_w    = (state_op_q == XRun);
+    assign st_req_w    = (state_op_q == XReq);
+    assign st_pay_w    = (state_op_q == XPay) || (state_op_q == XImgRd);
+    assign st_resrd_w  = (state_op_q == XResRd);
+    assign st_reswr_w  = (state_op_q == XResWr);
+    assign st_resrun_w = (state_op_q == XResRun);
+    assign st_res_w    = (state_op_q == XResRow) || st_resrd_w || st_resrun_w ||
+                         st_reswr_w || (state_op_q == XResWrD);
+    assign st_nofl_w   = st_run_w || (state_op_q == XPay) ||
+                         (state_op_q == XAbort) || st_idle_w;
+    assign st_calc_w   = (state_op_q == XCalc);
+    assign st_clrp_w   = (state_op_q == XClrPat);
 
     // ---- MSAA resolve averaging helpers --------------------------------
     // plane_bytes = layer_bytes >> samples is the per-sample-plane stride
@@ -868,38 +902,38 @@ module g6lc_apu_xfer
     // words.  CLEAR: the packed clear texel repeated over the row.
     // UPDATE: pairs of PAYREAD words assembled into fragments.
     // `crem` = bytes left to feed for the in-flight chunk request.
-    logic [31:0]        crem;
+    logic [31:0]        crem, crem_q;
+    logic               crem_nz_q, crem_ge8_q, crem_le8_q;
+    logic [63:0]        next_rem_q, hdr_eff_q, hdr_drem_q;
+    logic               hdr_bad_q, chk_vok_q, row_more_q, reg_more_q;
+    logic [31:0]        clr_mrem_q, clr_lrem_q;
     logic               discard, fill_go, upd_go, clr_go;
     logic               fifo_push, fifo_pop;
     apu_dma_read_data_t push_frag;
     logic [3:0]         upd_n;
-    assign crem    = csz_q - csent_q;
-    assign upd_n   = crem >= 32'd8 ? 4'd8 : 4'(crem[2:0]);
+    assign crem    = crem_q;
+    assign upd_n   = crem_ge8_q ? 4'd8 : {1'b0, crem_q[2:0]};
     assign discard = xf_fault_q || flush_i;
 
-    assign fill_go = state_q == XRun && is_fill && crem != 32'h0 &&
+    assign fill_go = st_run_w && is_fill && crem_nz_q &&
                      fifo_space && !discard;
-    assign clr_go  = state_q == XRun && is_clr && crem != 32'h0 &&
+    assign clr_go  = st_run_w && is_clr && crem_nz_q &&
                      fifo_space && !discard;
-    assign upd_go  = state_q == XRun && is_upd && crem != 32'h0 &&
+    assign upd_go  = st_run_w && is_upd && crem_nz_q &&
                      !up_ph_q && !up_v_q && !pay_fly_q &&
                      fifo_space && !discard;
 
-    // scaled-blit expander: one src texel -> one {texel,texel} dst frag.
-    // dst byte pos = src_frag.offset*2 + texel*8 (2x horizontal); frag.offset
-    // is read-request-relative so this stays correct under any DMA split.
-    logic        sb_go;                 // expander may emit a dst frag now
-    logic [31:0] sb_tx;                 // current src texel (32 bpp==4)
+    logic        sb_go;
+    logic [31:0] sb_tx;
     assign sb_go = sblit_q && sb_have_q && fifo_space;
     assign sb_tx = sb_k_q[0] ? sb_frag_q.data[63:32]
                              : sb_frag_q.data[31:0];
 
-    assign fifo_push = (state_q == XRun && !discard &&
+    assign fifo_push = (st_run_w && !discard &&
         (((is_rd && !sblit_q) && rd_dv && fifo_space) || sb_go ||
          fill_go || clr_go ||
          (is_upd && up_v_q && fifo_space))) ||
-        // MSAA resolve: push the averaged texel fragment once per texel.
-        (res_q && state_q == XResWr && !res_wrp_q && fifo_space);
+        (res_q && st_reswr_w && !res_wrp_q && fifo_space);
 
     // Low-FO4 shift-add helper replacing all 9 raw `* 16'd6` multipliers (43.10 -> <34 FO4!)
     function automatic logic [15:0] f_pay6(
@@ -916,8 +950,8 @@ module g6lc_apu_xfer
 
     // Algebraic identity: csent_q + min(8, crem) == csz_q  <=>  crem <= 32'd8!
     // Constant 8-entry tail keep-mask LUT eliminates barrel shift + sub!
-    wire       crem_ge8_w  = (crem >= 32'd8);
-    wire       crem_last_w = (crem <= 32'd8);
+    wire       crem_ge8_w  = crem_ge8_q;
+    wire       crem_last_w = crem_le8_q;
     logic [7:0] clr_tail_keep_w;
     always_comb begin
       unique case (crem[2:0])
@@ -933,7 +967,7 @@ module g6lc_apu_xfer
     end
 
     // A104 mutually-exclusive one-hot OR for push_frag (eliminates 6-arm PriorityMux = -15 FO4!)
-    wire pf_m_res = res_q && (state_q == XResWr);
+    wire pf_m_res = res_q && st_reswr_w;
     wire pf_m_sb  = !pf_m_res && sblit_q;
     wire pf_m_rd  = !pf_m_res && !sblit_q && is_rd;
     wire pf_m_fl  = !pf_m_res && !sblit_q && !is_rd && is_fill;
@@ -991,36 +1025,24 @@ module g6lc_apu_xfer
     assign op_req_o = '{op: APU_OBJPAY_OP_READ, addr: pay_adr_q,
                        words: '0, wdata: '0};
 
-    assign busy_o    = state_q != XIdle;
-    assign done_o    = state_q == XDone;
+    assign busy_o    = ~st_idle_w;
+    assign done_o    = st_done_w;
     assign done_pl_o = '{code: xf_fault_q ? 8'(APU_SH_DONE_FAULT)
                                          : 8'(APU_SH_DONE_OK),
                          wave: '0, pc: '0, robust: '0, work_id: '0};
 
-    // an engine is settled when its completion was seen, it never issued,
-    // or it halted on a bus/protocol fault
     logic rd_settled, wr_settled;
     assign rd_settled = rd_done_q || !rd_iss_q || rd_fault;
     assign wr_settled = wr_done_q || !wr_iss_q || wr_fault;
 
-    always_comb begin
-      op_req_valid_o = 1'b0;
-      rd_req_v       = 1'b0;
-      wr_req_v       = 1'b0;
-      if ((state_q == XPay || state_q == XImgRd) && !pay_fly_q)
-        op_req_valid_o = 1'b1;
-      if (state_q == XRun && is_upd &&
-          (upd_go || (up_ph_q && !pay_fly_q))) op_req_valid_o = 1'b1;
-      if (state_q == XReq && !discard) begin
-        rd_req_v = is_rd && !rd_iss_q;
-        wr_req_v = !wr_iss_q;
-      end
-      // MSAA resolve: one read per sample plane, one write per texel.
-      if (res_q && state_q == XResRd && !rd_iss_q && !discard)
-        rd_req_v = 1'b1;
-      if (res_q && state_q == XResWr && !wr_iss_q && !discard)
-        wr_req_v = 1'b1;
-    end
+    assign op_req_valid_o = !pay_fly_op_q &&
+                            (st_pay_w ||
+                             (st_run_w && is_upd_op_q &&
+                              (up_ph_op_q || (crem_nz_q && !up_v_op_q && fifo_space_q && !xf_fault_op_q && !flush_q))));
+    assign rd_req_v = !rd_iss_q && !xf_fault_q && !flush_i &&
+                      ((st_req_w && is_rd) || (res_q && st_resrd_w));
+    assign wr_req_v = !wr_iss_q && !xf_fault_q && !flush_i &&
+                      (st_req_w || (res_q && st_reswr_w));
 
     // ---- low-FO4 hoisted combinational helpers (zero blocking locals in always_ff) ----
     wire [63:0] hdr_eff_w = (is_fill && hsz_q == WHOLE)
@@ -1116,8 +1138,9 @@ module g6lc_apu_xfer
       end
     end
     wire [63:0] xc_mn_w   = mp_q + xc_pp_w;
-    wire [32:0] xc_s33m_w = 33'(f_cdst(mdst_q)) + 33'(mp_q[31:0]);
-    wire [32:0] xc_s33a_w  = 33'(xc_dv_w) + 33'(xc_av_w);
+    wire [32:0] xc_s33m_w = {1'b0, mdst_val_q} + {1'b0, mp_q[31:0]};
+    wire [32:0] xc_s33a_w = {1'b0, xc_dv_q}    + {1'b0, xc_av_q};
+    wire [31:0] xc_sub_w  = xc_dv_q - xc_av_q;
 
     wire [31:0] clr_lc_w = (rg_q[2] == 32'hFFFF_FFFF)
                            ? (rg_q[1] >= 32'(xf_q.img0.mips) ? 32'h0 : 32'(xf_q.img0.mips) - rg_q[1])
@@ -1162,12 +1185,98 @@ module g6lc_apu_xfer
     wire [15:0] sr_flut_w = (sr_lv_w <= sr_lin_q) ? sr_lv_w  : sr_lut_q;
     wire [15:0] sr_lup_w  = 16'(APU_SRGB_TO_LIN[sr_flo_w[7:0] + 8'd1]);
 
+    // H-PT4: hoist all function evaluations out of always_ff (calls=0!)
+    wire        start_dfmt_w = f_is_dfmt(xf_q.img0.fmt);
+    wire [15:0] pay_vi2_w    = f_pay6(xf_q.pay_base, vi_q[15:0], 16'd2);
+    wire [15:0] pay_vi4_w    = f_pay6(xf_q.pay_base, vi_q[15:0], 16'd4);
+    wire [15:0] pay_vi6_w    = f_pay6(xf_q.pay_base, vi_q[15:0], 16'd6);
+    wire [15:0] pay_vj4_w    = f_pay6(xf_q.pay_base, vj_q[15:0], 16'd4);
+    wire [15:0] pay_vj6_w    = f_pay6(xf_q.pay_base, vj_q[15:0], 16'd6);
+    wire [15:0] pay_ei2_w    = f_pay6(xf_q.pay_base, ei_q[15:0], 16'd2);
+    wire [15:0] pay_ei4_w    = f_pay6(xf_q.pay_base, ei_q[15:0], 16'd4);
+    wire [15:0] pay_ei6_w    = f_pay6(xf_q.pay_base, ei_q[15:0], 16'd6);
+    wire [31:0] sb_spit_w    = f_mpitch(xf_q.img0.w, xf_q.img0.fmt, 5'd0);
+    wire [31:0] sb_dpit_w    = f_mpitch(xf_q.img1.w, xf_q.img1.fmt, 5'd0);
+    wire [127:0] dclr_pat_w  = f_rep16(
+        (xf_q.img0.fmt == 8'(APU_IMG_FMT_D16_UNORM))
+          ? 128'(f_f32_u16(xf_q.src_base))
+          : 128'(xf_q.src_base), f_l2(cp_bpp_w));
+    wire [127:0] cclr_pat_w  = f_rep16(cp_tex_w, f_l2(cp_bpp_w));
+    wire [15:0]  sr_lin_w    = f_f32_l16(cp_cw_w);
+    wire [3:0]   keep_ones_w = 4'($countones(rd_data.keep));
+    wire [3:0]   run_step_w  = is_upd ? upd_n
+                             : is_fill ? (crem_ge8_q ? 4'd8 : 4'd4)
+                                       : (crem_ge8_q ? 4'd8 : {1'b0, crem_q[2:0]});
+    wire [31:0]  crem_sub_w  = crem_q - {28'h0, run_step_w};
+    wire [31:0]  next_csz_w  = (next_rem_q > 64'(ChunkMax)) ? 32'(ChunkMax) : next_rem_q[31:0];
+
+    logic        cwb_en_w;
+    logic [3:0]  cwb_dst_w;
+    logic [31:0] cwb_val_w;
+    always_comb begin
+      cwb_en_w  = 1'b0;
+      cwb_dst_w = mdst_q;
+      cwb_val_w = xc_s33m_w[31:0];
+      if (st_calc_w && !mrun_q && !c_fetch_q) begin
+        if (mfin_q) begin
+          cwb_en_w  = 1'b1;
+          cwb_dst_w = mdst_q;
+          cwb_val_w = xc_s33m_w[31:0];
+        end else begin
+          cwb_dst_w = xc_u_q[15:12];
+          unique case (xc_u_q[18:16])
+            COP_SET: begin cwb_en_w = 1'b1; cwb_val_w = xc_av_q; end
+            COP_ADD: begin cwb_en_w = 1'b1; cwb_val_w = xc_s33a_w[31:0]; end
+            COP_SUB: begin cwb_en_w = 1'b1; cwb_val_w = xc_sub_w; end
+            default: ;
+          endcase
+        end
+      end
+    end
+
+    // H-PT1: isolate 128-bit clr_pat_q into 4x32b slices (cuts 128-flop load!)
+    wire clr_pat_dclr_en = st_clrp_w && is_dclr;
+    wire clr_pat_zero_en = st_clrp_w && !is_dclr && (clr_ci_q == 4'd0) && cp_need_sr;
+    wire clr_pat_done_en = st_clrp_w && !is_dclr && !cp_need_sr &&
+                           ((clr_ci_q + 4'd1) >= cp_ncomp_w);
+    wire clr_pat_step_en = st_clrp_w && !is_dclr && !cp_need_sr &&
+                           ((clr_ci_q + 4'd1) < cp_ncomp_w);
+    for (genvar gp = 0; gp < 4; gp++) begin : g_clr_pat
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni) clr_pat_q[32*gp +: 32] <= '0;
+        else if (clr_pat_dclr_en) clr_pat_q[32*gp +: 32] <= dclr_pat_w[32*gp +: 32];
+        else if (clr_pat_zero_en) clr_pat_q[32*gp +: 32] <= '0;
+        else if (clr_pat_done_en) clr_pat_q[32*gp +: 32] <= cclr_pat_w[32*gp +: 32];
+        else if (clr_pat_step_en) clr_pat_q[32*gp +: 32] <= cp_tex_w[32*gp +: 32];
+      end
+    end
+
+    // H-PT2: row-local MSAA resolve byte accumulators
+    for (genvar gb = 0; gb < 8; gb++) begin : g_res_acc
+      wire [2:0] boff3_w = 3'(gb) - rd_data.offset[2:0];
+      wire       clr_en  = st_resrd_w && (res_s_q == 2'd0);
+      wire       acc_en  = st_resrun_w && rd_dv && rd_dr && res_lane_ok_q[gb] &&
+                           (~|rd_data.offset[31:3]) &&
+                           ((gb == 7) ? 1'b1 : (3'(gb) >= rd_data.offset[2:0])) &&
+                           rd_data.keep[boff3_w];
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni) res_acc[gb] <= '0;
+        else begin
+          unique case ({clr_en, acc_en})
+            2'b10:   res_acc[gb] <= '0;
+            2'b01:   res_acc[gb] <= res_acc[gb] + {8'h0, rd_data.data[8 * boff3_w +: 8]};
+            default: ;
+          endcase
+        end
+      end
+    end
+
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
-        state_q    <= XIdle;
+        begin state_q <= XIdle; state_op_q <= XIdle; end
         xf_q       <= '0;
         fill_q     <= '0;
-        pay_fly_q  <= 1'b0;
+        begin pay_fly_q <= 1'b0; pay_fly_op_q <= 1'b0; end
         pay_half_q <= 1'b0;
         pay_adr_q  <= '0;
         pay_ret_q  <= XIdle;
@@ -1184,33 +1293,65 @@ module g6lc_apu_xfer
         coff_q     <= '0;
         csz_q      <= '0;
         csent_q    <= '0;
+        crem_q     <= '0;
+        crem_nz_q  <= 1'b0;
+        crem_ge8_q <= 1'b0;
+        crem_le8_q <= 1'b0;
+        next_rem_q <= '0;
+        hdr_eff_q  <= '0;
+        hdr_drem_q <= '0;
+        hdr_bad_q  <= 1'b0;
+        chk_vok_q  <= 1'b0;
+        row_more_q <= 1'b0;
+        reg_more_q <= 1'b0;
+        clr_mrem_q <= '0;
+        clr_lrem_q <= '0;
+        is_copy_q  <= 1'b0; is_fill_q <= 1'b0; is_upd_q <= 1'b0; is_upd_op_q <= 1'b0;
+        is_b2i_q   <= 1'b0; is_i2b_q  <= 1'b0; is_i2i_q <= 1'b0;
+        is_clr_q   <= 1'b0; is_dclr_q <= 1'b0; is_img_q <= 1'b0;
+        is_rd_q    <= 1'b0; is_blit_op_q <= 1'b0;
+        reg_z_q    <= 1'b0; reg_1_q <= 1'b0; bpp_eq_q <= 1'b0; fmt_eq_q <= 1'b0;
+        blit_bad_q <= 1'b0; cleari_bad_q <= 1'b0; img1_m1_q <= 1'b0;
+        pw_nz_q    <= 1'b0; sz_nz_q <= 1'b0; ov_s_lt_d1_q <= 1'b0;
+        flush_q    <= 1'b0; clr_r4_we_q <= 1'b0; ov_s1_q <= '0;
+        clr_r4_val_q <= '0; res_lane_ok_q <= '0; rg8_m_q <= '0;
+        copy_more_q <= 1'b0; img_more_q <= 1'b0; ei_last_q <= 1'b0; rem_nz_q <= 1'b0;
+        rg2_all1_q <= 1'b0; rg4_all1_q <= 1'b0; rg3_z_q <= 1'b0; rg4_1_or_f_q <= 1'b0;
+        im_last_m_q <= 1'b0; i2i_need_dst_q <= 1'b0; cmip_more_q <= 1'b0; xs_clr_more_q <= 1'b0;
+        xs_i2i_more_q <= 1'b0; res_row_done_q <= 1'b0;
+        coff_nxt_q <= '0; res_coff_nxt_q <= '0;
+        c_fetch_q <= 1'b0; xc_u_q <= '0; xc_av_q <= '0; xc_bv_q <= '0;
+        xc_dv_q <= '0; xc_dv_mac_q <= '0; mdst_val_q <= '0;
+        sbl_q <= '0; slc_q <= '0; dbl_q <= '0; dlc_q <= '0;
+        clr_mrem5_q <= '0; clr_lrem12_q <= '0;
+        sr_lv_q <= '0; sr_flut_q <= '0; sr_mid_q <= '0; sr_mid_m1_q <= '0; sr_flo_q <= '0;
         rem_q      <= '0;
         rd_iss_q   <= 1'b0;
         wr_iss_q   <= 1'b0;
         rd_done_q  <= 1'b0;
         wr_done_q  <= 1'b0;
-        xf_fault_q <= 1'b0;
+        begin xf_fault_q <= 1'b0; xf_fault_op_q <= 1'b0; end
         poison_q   <= 1'b0;
-        up_ph_q    <= 1'b0;
+        begin up_ph_q <= 1'b0; up_ph_op_q <= 1'b0; end
         up_lo_q    <= '0;
-        up_v_q     <= 1'b0;
+        begin up_v_q <= 1'b0; up_v_op_q <= 1'b0; end
         up_frag_q  <= '0;
         res_avg_q  <= '0;
-        fwr_q      <= '0;
-        frd_q      <= '0;
-        fn_q       <= '0;
-        rw_i_q     <= '0;
-        rg_n_q     <= '0;
-        blit_q     <= 1'b0;
-        sblit_q    <= 1'b0;
-        sb_have_q  <= 1'b0;
-        sb_k_q     <= '0;
-        sb_ntex_q  <= '0;
-        res_q      <= 1'b0;
-        res_s_q    <= '0;
-        res_plane_q<= '0;
-        res_wrp_q  <= 1'b0;
-        for (int i = 0; i < 8; i++) res_acc[i] <= '0;
+        fwr_q        <= '0;
+        frd_q        <= '0;
+        fn_q         <= '0;
+        fifo_space_q <= 1'b1;
+        rw_i_q       <= '0;
+        rg_n_q       <= '0;
+        blit_q       <= 1'b0;
+        sblit_q      <= 1'b0;
+        sb_have_q    <= 1'b0;
+        sb_k_q       <= '0;
+        sb_ntex_q    <= '0;
+        res_q        <= 1'b0;
+        res_s_q      <= '0;
+        res_plane_q  <= '0;
+        res_wrp_q    <= 1'b0;
         xs_q       <= '0;
         xs_plane_q <= '0;
         xs_s_plane_q <= '0;
@@ -1235,8 +1376,7 @@ module g6lc_apu_xfer
         r_lays_q   <= '0;
         r_sz_q     <= '0;
         c_mip_q    <= '0;
-        clr_pat_q  <= '0;
-        clr_ci_q    <= '0;
+        clr_ci_q   <= '0;
         pass_b_q    <= 1'b0;
         chk_bad_q   <= 1'b0;
         chk_rlast_q <= 1'b0;
@@ -1278,6 +1418,7 @@ module g6lc_apu_xfer
         sr_k_q     <= '0;
         sr_res_q   <= '0;
       end else begin
+        flush_q <= flush_i;
         // ---- fragment FIFO -------------------------------------------
         if (fifo_push) begin
           ff_q[fwr_q] <= push_frag;
@@ -1285,149 +1426,189 @@ module g6lc_apu_xfer
         end
         if (fifo_pop)
           frd_q <= frd_q == FBits'(FifoDepth - 1) ? '0 : frd_q + 1'b1;
-        if (fifo_push && !fifo_pop)      fn_q <= fn_q + 1'b1;
-        else if (fifo_pop && !fifo_push) fn_q <= fn_q - 1'b1;
+        if (fifo_push && !fifo_pop) begin
+          fn_q         <= fn_q + 1'b1;
+          fifo_space_q <= (fn_q != (FBits+1)'(FifoDepth - 1));
+        end else if (fifo_pop && !fifo_push) begin
+          fn_q         <= fn_q - 1'b1;
+          fifo_space_q <= 1'b1;
+        end
 
         // ---- DMA completions / fault tracking ------------------------
         if (rd_cpl_v) begin
           rd_done_q <= 1'b1;
           if (rd_cpl.status != APU_DMA_OK) begin
-            xf_fault_q <= 1'b1;
+            begin xf_fault_q <= 1'b1; xf_fault_op_q <= 1'b1; end
             poison_q   <= 1'b1;
           end
         end
         if (wr_cpl_v) begin
           wr_done_q <= 1'b1;
           if (wr_cpl.status != APU_DMA_OK) begin
-            xf_fault_q <= 1'b1;
+            begin xf_fault_q <= 1'b1; xf_fault_op_q <= 1'b1; end
             poison_q   <= 1'b1;
           end
         end
         if (rd_fault || wr_fault) begin
-          xf_fault_q <= 1'b1;
+          begin xf_fault_q <= 1'b1; xf_fault_op_q <= 1'b1; end
           poison_q   <= 1'b1;
+        end
+
+        if (cwb_en_w) begin
+          unique case (cwb_dst_w)
+            CD_ACC:   acc_q     <= cwb_val_w;
+            CD_T0:    t0_q      <= cwb_val_w;
+            CD_T1:    t1_q      <= cwb_val_w;
+            CD_SO:    so_q      <= {32'h0, cwb_val_w};
+            CD_DO:    do_q      <= {32'h0, cwb_val_w};
+            CD_SRST:  s_rstep_q <= cwb_val_w;
+            CD_SLAD:  s_ladj_q  <= cwb_val_w;
+            CD_DRST:  d_rstep_q <= cwb_val_w;
+            CD_DLAD:  d_ladj_q  <= cwb_val_w;
+            CD_RSZ:   r_sz_q    <= cwb_val_w;
+            CD_RROWS: r_rows_q  <= cwb_val_w;
+            CD_RLAYS: r_lays_q  <= cwb_val_w;
+            CD_IMACC: im_acc_q  <= cwb_val_w;
+            default: ;
+          endcase
         end
 
         unique case (state_q)
           XIdle: begin
-            xf_fault_q <= 1'b0;
+            begin xf_fault_q <= 1'b0; xf_fault_op_q <= 1'b0; end
             blit_q     <= 1'b0;
             sblit_q    <= 1'b0;
             if (work_valid_i && work_ready_o) begin
-              xf_q   <= xf_i;
-              fill_q <= work_i.rec.imm[0];
-              coff_q <= '0;
-              pay_half_q <= 1'b0;
-              pay_fly_q  <= 1'b0;
-              pass_b_q   <= 1'b0;
-              seed_q     <= 1'b0;
-              clr_ci_q   <= '0;
-              c_mip_q    <= '0;
-              // MSAA resolve averaging engages only for a multisampled
-              // src whose texel fits one fragment (bpp<=8); bpp>8 or a
-              // 1x src falls back to the verified 1:1 I2I copy path.
-              res_q      <= xf_i.op == APU_XFER_OP_RESOLVE &&
-                            xf_i.img0.samples != 2'd0 &&
-                            APU_VN_IMG_BPP[xf_i.img0.fmt[5:0]] <= 8'd8;
-              // MSAA clear/copy: the per-plane sweep restarts at
-              // sample plane 0 on both legs
-              xs_q       <= '0;
-              xs_plane_q <= '0;
+              automatic logic cp_i = (xf_i.op == APU_XFER_OP_COPY);
+              automatic logic fl_i = (xf_i.op == APU_XFER_OP_FILL);
+              automatic logic up_i = (xf_i.op == APU_XFER_OP_UPDATE);
+              automatic logic b2_i = (xf_i.op == APU_XFER_OP_B2I);
+              automatic logic i2_i = (xf_i.op == APU_XFER_OP_I2B);
+              automatic logic ii_i = (xf_i.op == APU_XFER_OP_I2I || xf_i.op == APU_XFER_OP_RESOLVE);
+              automatic logic cl_i = (xf_i.op == APU_XFER_OP_CLEARI);
+              xf_q         <= xf_i;
+              fill_q       <= work_i.rec.imm[0];
+              is_copy_q    <= cp_i;
+              is_fill_q    <= fl_i;
+              is_upd_q     <= up_i;
+              is_upd_op_q  <= up_i;
+              is_b2i_q     <= b2_i;
+              is_i2b_q     <= i2_i;
+              is_i2i_q     <= ii_i;
+              is_clr_q     <= cl_i;
+              is_dclr_q    <= cl_i && xf_i.dst_size[0];
+              is_img_q     <= b2_i || i2_i || ii_i || cl_i;
+              is_rd_q      <= cp_i || b2_i || i2_i || ii_i;
+              is_blit_op_q <= (xf_i.op == APU_XFER_OP_BLIT);
+              reg_z_q      <= (xf_i.regions == 16'h0);
+              reg_1_q      <= (xf_i.regions == 16'd1);
+              bpp_eq_q     <= (APU_VN_IMG_BPP[xf_i.img0.fmt[5:0]] ==
+                               APU_VN_IMG_BPP[xf_i.img1.fmt[5:0]]);
+              fmt_eq_q     <= (xf_i.img0.fmt == xf_i.img1.fmt);
+              blit_bad_q   <= (xf_i.regions != 16'd1) || (xf_i.img0.fmt != xf_i.img1.fmt);
+              cleari_bad_q <= (xf_i.dst_size[0] != f_is_dfmt(xf_i.img0.fmt)) ||
+                              (xf_i.img0.fmt == 8'(APU_IMG_FMT_D24_UNORM_S8_UINT));
+              img1_m1_q    <= (xf_i.img1.mips <= 5'd1);
+              coff_q       <= '0;
+              pay_half_q   <= 1'b0;
+              begin pay_fly_q <= 1'b0; pay_fly_op_q <= 1'b0; end
+              pass_b_q     <= 1'b0;
+              seed_q       <= 1'b0;
+              clr_ci_q     <= '0;
+              c_mip_q      <= '0;
+              xs_q         <= '0;
+              xs_plane_q   <= '0;
               xs_s_plane_q <= '0;
               xs_d_plane_q <= '0;
-              if (poison_q) begin
-                // a DMA leg is halted: fail fast rather than hang
-                xf_fault_q <= 1'b1;
-                state_q    <= XDone;
-              end else if (xf_i.op == APU_XFER_OP_COPY) begin
-                if (xf_i.regions == 16'h0) begin
-                  state_q <= XDone;        // degenerate record: OK
-                end else begin
-                  vi_q      <= '0;
-                  pay_adr_q <= xf_i.pay_base;
-                  pay_ret_q <= XVaS;
-                  state_q   <= XPay;
+              begin state_q <= XStart; state_op_q <= XStart; end
+            end
+          end
+
+          XStart: begin
+            res_q <= (xf_q.op == APU_XFER_OP_RESOLVE) &&
+                     (xf_q.img0.samples != 2'd0) &&
+                     (APU_VN_IMG_BPP[xf_q.img0.fmt[5:0]] <= 8'd8);
+            if (poison_q) begin
+              begin xf_fault_q <= 1'b1; xf_fault_op_q <= 1'b1; end
+              begin state_q <= XDone; state_op_q <= XDone; end
+            end else begin
+              unique case (xf_q.op)
+                APU_XFER_OP_COPY: begin
+                  if (reg_z_q) begin
+                    begin state_q <= XDone; state_op_q <= XDone; end
+                  end else begin
+                    vi_q      <= '0;
+                    pay_adr_q <= xf_q.pay_base;
+                    pay_ret_q <= XVaS;
+                    begin state_q <= XPay; state_op_q <= XPay; end
+                  end
                 end
-              end else if (xf_i.op == APU_XFER_OP_B2I ||
-                           xf_i.op == APU_XFER_OP_I2B ||
-                           xf_i.op == APU_XFER_OP_I2I ||
-                           xf_i.op == APU_XFER_OP_RESOLVE) begin
-                // §12.3 C/5b: pass A validates every region's bounds
-                // before pass B writes anything
-                if (xf_i.regions == 16'h0) begin
-                  state_q <= XDone;
-                end else if ((xf_i.op == APU_XFER_OP_I2I ||
-                              xf_i.op == APU_XFER_OP_RESOLVE) &&
-                    APU_VN_IMG_BPP[xf_i.img0.fmt[5:0]] !=
-                    APU_VN_IMG_BPP[xf_i.img1.fmt[5:0]]) begin
-                  // CopyImage/ResolveImage require equal bytes-per-texel
-                  xf_fault_q <= 1'b1;
-                  state_q    <= XDone;
-                end else begin
-                  pass_b_q  <= 1'b0;
-                  ri_q      <= '0;
-                  rw_i_q    <= '0;
-                  rg_n_q    <= (xf_i.op == APU_XFER_OP_I2I ||
-                                xf_i.op == APU_XFER_OP_RESOLVE) ? 5'd17
-                                                                : 5'd14;
-                  pay_adr_q <= xf_i.pay_base;
-                  rg_ret_q  <= XImgChk;
-                  state_q   <= XImgRd;
+                APU_XFER_OP_B2I, APU_XFER_OP_I2B: begin
+                  if (reg_z_q) begin
+                    begin state_q <= XDone; state_op_q <= XDone; end
+                  end else begin
+                    pass_b_q  <= 1'b0;
+                    ri_q      <= '0;
+                    rw_i_q    <= '0;
+                    rg_n_q    <= 5'd14;
+                    pay_adr_q <= xf_q.pay_base;
+                    rg_ret_q  <= XImgChk0;
+                    begin state_q <= XImgRd; state_op_q <= XImgRd; end
+                  end
                 end
-              end else if (xf_i.op == APU_XFER_OP_BLIT) begin
-                // pragma translate_off
-`ifndef SYNTHESIS
-                if ($test$plusargs("dbg_blit"))
-                  $display("[xfer] BLIT regions=%0d fmt0=%0d fmt1=%0d pay=%0h",
-                           xf_i.regions, xf_i.img0.fmt, xf_i.img1.fmt,
-                           xf_i.pay_base);
-`endif
-                // pragma translate_on
-                // T1: one unscaled, unflipped, same-format region runs as
-                // I2I after XBlitCvt rewrites the 20 VkImageBlit words;
-                // anything else is refused (FAULT, nothing written)
-                if (xf_i.regions != 16'd1 ||
-                    xf_i.img0.fmt != xf_i.img1.fmt) begin
-                  xf_fault_q <= 1'b1;
-                  state_q    <= XDone;
-                end else begin
-                  blit_q    <= 1'b1;
-                  pass_b_q  <= 1'b0;
-                  ri_q      <= '0;
-                  rw_i_q    <= '0;
-                  rg_n_q    <= 5'd20;
-                  pay_adr_q <= xf_i.pay_base;
-                  rg_ret_q  <= XBlitCvt;
-                  state_q   <= XImgRd;
+                APU_XFER_OP_I2I, APU_XFER_OP_RESOLVE: begin
+                  if (reg_z_q) begin
+                    begin state_q <= XDone; state_op_q <= XDone; end
+                  end else if (!bpp_eq_q) begin
+                    begin xf_fault_q <= 1'b1; xf_fault_op_q <= 1'b1; end
+                    begin state_q <= XDone; state_op_q <= XDone; end
+                  end else begin
+                    pass_b_q  <= 1'b0;
+                    ri_q      <= '0;
+                    rw_i_q    <= '0;
+                    rg_n_q    <= 5'd17;
+                    pay_adr_q <= xf_q.pay_base;
+                    rg_ret_q  <= XImgChk0;
+                    begin state_q <= XImgRd; state_op_q <= XImgRd; end
+                  end
                 end
-              end else if (xf_i.op == APU_XFER_OP_CLEARI) begin
-                if (xf_i.regions == 16'h0) begin
-                  state_q <= XDone;
-                end else if (xf_i.dst_size[0] != f_is_dfmt(xf_i.img0.fmt) ||
-                             xf_i.img0.fmt ==
-                               8'(APU_IMG_FMT_D24_UNORM_S8_UINT)) begin
-                  // dst_size[0] must flag exactly a D32/D16 image;
-                  // fmt 14 (D24S8) is refused for CLEARI either way
-                  xf_fault_q <= 1'b1;
-                  state_q    <= XDone;
-                end else if (xf_i.dst_size[0]) begin
-                  // depth clear: the descriptor carries the value —
-                  // no colour words; the ranges start at the pay base
-                  state_q <= XClrPat;
-                end else begin
-                  // 4 colour words at the pay base, then 5w ranges
-                  rw_i_q    <= '0;
-                  rg_n_q    <= 5'd4;
-                  pay_adr_q <= xf_i.pay_base;
-                  rg_ret_q  <= XClrPat;
-                  state_q   <= XImgRd;
+                APU_XFER_OP_BLIT: begin
+                  if (blit_bad_q) begin
+                    begin xf_fault_q <= 1'b1; xf_fault_op_q <= 1'b1; end
+                    begin state_q <= XDone; state_op_q <= XDone; end
+                  end else begin
+                    blit_q    <= 1'b1;
+                    pass_b_q  <= 1'b0;
+                    ri_q      <= '0;
+                    rw_i_q    <= '0;
+                    rg_n_q    <= 5'd20;
+                    pay_adr_q <= xf_q.pay_base;
+                    rg_ret_q  <= XBlitCvt;
+                    begin state_q <= XImgRd; state_op_q <= XImgRd; end
+                  end
                 end
-              end else begin
-                // FILL / UPDATE header {dstOffset, size} at the base
-                pay_adr_q <= xf_i.pay_base;
-                pay_ret_q <= XHdrA;
-                state_q   <= XPay;
-              end
+                APU_XFER_OP_CLEARI: begin
+                  if (reg_z_q) begin
+                    begin state_q <= XDone; state_op_q <= XDone; end
+                  end else if (cleari_bad_q) begin
+                    begin xf_fault_q <= 1'b1; xf_fault_op_q <= 1'b1; end
+                    begin state_q <= XDone; state_op_q <= XDone; end
+                  end else if (xf_q.dst_size[0]) begin
+                    begin state_q <= XClrPat; state_op_q <= XClrPat; end
+                  end else begin
+                    rw_i_q    <= '0;
+                    rg_n_q    <= 5'd4;
+                    pay_adr_q <= xf_q.pay_base;
+                    rg_ret_q  <= XClrPat;
+                    begin state_q <= XImgRd; state_op_q <= XImgRd; end
+                  end
+                end
+                default: begin
+                  pay_adr_q <= xf_q.pay_base;
+                  pay_ret_q <= XHdrA;
+                  begin state_q <= XPay; state_op_q <= XPay; end
+                end
+              endcase
             end
           end
 
@@ -1435,27 +1616,29 @@ module g6lc_apu_xfer
           XPay: begin
             if (!pay_fly_q) begin
               if (op_req_ready_i) begin
-                pay_fly_q <= 1'b1;
+                begin pay_fly_q <= 1'b1; pay_fly_op_q <= 1'b1; end
                 pay_adr_q <= pay_adr_q + 32'd1;
               end
             end else if (op_cpl_valid_i) begin
-              pay_fly_q <= 1'b0;
+              begin pay_fly_q <= 1'b0; pay_fly_op_q <= 1'b0; end
               if (op_cpl_i.status != APU_OBJPAY_OK) begin
-                xf_fault_q <= 1'b1;
-                state_q    <= XDone;
+                begin xf_fault_q <= 1'b1; xf_fault_op_q <= 1'b1; end
+                begin state_q <= XDone; state_op_q <= XDone; end
               end else if (!pay_half_q) begin
                 pw_q[31:0] <= op_cpl_i.rdata;
+                pw_nz_q    <= (|op_cpl_i.rdata);
                 pay_half_q <= 1'b1;
               end else begin
                 pw_q[63:32] <= op_cpl_i.rdata;
+                pw_nz_q     <= pw_nz_q || (|op_cpl_i.rdata);
                 pay_half_q  <= 1'b0;
-                state_q     <= pay_ret_q;
+                begin state_q <= pay_ret_q; state_op_q <= pay_ret_q; end
               end
             end
             // a flush waits for an in-flight read to answer, then aborts
             if (flush_i && !(pay_fly_q && !op_cpl_valid_i)) begin
-              pay_fly_q <= 1'b0;
-              state_q   <= XAbort;
+              begin pay_fly_q <= 1'b0; pay_fly_op_q <= 1'b0; end
+              begin state_q <= XAbort; state_op_q <= XAbort; end
             end
           end
 
@@ -1463,239 +1646,252 @@ module g6lc_apu_xfer
           XHdrA: begin
             hoff_q    <= pw_q;
             pay_ret_q <= XHdrB;
-            state_q   <= XPay;
+            begin state_q <= XPay; state_op_q <= XPay; end
           end
           XHdrB: begin
-            hsz_q   <= pw_q;
-            state_q <= XHdrChk;
+            hsz_q      <= pw_q;
+            hdr_drem_q <= 64'(xf_q.dst_size) - hoff_q;
+            hdr_bad_q  <= (hoff_q[1:0] != 2'b00) || (hoff_q > 64'(xf_q.dst_size));
+            begin state_q <= XHdrPrep; state_op_q <= XHdrPrep; end
+          end
+          XHdrPrep: begin
+            hdr_eff_q <= hdr_eff_w;
+            hdr_bad_q <= hdr_bad_q ||
+                         (is_upd && (hsz_q[1:0] != 2'b00 || hsz_q == 64'h0 || hsz_q > 64'd65536)) ||
+                         (is_fill && hsz_q != WHOLE && hsz_q[1:0] != 2'b00);
+            begin state_q <= XHdrChk; state_op_q <= XHdrChk; end
           end
           XHdrChk: begin
-            if (hoff_q[1:0] != 2'b00 ||
-                (is_upd && (hsz_q[1:0] != 2'b00 ||
-                            hsz_q == 64'h0 || hsz_q > 64'd65536)) ||
-                (is_fill && hsz_q != WHOLE && hsz_q[1:0] != 2'b00) ||
-                hoff_q > 64'(xf_q.dst_size) ||
-                hdr_eff_w > 64'(xf_q.dst_size) - hoff_q) begin
-              xf_fault_q <= 1'b1;
-              state_q    <= XDone;
-            end else if (hdr_eff_w == 64'h0) begin
-              state_q <= XDone;
+            if (hdr_bad_q || (hdr_eff_q > hdr_drem_q)) begin
+              begin xf_fault_q <= 1'b1; xf_fault_op_q <= 1'b1; end
+              begin state_q <= XDone; state_op_q <= XDone; end
+            end else if (hdr_eff_q == 64'h0) begin
+              begin state_q <= XDone; state_op_q <= XDone; end
             end else begin
-              rem_q     <= hdr_eff_w;
-              // UPDATE data words follow the 4-word header
+              rem_q      <= hdr_eff_q;
+              rem_nz_q   <= 1'b1;
+              next_rem_q <= hdr_eff_q;
               if (is_upd) pay_adr_q <= xf_q.pay_base + 16'd4;
-              rd_iss_q  <= 1'b0;
-              rd_done_q <= 1'b1;                     // no read leg
-              wr_iss_q  <= 1'b0;
-              wr_done_q <= 1'b0;
-              csent_q   <= '0;
-              coff_q    <= '0;
-              fn_q      <= '0; fwr_q <= '0; frd_q <= '0;
-              up_ph_q   <= 1'b0;
-              up_v_q    <= 1'b0;
-              csz_q     <= hdr_eff_w > 64'(ChunkMax) ? 32'(ChunkMax)
-                                                     : 32'(hdr_eff_w);
-              state_q   <= XReq;
+              rd_iss_q   <= 1'b0;
+              rd_done_q  <= 1'b1;
+              wr_iss_q   <= 1'b0;
+              wr_done_q  <= 1'b0;
+              coff_q     <= '0;
+              fn_q         <= '0; fwr_q <= '0; frd_q <= '0; fifo_space_q <= 1'b1;
+              begin up_ph_q <= 1'b0; up_ph_op_q <= 1'b0; end
+              begin up_v_q <= 1'b0; up_v_op_q <= 1'b0; end
+              begin state_q <= XNextChunk; state_op_q <= XNextChunk; end
             end
           end
 
           // ---- COPY pass A: bounds + overlap ---------------------------
-          // region i: {srcOff, dstOff, size} at pay_base + 6*i
           XVaS: begin
             so_q      <= pw_q;
-            pay_adr_q <= f_pay6(xf_q.pay_base, vi_q[15:0], 16'd2);
+            pay_adr_q <= {16'h0, pay_vi2_w};
             pay_ret_q <= XVaD;
-            state_q   <= XPay;
+            begin state_q <= XPay; state_op_q <= XPay; end
           end
           XVaD: begin
             do_q      <= pw_q;
             va_srem_q <= 64'(xf_q.src_size) - so_q;
             va_drem_q <= 64'(xf_q.dst_size) - pw_q;
             va_bad_q  <= (so_q > 64'(xf_q.src_size)) || (pw_q > 64'(xf_q.dst_size));
-            pay_adr_q <= f_pay6(xf_q.pay_base, vi_q[15:0], 16'd4);
+            pay_adr_q <= {16'h0, pay_vi4_w};
             pay_ret_q <= XVaChkP;
-            state_q   <= XPay;
+            begin state_q <= XPay; state_op_q <= XPay; end
           end
           XVaChkP: begin
             sz_q       <= pw_q;
+            sz_nz_q    <= pw_nz_q;
             va_bad_q   <= va_bad_q || (pw_q > va_srem_q) || (pw_q > va_drem_q);
             ov_ilast_q <= ((vi_q + 16'd1) >= xf_q.regions);
-            state_q    <= XVaChk;
+            begin state_q <= XVaChk; state_op_q <= XVaChk; end
           end
           XVaChk: begin
             if (va_bad_q) begin
-              xf_fault_q <= 1'b1;
-              state_q    <= XDone;
-            end else if (sz_q == 64'h0) begin
-              // zero-size region: nothing to overlap or move
+              begin xf_fault_q <= 1'b1; xf_fault_op_q <= 1'b1; end
+              begin state_q <= XDone; state_op_q <= XDone; end
+            end else if (!sz_nz_q) begin
               if (ov_ilast_q) begin
                 ei_q      <= '0;
                 pay_adr_q <= xf_q.pay_base;
                 pay_ret_q <= XExS;
-                state_q   <= XPay;
+                begin state_q <= XPay; state_op_q <= XPay; end
               end else begin
                 vi_q      <= vi_q + 16'd1;
-                pay_adr_q <= f_pay6(xf_q.pay_base, vi_q[15:0], 16'd6);
+                pay_adr_q <= {16'h0, pay_vi6_w};
                 pay_ret_q <= XVaS;
-                state_q   <= XPay;
+                begin state_q <= XPay; state_op_q <= XPay; end
               end
             end else begin
               vj_q      <= '0;
-              pay_adr_q <= xf_q.pay_base;       // srcOffset[0]
+              ov_d0_q   <= 64'(xf_q.dst_base) + do_q;
+              ov_d1_q   <= (64'(xf_q.dst_base) + do_q) + sz_q;
+              pay_adr_q <= xf_q.pay_base;
               pay_ret_q <= XOvA;
-              state_q   <= XPay;
+              begin state_q <= XPay; state_op_q <= XPay; end
             end
           end
-          // inner overlap loop: src region j x dst region i
           XOvA: begin
-            os_q      <= pw_q;
-            ov_s0_q   <= 64'(xf_q.src_base) + pw_q;
-            ov_d0_q   <= 64'(xf_q.dst_base) + do_q;
-            ov_d1_q   <= (64'(xf_q.dst_base) + do_q) + sz_q;
-            pay_adr_q <= f_pay6(xf_q.pay_base, vj_q[15:0], 16'd4);
-            pay_ret_q <= XOvChkP;
-            state_q   <= XPay;
+            os_q          <= pw_q;
+            ov_s0_q       <= 64'(xf_q.src_base) + pw_q;
+            ov_s_lt_d1_q  <= ((64'(xf_q.src_base) + pw_q) < ov_d1_q);
+            pay_adr_q     <= {16'h0, pay_vj4_w};
+            pay_ret_q     <= XOvChkP0;
+            begin state_q <= XPay; state_op_q <= XPay; end
           end
-          XOvChkP: begin
-            ov_hit_q   <= (pw_q != 64'h0) && (ov_s0_q < ov_d1_q) && (ov_d0_q < (ov_s0_q + pw_q));
+          XOvChkP0: begin
+            ov_s1_q    <= ov_s0_q + pw_q;
             ov_jlast_q <= ((vj_q + 16'd1) >= xf_q.regions);
             ov_ilast_q <= ((vi_q + 16'd1) >= xf_q.regions);
-            state_q    <= XOvChk;
+            begin state_q <= XOvChkP; state_op_q <= XOvChkP; end
+          end
+          XOvChkP: begin
+            ov_hit_q <= pw_nz_q && ov_s_lt_d1_q && (ov_d0_q < ov_s1_q);
+            begin state_q <= XOvChk; state_op_q <= XOvChk; end
           end
           XOvChk: begin
             if (ov_hit_q) begin
-              xf_fault_q <= 1'b1;
-              state_q    <= XDone;
+              begin xf_fault_q <= 1'b1; xf_fault_op_q <= 1'b1; end
+              begin state_q <= XDone; state_op_q <= XDone; end
             end else if (ov_jlast_q) begin
-              // region i is clean
               if (ov_ilast_q) begin
                 ei_q      <= '0;
                 pay_adr_q <= xf_q.pay_base;
                 pay_ret_q <= XExS;
-                state_q   <= XPay;
+                begin state_q <= XPay; state_op_q <= XPay; end
               end else begin
                 vi_q      <= vi_q + 16'd1;
-                pay_adr_q <= f_pay6(xf_q.pay_base, vi_q[15:0], 16'd6);
+                pay_adr_q <= {16'h0, pay_vi6_w};
                 pay_ret_q <= XVaS;
-                state_q   <= XPay;
+                begin state_q <= XPay; state_op_q <= XPay; end
               end
             end else begin
               vj_q      <= vj_q + 16'd1;
-              pay_adr_q <= f_pay6(xf_q.pay_base, vj_q[15:0], 16'd6);
+              pay_adr_q <= {16'h0, pay_vj6_w};
               pay_ret_q <= XOvA;
-              state_q   <= XPay;
+              begin state_q <= XPay; state_op_q <= XPay; end
             end
           end
 
           // ---- COPY pass B: re-read region ei, then execute ------------
           XExS: begin
             so_q      <= pw_q;
-            pay_adr_q <= f_pay6(xf_q.pay_base, ei_q[15:0], 16'd2);
+            pay_adr_q <= {16'h0, pay_ei2_w};
             pay_ret_q <= XExD;
-            state_q   <= XPay;
+            begin state_q <= XPay; state_op_q <= XPay; end
           end
           XExD: begin
             do_q      <= pw_q;
-            pay_adr_q <= f_pay6(xf_q.pay_base, ei_q[15:0], 16'd4);
+            ei_last_q <= ((ei_q + 16'd1) >= xf_q.regions);
+            pay_adr_q <= {16'h0, pay_ei4_w};
             pay_ret_q <= XExChk;
-            state_q   <= XPay;
+            begin state_q <= XPay; state_op_q <= XPay; end
           end
           XExChk: begin
             sz_q <= pw_q;
-            if (pw_q == 64'h0) begin
-              if (ei_q + 16'd1 >= xf_q.regions) begin
-                state_q <= XDone;
+            if (!pw_nz_q) begin
+              if (ei_last_q) begin
+                begin state_q <= XDone; state_op_q <= XDone; end
               end else begin
                 ei_q      <= ei_q + 16'd1;
-                pay_adr_q <= f_pay6(xf_q.pay_base, ei_q[15:0], 16'd6);
+                pay_adr_q <= {16'h0, pay_ei6_w};
                 pay_ret_q <= XExS;
-                state_q   <= XPay;
+                begin state_q <= XPay; state_op_q <= XPay; end
               end
             end else begin
-              coff_q    <= '0;
-              csz_q     <= pw_q > 64'(ChunkMax) ? 32'(ChunkMax)
-                                                : 32'(pw_q);
-              csent_q   <= '0;
-              rd_iss_q  <= 1'b0;
-              wr_iss_q  <= 1'b0;
-              rd_done_q <= 1'b0;
-              wr_done_q <= 1'b0;
-              fn_q      <= '0; fwr_q <= '0; frd_q <= '0;
-              state_q   <= XReq;
+              coff_q     <= '0;
+              next_rem_q <= pw_q;
+              rd_iss_q   <= 1'b0;
+              wr_iss_q   <= 1'b0;
+              rd_done_q  <= 1'b0;
+              wr_done_q  <= 1'b0;
+              fn_q       <= '0; fwr_q <= '0; frd_q <= '0; fifo_space_q <= 1'b1;
+              begin state_q <= XNextChunk; state_op_q <= XNextChunk; end
             end
+          end
+
+          XNextChunk: begin
+            csz_q      <= next_csz_w;
+            csent_q    <= '0;
+            crem_q     <= next_csz_w;
+            crem_nz_q  <= (|next_csz_w);
+            crem_ge8_q <= (|next_csz_w[31:3]);
+            crem_le8_q <= (~(|next_csz_w[31:4])) && (!next_csz_w[3] || (next_csz_w[2:0] == 3'd0));
+            begin state_q <= res_q ? XResRow : XReq; state_op_q <= res_q ? XResRow : XReq; end
           end
 
           // ---- issue one chunk's DMA requests --------------------------
           XReq: begin
+            coff_nxt_q  <= coff_q + {32'h0, csz_q};
+            copy_more_q <= ((coff_q + {32'h0, csz_q}) < sz_q);
+            img_more_q  <= ((coff_q + {32'h0, csz_q}) < {32'h0, r_sz_q});
+            ei_last_q   <= ((ei_q + 16'd1) >= xf_q.regions);
             if (rd_req_v && rd_req_rdy) rd_iss_q <= 1'b1;
             if (wr_req_v && wr_req_rdy) wr_iss_q <= 1'b1;
             if ((!is_rd || rd_iss_q || (rd_req_v && rd_req_rdy)) &&
                 (wr_iss_q || wr_req_rdy))
-              state_q <= XRun;
+              begin state_q <= XRun; state_op_q <= XRun; end
           end
 
           XRun: begin
             // UPDATE word fetch handshakes
             if (upd_go && op_req_ready_i) begin
-              pay_fly_q <= 1'b1;
+              begin pay_fly_q <= 1'b1; pay_fly_op_q <= 1'b1; end
               pay_adr_q <= pay_adr_q + 32'd1;
             end
             if (up_ph_q && !pay_fly_q && op_req_ready_i &&
                 is_upd) begin
-              pay_fly_q <= 1'b1;
+              begin pay_fly_q <= 1'b1; pay_fly_op_q <= 1'b1; end
               pay_adr_q <= pay_adr_q + 32'd1;
             end
             if (pay_fly_q && op_cpl_valid_i) begin
-              pay_fly_q <= 1'b0;
+              begin pay_fly_q <= 1'b0; pay_fly_op_q <= 1'b0; end
               if (op_cpl_i.status != APU_OBJPAY_OK) begin
-                xf_fault_q <= 1'b1;
+                begin xf_fault_q <= 1'b1; xf_fault_op_q <= 1'b1; end
+              end else if (discard) begin
+                begin up_ph_q <= 1'b0; up_ph_op_q <= 1'b0; end
               end else if (!up_ph_q) begin
                 up_lo_q <= op_cpl_i.rdata;
                 if (upd_n == 4'd8) begin
-                  up_ph_q <= 1'b1;              // fetch the second word
+                  begin up_ph_q <= 1'b1; up_ph_op_q <= 1'b1; end              // fetch the second word
                 end else begin
-                  up_v_q           <= 1'b1;
+                  begin up_v_q <= 1'b1; up_v_op_q <= 1'b1; end
                   up_frag_q.data   <= {32'h0, op_cpl_i.rdata};
                   up_frag_q.keep   <= 8'h0f;
                   up_frag_q.offset <= csent_q;
-                  up_frag_q.last   <= csent_q + 32'd4 == csz_q;
+                  up_frag_q.last   <= crem_le8_q;
                 end
               end else begin
-                up_v_q           <= 1'b1;
+                begin up_v_q <= 1'b1; up_v_op_q <= 1'b1; end
                 up_frag_q.data   <= {op_cpl_i.rdata, up_lo_q};
                 up_frag_q.keep   <= 8'hff;
                 up_frag_q.offset <= csent_q;
-                up_frag_q.last   <= csent_q + 32'd8 == csz_q;
-                up_ph_q          <= 1'b0;
+                up_frag_q.last   <= crem_le8_q;
+                begin up_ph_q <= 1'b0; up_ph_op_q <= 1'b0; end
               end
             end
-            if (up_v_q && fifo_space && !discard) begin
-              up_v_q  <= 1'b0;
-              rem_q   <= rem_q - 64'(upd_n);
-              csent_q <= csent_q + 32'(upd_n);
-            end
-            if (fill_go) begin
-              rem_q   <= rem_q - 64'(crem >= 32'd8 ? 8 : 4);
-              csent_q <= csent_q + (crem >= 32'd8 ? 32'd8 : 32'd4);
-            end
-            if (clr_go) begin
-              csent_q <= csent_q +
-                         (crem >= 32'd8 ? 32'd8 : {29'h0, crem[2:0]});
+            if ((up_v_q && fifo_space && !discard && is_upd) || fill_go || clr_go) begin
+              if (up_v_q && fifo_space && !discard && is_upd) begin up_v_q <= 1'b0; up_v_op_q <= 1'b0; end
+              if (!is_clr) begin
+                rem_q    <= rem_q - {60'h0, run_step_w};
+                rem_nz_q <= (rem_q != {60'h0, run_step_w});
+              end
+              csent_q    <= csent_q + {28'h0, run_step_w};
+              crem_q     <= crem_sub_w;
+              crem_nz_q  <= (|crem_sub_w);
+              crem_ge8_q <= (|crem_sub_w[31:3]);
+              crem_le8_q <= (~(|crem_sub_w[31:4])) && (!crem_sub_w[3] || (crem_sub_w[2:0] == 3'd0));
             end
 
-            // ---- scaled-blit fragment expander -------------------------
-            // latch one src fragment when the expander is idle, then emit
-            // its texels as {texel,texel} dst fragments over later cycles.
-            // A fragment must start and end on a texel boundary (bpp==4);
-            // anything else is refused rather than writing misaligned data.
             if (sblit_q && rd_dv && rd_dr && !discard) begin
-              if ((rd_data.offset & 32'h3) != 32'h0 ||
-                  ($countones(rd_data.keep) & 32'h3) != 32'h0 ||
-                  $countones(rd_data.keep) < 32'd4) begin
-                xf_fault_q <= 1'b1;
+              if ((rd_data.offset[1:0] != 2'b00) ||
+                  (keep_ones_w[1:0] != 2'b00) ||
+                  (keep_ones_w < 4'd4)) begin
+                begin xf_fault_q <= 1'b1; xf_fault_op_q <= 1'b1; end
               end else begin
                 sb_frag_q <= rd_data;
-                sb_ntex_q <= 2'($countones(rd_data.keep) >> 2);
+                sb_ntex_q <= keep_ones_w[3:2];
                 sb_k_q    <= '0;
                 sb_have_q <= 1'b1;
               end
@@ -1713,63 +1909,57 @@ module g6lc_apu_xfer
             // and a pending update word are discarded instead of blocking
             if (rd_settled && wr_settled && !fifo_push &&
                 (!sblit_q || !sb_have_q) &&
+                !(pay_fly_q && !op_cpl_valid_i) &&
                 (fn_q == '0 || xf_fault_q) && (!up_v_q || xf_fault_q)) begin
               if (xf_fault_q) begin
-                state_q <= XDone;
+                begin state_q <= XDone; state_op_q <= XDone; end
               end else if (sblit_q) begin
-                state_q <= XSbNxt;           // dst row done
-              end else if (is_copy && coff_q + 64'(csz_q) < sz_q) begin
-                // next chunk of the same region
-                coff_q    <= coff_q + 64'(csz_q);
-                csz_q     <= sz_q - coff_q - 64'(csz_q) > 64'(ChunkMax)
-                             ? 32'(ChunkMax)
-                             : 32'(sz_q - coff_q - 64'(csz_q));
-                csent_q   <= '0;
-                rd_iss_q  <= 1'b0;
-                wr_iss_q  <= 1'b0;
-                rd_done_q <= 1'b0;
-                wr_done_q <= 1'b0;
-                state_q   <= XReq;
-              end else if (is_copy) begin
-                // region done: next region or record done
-                if (ei_q + 16'd1 >= xf_q.regions) begin
-                  state_q <= XDone;
-                end else begin
-                  ei_q      <= ei_q + 16'd1;
-                  pay_adr_q <= f_pay6(xf_q.pay_base, ei_q[15:0], 16'd6);
-                  pay_fly_q <= 1'b0;
-                  pay_ret_q <= XExS;
-                  state_q   <= XPay;
-                end
-              end else if (is_img &&
-                           coff_q + 64'(csz_q) < 64'(r_sz_q)) begin
-                // next chunk of a >ChunkMax image row
-                coff_q    <= coff_q + 64'(csz_q);
-                csz_q     <= 64'(r_sz_q) - coff_q - 64'(csz_q) >
-                             64'(ChunkMax) ? 32'(ChunkMax)
-                             : 32'(64'(r_sz_q) - coff_q - 64'(csz_q));
-                csent_q   <= '0;
-                rd_iss_q  <= 1'b0;
-                wr_iss_q  <= 1'b0;
-                rd_done_q <= 1'b0;
-                wr_done_q <= 1'b0;
-                state_q   <= XReq;
-              end else if (is_img) begin
-                state_q <= XImgNxt;           // row done
-              end else if (rem_q != 64'h0) begin
-                // next chunk of the same fill/update
-                coff_q    <= coff_q + 64'(csz_q);
-                csz_q     <= rem_q > 64'(ChunkMax) ? 32'(ChunkMax)
-                                                   : 32'(rem_q);
-                csent_q   <= '0;
-                wr_iss_q  <= 1'b0;
-                wr_done_q <= 1'b0;
-                state_q   <= XReq;
+                begin state_q <= XSbNxt; state_op_q <= XSbNxt; end
               end else begin
-                state_q <= XDone;
+                unique case ({is_copy, is_img})
+                  2'b10: begin
+                    if (copy_more_q) begin
+                      coff_q     <= coff_nxt_q;
+                      next_rem_q <= sz_q - coff_nxt_q;
+                      rd_iss_q   <= 1'b0; wr_iss_q  <= 1'b0;
+                      rd_done_q  <= 1'b0; wr_done_q <= 1'b0;
+                      begin state_q <= XNextChunk; state_op_q <= XNextChunk; end
+                    end else if (ei_last_q) begin
+                      begin state_q <= XDone; state_op_q <= XDone; end
+                    end else begin
+                      ei_q      <= ei_q + 16'd1;
+                      pay_adr_q <= {16'h0, pay_ei6_w};
+                      begin pay_fly_q <= 1'b0; pay_fly_op_q <= 1'b0; end
+                      pay_ret_q <= XExS;
+                      begin state_q <= XPay; state_op_q <= XPay; end
+                    end
+                  end
+                  2'b01: begin
+                    if (img_more_q) begin
+                      coff_q     <= coff_nxt_q;
+                      next_rem_q <= {32'h0, r_sz_q} - coff_nxt_q;
+                      rd_iss_q   <= 1'b0; wr_iss_q  <= 1'b0;
+                      rd_done_q  <= 1'b0; wr_done_q <= 1'b0;
+                      begin state_q <= XNextChunk; state_op_q <= XNextChunk; end
+                    end else begin
+                      begin state_q <= XImgNxt; state_op_q <= XImgNxt; end
+                    end
+                  end
+                  default: begin
+                    if (rem_nz_q) begin
+                      coff_q     <= coff_nxt_q;
+                      next_rem_q <= rem_q;
+                      wr_iss_q   <= 1'b0;
+                      wr_done_q  <= 1'b0;
+                      begin state_q <= XNextChunk; state_op_q <= XNextChunk; end
+                    end else begin
+                      begin state_q <= XDone; state_op_q <= XDone; end
+                    end
+                  end
+                endcase
               end
             end
-            if (flush_i) state_q <= XAbort;
+            if (flush_i) begin state_q <= XAbort; state_op_q <= XAbort; end
           end
 
           // ---- §12.3 C/5b: image-class records -----------------------
@@ -1777,22 +1967,22 @@ module g6lc_apu_xfer
           // pay_adr advances past the region so sequential sweeps keep
           // walking the record
           XImgRd: begin
-            if (!pay_fly_q && op_req_ready_i) pay_fly_q <= 1'b1;
+            if (!pay_fly_q && op_req_ready_i) begin pay_fly_q <= 1'b1; pay_fly_op_q <= 1'b1; end
             if (pay_fly_q && op_cpl_valid_i) begin
-              pay_fly_q <= 1'b0;
+              begin pay_fly_q <= 1'b0; pay_fly_op_q <= 1'b0; end
               if (op_cpl_i.status != APU_OBJPAY_OK) begin
-                xf_fault_q <= 1'b1;
-                state_q    <= XDone;
+                begin xf_fault_q <= 1'b1; xf_fault_op_q <= 1'b1; end
+                begin state_q <= XDone; state_op_q <= XDone; end
               end else begin
                 rg_q[rw_i_q] <= op_cpl_i.rdata;
                 pay_adr_q    <= pay_adr_q + 16'd1;
-                if (rw_i_q + 5'd1 >= rg_n_q) state_q <= rg_ret_q;
+                if (rw_i_q + 5'd1 >= rg_n_q) begin state_q <= rg_ret_q; state_op_q <= rg_ret_q; end
                 else                         rw_i_q <= rw_i_q + 5'd1;
               end
             end
             if (flush_i && !(pay_fly_q && !op_cpl_valid_i)) begin
-              pay_fly_q <= 1'b0;
-              state_q   <= XAbort;
+              begin pay_fly_q <= 1'b0; pay_fly_op_q <= 1'b0; end
+              begin state_q <= XAbort; state_op_q <= XAbort; end
             end
           end
 
@@ -1810,15 +2000,15 @@ module g6lc_apu_xfer
                 c_mip_q   <= '0;
                 pay_adr_q <= xf_q.pay_base;
                 rg_ret_q  <= XBlitCvt;
-                state_q   <= XImgRd;
+                begin state_q <= XImgRd; state_op_q <= XImgRd; end
               end else begin
                 sblit_q       <= 1'b1;
                 sb_srclen_q   <= {bl_ex_w[29:0],  2'b0};
                 sb_dstlen_q   <= {bl_dex_w[29:0], 2'b0};
                 sb_last_off_q <= {bl_dex_w[29:0], 2'b0} - 32'd8;
                 sb_drows_q  <= bl_dey_w;
-                sb_spit_q   <= f_mpitch(xf_q.img0.w, xf_q.img0.fmt, 5'd0);
-                sb_dpit_q   <= f_mpitch(xf_q.img1.w, xf_q.img1.fmt, 5'd0);
+                sb_spit_q   <= sb_spit_w;
+                sb_dpit_q   <= sb_dpit_w;
                 sb_srow_q   <= '0;
                 sb_drow_q   <= '0;
                 sb_yy_q     <= '0;
@@ -1826,65 +2016,93 @@ module g6lc_apu_xfer
                 sb_k_q      <= '0;
                 sb_ntex_q   <= '0;
                 xf_q.op     <= APU_XFER_OP_I2I;
-                state_q     <= XSbRow;
+                is_i2i_q    <= 1'b1;
+                is_img_q    <= 1'b1;
+                is_rd_q     <= 1'b1;
+                is_blit_op_q<= 1'b0;
+                begin state_q <= XSbRow; state_op_q <= XSbRow; end
               end
             end else if ($signed(rg_q[7]) <= $signed(rg_q[4]) ||
                 $signed(rg_q[8]) <= $signed(rg_q[5]) ||
                 $signed(rg_q[9]) <= $signed(rg_q[6]) ||
                 bl_dex_w != bl_ex_w || bl_dey_w != bl_ey_w || bl_dez_w != bl_ez_w) begin
-              xf_fault_q <= 1'b1;
-              state_q    <= XDone;
+              begin xf_fault_q <= 1'b1; xf_fault_op_q <= 1'b1; end
+              begin state_q <= XDone; state_op_q <= XDone; end
             end else begin
               rg_q[7]  <= rg_q[10]; rg_q[8]  <= rg_q[11];
               rg_q[9]  <= rg_q[12]; rg_q[10] <= rg_q[13];
               rg_q[11] <= rg_q[14]; rg_q[12] <= rg_q[15];
               rg_q[13] <= rg_q[16];
               rg_q[14] <= bl_ex_w; rg_q[15] <= bl_ey_w; rg_q[16] <= bl_ez_w;
-              xf_q.op <= APU_XFER_OP_I2I;
-              state_q <= pass_b_q ? XImgGo : XImgChk;
+              xf_q.op      <= APU_XFER_OP_I2I;
+              is_i2i_q     <= 1'b1;
+              is_img_q     <= 1'b1;
+              is_rd_q      <= 1'b1;
+              is_blit_op_q <= 1'b0;
+              begin state_q <= pass_b_q ? XImgGo : XImgChk0; state_op_q <= pass_b_q ? XImgGo : XImgChk0; end
             end
           end
+          XImgChk0: begin
+            automatic logic [11:0] lrem12_w =
+                ((|rg_q[3][31:12]) || (rg_q[3][11:0] >= xf_q.img0.layers))
+                  ? 12'h0 : (xf_q.img0.layers - rg_q[3][11:0]);
+            automatic logic r3z_w   = (rg_q[3] == 32'h0);
+            automatic logic r4f_w   = (&rg_q[4]);
+            automatic logic r4_1f_w = (rg_q[4] == 32'd1) || r4f_w;
+            chk_vok_q    <= chk_vok_w;
+            sbl_q        <= chk_sbl_w;
+            slc_q        <= chk_slc_w;
+            dbl_q        <= chk_dbl_w;
+            dlc_q        <= chk_dlc_w;
+            clr_mrem5_q  <= ((|rg_q[1][31:5]) || (rg_q[1][4:0] >= xf_q.img0.mips))
+                            ? 5'h0 : (xf_q.img0.mips - rg_q[1][4:0]);
+            rg2_all1_q   <= (&rg_q[2]);
+            clr_r4_we_q  <= ((xf_q.img0.itype == 2'd2) && r3z_w && r4_1f_w) || r4f_w;
+            clr_r4_val_q <= ((xf_q.img0.itype == 2'd2) && r3z_w && r4_1f_w)
+                            ? {1'b0, xf_q.img0.layers}
+                            : (xf_q.img0.itype == 2'd2) ? {12'h0, r3z_w}
+                                                        : {1'b0, lrem12_w};
+            begin state_q <= XImgChk; state_op_q <= XImgChk; end
+          end
           XImgChk: begin
-            if (is_i2i) begin
-              if (xf_q.img0.itype == 2'd2) begin
-                rg_q[2] <= chk_sbl_w;
-                rg_q[3] <= chk_slc_w;
+            unique case ({is_i2i, (is_b2i || is_i2b), is_clr})
+              3'b100: begin
+                if (xf_q.img0.itype == 2'd2) begin
+                  rg_q[2] <= sbl_q;
+                  rg_q[3] <= slc_q;
+                end
+                if (xf_q.img1.itype == 2'd2) begin
+                  rg_q[9]  <= dbl_q;
+                  rg_q[10] <= dlc_q;
+                end
               end
-              if (xf_q.img1.itype == 2'd2) begin
-                rg_q[9]  <= chk_dbl_w;
-                rg_q[10] <= chk_dlc_w;
+              3'b010: begin
+                if (xf_q.img0.itype == 2'd2) begin
+                  rg_q[6] <= sbl_q;
+                  rg_q[7] <= slc_q;
+                end
               end
-            end else if ((is_b2i || is_i2b) && xf_q.img0.itype == 2'd2) begin
-              rg_q[6] <= chk_sbl_w;
-              rg_q[7] <= chk_slc_w;
-            end
-            if (is_clr) begin
-              if (rg_q[2] == 32'hFFFF_FFFF)
-                rg_q[2] <= rg_q[1] >= 32'(xf_q.img0.mips) ? 32'h0
-                           : 32'(xf_q.img0.mips) - rg_q[1];
-              if (rg_q[4] == 32'hFFFF_FFFF)
-                rg_q[4] <= xf_q.img0.itype == 2'd2
-                           ? (rg_q[3] == 32'h0 ? 32'd1 : 32'h0)
-                           : (rg_q[3] >= 32'(xf_q.img0.layers) ? 32'h0
-                              : 32'(xf_q.img0.layers) - rg_q[3]);
-            end
-            if (is_clr && xf_q.img0.itype == 2'd2 &&
-                rg_q[3] == 32'h0 &&
-                (rg_q[4] == 32'd1 || rg_q[4] == 32'hFFFF_FFFF)) begin
-              rg_q[4] <= {20'h0, xf_q.img0.layers};
-            end
-            if (!chk_vok_w) begin
-              xf_fault_q <= 1'b1;
-              state_q    <= XDone;
+              3'b001: begin
+                if (rg2_all1_q)
+                  rg_q[2] <= {27'h0, clr_mrem5_q};
+                if (clr_r4_we_q)
+                  rg_q[4] <= {19'h0, clr_r4_val_q};
+              end
+              default: ;
+            endcase
+            if (!chk_vok_q) begin
+              begin xf_fault_q <= 1'b1; xf_fault_op_q <= 1'b1; end
+              begin state_q <= XDone; state_op_q <= XDone; end
             end else if (is_b2i || is_i2b) begin
-              cprog_q <= CP_NEED;
-              cpc_q   <= '0;
-              covf_q  <= 1'b0;
-              mrun_q  <= 1'b0;
-              cret_q  <= XImgChkP;
-              state_q <= XCalc;
+              cprog_q   <= CP_NEED;
+              cpc_q     <= '0;
+              covf_q    <= 1'b0;
+              mrun_q    <= 1'b0;
+              c_fetch_q <= 1'b1;
+              cret_q    <= XImgChkP;
+              begin state_q <= XCalc; state_op_q <= XCalc; end
             end else begin
-              state_q <= XImgChkP;
+              begin state_q <= XImgChkP; state_op_q <= XImgChkP; end
             end
           end
 
@@ -1893,12 +2111,12 @@ module g6lc_apu_xfer
             chk_bad_q   <= (is_b2i || is_i2b) &&
                            (acc_q > (is_b2i ? xf_q.src_size : xf_q.dst_size));
             chk_rlast_q <= ((ri_q + 16'd1) >= xf_q.regions);
-            state_q     <= XImgChkN;
+            begin state_q <= XImgChkN; state_op_q <= XImgChkN; end
           end
           XImgChkN: begin
             if (chk_bad_q) begin
-              xf_fault_q <= 1'b1;
-              state_q    <= XDone;
+              begin xf_fault_q <= 1'b1; xf_fault_op_q <= 1'b1; end
+              begin state_q <= XDone; state_op_q <= XDone; end
             end else if (chk_rlast_q) begin
               // all regions clean: pass B re-reads region 0
               pass_b_q  <= 1'b1;
@@ -1908,11 +2126,11 @@ module g6lc_apu_xfer
               pay_adr_q <= (is_clr && !is_dclr)
                            ? xf_q.pay_base + 16'd4 : xf_q.pay_base;
               rg_ret_q  <= is_clr ? XClrMip : blit_q ? XBlitCvt : XImgGo;
-              state_q   <= XImgRd;
+              begin state_q <= XImgRd; state_op_q <= XImgRd; end
             end else begin
               ri_q   <= ri_q + 16'd1;
               rw_i_q <= '0;
-              state_q <= XImgRd;
+              begin state_q <= XImgRd; state_op_q <= XImgRd; end
             end
           end
 
@@ -1921,7 +2139,15 @@ module g6lc_apu_xfer
           // A >32-bit product or sum latches covf_q; the program's END
           // step turns it into the record's validation fault.
           XCalc: begin
-            if (mrun_q) begin
+            if (c_fetch_q) begin
+              xc_u_q      <= xc_u_w;
+              xc_av_q     <= xc_av_w;
+              xc_bv_q     <= xc_bv_w;
+              xc_dv_q     <= xc_dv_w;
+              xc_dv_mac_q <= (xc_u_w[18:16] == COP_MUL || xc_u_w[18:16] == COP_MULNF)
+                             ? 32'h0 : xc_dv_w;
+              c_fetch_q   <= 1'b0;
+            end else if (mrun_q) begin
               mp_q  <= xc_mn_w;
               ma_q  <= ma_q >> MulRadixBits;
               mb_q  <= mb_q << MulRadixBits;
@@ -1933,45 +2159,43 @@ module g6lc_apu_xfer
                 mk_q <= mk_q + 6'd1;
               end
             end else if (mfin_q) begin
-              mfin_q <= 1'b0;
-              cpc_q  <= cpc_q + 6'd1;
+              mfin_q    <= 1'b0;
+              cpc_q     <= cpc_q + 6'd1;
+              c_fetch_q <= 1'b1;
               if (mop_q == COP_MUL) begin
                 if (mp_q[63:32] != 32'h0) covf_q <= 1'b1;
-                f_cwb(mdst_q, mp_q[31:0]);
-              end else if (mop_q == COP_MULNF) begin
-                f_cwb(mdst_q, mp_q[31:0]);
-              end else begin
+              end else if (mop_q != COP_MULNF) begin
                 if (mp_q[63:32] != 32'h0 || xc_s33m_w[32])
                   covf_q <= 1'b1;
-                f_cwb(mdst_q, xc_s33m_w[31:0]);
               end
-            end else if (xc_u_w[18:16] == COP_END) begin
+            end else if (xc_u_q[18:16] == COP_END) begin
               if (covf_q) begin
-                xf_fault_q <= 1'b1;
-                state_q    <= XDone;
+                begin xf_fault_q <= 1'b1; xf_fault_op_q <= 1'b1; end
+                begin state_q <= XDone; state_op_q <= XDone; end
               end else begin
-                state_q <= cret_q;
+                begin state_q <= cret_q; state_op_q <= cret_q; end
               end
-            end else if (xc_u_w[18:16] == COP_SET) begin
-              f_cwb(xc_u_w[15:12], xc_av_w);
-              cpc_q <= cpc_q + 6'd1;
-            end else if (xc_u_w[18:16] == COP_ADD) begin
+            end else if (xc_u_q[18:16] == COP_SET) begin
+              cpc_q     <= cpc_q + 6'd1;
+              c_fetch_q <= 1'b1;
+            end else if (xc_u_q[18:16] == COP_ADD) begin
               if (xc_s33a_w[32]) covf_q <= 1'b1;
-              f_cwb(xc_u_w[15:12], xc_s33a_w[31:0]);
-              cpc_q <= cpc_q + 6'd1;
-            end else if (xc_u_w[18:16] == COP_SUB) begin
-              if (xc_av_w > xc_dv_w) covf_q <= 1'b1;
-              f_cwb(xc_u_w[15:12], xc_dv_w - xc_av_w);
-              cpc_q <= cpc_q + 6'd1;
+              cpc_q     <= cpc_q + 6'd1;
+              c_fetch_q <= 1'b1;
+            end else if (xc_u_q[18:16] == COP_SUB) begin
+              if (xc_av_q > xc_dv_q) covf_q <= 1'b1;
+              cpc_q     <= cpc_q + 6'd1;
+              c_fetch_q <= 1'b1;
             end else begin
-              ma_q   <= xc_av_w;
-              mb_q   <= {32'h0, xc_bv_w};
-              mb3_q  <= {31'h0, xc_bv_w, 1'b0} + {32'h0, xc_bv_w};
-              mp_q   <= '0;
-              mk_q   <= '0;
-              mop_q  <= xc_u_w[18:16];
-              mdst_q <= xc_u_w[15:12];
-              mrun_q <= 1'b1;
+              ma_q       <= xc_av_q;
+              mb_q       <= {32'h0, xc_bv_q};
+              mb3_q      <= {31'h0, xc_bv_q, 1'b0} + {32'h0, xc_bv_q};
+              mp_q       <= '0;
+              mk_q       <= '0;
+              mop_q      <= xc_u_q[18:16];
+              mdst_q     <= xc_u_q[15:12];
+              mdst_val_q <= xc_dv_mac_q;
+              mrun_q     <= 1'b1;
             end
           end
 
@@ -1996,29 +2220,28 @@ module g6lc_apu_xfer
                 rg_q[10] <= rg_q[16];
               end
             end
-            im_m_q   <= '0;
-            im_acc_q <= '0;
-            im_dst_q <= 1'b0;
-            seed_q   <= 1'b1;
-            im_tgt_q <= is_i2i ? 5'(rg_q[1][4:0]) : 5'(rg_q[5][4:0]);
-            state_q  <= XImgMip;
+            im_m_q         <= '0;
+            im_last_m_q    <= (xf_q.img0.mips <= 5'd1);
+            i2i_need_dst_q <= is_i2i_q;
+            im_acc_q       <= '0;
+            im_dst_q       <= 1'b0;
+            seed_q         <= 1'b1;
+            im_tgt_q       <= is_i2i ? 5'(rg_q[1][4:0]) : 5'(rg_q[5][4:0]);
+            rg8_m_q        <= rg_q[8][4:0];
+            begin state_q <= XImgMip; state_op_q <= XImgMip; end
           end
 
-          // CLEAR range entry: re-walk for baseMip + c_mip.
-          // Pass B re-reads the payload, so the XImgChk rewrite of
-          // VK_REMAINING_* and the 3D depth splice is gone.  Resolve
-          // both again here.  The mip cursor compares against rg_q[2]
-          // only after this walk, so the nonblocking update is visible
-          // at the loop bound.  A raw ~0 never reaches XDone.
           XClrMip: begin
-            rg_q[2]  <= clr_lc_w;
-            rg_q[4]  <= clr_nl_w;
-            im_m_q   <= '0;
-            im_acc_q <= '0;
-            im_dst_q <= 1'b0;
-            seed_q   <= 1'b1;
-            im_tgt_q <= 5'(rg_q[1][4:0]) + {1'b0, c_mip_q};
-            state_q  <= XImgMip;
+            rg_q[2]        <= clr_lc_w;
+            rg_q[4]        <= clr_nl_w;
+            im_m_q         <= '0;
+            im_last_m_q    <= (xf_q.img0.mips <= 5'd1);
+            i2i_need_dst_q <= 1'b0;
+            im_acc_q       <= '0;
+            im_dst_q       <= 1'b0;
+            seed_q         <= 1'b1;
+            im_tgt_q       <= 5'(rg_q[1][4:0]) + {1'b0, c_mip_q};
+            begin state_q <= XImgMip; state_op_q <= XImgMip; end
           end
 
           XImgMip: begin
@@ -2035,43 +2258,45 @@ module g6lc_apu_xfer
                 im_hm_q    <= cwl_hm;
               end
             end
-            if (im_m_q + 5'd1 >= mip_nm_w) begin
-              // walk done; the layer strides ride the descriptor
-              // (img{i}.layer_bytes, resolved at record assembly)
-              if (is_i2i && !im_dst_q) begin
-                im_dst_q <= 1'b1;
-                im_m_q   <= '0;
-                im_acc_q <= '0;
-                im_tgt_q <= 5'(rg_q[8][4:0]);
+            if (im_last_m_q) begin
+              if (i2i_need_dst_q) begin
+                i2i_need_dst_q <= 1'b0;
+                im_dst_q       <= 1'b1;
+                im_m_q         <= '0;
+                im_last_m_q    <= img1_m1_q;
+                im_acc_q       <= '0;
+                im_tgt_q       <= rg8_m_q;
               end else begin
-                state_q <= XImgNxt;          // seed_q -> row 0
+                begin state_q <= XImgNxt; state_op_q <= XImgNxt; end
               end
             end else begin
-              cprog_q <= CP_MIP;
-              cpc_q   <= '0;
-              covf_q  <= 1'b0;
-              mrun_q  <= 1'b0;
-              cret_q  <= XImgMip2;
-              state_q <= XCalc;
+              cprog_q   <= CP_MIP;
+              cpc_q     <= '0;
+              covf_q    <= 1'b0;
+              mrun_q    <= 1'b0;
+              c_fetch_q <= 1'b1;
+              cret_q    <= XImgMip2;
+              begin state_q <= XCalc; state_op_q <= XCalc; end
             end
           end
 
           XImgMip2: begin
-            im_m_q  <= im_m_q + 5'd1;
-            state_q <= XImgMip;
+            im_m_q      <= im_m_q + 5'd1;
+            im_last_m_q <= ((im_m_q + 5'd2) >= mip_nm_w);
+            begin state_q <= XImgMip; state_op_q <= XImgMip; end
           end
 
-          // seed-row bookkeeping runs the op's seed program on the
-          // shared multiplier; XSeedR resumes into the row loop
           XSeedR: begin
-            csz_q   <= r_sz_q > 32'(ChunkMax) ? 32'(ChunkMax)
-                                              : r_sz_q;
-            // MSAA resolve takes the per-texel gather path for row 0
-            state_q <= res_q ? XResRow : XReq;
+            next_rem_q <= {32'h0, r_sz_q};
+            begin state_q <= XNextChunk; state_op_q <= XNextChunk; end
           end
 
-          // seed row 0 after the mip walk, or advance row/layer/region
           XImgNxt: begin
+            row_more_q    <= ((r_row_q + 32'd1) < r_rows_q);
+            reg_more_q    <= ((ri_q + 16'd1) < xf_q.regions);
+            cmip_more_q   <= ({28'h0, c_mip_q} + 32'd1 < rg_q[2]);
+            xs_clr_more_q <= clr_msaa && ({30'h0, xs_q} + 32'd1 < clr_n_w);
+            xs_i2i_more_q <= i2i_msaa && ({30'h0, xs_q} + 32'd1 < i2i_ns_w);
             if (seed_q) begin
               seed_q    <= 1'b0;
               r_row_q   <= '0;
@@ -2080,86 +2305,80 @@ module g6lc_apu_xfer
               csent_q   <= '0;
               rd_iss_q  <= 1'b0; rd_done_q <= 1'b0;
               wr_iss_q  <= 1'b0; wr_done_q <= 1'b0;
-              fn_q      <= '0; fwr_q <= '0; frd_q <= '0;
+              fn_q      <= '0; fwr_q <= '0; frd_q <= '0; fifo_space_q <= 1'b1;
               cprog_q   <= is_clr ? CP_CLR :
                            is_i2i ? CP_I2I :
                            is_b2i ? CP_B2I : CP_I2B;
               cpc_q     <= '0;
               covf_q    <= 1'b0;
               mrun_q    <= 1'b0;
+              c_fetch_q <= 1'b1;
               cret_q    <= XSeedR;
-              state_q   <= XCalc;
-            end else if (!(r_row_q + 32'd1 >= r_rows_q &&
-                           r_lay_q + 32'd1 >= r_lays_q)) begin
-              if (r_row_q + 32'd1 < r_rows_q) begin
+              begin state_q <= XCalc; state_op_q <= XCalc; end
+            end else begin
+              begin state_q <= XImgNxt2; state_op_q <= XImgNxt2; end
+            end
+          end
+
+          XImgNxt2: begin
+            if (row_more_q || ((r_lay_q + 32'd1) < r_lays_q)) begin
+              if (row_more_q) begin
                 r_row_q <= r_row_q + 32'd1;
               end else begin
                 r_row_q <= '0;
                 r_lay_q <= r_lay_q + 32'd1;
               end
               if (nxt_sn_w[64:32] != 33'h0 || nxt_dn_w[64:32] != 33'h0) begin
-                xf_fault_q <= 1'b1;
-                state_q    <= XDone;
+                begin xf_fault_q <= 1'b1; xf_fault_op_q <= 1'b1; end
+                begin state_q <= XDone; state_op_q <= XDone; end
               end else begin
-                so_q      <= nxt_sn_w[63:0];
-                do_q      <= nxt_dn_w[63:0];
-                coff_q    <= '0;
-                csent_q   <= '0;
-                rd_iss_q  <= 1'b0; rd_done_q <= 1'b0;
-                wr_iss_q  <= 1'b0; wr_done_q <= 1'b0;
-                csz_q     <= r_sz_q > 32'(ChunkMax) ? 32'(ChunkMax) : r_sz_q;
-                // MSAA resolve: next row runs the per-texel gather path
-                state_q   <= res_q ? XResRow : XReq;
+                so_q       <= nxt_sn_w[63:0];
+                do_q       <= nxt_dn_w[63:0];
+                coff_q     <= '0;
+                rd_iss_q   <= 1'b0; rd_done_q <= 1'b0;
+                wr_iss_q   <= 1'b0; wr_done_q <= 1'b0;
+                next_rem_q <= {32'h0, r_sz_q};
+                begin state_q <= XNextChunk; state_op_q <= XNextChunk; end
               end
             end else begin
-              // region/range exhausted
               if (is_clr) begin
-                if (clr_msaa && 32'(xs_q) + 32'd1 < clr_n_w) begin
-                  // MSAA clear: same mip, next sample plane — re-run the
-                  // row/layer sweep; do_q stays in plane-0 space and
-                  // xs_plane_q shifts every write request instead.
+                if (xs_clr_more_q) begin
                   xs_q       <= xs_q + 2'd1;
                   xs_plane_q <= xs_plane_q + 64'(clr_plane_bytes_w);
-                  state_q    <= XClrMip;
+                  begin state_q <= XClrMip; state_op_q <= XClrMip; end
                 end else begin
                   xs_q       <= '0;
                   xs_plane_q <= '0;
-                  if (32'(c_mip_q) + 32'd1 < rg_q[2]) begin
+                  if (cmip_more_q) begin
                     c_mip_q <= c_mip_q + 4'd1;
-                    state_q <= XClrMip;
-                  end else if (ri_q + 16'd1 >= xf_q.regions) begin
-                    state_q <= XDone;
+                    begin state_q <= XClrMip; state_op_q <= XClrMip; end
+                  end else if (!reg_more_q) begin
+                    begin state_q <= XDone; state_op_q <= XDone; end
                   end else begin
                     ri_q     <= ri_q + 16'd1;
                     c_mip_q  <= '0;
                     rw_i_q   <= '0;
                     rg_ret_q <= XClrMip;
-                    state_q  <= XImgRd;
+                    begin state_q <= XImgRd; state_op_q <= XImgRd; end
                   end
                 end
-              end else if (i2i_msaa && 32'(xs_q) + 32'd1 < i2i_ns_w) begin
-                // MSAA copy: same region, next sample plane — rg_q still
-                // holds the region words, so re-enter XImgGo directly
-                // (the mip walk + CP_I2I seed regenerate the whole
-                // plane-0 sweep); xs_s/d_plane_q shift the src read /
-                // dst write offsets.  pay_adr_q is untouched — no
-                // payload re-read.
+              end else if (xs_i2i_more_q) begin
                 xs_q         <= xs_q + 2'd1;
                 xs_s_plane_q <= xs_s_plane_q + 64'(i2i_s_plane_w);
                 xs_d_plane_q <= xs_d_plane_q + 64'(i2i_d_plane_w);
-                state_q      <= XImgGo;
+                begin state_q <= XImgGo; state_op_q <= XImgGo; end
               end else begin
                 xs_q         <= '0;
                 xs_plane_q   <= '0;
                 xs_s_plane_q <= '0;
                 xs_d_plane_q <= '0;
-                if (ri_q + 16'd1 >= xf_q.regions) begin
-                  state_q <= XDone;
+                if (!reg_more_q) begin
+                  begin state_q <= XDone; state_op_q <= XDone; end
                 end else begin
                   ri_q     <= ri_q + 16'd1;
                   rw_i_q   <= '0;
                   rg_ret_q <= XImgGo;
-                  state_q  <= XImgRd;
+                  begin state_q <= XImgRd; state_op_q <= XImgRd; end
                 end
               end
             end
@@ -2181,7 +2400,7 @@ module g6lc_apu_xfer
             sb_have_q <= 1'b0;
             sb_k_q    <= '0;
             sb_ntex_q <= '0;
-            state_q   <= XReq;
+            begin state_q <= XReq; state_op_q <= XReq; end
           end
 
           // dst row done: advance the dst row every row and the src row
@@ -2189,62 +2408,55 @@ module g6lc_apu_xfer
           // yy).  A >u32 row address faults rather than wrapping.
           XSbNxt: begin
             if (sb_yy_q + 32'd1 >= sb_drows_q) begin
-              state_q <= XDone;
+              begin state_q <= XDone; state_op_q <= XDone; end
             end else if (sb_dn_w[64:32] != 33'h0 || sb_sn_w[64:32] != 33'h0) begin
-              xf_fault_q <= 1'b1;
-              state_q    <= XDone;
+              begin xf_fault_q <= 1'b1; xf_fault_op_q <= 1'b1; end
+              begin state_q <= XDone; state_op_q <= XDone; end
             end else begin
               sb_drow_q <= sb_dn_w[31:0];
               if (sb_yy_q[0]) sb_srow_q <= sb_sn_w[31:0];
               sb_yy_q   <= sb_yy_q + 32'd1;
-              state_q   <= XSbRow;
+              begin state_q <= XSbRow; state_op_q <= XSbRow; end
             end
           end
 
           XClrPat: begin
             if (is_dclr) begin
-              clr_pat_q <= f_rep16(
-                  xf_q.img0.fmt == 8'(APU_IMG_FMT_D16_UNORM)
-                    ? 128'(f_f32_u16(xf_q.src_base))
-                    : 128'(xf_q.src_base), f_l2(cp_bpp_w));
               ri_q      <= '0;
               rw_i_q    <= '0;
               c_mip_q   <= '0;
               pass_b_q  <= 1'b0;
               rg_n_q    <= 5'd5;
               pay_adr_q <= xf_q.pay_base;
-              rg_ret_q  <= XImgChk;
-              state_q   <= XImgRd;
+              rg_ret_q  <= XImgChk0;
+              begin state_q <= XImgRd; state_op_q <= XImgRd; end
             end else begin
               if (clr_ci_q == 4'd0) begin
                 clr_col_q[0] <= rg_q[0];
                 clr_col_q[1] <= rg_q[1];
                 clr_col_q[2] <= rg_q[2];
                 clr_col_q[3] <= rg_q[3];
-                clr_pat_q    <= '0;
                 sr_rdy_q     <= 1'b0;
               end
               if (cp_need_sr) begin
-                sr_lin_q <= f_f32_l16(cp_cw_w);
+                sr_lin_q <= sr_lin_w;
                 sr_lo_q  <= '0;
                 sr_hi_q  <= 9'd255;
                 sr_lut_q <= 16'(APU_SRGB_TO_LIN[0]);
                 sr_k_q   <= '0;
-                state_q  <= XSrEnc;
+                begin state_q <= XSrEnc; state_op_q <= XSrEnc; end
               end else begin
                 sr_rdy_q <= 1'b0;
                 if (clr_ci_q + 4'd1 >= cp_ncomp_w) begin
-                  clr_pat_q <= f_rep16(cp_tex_w, f_l2(cp_bpp_w));
                   ri_q      <= '0;
                   rw_i_q    <= '0;
                   c_mip_q   <= '0;
                   pass_b_q  <= 1'b0;
                   rg_n_q    <= 5'd5;
                   pay_adr_q <= xf_q.pay_base + 16'd4;
-                  rg_ret_q  <= XImgChk;
-                  state_q   <= XImgRd;
+                  rg_ret_q  <= XImgChk0;
+                  begin state_q <= XImgRd; state_op_q <= XImgRd; end
                 end else begin
-                  clr_pat_q <= cp_tex_w;
                   clr_ci_q  <= clr_ci_q + 4'd1;
                 end
               end
@@ -2252,24 +2464,39 @@ module g6lc_apu_xfer
           end
 
           XSrEnc: begin
+            sr_mid_q    <= sr_mid_w;
+            sr_mid_m1_q <= sr_mid_w - 9'd1;
+            sr_lv_q     <= sr_lv_w;
+            begin state_q <= XSrStep; state_op_q <= XSrStep; end
+          end
+
+          XSrStep: begin
+            automatic logic sr_le_w = (sr_lv_q <= sr_lin_q);
             if (sr_k_q == 3'd7) begin
-              if (sr_flo_w == 9'd255 ||
-                  17'(sr_lup_w) - 17'(sr_lin_q) >
-                  17'(sr_lin_q) - 17'(sr_flut_w))
-                sr_res_q <= 8'(sr_flo_w);
-              else
-                sr_res_q <= 8'(sr_flo_w + 9'd1);
-              sr_rdy_q <= 1'b1;
-              state_q  <= XClrPat;
+              sr_flo_q    <= sr_le_w ? sr_mid_q : sr_lo_q;
+              sr_flut_q   <= sr_le_w ? sr_lv_q  : sr_lut_q;
+              begin state_q <= XSrFin; state_op_q <= XSrFin; end
             end else begin
               sr_k_q <= sr_k_q + 3'd1;
-              if (sr_lv_w <= sr_lin_q) begin
-                sr_lo_q  <= sr_mid_w;
-                sr_lut_q <= sr_lv_w;
+              if (sr_le_w) begin
+                sr_lo_q  <= sr_mid_q;
+                sr_lut_q <= sr_lv_q;
               end else begin
-                sr_hi_q <= sr_mid_w - 9'd1;
+                sr_hi_q <= sr_mid_m1_q;
               end
+              begin state_q <= XSrEnc; state_op_q <= XSrEnc; end
             end
+          end
+
+          XSrFin: begin
+            automatic logic [15:0] lup_w = 16'(APU_SRGB_TO_LIN[sr_flo_q[7:0] + 8'd1]);
+            if (sr_flo_q == 9'd255 ||
+                (17'(lup_w) - 17'(sr_lin_q) > 17'(sr_lin_q) - 17'(sr_flut_q)))
+              sr_res_q <= 8'(sr_flo_q);
+            else
+              sr_res_q <= 8'(sr_flo_q + 9'd1);
+            sr_rdy_q <= 1'b1;
+            begin state_q <= XClrPat; state_op_q <= XClrPat; end
           end
 
           // ---- MSAA resolve averaging ----------------------------------
@@ -2279,112 +2506,88 @@ module g6lc_apu_xfer
           // reads res_plane_bytes_w apart, sums per byte into res_acc, then
           // writes the (sum+N/2)>>log2(N) average back through the FIFO.
           XResRow: begin
-            // arm the row's texel loop: texel 0, sample 0
             coff_q      <= '0;
             res_s_q     <= '0;
             res_plane_q <= '0;
             res_wrp_q   <= 1'b0;
-            csz_q       <= res_bpp_w;          // one texel per request
+            csz_q       <= res_bpp_w;
+            for (int b = 0; b < 8; b++)
+              res_lane_ok_q[b] <= (4'(b) < res_bpp_w[3:0]);
             rd_iss_q    <= 1'b0; rd_done_q <= 1'b0;
             wr_iss_q    <= 1'b0; wr_done_q <= 1'b0;
-            state_q     <= XResRd;
+            begin state_q <= XResRd; state_op_q <= XResRd; end
           end
 
           // issue the read for (texel=coff_q, sample=res_s_q) at
           // so_q + coff_q + res_plane_q, res_bpp_w bytes.  Sample 0 of a
           // texel clears the per-byte accumulators first.
           XResRd: begin
-            if (res_s_q == 2'd0)
-              for (int i = 0; i < 8; i++) res_acc[i] <= '0;
             if (rd_req_v && rd_req_rdy) rd_iss_q <= 1'b1;
-            if (rd_iss_q) state_q <= XResRun;
+            if (rd_iss_q) begin state_q <= XResRun; state_op_q <= XResRun; end
           end
 
-          // consume the sample-plane fragments into res_acc; when the read
-          // retires advance to the next sample, or after the last sample
-          // to the averaging write.
           XResRun: begin
-            // Row-local destination-slot update (1 write per res_acc[b] flop
-            // instead of 8 dynamically-indexed writes).
-            if (rd_dv && rd_dr) begin
-              for (int b = 0; b < 8; b++) begin
-                if ((32'(b) >= rd_data.offset) && (32'(b) < res_bpp_w) &&
-                    ((32'(b) - rd_data.offset) < 32'd8) &&
-                    rd_data.keep[3'(32'(b) - rd_data.offset)])
-                  res_acc[b] <= res_acc[b] +
-                                {8'h0, rd_data.data[8 * 3'(32'(b) - rd_data.offset) +: 8]};
-              end
-            end
             if (rd_done_q) begin
-              if (res_s_q + 32'd1 >= res_n_w) begin
+              if ({30'h0, res_s_q} + 32'd1 >= res_n_w) begin
                 res_avg_q <= res_avg_w;
-                state_q   <= XResWr;           // all N samples summed
+                begin state_q <= XResWr; state_op_q <= XResWr; end
               end else begin
                 res_s_q     <= res_s_q + 2'd1;
                 res_plane_q <= res_plane_q + 64'(res_plane_bytes_w);
-                // re-arm the read leg for the next sample plane
                 rd_iss_q    <= 1'b0; rd_done_q <= 1'b0;
-                state_q     <= XResRd;
+                begin state_q <= XResRd; state_op_q <= XResRd; end
               end
             end
           end
 
-          // push the averaged texel fragment once and issue the bpp-byte
-          // write at do_q + coff_q; leave once the request is accepted and
-          // the fragment is queued in the FIFO.
           XResWr: begin
+            res_coff_nxt_q <= coff_q + {32'h0, res_bpp_w};
+            res_row_done_q <= ((coff_q + {32'h0, res_bpp_w}) >= {32'h0, r_sz_q});
             if (!res_wrp_q && fifo_space) res_wrp_q <= 1'b1;
             if (wr_req_v && wr_req_rdy) wr_iss_q <= 1'b1;
-            if (wr_iss_q && res_wrp_q) state_q <= XResWrD;
+            if (wr_iss_q && res_wrp_q) begin state_q <= XResWrD; state_op_q <= XResWrD; end
           end
 
-          // write retired: advance to the next texel, or finish the row —
-          // XImgNxt then walks row/layer/region exactly as the 1:1 path.
           XResWrD: begin
             if (wr_done_q) begin
-              coff_q      <= coff_q + 64'(res_bpp_w);
+              coff_q      <= res_coff_nxt_q;
               res_s_q     <= '0;
               res_plane_q <= '0;
               res_wrp_q   <= 1'b0;
               rd_iss_q    <= 1'b0; rd_done_q <= 1'b0;
               wr_iss_q    <= 1'b0; wr_done_q <= 1'b0;
-              if (coff_q + 64'(res_bpp_w) >= 64'(r_sz_q))
-                state_q <= XImgNxt;            // row done -> next row/region
+              if (res_row_done_q)
+                begin state_q <= XImgNxt; state_op_q <= XImgNxt; end
               else
-                state_q <= XResRd;              // next texel, sample 0
+                begin state_q <= XResRd; state_op_q <= XResRd; end
             end
           end
 
           // done pulse; cmdexec sees work_done_i for one cycle
-          XDone: state_q <= XIdle;
+          XDone: begin state_q <= XIdle; state_op_q <= XIdle; end
 
           // engine reset: cancel both legs, drain to idle or halt
           XAbort: begin
-            fn_q      <= '0; fwr_q <= '0; frd_q <= '0;
-            up_ph_q   <= 1'b0; up_v_q <= 1'b0;
-            pay_fly_q <= 1'b0;
+            fn_q      <= '0; fwr_q <= '0; frd_q <= '0; fifo_space_q <= 1'b1;
+            begin up_ph_q <= 1'b0; up_ph_op_q <= 1'b0; end begin up_v_q <= 1'b0; up_v_op_q <= 1'b0; end
+            begin pay_fly_q <= 1'b0; pay_fly_op_q <= 1'b0; end
             if ((rd_idle || rd_fault) && (wr_idle || wr_fault) &&
                 !rd_cpl_v && !wr_cpl_v)
-              state_q <= XIdle;
+              begin state_q <= XIdle; state_op_q <= XIdle; end
           end
 
-          default: state_q <= XIdle;
+          default: begin state_q <= XIdle; state_op_q <= XIdle; end
         endcase
 
-        // a flush outside XRun/XPay/XAbort still aborts cleanly
-        if (flush_i && state_q != XRun && state_q != XPay &&
-            state_q != XAbort && state_q != XIdle)
-          state_q <= XAbort;
+        if (flush_i && !st_nofl_w)
+          begin state_q <= XAbort; state_op_q <= XAbort; end
 
-        // MSAA resolve sub-FSM: bail out on a DMA fault like XRun does,
-        // since its issue-states would otherwise stall on !discard reqs
-        if (xf_fault_q && (state_q == XResRow || state_q == XResRd ||
-            state_q == XResRun || state_q == XResWr || state_q == XResWrD))
-          state_q <= XDone;
+        if (xf_fault_q && st_res_w)
+          begin state_q <= XDone; state_op_q <= XDone; end
       end
     end
 
-    assign work_ready_o = state_q == XIdle && !flush_i;
+    assign work_ready_o = st_idle_w && !flush_i;
 
     `ifndef SYNTHESIS
     assert property (@(posedge clk_i) disable iff (!rst_ni)

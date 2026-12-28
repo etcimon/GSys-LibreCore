@@ -410,7 +410,7 @@ module g6lc_apu_rast
     // the already-allocated 128 KiB APU_RAST_SCRATCH_BYTES window.
     localparam int unsigned OFF_FSO1 = PixBeMode ? OFF_VSO : 32'h0001_0000;
 
-    typedef enum logic [7:0] {
+    typedef enum logic [8:0] {
       S_IDLE,
       S_ALLOC, S_ALLOC_W,
       S_OP,
@@ -595,7 +595,16 @@ module g6lc_apu_rast
       //     until every peer has drained its clip-ring reads
       //     (fe_peers_clp_safe_i), so clp_q/ctp_q are never overwritten
       //     under a peer's varying fetch.
-      S_PR_PUSH, S_PR_WAIT, S_CLP_WAIT
+      S_PR_PUSH, S_PR_WAIT, S_CLP_WAIT,
+      S_GA_CVT0, S_GA_IBXB, S_POST_VS, S_PR_I0A, S_PR_I0W, S_PR_RCD2,
+      S_CLR_Y, S_CLR_YSKIP, S_FLUSH_FQ,
+      S_F_PXI2, S_F_PY3, S_DZ_C2B, S_MSD_CB,
+      S_ROP_LC0, S_ROP_LC1, S_FS_OK,
+      S_DS1B, S_DS2B, S_DB1B,
+      S_BL_MMB, S_BL_F1A, S_BL_F1C,
+      S_OCB, S_CP_PDNB, S_LC_T0B,
+      S_LN_INIT2, S_LN_PIX0, S_LN_BSTEP, S_BATNEXT2,
+      S_OP_DRAW, S_GA_CVT_F16, S_GA_U8SB, S_SCAN_WRAP, S_SCAN_XWRAP, S_SCAN_XSKIP, S_SCAN_YSKIP, S_DZ_C2A, S_BL_F10, S_BL_F1B0
     } st_e;
     st_e st_q;
 
@@ -1000,6 +1009,21 @@ module g6lc_apu_rast
       n  = sh[1] ? {n[14:0], 2'h0} : n;
       n  = sh[0] ? {n[15:0], 1'b0} : n;
       return {1'b0, 8'd126 + {3'h0, hi}, n[15:0], 7'h0};
+    endfunction
+    function automatic logic [4:0] f_pxc_hi(input logic [15:0] p);
+      logic [7:0] v8; logic [3:0] v4; logic [1:0] v2; logic [3:0] idx;
+      idx[3] = |p[15:8]; v8 = idx[3] ? p[15:8] : p[7:0];
+      idx[2] = |v8[7:4]; v4 = idx[2] ? v8[7:4] : v8[3:0];
+      idx[1] = |v4[3:2]; v2 = idx[1] ? v4[3:2] : v4[1:0];
+      idx[0] = v2[1];
+      return {1'b0, idx} + 5'd1;
+    endfunction
+    function automatic logic [31:0] f_pxc_s2(
+        input logic [15:0] p, input logic [4:0] hi, input logic [4:0] sh);
+      logic [16:0] n;
+      n = {p, 1'b1} << sh[3:0];
+      return (p == 16'h0) ? 32'h3F00_0000
+                          : {1'b0, (8'd126 + {3'h0, hi}), n[15:0], 7'h0};
     endfunction
 
     function automatic logic f_scmp(input logic [2:0] op,
@@ -1538,12 +1562,21 @@ module g6lc_apu_rast
     // Low-FO4 3-level binary-tree next active varying location (0 8-step serial loop!)
     function automatic logic [3:0] f_nvar(input logic [7:0] m,
                                           input logic [3:0] cur);
-      logic [7:0] hi;
+      logic [7:0] hi, msk;
       logic [3:0] n4;
       logic [1:0] n2;
       logic [2:0] idx;
       if (cur >= 4'd7) return 4'd8;
-      hi = m & (8'hFE << cur[2:0]);
+      unique case (cur[2:0])
+        3'd0:    msk = 8'hFE;
+        3'd1:    msk = 8'hFC;
+        3'd2:    msk = 8'hF8;
+        3'd3:    msk = 8'hF0;
+        3'd4:    msk = 8'hE0;
+        3'd5:    msk = 8'hC0;
+        default: msk = 8'h80;
+      endcase
+      hi = m & msk;
       if (hi == 8'h00) return 4'd8;
       idx[2] = ~(|hi[3:0]);
       n4     = idx[2] ? hi[7:4] : hi[3:0];
@@ -1589,6 +1622,11 @@ module g6lc_apu_rast
     // is unreachable in practice; a wider gen would force truncating the
     // 32-bit resolved index and admit false hits.
     logic [30:0]  vt_gen;                   // per-draw generation serial
+    // SRAM retains tags over reset and the generation can wrap. Skip
+    // probes until this draw has actually populated the indexed slot.
+    localparam int unsigned VtSlots = (VtxCacheEntries == 0) ? 1 : VtxCacheEntries;
+    localparam int unsigned VtBits = (VtSlots == 1) ? 1 : $clog2(VtSlots);
+    logic [VtSlots-1:0] vt_filled_q;
     logic [5:0]   out_sl_q [VSB];           // assembly pos per miss
     logic [31:0]  m_idx_q  [VSB];           // resolved vertex index per miss
     // reuse_en: indexed draw, single instance, pure VS, cache present.
@@ -1604,7 +1642,7 @@ module g6lc_apu_rast
     // vso_c is the compacted VS-output ring parked at OFF_VTXC in the
     // carve slack, still served by the isrec_w window.  Kept 64-bit so
     // the +128 KiB window offset can never wrap a 32-bit base.
-    wire [63:0]  vtx_base_w = {32'h0, vsi_q} + 64'(APU_RAST_SCRATCH_BYTES);
+    wire [63:0]  vtx_base_w = apu_mp_vtx_base(vsi_q);
     wire [63:0]  vso_c_w    = {32'h0, vsi_q} + 64'(OFF_VTXC);
     // Resolved vertex index for the vertex currently being probed in
     // S_GA_IBX (mirrors the ib_i assignment there; ib_i itself only
@@ -1621,31 +1659,50 @@ module g6lc_apu_rast
     // word0 = tag, words1..20 = the VSTR post-transform record.  The
     // entry*168 product is kept in a 48-bit self-determined width (entry
     // <=390 -> <=65520) so nothing truncates before the 64-bit add.
-    // Exact shift-add constant-stride helpers: VTXC_STR=168 (VSTR 160 + 8 tag), VSTR=160 (128+32), FSIN=168 -> 0 Mul!
+    // Exact 24-bit shift-add constant-stride helpers (eliminates 64-bit carry chains!)
     function automatic logic [63:0] f_mul144(input logic [15:0] e);
-      return {41'h0, e, 7'h0} + {44'h0, e, 4'h0};
+      logic [23:0] m;
+      m = {1'b0, e, 7'h0} + {4'h0, e, 4'h0};
+      return {40'h0, m};
     endfunction
     function automatic logic [63:0] f_mul160(input logic [15:0] e);
-      return {41'h0, e, 7'h0} + {43'h0, e, 5'h0};
+      logic [23:0] m;
+      m = {1'b0, e, 7'h0} + {3'h0, e, 5'h0};
+      return {40'h0, m};
     endfunction
     function automatic logic [63:0] f_mul2b(input logic [31:0] p, input logic [1:0] s);
+      logic [33:0] m;
       unique case (s)
-        2'd1:    return {32'h0, p};
-        2'd2:    return {31'h0, p, 1'b0};
-        2'd3:    return {31'h0, p, 1'b0} + {32'h0, p};
-        default: return 64'h0;
+        2'd1:    m = {2'b0, p};
+        2'd2:    m = {1'b0, p, 1'b0};
+        2'd3:    m = {1'b0, p, 1'b0} + {2'b0, p};
+        default: m = 34'h0;
       endcase
+      return {30'h0, m};
     endfunction
-    // FS-in stride 168 = 128+32+8 (record 144 B + 24 B barycentric
-    // payload at +144): exact shift-add, still 0 Mul!
     function automatic logic [63:0] f_mul168(input logic [15:0] e);
-      return {41'h0, e, 7'h0} + {43'h0, e, 5'h0} + {45'h0, e, 3'h0};
+      logic [23:0] m;
+      m = ({1'b0, e, 7'h0} + {3'h0, e, 5'h0}) + {5'h0, e, 3'h0};
+      return {40'h0, m};
     endfunction
-    // largePoints PointCoord: FS-in stride grew 168 -> 176 (record
-    // 144 B + 24 B bary + 8 B PointCoord vec2 at +168).  176 =
-    // 128+32+16: exact shift-add, still 0 Mul!  VTXC_STR stays 168.
     function automatic logic [63:0] f_mulfsin(input logic [15:0] e);
-      return {41'h0, e, 7'h0} + {43'h0, e, 5'h0} + {44'h0, e, 4'h0};
+      logic [23:0] m;
+      m = ({1'b0, e, 7'h0} + {3'h0, e, 5'h0}) + {4'h0, e, 4'h0};
+      return {40'h0, m};
+    endfunction
+    function automatic logic [63:0] f_add_rec160(input logic [31:0] base, input logic [5:0] idx, input logic [7:0] off);
+      logic [13:0] m;
+      logic [32:0] s;
+      m = ({1'b0, idx, 7'h0} + {3'h0, idx, 5'h0}) + {6'h0, off};
+      s = {1'b0, base} + {19'h0, m};
+      return {31'h0, s};
+    endfunction
+    function automatic logic [63:0] f_add_rec144(input logic [31:0] base, input logic [5:0] idx, input logic [7:0] off);
+      logic [13:0] m;
+      logic [32:0] s;
+      m = ({1'b0, idx, 7'h0} + {4'h0, idx, 4'h0}) + {6'h0, off};
+      s = {1'b0, base} + {19'h0, m};
+      return {31'h0, s};
     endfunction
     wire [63:0]  vt_tag_addr_w  = vtx_base_w + f_mul168(f_vt_ent(vt_cur_ib));
     wire [63:0]  vt_rec_addr_w  = vt_tag_addr_w + 64'd8;   // record word0
@@ -2186,9 +2243,7 @@ module g6lc_apu_rast
         APU_RAST_BF_OM_SRC1_ALPHA:  f_fbase = src1_q[3];
         default: // SRC_ALPHA_SATURATE: min(As, 1-Ad) on RGB, 1 on alpha
           f_fbase = (c == 2'd3) ? 32'h3F800000
-                    : (src_q[3][31] ? src_q[3]
-                       : (f_f32_lt(omd3_q, src_q[3]) ? omd3_q
-                          : src_q[3]));
+                    : ((src_q[3][31] || !sat_lt_q) ? src_q[3] : omd3_q);
       endcase
     endfunction
 
@@ -2347,22 +2402,28 @@ module g6lc_apu_rast
     endfunction
 
     // H-PT1 + A134: 2-stage pre-registered clip record base addresses
-    // (eliminates f_crec -> f_pi -> f_mul160 + 64b add = 51.00 FO4 across all 5 clip sites!)
-    logic [5:0]  crec_pi_ce_q, crec_pi_ceb_q;
-    logic [63:0] crec_ce_q, crec_ceb_q;
+    // + 0-cycle constant-LUT cob_rec_w (eliminates 51 FO4 & stale co_q!)
+    logic [5:0]  oc_pi_lut_q [4];
+    logic [13:0] crec_m_ce_q, crec_m_ceb_q;
+    logic [63:0] crec_ce_q, crec_ce16_q, crec_ceb_q;
     logic [1:0]  crec_rp_st_q;
+    wire  [5:0]  pi_ce_w     = cmap_q ? oc_pi_lut_q[ce_q[1:0]]  : {2'b0, ce_q};
+    wire  [5:0]  pi_ceb_w    = cmap_q ? oc_pi_lut_q[ceb_q[1:0]] : {2'b0, ceb_q};
+    wire  [11:0] cob_off12_w = ({1'b0, co_q, 7'h0} + {3'h0, co_q, 5'h0});
+    wire  [63:0] cob_rec_w   = {31'h0, ({1'b0, cob_q} + {21'h0, cob_off12_w})};
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
-        crec_pi_ce_q  <= '0;
-        crec_pi_ceb_q <= '0;
-        crec_ce_q     <= '0;
-        crec_ceb_q    <= '0;
-        crec_rp_st_q  <= '0;
+        for (int i = 0; i < 4; i++) oc_pi_lut_q[i] <= '0;
+        crec_m_ce_q  <= '0; crec_m_ceb_q <= '0;
+        crec_ce_q    <= '0; crec_ce16_q  <= '0; crec_ceb_q <= '0;
+        crec_rp_st_q <= '0;
       end else begin
-        crec_pi_ce_q  <= cmap_q ? f_pi(ce_q[1:0])  : {2'b0, ce_q};
-        crec_pi_ceb_q <= cmap_q ? f_pi(ceb_q[1:0]) : {2'b0, ceb_q};
-        crec_ce_q     <= {32'h0, cib_q} + f_mul160({10'h0, crec_pi_ce_q});
-        crec_ceb_q    <= {32'h0, cib_q} + f_mul160({10'h0, crec_pi_ceb_q});
+        for (int i = 0; i < 4; i++) oc_pi_lut_q[i] <= f_pi(2'(i));
+        crec_m_ce_q  <= {1'b0, pi_ce_w,  7'h0} + {3'h0, pi_ce_w,  5'h0};
+        crec_m_ceb_q <= {1'b0, pi_ceb_w, 7'h0} + {3'h0, pi_ceb_w, 5'h0};
+        crec_ce_q    <= {31'h0, ({1'b0, cib_q} + {19'h0, crec_m_ce_q})};
+        crec_ce16_q  <= {31'h0, ({1'b0, cib_q} + {19'h0, crec_m_ce_q[13:5], 1'b1, 4'h0})};
+        crec_ceb_q   <= {31'h0, ({1'b0, cib_q} + {19'h0, crec_m_ceb_q})};
         if (st_q != S_CP_RP0) crec_rp_st_q <= '0;
         else if (crec_rp_st_q != 2'd2) crec_rp_st_q <= crec_rp_st_q + 2'd1;
       end
@@ -2672,63 +2733,104 @@ module g6lc_apu_rast
     logic [3:0]       clr_f16_den_q;
     logic [3:0]       clr_f16_sgn_q;
     logic [1:0]       clr_st_q;
-    // H-PT1 split 3-stage CLEAR precompute (each stage writes disjoint flops -> <22 FO4!)
+    // H-PT1 split 4-stage CLEAR precompute (each stage < 16 FO4!)
     wire clr_act_w = (st_q == S_OP) && (dr_q.op == APU_RAST_OP_CLEAR) && !GeomFeOnly;
+    logic       clr_s0_q, clr_s1_q, clr_s2_q, clr_use_f16_q;
+    logic [3:0][31:0] clr_p32_q;
+    logic [2:0][35:0] clr_p36_q;
+    logic [39:0]      clr_p40_q;
+    logic [47:0]      clr_p48_q;
+    logic [3:0][14:0] clr_f16_mant_q;
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         clr_st_q  <= '0;
         clr_rdy_q <= 1'b0;
+        clr_s0_q  <= 1'b0; clr_s1_q <= 1'b0; clr_s2_q <= 1'b0;
       end else if (!clr_act_w) begin
         clr_st_q  <= '0;
         clr_rdy_q <= 1'b0;
-      end else if (clr_st_q == 2'd0) begin
-        clr_st_q  <= 2'd1;
-      end else if (clr_st_q == 2'd1) begin
-        clr_st_q  <= 2'd2;
-        clr_rdy_q <= 1'b1;
+        clr_s0_q  <= 1'b0; clr_s1_q <= 1'b0; clr_s2_q <= 1'b0;
       end else begin
-        clr_rdy_q <= 1'b0;
+        clr_s0_q <= (clr_st_q == 2'd0);
+        clr_s1_q <= (clr_st_q == 2'd1);
+        clr_s2_q <= (clr_st_q == 2'd2);
+        unique case (clr_st_q)
+          2'd0: clr_st_q <= 2'd1;
+          2'd1: clr_st_q <= 2'd2;
+          2'd2: begin clr_st_q <= 2'd3; clr_rdy_q <= 1'b1; end
+          default: clr_rdy_q <= 1'b0;
+        endcase
       end
     end
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
-        clr_u12_q      <= '0;
-        clr_u8_q       <= '0;
-        clr_u16_q       <= '0;
-        clr_u24_q       <= '0;
-        clr_row_beats_q <= '0;
-        clr_h_m1_q      <= '0;
-        clr_f16_sgn_q   <= '0;
-        clr_f16_den_q   <= '0;
-        clr_f16_fast_q  <= '0;
-        clr_f16_msh_q   <= '0;
-        clr_f16_rnd_q   <= '0;
-      end else if (clr_act_w && (clr_st_q == 2'd0)) begin
-        for (int c = 0; c < 3; c++) clr_u12_q[c] <= f_f32_u12(dr_q.clear_color[c]);
-        for (int c = 0; c < 4; c++) clr_u8_q[c]  <= f_f32_u8(dr_q.clear_color[c]);
-        clr_u16_q       <= f_f32_u16(dr_q.clear_color[0]);
-        clr_u24_q       <= f_f32_u24(dr_q.clear_color[0]);
-        clr_row_beats_q <= 17'((clr_rowb + 32'd7) >> 3);
-        clr_h_m1_q      <= clr_h - 16'd1;
-        clr_f16_sgn_q  <= clr_f16_sgn_w;
-        clr_f16_den_q  <= clr_f16_den_w;
-        clr_f16_fast_q <= clr_f16_fast_w;
-        clr_f16_msh_q  <= clr_f16_msh_w;
-        clr_f16_rnd_q  <= clr_f16_rnd_w;
+        clr_p32_q <= '0; clr_p36_q <= '0; clr_p40_q <= '0; clr_p48_q <= '0;
+        clr_row_beats_q <= '0; clr_h_m1_q <= '0;
+        clr_f16_sgn_q <= '0; clr_f16_den_q <= '0;
+        clr_f16_fast_q <= '0; clr_f16_msh_q <= '0; clr_f16_rnd_q <= '0;
+      end else begin
+        for (int c = 0; c < 4; c++)
+          clr_p32_q[c] <= {1'b1, dr_q.clear_color[c][22:0], 8'h00} -
+                          {8'h00, 1'b1, dr_q.clear_color[c][22:0]};
+        for (int c = 0; c < 3; c++)
+          clr_p36_q[c] <= {1'b1, dr_q.clear_color[c][22:0], 12'h000} -
+                          {12'h000, 1'b1, dr_q.clear_color[c][22:0]};
+        clr_p40_q <= {1'b1, dr_q.clear_color[0][22:0], 16'h0000} -
+                     {16'h0000, 1'b1, dr_q.clear_color[0][22:0]};
+        clr_p48_q <= {1'b1, dr_q.clear_color[0][22:0], 24'h000000} -
+                     {24'h000000, 1'b1, dr_q.clear_color[0][22:0]};
+        if (clr_act_w && (clr_st_q == 2'd0)) begin
+          clr_row_beats_q <= 17'((clr_rowb + 32'd7) >> 3);
+          clr_h_m1_q      <= clr_h - 16'd1;
+          clr_f16_sgn_q   <= clr_f16_sgn_w;
+          clr_f16_den_q   <= clr_f16_den_w;
+          clr_f16_fast_q  <= clr_f16_fast_w;
+          clr_f16_msh_q   <= clr_f16_msh_w;
+          clr_f16_rnd_q   <= clr_f16_rnd_w;
+        end
       end
     end
-    logic clr_use_f16_q;
+    wire [8:0]  clr_q8_w  [4];
+    wire [12:0] clr_q12_w [3];
+    for (genvar gcq = 0; gcq < 4; gcq++) begin : g_clr_q
+      assign clr_q8_w[gcq] = clr_p32_q[gcq][31:23] >> (4'(8'd126 - dr_q.clear_color[gcq][30:23]));
+      if (gcq < 3) begin : g_q12
+        assign clr_q12_w[gcq] = clr_p36_q[gcq][35:23] >> (4'(8'd126 - dr_q.clear_color[gcq][30:23]));
+      end
+    end
+    wire [16:0] clr_q16_w = clr_p40_q[39:23] >> (5'(8'd126 - dr_q.clear_color[0][30:23]));
+    wire [24:0] clr_q24_w = clr_p48_q[47:23] >> (5'(8'd126 - dr_q.clear_color[0][30:23]));
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) begin
+        clr_u12_q <= '0; clr_u8_q <= '0; clr_u16_q <= '0; clr_u24_q <= '0;
+        clr_f16_mant_q <= '0;
+      end else if (clr_s0_q) begin
+        for (int c = 0; c < 4; c++) begin
+          clr_u8_q[c]       <= (dr_q.clear_color[c][31] || dr_q.clear_color[c][30:23] <= 8'd117) ? 8'h00 :
+                               (dr_q.clear_color[c][30:23] >= 8'd127) ? 8'hff : 8'((clr_q8_w[c] + 9'd1) >> 1);
+          clr_f16_mant_q[c] <= 15'(clr_f16_msh_q[c][10:0] + {10'h0, clr_f16_rnd_q[c]});
+        end
+        for (int c = 0; c < 3; c++) begin
+          clr_u12_q[c] <= (dr_q.clear_color[c][31] || dr_q.clear_color[c][30:23] <= 8'd113) ? 12'h000 :
+                          (dr_q.clear_color[c][30:23] >= 8'd127) ? 12'hfff : 12'((clr_q12_w[c] + 13'd1) >> 1);
+        end
+        clr_u16_q <= (dr_q.clear_color[0][31] || dr_q.clear_color[0][30:23] <= 8'd109) ? 16'h0000 :
+                     (dr_q.clear_color[0][30:23] >= 8'd127) ? 16'hffff : 16'((clr_q16_w + 17'd1) >> 1);
+        clr_u24_q <= (dr_q.clear_color[0][31] || dr_q.clear_color[0][30:23] <= 8'd101) ? 24'h000000 :
+                     (dr_q.clear_color[0][30:23] >= 8'd127) ? 24'hffffff : 24'((clr_q24_w + 25'd1) >> 1);
+      end
+    end
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         clr_p32_pre_q <= '0;
         clr_f16_pre_q <= '0;
         clr_use_f16_q <= 1'b0;
-      end else if (clr_act_w && (clr_st_q == 2'd1)) begin
+      end else if (clr_s1_q) begin
         clr_p32_pre_q <= clr_p32_s1_w;
         clr_use_f16_q <= (!clr_is_d && (f_cbpp(dr_q.ca[0].fmt) == 4'd8));
         for (int c = 0; c < 4; c++) begin
           clr_f16_pre_q[16*c +: 16] <= clr_f16_den_q[c]
-              ? {clr_f16_sgn_q[c], 15'(clr_f16_msh_q[c][10:0] + {10'h0, clr_f16_rnd_q[c]})}
+              ? {clr_f16_sgn_q[c], clr_f16_mant_q[c]}
               : clr_f16_fast_q[c];
         end
       end
@@ -2738,7 +2840,7 @@ module g6lc_apu_rast
       always_ff @(posedge clk_i or negedge rst_ni) begin
         if (!rst_ni) begin
           clr_pix_q[8*gcp +: 8] <= '0;
-        end else if (clr_act_w && (clr_st_q == 2'd2)) begin
+        end else if (clr_s2_q) begin
           clr_pix_q[8*gcp +: 8] <= clr_use_f16_q ? clr_f16_pre_q[8*gcp +: 8]
                                                  : clr_p32_dup_w[8*gcp +: 8];
         end
@@ -2831,18 +2933,18 @@ module g6lc_apu_rast
     logic signed [32:0] ec_dpy_q  [3];
     logic signed [33:0] ec_edx3_q [3];
     logic signed [33:0] ec_edy3_q [3];
-    logic signed [63:0] ec_term_q [3];
-    logic               ec_arm_q, ec_prep_q, ec_s2_q, ec_drain_q;
+    logic signed [35:0] ec_term_q [3];
+    logic               ec_arm_q, ec_prep_q, ec_s2_q, ec_s3_q, ec_drain_q;
     logic        [4:0]  ec_cnt_q;
-    wire                ec_busy_w = HasPixBe && (ec_arm_q || ec_prep_q || ec_s2_q || ec_drain_q || (ec_cnt_q != 5'd0));
+    wire                ec_busy_w = HasPixBe && (ec_arm_q || ec_prep_q || ec_s2_q || ec_s3_q || ec_drain_q || (ec_cnt_q != 5'd0));
 
-    function automatic logic signed [63:0] f_ec_dib_sel(
+    function automatic logic signed [35:0] f_ec_dib_sel(
         input logic signed [31:0] x1, input logic signed [33:0] x3, input logic [1:0] dib);
       unique case (dib)
-        2'd0:    return 64'sd0;
-        2'd1:    return 64'(x1);
-        2'd2:    return 64'(x1) <<< 1;
-        default: return 64'(x3);
+        2'd0:    return 36'sd0;
+        2'd1:    return 36'(x1);
+        2'd2:    return 36'(x1) <<< 1;
+        default: return 36'(x3);
       endcase
     endfunction
 
@@ -2856,26 +2958,69 @@ module g6lc_apu_rast
     wire [5:0]  ec_dx_half_w = ec_dx_skip_w[6:1];
     wire [15:0] ec_dy_skip_w = 16'(sy_strip_nxt_w) - sy_q;
     wire [3:0]  ec_dy_half_w = ec_dy_skip_w[4:1];
+    // Pre-registered radix-8 (0..7*edy) and 16-entry (0..15*edx) tables + lane deltas
+    logic signed [34:0] ec_xlut_q [3][8];
+    logic signed [35:0] ec_ylut_q [3][16];
+    logic signed [63:0] ec_le_d_q [3][4];
     logic signed [63:0] ec_xskip_delta_w [3];
     logic signed [63:0] ec_yskip_delta_w [3];
-    always_comb begin
-      for (int k = 0; k < 3; k++) begin
-        logic signed [63:0] dy9, dx9;
-        dy9 = 64'(edy_q[k]) <<< 9;
-        dx9 = 64'(edx_q[k]) <<< 9;
-        ec_xskip_delta_w[k] =
-            (ec_dx_half_w[0] ?  dy9        : 64'sd0) +
-            (ec_dx_half_w[1] ? (dy9 <<< 1) : 64'sd0) +
-            (ec_dx_half_w[2] ? (dy9 <<< 2) : 64'sd0) +
-            (ec_dx_half_w[3] ? (dy9 <<< 3) : 64'sd0) +
-            (ec_dx_half_w[4] ? (dy9 <<< 4) : 64'sd0) +
-            (ec_dx_half_w[5] ? (dy9 <<< 5) : 64'sd0);
-        ec_yskip_delta_w[k] =
-            (ec_dy_half_w[0] ?  dx9        : 64'sd0) +
-            (ec_dy_half_w[1] ? (dx9 <<< 1) : 64'sd0) +
-            (ec_dy_half_w[2] ? (dx9 <<< 2) : 64'sd0) +
-            (ec_dy_half_w[3] ? (dx9 <<< 3) : 64'sd0);
+    for (genvar gkx = 0; gkx < 3; gkx++) begin : g_ec_xlut
+      logic signed [34:0] dy5_q;
+      logic signed [35:0] dx5_q, dx7_q, dx9_q, dx11_q, dx13_q, dx15_q;
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni) begin
+          dy5_q <= '0;
+          dx5_q <= '0; dx7_q <= '0; dx9_q <= '0; dx11_q <= '0; dx13_q <= '0; dx15_q <= '0;
+          for (int m = 0; m < 8;  m++) ec_xlut_q[gkx][m] <= '0;
+          for (int m = 0; m < 16; m++) ec_ylut_q[gkx][m] <= '0;
+          for (int m = 0; m < 4;  m++) ec_le_d_q[gkx][m] <= '0;
+        end else if (HasPixBe) begin
+          if (ec_arm_q) begin
+            dy5_q  <= (35'(edy_q[gkx]) <<< 2) + 35'(edy_q[gkx]);
+            dx5_q  <= (36'(edx_q[gkx]) <<< 2) + 36'(edx_q[gkx]);
+            dx7_q  <= (36'(edx_q[gkx]) <<< 3) - 36'(edx_q[gkx]);
+            dx9_q  <= (36'(edx_q[gkx]) <<< 3) + 36'(edx_q[gkx]);
+            dx15_q <= (36'(edx_q[gkx]) <<< 4) - 36'(edx_q[gkx]);
+          end else if (ec_prep_q) begin
+            ec_xlut_q[gkx][0] <= 35'sd0;
+            ec_xlut_q[gkx][1] <= 35'(edy_q[gkx]);
+            ec_xlut_q[gkx][2] <= 35'(edy_q[gkx]) <<< 1;
+            ec_xlut_q[gkx][3] <= 35'(ec_edy3_q[gkx]);
+            ec_xlut_q[gkx][4] <= 35'(edy_q[gkx]) <<< 2;
+            ec_xlut_q[gkx][5] <= dy5_q;
+            ec_xlut_q[gkx][6] <= 35'(ec_edy3_q[gkx]) <<< 1;
+            ec_xlut_q[gkx][7] <= (35'(edy_q[gkx]) <<< 3) - 35'(edy_q[gkx]);
+            dx11_q            <= (36'(edx_q[gkx]) <<< 3) + 36'(ec_edx3_q[gkx]);
+            dx13_q            <= (36'(ec_edx3_q[gkx]) <<< 2) + 36'(edx_q[gkx]);
+            ec_ylut_q[gkx][0]  <= 36'sd0;
+            ec_ylut_q[gkx][1]  <= 36'(edx_q[gkx]);
+            ec_ylut_q[gkx][2]  <= 36'(edx_q[gkx]) <<< 1;
+            ec_ylut_q[gkx][3]  <= 36'(ec_edx3_q[gkx]);
+            ec_ylut_q[gkx][4]  <= 36'(edx_q[gkx]) <<< 2;
+            ec_ylut_q[gkx][5]  <= dx5_q;
+            ec_ylut_q[gkx][6]  <= 36'(ec_edx3_q[gkx]) <<< 1;
+            ec_ylut_q[gkx][7]  <= dx7_q;
+            ec_ylut_q[gkx][8]  <= 36'(edx_q[gkx]) <<< 3;
+            ec_ylut_q[gkx][9]  <= dx9_q;
+            ec_ylut_q[gkx][10] <= dx5_q <<< 1;
+            ec_ylut_q[gkx][12] <= 36'(ec_edx3_q[gkx]) <<< 2;
+            ec_ylut_q[gkx][14] <= dx7_q <<< 1;
+            ec_ylut_q[gkx][15] <= dx15_q;
+            ec_le_d_q[gkx][0] <= 64'sd0;
+            ec_le_d_q[gkx][1] <= -(64'(edy_q[gkx]) <<< 8);
+            ec_le_d_q[gkx][2] <=  (64'(edx_q[gkx]) <<< 8);
+            ec_le_d_q[gkx][3] <=  64'(33'(edx_q[gkx]) - 33'(edy_q[gkx])) <<< 8;
+          end else if (ec_s2_q) begin
+            ec_ylut_q[gkx][11] <= dx11_q;
+            ec_ylut_q[gkx][13] <= dx13_q;
+          end
+        end
       end
+      wire [3:0] ylut_idx_w = (quad_mode && !scan_skip_y) ? 4'd1 : ec_dy_half_w;
+      wire signed [38:0] xlo_w = 39'(ec_xlut_q[gkx][ec_dx_half_w[2:0]]);
+      wire signed [38:0] xhi_w = 39'(ec_xlut_q[gkx][ec_dx_half_w[5:3]]) <<< 3;
+      assign ec_xskip_delta_w[gkx] = 64'(xlo_w + xhi_w) <<< 9;
+      assign ec_yskip_delta_w[gkx] = 64'(ec_ylut_q[gkx][ylut_idx_w]) <<< 9;
     end
 
     function automatic logic signed [63:0] f_mul_msaa_off(
@@ -2941,50 +3086,73 @@ module g6lc_apu_rast
       else if (HasPixBe) ec_s2_q <= ec_prep_q;
     end
     for (genvar gk = 0; gk < 3; gk++) begin : g_ec_bias_k
+      logic               ec_s2_k_q, adx_neg_q, ady_neg_q;
+      logic [1:0]         cmode_k_q;
       logic signed [33:0] asum_neg_q;
       always_ff @(posedge clk_i or negedge rst_ni) begin
         if (!rst_ni) begin
-          ec_adx_q[gk] <= '0;
-          ec_ady_q[gk] <= '0;
-        end else if (HasPixBe && ec_arm_q) begin
-          ec_adx_q[gk] <= edx_q[gk][31] ? -edx_q[gk] : edx_q[gk];
-          ec_ady_q[gk] <= edy_q[gk][31] ? -edy_q[gk] : edy_q[gk];
+          ec_s2_k_q    <= 1'b0; cmode_k_q <= '0;
+          ec_adx_q[gk] <= '0; adx_neg_q <= 1'b0;
+          ec_ady_q[gk] <= '0; ady_neg_q <= 1'b0;
+        end else if (HasPixBe) begin
+          ec_s2_k_q <= ec_prep_q;
+          cmode_k_q <= dr_q.conserv_mode;
+          if (ec_arm_q) begin
+            ec_adx_q[gk] <= edx_q[gk][31] ? ~edx_q[gk] : edx_q[gk];
+            adx_neg_q    <= edx_q[gk][31];
+            ec_ady_q[gk] <= edy_q[gk][31] ? ~edy_q[gk] : edy_q[gk];
+            ady_neg_q    <= edy_q[gk][31];
+          end
         end
       end
-      wire [32:0] asum_w = {1'b0, ec_adx_q[gk]} + {1'b0, ec_ady_q[gk]};
+      wire [32:0] asum_w = ({1'b0, ec_adx_q[gk]} + {1'b0, ec_ady_q[gk]}) +
+                           ({32'h0, adx_neg_q} + {32'h0, ady_neg_q});
       always_ff @(posedge clk_i or negedge rst_ni) begin
         if (!rst_ni) begin
-          ec_asum_q[gk]  <= '0;
-          asum_neg_q     <= '0;
+          ec_asum_q[gk] <= '0;
+          asum_neg_q    <= '0;
         end else if (HasPixBe && ec_prep_q) begin
-          ec_asum_q[gk]  <= asum_w;
-          asum_neg_q     <= -34'({1'b0, asum_w});
+          ec_asum_q[gk] <= asum_w;
+          asum_neg_q    <= -34'({1'b0, asum_w});
         end
       end
       for (genvar gcb = 0; gcb < 4; gcb++) begin : g_cb16
+        logic       ec_s2_cb_q;
+        logic [1:0] cmode_cb_q;
         wire [63:0] cb_pos_w = {24'h0, ec_asum_q[gk], 7'h0};
         wire [63:0] cb_neg_w = {{23{asum_neg_q[33]}}, asum_neg_q, 7'h0};
         always_ff @(posedge clk_i or negedge rst_ni) begin
-          if (!rst_ni) conserv_bias_q[gk][16*gcb +: 16] <= '0;
-          else if (HasPixBe && ec_s2_q) begin
-            unique case (dr_q.conserv_mode)
-              2'd1:    conserv_bias_q[gk][16*gcb +: 16] <= cb_pos_w[16*gcb +: 16];
-              2'd2:    conserv_bias_q[gk][16*gcb +: 16] <= cb_neg_w[16*gcb +: 16];
-              default: conserv_bias_q[gk][16*gcb +: 16] <= 16'h0;
-            endcase
+          if (!rst_ni) begin
+            ec_s2_cb_q <= 1'b0; cmode_cb_q <= '0;
+            conserv_bias_q[gk][16*gcb +: 16] <= '0;
+          end else if (HasPixBe) begin
+            ec_s2_cb_q <= ec_prep_q;
+            cmode_cb_q <= dr_q.conserv_mode;
+            if (ec_s2_cb_q) begin
+              unique case (cmode_cb_q)
+                2'd1:    conserv_bias_q[gk][16*gcb +: 16] <= cb_pos_w[16*gcb +: 16];
+                2'd2:    conserv_bias_q[gk][16*gcb +: 16] <= cb_neg_w[16*gcb +: 16];
+                default: conserv_bias_q[gk][16*gcb +: 16] <= 16'h0;
+              endcase
+            end
           end
         end
       end
       for (genvar gs = 0; gs < 4; gs++) begin : g_msaa_s
+        logic ec_s2_ms_q;
         always_ff @(posedge clk_i or negedge rst_ni) begin
           if (!rst_ni) begin
+            ec_s2_ms_q <= 1'b0;
             msaa_magx_q[gs][gk] <= '0; msaa_magy_q[gs][gk] <= '0;
             msaa_negx_q[gs][gk] <= 1'b0; msaa_negy_q[gs][gk] <= 1'b0;
-          end else if (HasPixBe && ec_arm_q) begin
-            msaa_magx_q[gs][gk] <= f_msaa_mag(edx_q[gk], f_msaa_y(dr_q.msaa_samples, 2'(gs)));
-            msaa_negx_q[gs][gk] <= f_msaa_neg(f_msaa_y(dr_q.msaa_samples, 2'(gs)));
-            msaa_magy_q[gs][gk] <= f_msaa_mag(edy_q[gk], f_msaa_x(dr_q.msaa_samples, 2'(gs)));
-            msaa_negy_q[gs][gk] <= f_msaa_neg(f_msaa_x(dr_q.msaa_samples, 2'(gs)));
+          end else if (HasPixBe) begin
+            ec_s2_ms_q <= ec_prep_q;
+            if (ec_arm_q) begin
+              msaa_magx_q[gs][gk] <= f_msaa_mag(edx_q[gk], f_msaa_y(dr_q.msaa_samples, 2'(gs)));
+              msaa_negx_q[gs][gk] <= f_msaa_neg(f_msaa_y(dr_q.msaa_samples, 2'(gs)));
+              msaa_magy_q[gs][gk] <= f_msaa_mag(edy_q[gk], f_msaa_x(dr_q.msaa_samples, 2'(gs)));
+              msaa_negy_q[gs][gk] <= f_msaa_neg(f_msaa_x(dr_q.msaa_samples, 2'(gs)));
+            end
           end
         end
         wire signed [39:0] dx40_w = msaa_negx_q[gs][gk] ? -40'(msaa_magx_q[gs][gk]) : 40'(msaa_magx_q[gs][gk]);
@@ -3002,27 +3170,34 @@ module g6lc_apu_rast
             end
           end
         end
-        wire signed [63:0] mb_diff_w = msaa_dx_q[gs][gk] - msaa_dy_q[gs][gk];
+        wire signed [40:0] mb_diff41_w = 41'($signed(msaa_dx_q[gs][gk][39:0])) -
+                                         41'($signed(msaa_dy_q[gs][gk][39:0]));
+        wire signed [63:0] mb_diff_w   = 64'(mb_diff41_w);
         for (genvar gmb = 0; gmb < 4; gmb++) begin : g_mb16
           always_ff @(posedge clk_i or negedge rst_ni) begin
-            if (!rst_ni)                  msaa_bias_q[gs][gk][16*gmb +: 16] <= '0;
-            else if (HasPixBe && ec_s2_q) msaa_bias_q[gs][gk][16*gmb +: 16] <= mb_diff_w[16*gmb +: 16];
+            if (!rst_ni)                     msaa_bias_q[gs][gk][16*gmb +: 16] <= '0;
+            else if (HasPixBe && ec_s2_ms_q) msaa_bias_q[gs][gk][16*gmb +: 16] <= mb_diff_w[16*gmb +: 16];
           end
         end
       end
     end
-    // H-PT1 + A134: pre-register unswapped vso record addresses for polygon-point/line mode
-    // (settles >= 10 cycles before S_LN_STEP L8391/L8400 -> cuts 43.30 -> <18 FO4 at 0 extra cycles!)
+    logic [13:0] vso_unsw_m_q [3];
+    logic [63:0] clp_unsw_rec_q [3];
+    logic [13:0] vf_m_q       [3];
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         for (int k = 0; k < 3; k++) begin
           vso_unsw_pi_q[k]  <= '0;
+          vso_unsw_m_q[k]   <= '0;
           vso_unsw_rec_q[k] <= '0;
+          clp_unsw_rec_q[k] <= '0;
         end
       end else begin
         for (int k = 0; k < 3; k++) begin
           vso_unsw_pi_q[k]  <= f_pi(2'(k));
-          vso_unsw_rec_q[k] <= {32'h0, vso_q} + f_mul160({10'h0, vso_unsw_pi_q[k]});
+          vso_unsw_m_q[k]   <= {1'b0, vso_unsw_pi_q[k], 7'h0} + {3'h0, vso_unsw_pi_q[k], 5'h0};
+          vso_unsw_rec_q[k] <= {31'h0, ({1'b0, vso_q} + {19'h0, vso_unsw_m_q[k]})};
+          clp_unsw_rec_q[k] <= {31'h0, ({1'b0, clp_q} + {19'h0, vso_unsw_m_q[k]})};
         end
       end
     end
@@ -3031,16 +3206,20 @@ module g6lc_apu_rast
       if (!rst_ni) begin
         for (int k = 0; k < 3; k++) begin
           vf_pi_q[k]  <= '0;
+          vf_m_q[k]   <= '0;
           vf_rec_q[k] <= '0;
         end
       end else if (HasPixBe) begin
-        if (ec_arm_q) begin
-          vf_pi_q[0] <= f_pi(2'd0);
-          vf_pi_q[1] <= f_pi(vsw_q ? 2'd2 : 2'd1);
-          vf_pi_q[2] <= f_pi(vsw_q ? 2'd1 : 2'd2);
-        end else if (ec_prep_q) begin
+        if (ec_prep_q) begin
+          vf_pi_q[0] <= vso_unsw_pi_q[0];
+          vf_pi_q[1] <= vsw_q ? vso_unsw_pi_q[2] : vso_unsw_pi_q[1];
+          vf_pi_q[2] <= vsw_q ? vso_unsw_pi_q[1] : vso_unsw_pi_q[2];
+        end else if (ec_s2_q) begin
           for (int k = 0; k < 3; k++)
-            vf_rec_q[k] <= {32'h0, clip_q ? clp_q : vso_q} + f_mul160({10'h0, vf_pi_q[k]}) + 64'd16;
+            vf_m_q[k] <= ({1'b0, vf_pi_q[k], 7'h0} + {3'h0, vf_pi_q[k], 5'h0}) + 14'd16;
+        end else if (ec_s3_q) begin
+          for (int k = 0; k < 3; k++)
+            vf_rec_q[k] <= {31'h0, ({1'b0, (clip_q ? clp_q : vso_q)} + {19'h0, vf_m_q[k]})};
         end
       end
     end
@@ -3151,6 +3330,12 @@ module g6lc_apu_rast
     // One fall-through quad slot. Primitive coefficients cannot change until
     // the walker and the queued and active contexts have all retired.
     wire quad_mode = QuadPipeEn && HasPixBe && tri_bcast_topo_w && dr_q.msaa_samples <= 1;
+    // Slot 0 is private shader input, not the ROP's pixel/depth record.
+    // A zero-initialized descriptor always retains the original writes.
+    wire skip_coord_w = pipe4_w && quad_mode && dr_q.fs_skip_coord &&
+                        !dr_q.fs_ordered && !dr_q.no_fs && !ln_q &&
+                        !(|dr_q.fs_bary_mask) && !dr_q.fs_pcoord;
+    wire coord_ready_w = skip_coord_w || wq_ok;
     typedef struct packed {
       logic [15:0] x, y;
       logic [3:0] mask;
@@ -3206,28 +3391,24 @@ module g6lc_apu_rast
     // fragment launch (head_quad==slot_q because slot_valid_q==1).
     wire frag_done_fire_w = (st_q == S_F_LSET && lc_q == 4'd8) ||
         (st_q == S_F_W1 && pipe4_w && (|dr_q.fs_bary_mask == 2'b00) &&
-         (first_var_w == 4'd8) && wq_ok && !rdiv_q) ||
+         (first_var_w == 4'd8) && coord_ready_w && !rdiv_q) ||
         (st_q == S_F_VW1 && wq_ok && pipe4_w && (nva_w == 4'd8));
     wire fold_nobf_w = !ln_q && (({1'b0, f_q} + 7'd1) != 7'(FSB));
     wire fold_lane_w = ahead_mode && frag_done_fire_w && fold_nobf_w &&
-        (lane_q != 2'd3) && ahead_valid_q && !ahead_is_quad_q && !fp_iss_q;
+        (lane_q != 2'd3) && ahead_valid_q && !ahead_is_quad_q &&
+        (!fp_iss_q || vw1_pre_q == 2'd3);
     wire fold_quad_w = ahead_mode && frag_done_fire_w && fold_nobf_w &&
         (lane_q == 2'd3) && slot_valid_q && ahead_valid_q && ahead_is_quad_q &&
-        !fp_iss_q;
+        (!fp_iss_q || vw1_pre_q == 2'd3);
     wire take_quad = (quad_mode && st_q == S_SCAN && (slot_valid_q || scan_hit)) ||
                      fold_quad_w;
-    // Cut C: cast_pair/cast_last moved from ik_q==2/3 to ik_q==3/4.  i_cvt2/
-    // i_cvt3 are combinational I2F lanes (NumPipeRegs=0, out_valid
-    // unconnected) whose operands are muxed live by cast_pair/cast_last, so
-    // shifting both issue and capture one ik-step later preserves the
-    // ahead_cv_q prefetch bit-identically.  ik_q==3 and ik_q==4 are visited
-    // by EVERY S_F_LE0 entry (ik0 serial, ik2 Cut-A fold, ik3 Cut-C fold),
-    // so the prefetch handshake still fires when Cut C jumps straight to
-    // ik_q==3 — which is exactly why the move is required.
+    // Start on ik3 normally. A fast ik4 entry has no outstanding pair;
+    // retry there also when a quad slot appeared one cycle late.
     assign cast_pair = ahead_mode && st_q == S_F_LE0 &&
-                       (lane_q != 2'd3 || slot_valid_q) && ik_q == 3;
+                       (lane_q != 2'd3 || slot_valid_q) &&
+                       (ik_q == 3 || (ik_q == 4 && !ahead_pair_q));
     assign cast_last = ahead_mode && st_q == S_F_LE0 &&
-                       ahead_pair_q && ik_q == 4;
+                       ahead_pair_q && (ik_q == 4 || ik_q == 5);
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         ahead_cv_q       <= '{default:'0};
@@ -3291,16 +3472,17 @@ module g6lc_apu_rast
     logic signed [34:0] area_dx10_q, area_dx10_3_q;
     logic signed [34:0] area_dx20_q, area_dx20_3_q;
     logic signed [32:0] area_dy20_q, area_dy10_q;
-    logic signed [63:0] area_term_q, area_acc_q;
+    logic signed [36:0] area_term_q;
+    logic signed [63:0] area_acc_q;
     wire                area_busy_w = area_arm_q || area_prep_q || area_drain_q || (area_cnt_q != 5'd0);
 
-    function automatic logic signed [63:0] f_dib_sel(
+    function automatic logic signed [36:0] f_dib_sel(
         input logic signed [34:0] x1, input logic signed [34:0] x3, input logic [1:0] dib);
       unique case (dib)
-        2'd0:    return 64'sd0;
-        2'd1:    return 64'(x1);
-        2'd2:    return 64'(x1) <<< 1;
-        default: return 64'(x3);
+        2'd0:    return 37'sd0;
+        2'd1:    return 37'(x1);
+        2'd2:    return 37'(x1) <<< 1;
+        default: return 37'(x3);
       endcase
     endfunction
 
@@ -3328,35 +3510,31 @@ module g6lc_apu_rast
         area_dy20_q  <= '0;
         area_dy10_q  <= '0;
         area_term_q  <= '0;
-      end else if (area_arm_q) begin
-        area_dy20_q  <= area_dy20_w;
-        area_dy10_q  <= area_dy10_w;
-        area_prep_q  <= 1'b1;
-        area_drain_q <= 1'b0;
-        area_cnt_q   <= '0;
-      end else if (area_prep_q) begin
-        area_prep_q  <= 1'b0;
-        area_term_q  <= f_dib_sel(area_dx10_q, area_dx10_3_q, area_dy20_q[31:30]) -
-                        f_dib_sel(area_dx20_q, area_dx20_3_q, area_dy10_q[31:30]);
-        area_dy20_q  <= {area_dy20_q[30:0], 2'b00};
-        area_dy10_q  <= {area_dy10_q[30:0], 2'b00};
-        area_cnt_q   <= 5'd15;
-      end else if (area_cnt_q != 5'd0) begin
-        area_term_q  <= f_dib_sel(area_dx10_q, area_dx10_3_q, area_dy20_q[31:30]) -
-                        f_dib_sel(area_dx20_q, area_dx20_3_q, area_dy10_q[31:30]);
-        area_dy20_q  <= {area_dy20_q[30:0], 2'b00};
-        area_dy10_q  <= {area_dy10_q[30:0], 2'b00};
-        area_cnt_q   <= area_cnt_q - 5'd1;
-        area_drain_q <= (area_cnt_q == 5'd1);
       end else begin
-        area_drain_q <= 1'b0;
+        area_term_q <= f_dib_sel(area_dx10_q, area_dx10_3_q, area_dy20_q[31:30]) -
+                       f_dib_sel(area_dx20_q, area_dx20_3_q, area_dy10_q[31:30]);
+        if (area_arm_q) begin
+          area_dy20_q  <= area_dy20_w;
+          area_dy10_q  <= area_dy10_w;
+          area_prep_q  <= 1'b1;
+          area_drain_q <= 1'b0;
+          area_cnt_q   <= '0;
+        end else if (area_prep_q || (area_cnt_q != 5'd0)) begin
+          area_prep_q  <= 1'b0;
+          area_dy20_q  <= {area_dy20_q[30:0], 2'b00};
+          area_dy10_q  <= {area_dy10_q[30:0], 2'b00};
+          area_cnt_q   <= area_prep_q ? 5'd15 : (area_cnt_q - 5'd1);
+          area_drain_q <= (!area_prep_q && (area_cnt_q == 5'd1));
+        end else begin
+          area_drain_q <= 1'b0;
+        end
       end
     end
     wire signed [35:0] area_init36_w =
         (area_dy10_q[32] ? 36'(area_dx20_q) : 36'sd0) -
         (area_dy20_q[32] ? 36'(area_dx10_q) : 36'sd0);
     wire signed [63:0] area_init_w = 64'(area_init36_w);
-    wire signed [63:0] area_step_w = (area_acc_q <<< 2) + area_term_q;
+    wire signed [63:0] area_step_w = (area_acc_q <<< 2) + 64'(area_term_q);
     for (genvar gab = 0; gab < 4; gab++) begin : g_area_acc16
       always_ff @(posedge clk_i or negedge rst_ni) begin
         if (!rst_ni) begin
@@ -3456,8 +3634,10 @@ module g6lc_apu_rast
     // (ca_valid != 1) draws qualify — i_drain walks each valid attachment
     // via att_o.
     logic [7:0] ca_blend_ok_w;
+    logic [7:0] ca_blend_active_w;
     always_comb begin
       ca_blend_ok_w = 8'h00;
+      ca_blend_active_w = 8'h00;
       for (int a = 0; a < 8; a++) begin
         ca_blend_ok_w[a] = !dr_q.blend[a].en ||
             (RopBlendEn &&
@@ -3466,6 +3646,8 @@ module g6lc_apu_rast
              dr_q.blend[a].src_c <= 5'd14 && dr_q.blend[a].dst_c <= 5'd14 &&
              dr_q.blend[a].src_a <= 5'd14 && dr_q.blend[a].dst_a <= 5'd14 &&
              dr_q.blend[a].op_c <= 3'd4 && dr_q.blend[a].op_a <= 3'd4);
+        ca_blend_active_w[a] = dr_q.ca_valid[a] && dr_q.blend[a].en &&
+            !dr_q.cwe_disable[a] && (|dr_q.blend[a].mask);
       end
     end
     wire drain_mode = HasDrain && tri_bcast_topo_w && !dr_q.fs_ordered &&
@@ -3906,7 +4088,7 @@ module g6lc_apu_rast
                           (dr_q.msaa_samples <= 3'd1) && wq_ok;
     // Would-be res_q one cycle early — identical to the S_ROP_R2
     // assignment {mp_res_q[63:32], mp_res_q[31:0], src_q[1], src_q[0]}.
-    assign rop_src_w = drain_write ? drain_color : r2_wr_fold_w ? {mp_res_q[63:32], mp_res_q[31:0],
+    assign rop_src_w = drain_write ? drain_color : (st_q == S_ROP_R2) ? {mp_res_q[63:32], mp_res_q[31:0],
                                       src_q[1], src_q[0]} : res_q;
     // alpha-to-coverage mask computed one cycle early (== ms_a2c_q's
     // next value); f_a2c returns 4'hF for msaa<=1 so the write gate is
@@ -4072,35 +4254,39 @@ module g6lc_apu_rast
     //   * pixel pipes p>0 have PipeId>0 -> never count.
     // Net: every draw's ia_vtx/ia_prim is counted exactly once, matching
     // the legacy PipeId==0 totals bit-for-bit.
+    st_e st_cls_q;
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) st_cls_q <= S_IDLE;
+      else         st_cls_q <= st_q;
+    end
     if (PerfCountersEn) begin : gen_stat
       logic [31:0] n_busy_q, n_prim_q, n_pix_q;
       logic [31:0] q_vtx_q, q_fs_q, q_occ_q;
       logic        in_wr_q, in_vsi_q;
-      logic        q_fs_inc_q, q_occ_inc_q;
-      wire q_fs_hit_w = (st_q == S_F_LSET && lc_q == 4'd8) ||
-                        (pipe4_w &&
-                         ((st_q == S_F_VW1 && wq_ok && (nva_w == 4'd8)) ||
-                          (st_q == S_F_W1 && (|dr_q.fs_bary_mask) == 1'b0 &&
-                           (first_var_w == 4'd8) && wq_ok && !rdiv_q)));
+      logic        q_fs_inc_q, q_occ_inc_q, q_vtx_go_q;
+      logic [5:0]  q_vtx_inc_q;
+      wire q_fs_hit_w = frag_done_fire_w;
       always_ff @(posedge clk_i or negedge rst_ni) begin
         if (!rst_ni) begin
           n_busy_q <= '0; n_prim_q <= '0; n_pix_q <= '0;
           q_vtx_q <= '0; q_fs_q <= '0; q_occ_q <= '0;
           in_wr_q <= 1'b0; in_vsi_q <= 1'b0;
           q_fs_inc_q <= 1'b0; q_occ_inc_q <= 1'b0;
+          q_vtx_inc_q <= '0; q_vtx_go_q <= 1'b0;
         end else begin
-          in_wr_q  <= (st_q == S_ROP_WR);
-          in_vsi_q <= (st_q == S_VS_ISS);
+          in_wr_q     <= (st_q == S_ROP_WR);
+          in_vsi_q    <= (st_q == S_VS_ISS);
           q_fs_inc_q  <= q_fs_hit_w;
           q_occ_inc_q <= q_fs_hit_w && !help_q;
-          if (st_q != S_IDLE) n_busy_q <= n_busy_q + 32'd1;
+          q_vtx_go_q  <= (PipeId == 0) && (st_q == S_VS_ISS) && !in_vsi_q;
+          q_vtx_inc_q <= reuse_en ? mi_q : nv_q;
+          if (st_cls_q != S_IDLE) n_busy_q <= n_busy_q + 32'd1;
           if (PipeId == 0 && st_q == S_PR_W && !clip_q)
             n_prim_q <= n_prim_q + 32'd1;
           if ((st_q == S_ROP_WR && !in_wr_q) || r2_wr_fold_w ||
               (drain_write && wc_pix_ready))
             n_pix_q <= n_pix_q + 32'd1;
-          if (PipeId == 0 && st_q == S_VS_ISS && !in_vsi_q)
-            q_vtx_q <= q_vtx_q + {26'h0, reuse_en ? mi_q : nv_q};
+          if (q_vtx_go_q) q_vtx_q <= q_vtx_q + {26'h0, q_vtx_inc_q};
           if (q_fs_inc_q)  q_fs_q  <= q_fs_q + 32'd1;
           if (q_occ_inc_q) q_occ_q <= q_occ_q + 32'd1;
         end
@@ -4127,15 +4313,15 @@ module g6lc_apu_rast
         CL_SCAN, CL_INTERP, CL_DEPTH, CL_FSWAIT, CL_MERGE
       } cls_e;
       function automatic cls_e f_cls(input st_e s);
-        if (s inside {S_CLR_X, S_CLR_N, S_CLR_B, S_CLR_BW})
+        if (s inside {S_CLR_X, S_CLR_N, S_CLR_Y, S_CLR_YSKIP, S_CLR_B, S_CLR_BW})
           return CL_CLEAR;
-        if (s inside {S_GA_ISET, S_GA_IBX, S_GA_ATTR, S_GA_RD, S_GA_CVT,
-                      S_GA_U8I, S_GA_U8M, S_GA_U8S, S_GA_W0, S_GA_W1,
+        if (s inside {S_GA_ISET, S_GA_IBX, S_GA_IBXB, S_GA_ATTR, S_GA_RD, S_GA_CVT0, S_GA_CVT, S_GA_CVT_F16,
+                      S_GA_U8I, S_GA_U8M, S_GA_U8S, S_GA_U8SB, S_GA_W0, S_GA_W1,
                       S_GA_S8A, S_GA_S8B,
                       S_VT_TAG, S_VT_HIT, S_VT_CP, S_VT_MISS,
                       S_VT_F0}) return CL_GATHER;
-        if (s inside {S_VS_ISS, S_VS_WAIT}) return CL_VSWAIT;
-        if (s inside {S_PR_I0, S_PR_I0B, S_PR_I1, S_PR_I2, S_PR_W,
+        if (s inside {S_VS_ISS, S_VS_WAIT, S_POST_VS}) return CL_VSWAIT;
+        if (s inside {S_PR_I0, S_PR_I0A, S_PR_I0W, S_PR_I0B, S_PR_I1, S_PR_I2, S_PR_W,
                       S_T0R, S_T1R, S_T2R,
                       S_T0X, S_T0Y, S_T0Z, S_T1X, S_T1Y, S_T1Z,
                       S_T2X, S_T2Y, S_T2Z,
@@ -4146,43 +4332,43 @@ module g6lc_apu_rast
                       S_T2SA, S_T2SF, S_T2SM, S_T2SC, S_T2YA, S_T2YF,
                       S_T2YM, S_T2YC, S_T2ZF,
                       S_TVP_A, S_TVP,
-                      S_PR_AREA, S_PR_SHF, S_PR_BBX, S_PR_RCI, S_PR_RCD,
+                      S_PR_AREA, S_PR_SHF, S_PR_BBX, S_PR_RCI, S_PR_RCD, S_PR_RCD2,
                       S_PR_VF, S_PR_VF2, S_PR_VB,
-                      S_LN_VF, S_LN_VF2, S_LN_VF3, S_LN_INIT,
+                      S_LN_VF, S_LN_VF2, S_LN_VF3, S_LN_INIT, S_LN_INIT2,
                       S_TESS_GO, S_TESS_RUN, S_GS_GO, S_GS_RUN, S_GS_END,
                       S_VT_SC, S_VT_FL})
           return CL_SETUP;
-        if (s inside {S_OC_G1, S_OC_G2, S_OC_G3, S_OC,
+        if (s inside {S_OC_G1, S_OC_G2, S_OC_G3, S_OC, S_OCB,
                       S_CP_RP0, S_CP_RP1, S_CP_RP2, S_CP_DD, S_CP_DG,
                       S_CP_EDGE, S_CP_ENX, S_CP_IT0, S_CP_IT1, S_CP_IT2,
                       S_CP_ILP, S_CP_IR0, S_CP_IR1, S_CP_IR2, S_CP_IR3,
                       S_CP_IS, S_CP_IF, S_CP_IW2, S_CP_IW3, S_CP_IW4,
                       S_CP_CB0, S_CP_CB1, S_CP_CBL, S_CP_CBR, S_CP_CBQ,
-                      S_CP_CBW, S_CP_PDN,
-                      S_LC_D0, S_LC_DG, S_LC_DD, S_LC_T0, S_LC_T1,
+                      S_CP_CBW, S_CP_PDN, S_CP_PDNB,
+                      S_LC_D0, S_LC_DG, S_LC_DD, S_LC_T0, S_LC_T0B, S_LC_T1,
                       S_LC_TL, S_LC_C0, S_LC_C1, S_LC_C2, S_LC_N})
           return CL_CLIP;
-        if (s inside {S_SCAN, S_LN_PIX, S_LN_STEP}) return CL_SCAN;
+        if (s inside {S_SCAN, S_SCAN_WRAP, S_SCAN_XWRAP, S_SCAN_XSKIP, S_SCAN_YSKIP, S_LN_PIX0, S_LN_PIX, S_LN_STEP, S_LN_BSTEP}) return CL_SCAN;
         if (s inside {S_F_LE0, S_F_LE1, S_F_LE2, S_F_L0, S_F_L1, S_F_L2,
                       S_F_P0, S_F_P1, S_F_P2, S_F_S0, S_F_S1, S_F_RD,
                       S_F_Z1, S_F_Z2, S_F_Z3,
-                      S_F_PXI, S_F_PXM, S_F_PYI, S_F_PYM, S_F_PY2,
+                      S_F_PXI, S_F_PXI2, S_F_PXM, S_F_PYI, S_F_PYM, S_F_PY2, S_F_PY3,
                       S_F_W0, S_F_W1, S_F_LSET,
                       S_F_WB0, S_F_WB1, S_F_WB2, S_F_WB3, S_F_WB4,
                       S_F_WB5,
                       S_F_V0, S_F_V1, S_F_V2, S_F_VS, S_F_VN,
                       S_F_VW0, S_F_VW1, S_F_LNEXT}) return CL_INTERP;
-        if (s inside {S_DZ_RD, S_DZ_DI, S_DZ_DM, S_DZ_C2, S_DZ_WR,
-                      S_MSD0, S_MSD_RD, S_MSD_DI, S_MSD_DM, S_MSD_C,
+        if (s inside {S_DZ_RD, S_DZ_DI, S_DZ_DM, S_DZ_C2, S_DZ_C2A, S_DZ_C2B, S_DZ_WR,
+                      S_MSD0, S_MSD_RD, S_MSD_DI, S_MSD_DM, S_MSD_C, S_MSD_CB,
                       S_MSD_WR, S_MSD_NX, S_MSD_DONE,
-                      S_DB0, S_DBCR, S_DB1, S_DB2,
-                      S_DS0, S_DS1, S_DS2, S_DS3, S_DS4, S_DS5, S_DS6,
+                      S_DB0, S_DBCR, S_DB1, S_DB1B, S_DB2,
+                      S_DS0, S_DS1, S_DS1B, S_DS2, S_DS2B, S_DS3, S_DS4, S_DS5, S_DS6,
                       S_ROP_F8, S_ROP_LRD, S_ROP_LDI, S_ROP_LDM,
-                      S_ROP_LC, S_ROP_LWR}) return CL_DEPTH;
-        if (s inside {S_FLUSH, S_FS_WAIT, S_DGATE}) return CL_FSWAIT;
+                      S_ROP_LC0, S_ROP_LC1, S_ROP_LC, S_ROP_LWR}) return CL_DEPTH;
+        if (s inside {S_FLUSH, S_FLUSH_FQ, S_FS_WAIT, S_FS_OK, S_DGATE}) return CL_FSWAIT;
         if (s inside {S_ROP_R0, S_ROP_R1, S_ROP_R2, S_ROP_D1, S_ROP_D2,
                       S_ROP_DI, S_ROP_DM, S_ROP_DS,
-                      S_BL_SAT, S_BL_MM, S_BL_F1, S_BL_F1B,
+                      S_BL_SAT, S_BL_MM, S_BL_MMB, S_BL_F1, S_BL_F10, S_BL_F1A, S_BL_F1B, S_BL_F1B0, S_BL_F1C,
                       S_BL_F2B, S_BL_M2, S_BL_OP, S_BL_ST,
                       S_ROP_WR, S_ROP_NX, S_ROP_LOP, S_ROP_RB,
                       S_ROP_WI, S_ROP_WS, S_ROP_BN}) return CL_MERGE;
@@ -4190,11 +4376,12 @@ module g6lc_apu_rast
       endfunction
       cls_e                  cls_q, cls_w;
       logic [2:0]            fpn_inc_q;
+      logic                  fpn_nz_q;
       logic [NCLS-1:0][31:0] cyc_q;
       logic [31:0]           mpw_q, mpn_q, fpw_q, fpn_q;
-      logic [31:0]           dvw_q, wqw_q;   // FP6 diag: div-tail / wq-stall
-      assign cls_w = (st_q inside {S_MPW, S_FPS, S_FPW}) ? cls_q
-                                                         : f_cls(st_q);
+      logic [31:0]           dvw_q, wqw_q;
+      assign cls_w = (st_cls_q inside {S_MPW, S_FPS, S_FPW}) ? cls_q
+                                                             : f_cls(st_cls_q);
       wire [5:0] fpn_ev_w = {(cv_iv && cv_ir), (dq_iv && dq_ir),
                              ((InterpFmaLanes >= 4) ? fma4_iv : 1'b0),
                              ((InterpFmaLanes >= 4) ? fma3_iv : 1'b0),
@@ -4202,24 +4389,25 @@ module g6lc_apu_rast
       for (genvar gc = 0; gc < NCLS; gc++) begin : g_cyc_row
         always_ff @(posedge clk_i or negedge rst_ni) begin
           if (!rst_ni) cyc_q[gc] <= '0;
-          else if ((st_q != S_IDLE) && (cls_w == cls_e'(gc)))
+          else if ((st_cls_q != S_IDLE) && (cls_w == cls_e'(gc)))
             cyc_q[gc] <= cyc_q[gc] + 32'd1;
         end
       end
       always_ff @(posedge clk_i or negedge rst_ni) begin
         if (!rst_ni) begin
-          cls_q <= CL_CTL; fpn_inc_q <= '0;
+          cls_q <= CL_CTL; fpn_inc_q <= '0; fpn_nz_q <= 1'b0;
           mpw_q <= '0; mpn_q <= '0; fpw_q <= '0; fpn_q <= '0;
           dvw_q <= '0; wqw_q <= '0;
         end else begin
           cls_q      <= cls_w;
           fpn_inc_q  <= 3'($countones(fpn_ev_w));
-          if (st_q == S_MPW) mpw_q <= mpw_q + 32'd1;
+          fpn_nz_q   <= (|fpn_ev_w);
+          if (st_cls_q == S_MPW) mpw_q <= mpw_q + 32'd1;
           if (mp_req_valid_o && mp_req_ready_i) mpn_q <= mpn_q + 32'd1;
-          if (st_q inside {S_FPS, S_FPW}) fpw_q <= fpw_q + 32'd1;
-          if (fpn_inc_q != 3'd0) fpn_q <= fpn_q + {29'd0, fpn_inc_q};
-          if (st_q == S_F_LE0 && ik_q >= 5'd14) dvw_q <= dvw_q + 32'd1;
-          if (st_q inside {S_F_VW0, S_F_VW1} && !wq_ok)
+          if (st_cls_q inside {S_FPS, S_FPW}) fpw_q <= fpw_q + 32'd1;
+          if (fpn_nz_q) fpn_q <= fpn_q + {29'd0, fpn_inc_q};
+          if (st_cls_q == S_F_LE0 && ik_q >= 5'd14) dvw_q <= dvw_q + 32'd1;
+          if (st_cls_q inside {S_F_VW0, S_F_VW1} && !wq_ok)
             wqw_q <= wqw_q + 32'd1;
         end
       end
@@ -4390,10 +4578,26 @@ module g6lc_apu_rast
                         !dr_q.fs_late && dr_q.depth_test &&
                         !dr_q.depth_bias_en && !msaa_dpath &&
                         !xy_hazard_w && !rcache_a_hit_w;
+    // The weight-sum exit can latch a coherent D32 beat alongside fz_q.
+    // Never use the previous pixel's zc_w for the HiZ decision here.
+    wire depth_cache_safe_w = HasTileRcache && !wq_v_q[0] && !xy_hazard_w &&
+                              rcache_a_hit_w;
+    wire depth_inline_w = pipe4_w && st_q == S_F_LE0 && ik_q == 5'd5 &&
+                          (!need_rs_w || wsum_rcp_w[32]) && !help_q &&
+                          dr_q.da_valid && !dr_q.fs_late && dr_q.depth_test &&
+                          !dr_q.depth_bias_en && !dr_q.depth_bounds_en &&
+                          !dr_q.stencil_en && !msaa_dpath &&
+                          dr_q.da.fmt == 8'(APU_IMG_FMT_D32_SFLOAT) &&
+                          !dpipe_busy && !dpipe_hit_w && depth_cache_safe_w;
+    logic inline_z_q;
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) inline_z_q <= 1'b0;
+      else inline_z_q <= depth_inline_w;
+    end
     assign dpipe_arm_w = depth_miss_w && wq_empty_w;
-    assign rcache_a_take_w = HasTileRcache && (st_q == S_DZ_RD) &&
-                             !hiz_can_rej_w && !wq_v_q[0] && !xy_hazard_w &&
-                             rcache_a_hit_w;
+    assign rcache_a_take_w = depth_inline_w ||
+                             (st_q == S_DZ_RD && !hiz_can_rej_w &&
+                              depth_cache_safe_w);
     assign rcache_b_take_w = HasTileRcache && drain_blend_en_w &&
                              rcache_b_hit_w;
     wire [63:0] dz_fast_w = (HasDepthPipe && dpipe_hit_w) ? dpipe_rdata : rcache_a_data_w;
@@ -4637,37 +4841,47 @@ module g6lc_apu_rast
       fp4_a_q <= p0; fp4_b_q <= var_q[0][first_var_w[2:0]][{upper,1'b1}]; fp4_c_q <= '0;
     endtask
 
-    // Cut C: pre-launch the next unit of work on the accepted low
-    // varying write so S_F_VW1 resumes the chain one ik-step ahead — no
-    // speculative fp issue while the write is stalled.  vw1_pre_q records
-    // which (default-cleared pre-case):
+    // Cut C/Q2: pre-launch the next unit of work on the accepted low
+    // varying write so the chain resumes one ik-step ahead — no speculative
+    // fp issue while the write is stalled.  vw1_pre_q records which
+    // (default-cleared pre-case):
     //   1 = next-varying op0 already issued on all 4 lanes
     //   2 = next-fragment N_c already issued on lanes B/C/D
+    //   3 = (Cut Q2) next-fragment z0/P_c/lam also issued during the low
+    //       (S_F_VW0) write stall — fold resumes at ik4
     //   0 = nothing pre-issued -> legacy S_F_VW1 path.
+    wire can_pre_edge_w = ahead_mode && fold_nobf_w && ahead_valid_q &&
+                          ((lane_q != 2'd3 && !ahead_is_quad_q) ||
+                           (lane_q == 2'd3 && slot_valid_q &&
+                            ahead_is_quad_q));
+    // Cut Q2 narrowed: the lookahead pays only where the drain is
+    // priority-held — blend attachments still owed a drain — never on the
+    // opaque (non-blend) queue path, which showed no stall to hide behind.
+    wire pre_low_w = pipe4_w && nva_w == 4'd8 && can_pre_edge_w &&
+                     !dr_q.da_valid && drain_mode && (|ca_blend_active_w);
+    wire early_unit_w = pre_low_w && ik_q == 5'd3 && !rdiv_q &&
+                        rs_q == 32'h3f800000 && !wq_ok;
+    // next fragment's N_c = ahead_cv_q*rcpa on lanes B/C/D (results land
+    // in fma2/3/4_res); lane A stays idle — z0/P is issued by
+    // t_issue_z0_p on the low-write stall.
+    task automatic t_pre_edge;
+      fp2_o_q <= 2'd2; fp2_mod_q <= 1'b0;
+      fp2_a_q <= ahead_cv_q[0]; fp2_b_q <= rcpa_q;
+      fp2_c_q <= '0; fp2_iss_q <= 1'b1;
+      fp3_o_q <= 2'd2; fp3_mod_q <= 1'b0;
+      fp3_a_q <= ahead_cv_q[1]; fp3_b_q <= rcpa_q;
+      fp3_c_q <= '0; fp3_iss_q <= 1'b1;
+      fp4_o_q <= 2'd2; fp4_mod_q <= 1'b0;
+      fp4_a_q <= ahead_cv_q[2]; fp4_b_q <= rcpa_q;
+      fp4_c_q <= '0; fp4_iss_q <= 1'b1;
+      vw1_pre_q <= 2'd2;
+    endtask
     task automatic t_prelaunch_vw1;
       if ((nva_w != 4'd8) &&
           !dr_q.fs_per_vtx_mask[nva_w[2:0]]) begin
         t_fv0op0(nva_w[2:0]);
         vw1_pre_q <= 2'd1;
-      end else if ((nva_w == 4'd8) && ahead_mode &&
-                   fold_nobf_w && ahead_valid_q &&
-                   ((lane_q != 2'd3 && !ahead_is_quad_q) ||
-                    (lane_q == 2'd3 && slot_valid_q &&
-                     ahead_is_quad_q))) begin
-        // next fragment's N_c = ahead_cv_q*rcpa on lanes B/C/D
-        // (results land in fma2/3/4_res at S_F_VW1); lane A stays idle —
-        // z0 is issued there by t_frag_done.
-        fp2_o_q <= 2'd2; fp2_mod_q <= 1'b0;
-        fp2_a_q <= ahead_cv_q[0]; fp2_b_q <= rcpa_q;
-        fp2_c_q <= '0; fp2_iss_q <= 1'b1;
-        fp3_o_q <= 2'd2; fp3_mod_q <= 1'b0;
-        fp3_a_q <= ahead_cv_q[1]; fp3_b_q <= rcpa_q;
-        fp3_c_q <= '0; fp3_iss_q <= 1'b1;
-        fp4_o_q <= 2'd2; fp4_mod_q <= 1'b0;
-        fp4_a_q <= ahead_cv_q[2]; fp4_b_q <= rcpa_q;
-        fp4_c_q <= '0; fp4_iss_q <= 1'b1;
-        vw1_pre_q <= 2'd2;
-      end
+      end else if ((nva_w == 4'd8) && can_pre_edge_w) t_pre_edge();
     endtask
 
     // Both FragCoord entry paths issue the next interpolation op only on
@@ -4678,7 +4892,7 @@ module g6lc_apu_rast
     // neither consumes the reciprocal, so an accepted background divide is
     // safe.
     task automatic t_frag_xy(input logic [31:0] x, input logic [31:0] y);
-      t_fsi_wq({32'h0, fsi_wr_w} + f_mulfsin({10'h0, f_q}), {y, x}, 8'hFF);
+      if (!skip_coord_w) t_fsi_wq({32'h0, fsi_wr_w} + f_mulfsin({10'h0, f_q}), {y, x}, 8'hFF);
       if (split_take_w || split_hold_q) begin
         // Low pair parked at ik4, high pair forwarded from ik5 — or held
         // in fp3_c_q/fp4_c_q while the XY push waited in S_F_W0.
@@ -4694,9 +4908,11 @@ module g6lc_apu_rast
     endtask
 
     // Common acceptance gate for the inline and retry paths. No bank
-    // metadata or varying work may advance before XY is queued.
+    // metadata or varying work may advance before XY is accepted; the
+    // FragCoord slot itself may be omitted (skip_coord_w) but never
+    // bypasses the bank-reuse hold.
     task automatic t_try_frag_xy(input logic [31:0] x, input logic [31:0] y);
-      if (wq_ok && !frag_bank_hold_w) t_frag_xy(x, y);
+      if (coord_ready_w && !frag_bank_hold_w) t_frag_xy(x, y);
       else begin
         // Preserve the high product pair in the idle C/D addend flops.
         // The low pair stays in conv_q[2:3] throughout the XY retry.
@@ -4721,6 +4937,15 @@ module g6lc_apu_rast
       end
     endtask
 
+    // FP10-B HiZ early-reject shared by the S_DZ_RD read path and the
+    // inline-D32 fast path (which skips S_DZ_RD but must still honour the
+    // quad-behind reject).  Mirrors the S_DZ_C2 depth-fail transition.
+    task automatic t_hiz_reject;
+      help_q <= 1'b1;
+      perf_hiz_rej_q <= perf_hiz_rej_q + 32'd1;
+      st_q <= S_F_W0;
+    endtask
+
     // Depth router shared by the S_F_PXI/S_F_PY2 dispatch and the
     // t_pxi_fold fast path: applies the depth-bounds helper side-effect
     // and picks the early-Z next state (pxi_dbmiss_w / pxi_nxt_w).
@@ -4729,7 +4954,7 @@ module g6lc_apu_rast
     // fold_xy=0 after capturing conv_q[1].  When the select resolves to
     // the colour path (pxi_nxt_w == S_F_W0) and fold_xy is set, the
     // {px,py} record push is accepted inline via t_try_frag_xy — jumping
-    // to S_F_W1 on wq_ok && !frag_bank_hold_w, else falling back to
+    // to S_F_W1 on coord_ready_w && !frag_bank_hold_w, else falling back to
     // S_F_W0 which re-issues the identical push once the queue drains.
     // Early-Z resolutions (S_DB0/S_MSD0/S_DZ_*) keep conv_q[0]/[1] so the
     // later W0 still reads px/py exactly as the unfused path would.
@@ -4744,6 +4969,7 @@ module g6lc_apu_rast
         db_ret_q  <= pxi_dbret_w;
       end
       if (fold_xy && pxi_nxt_w == S_F_W0) t_try_frag_xy(f_pxc(px_q), f_pxc(py_q));
+      else if (depth_inline_w) t_depth_beat(rcache_a_data_w);
       else st_q <= pxi_nxt_w;
     endtask
 
@@ -4751,6 +4977,68 @@ module g6lc_apu_rast
       conv_q[0] <= f_pxc(px_q);
       conv_q[1] <= f_pxc(py_q);
       t_route_depth(1'b1);
+    endtask
+
+    // Cut Q/Q2: z0 (lane A) + P_c (lanes B/C/D) + lam capture — the ik2 body
+    // of the pipe4 collapsed chain.  Shared by the S_F_LE0 5'd2 arm, the
+    // S_F_VW0 low-write lookahead and the t_resume_edges ik3 entry.
+    task automatic t_issue_z0_p;
+      fp_kind_q <= 2'd0; fp_o_q <= 2'd0; fp_mod_q <= 1'b0;
+      fp_a_q <= fma2_res; fp_b_q <= vz_q[0];
+      fp_c_q <= 32'h0; fp_iss_q <= 1'b1;
+      fp2_o_q <= 2'd2; fp2_mod_q <= 1'b0;
+      fp2_a_q <= fma2_res; fp2_b_q <= vrw_q[0];
+      fp2_c_q <= '0; fp2_iss_q <= 1'b1;
+      fp3_o_q <= 2'd2; fp3_mod_q <= 1'b0;
+      fp3_a_q <= fma3_res; fp3_b_q <= vrw_q[1];
+      fp3_c_q <= '0; fp3_iss_q <= 1'b1;
+      fp4_o_q <= 2'd2; fp4_mod_q <= 1'b0;
+      fp4_a_q <= fma4_res; fp4_b_q <= vrw_q[2];
+      fp4_c_q <= '0; fp4_iss_q <= 1'b1;
+      lam_q[0] <= fma2_res;
+      lam_q[1] <= fma3_res;
+      lam_q[2] <= fma4_res;
+    endtask
+
+    // Cut Q/R: z01 (lane A) + W01 (lane B) + pv capture — the ik3 body of
+    // the pipe4 collapsed chain.  split_first_w parks the low product pair
+    // identically on the live chain and the lookahead — tag3 arms only with
+    // !da_valid, where the depth-aware successor split coincides.
+    task automatic t_issue_z01_w01;
+      fp_o_q <= 2'd0; fp_mod_q <= 1'b0;
+      fp_a_q <= lam_q[1]; fp_b_q <= vz_q[1];
+      fp_c_q <= fma_res; fp_iss_q <= 1'b1;
+      fp2_o_q <= 2'd1; fp2_mod_q <= 1'b0;
+      fp2_a_q <= '0; fp2_b_q <= fma2_res;
+      fp2_c_q <= fma3_res; fp2_iss_q <= 1'b1;
+      fp3_iss_q <= 1'b0; fp4_iss_q <= 1'b0;
+      if (split_first_w) t_first_pair(1'b0, fma2_res);
+      pv_q[0] <= fma2_res;
+      pv_q[1] <= fma3_res;
+      pv_q[2] <= fma4_res;
+    endtask
+
+    // The retiring fragment no longer consumes lambda. Advance its successor
+    // on a blocked low write, but do not change pixel or bank ownership.
+    // Tag 3 excludes depth attachments, so split_first_w is independent
+    // of the helper status that changes when the next pixel takes over.
+    task automatic t_resume_edges;
+      if (vw1_pre_q == 2'd3) begin
+        t_issue_z01_w01();
+        ik_q <= 5'd4;
+      end else if (vw1_pre_q == 2'd2) begin
+        t_issue_z0_p();
+        ik_q <= 5'd3;
+      end else begin
+        fp2_o_q <= 2'd2; fp2_mod_q <= 1'b0; fp2_iss_q <= 1'b1;
+        fp2_a_q <= ahead_cv_q[0]; fp2_b_q <= rcpa_q; fp2_c_q <= '0;
+        fp3_o_q <= 2'd2; fp3_mod_q <= 1'b0; fp3_iss_q <= 1'b1;
+        fp3_a_q <= ahead_cv_q[1]; fp3_b_q <= rcpa_q; fp3_c_q <= '0;
+        fp4_o_q <= 2'd2; fp4_mod_q <= 1'b0; fp4_iss_q <= 1'b1;
+        fp4_a_q <= ahead_cv_q[2]; fp4_b_q <= rcpa_q; fp4_c_q <= '0;
+        ik_q <= 5'd2;
+      end
+      st_q <= S_F_LE0;
     endtask
 
     // fragment-complete + 2x2-quad / batch advance — the exact body of the
@@ -4822,87 +5110,27 @@ module g6lc_apu_rast
           sx_q <= sx_q + 16'd2;
           for (int k = 0; k < 3; k++) ec_q[k] <= ec_q[k] - (64'(edy_q[k]) <<< 9);
         end
-        // Cut A: ahead-prefetch fold — launch the next fragment's
-        // interpolated N_c (I2F(edge)*rcpa) directly at S_F_LE0 ik2,
-        // skipping the S_F_LNEXT (same quad) or S_SCAN (next quad)
-        // dispatch cycle.  Produces the identical post-state to the
-        // S_F_LNEXT ahead arm / S_SCAN take_quad+ik1 entry, one or two
-        // cycles earlier.  fold_lane_w/fold_quad_w are the same
-        // predicates that clear ahead_valid_q and (for quads) extend
-        // take_quad, so slot/active/walk stay in lockstep.
+        // Cut A/Q: ahead-prefetch fold — launch the next fragment's
+        // interpolated chain directly into S_F_LE0, skipping the
+        // S_F_LNEXT (same quad) or S_SCAN (next quad) dispatch cycle.
+        // t_resume_edges picks the ik entry from vw1_pre_q: ik2 for a
+        // cold N_c prefetch, ik3 once N_c is parked (Cut C), ik4 once
+        // the low-write lookahead already issued z0/P (Cut Q2).
+        // fold_lane_w/fold_quad_w are the same predicates that clear
+        // ahead_valid_q and (for quads) extend take_quad, so
+        // slot/active/walk stay in lockstep.
         if (fold_lane_w) begin
           help_q <= !active_q.mask[next_lane];
           px_q   <= active_q.x + {15'h0, next_lane[0]};
           py_q   <= active_q.y + {15'h0, next_lane[1]};
           for (int k = 0; k < 3; k++) e_q[k] <= f_active_edge(k, next_lane);
-          if (vw1_pre_q == 2'd2) begin
-            // Cut C: N_c was already issued on lanes B/C/D at the prior
-            // S_F_V0 exit (ik4, or ik3 under unit_norm_w), so
-            // fma2/3/4_res now hold N_0..N_2.  Capture
-            // lam_q and issue the ik2-equivalent z0 (lane A) / P_c
-            // (lanes B/C/D), entering S_F_LE0 at ik_q==3 — one cycle
-            // saved vs the ik2 N_c launch in the else arm.
-            fp_kind_q <= 2'd0; fp_o_q <= 2'd0; fp_mod_q <= 1'b0;
-            fp_a_q <= fma2_res; fp_b_q <= vz_q[0];
-            fp_c_q <= 32'h0; fp_iss_q <= 1'b1;
-            fp2_o_q <= 2'd2; fp2_mod_q <= 1'b0;
-            fp2_a_q <= fma2_res; fp2_b_q <= vrw_q[0];
-            fp2_c_q <= '0; fp2_iss_q <= 1'b1;
-            fp3_o_q <= 2'd2; fp3_mod_q <= 1'b0;
-            fp3_a_q <= fma3_res; fp3_b_q <= vrw_q[1];
-            fp3_c_q <= '0; fp3_iss_q <= 1'b1;
-            fp4_o_q <= 2'd2; fp4_mod_q <= 1'b0;
-            fp4_a_q <= fma4_res; fp4_b_q <= vrw_q[2];
-            fp4_c_q <= '0; fp4_iss_q <= 1'b1;
-            lam_q[0] <= fma2_res;
-            lam_q[1] <= fma3_res;
-            lam_q[2] <= fma4_res;
-            ik_q <= 5'd3;
-          end else begin
-            fp2_o_q <= 2'd2; fp2_mod_q <= 1'b0; fp2_iss_q <= 1'b1;
-            fp2_a_q <= ahead_cv_q[0]; fp2_b_q <= rcpa_q; fp2_c_q <= '0;
-            fp3_o_q <= 2'd2; fp3_mod_q <= 1'b0; fp3_iss_q <= 1'b1;
-            fp3_a_q <= ahead_cv_q[1]; fp3_b_q <= rcpa_q; fp3_c_q <= '0;
-            fp4_o_q <= 2'd2; fp4_mod_q <= 1'b0; fp4_iss_q <= 1'b1;
-            fp4_a_q <= ahead_cv_q[2]; fp4_b_q <= rcpa_q; fp4_c_q <= '0;
-            ik_q <= 5'd2;
-          end
-          st_q <= S_F_LE0;
+          t_resume_edges();
         end else if (fold_quad_w) begin
           help_q <= !slot_q.mask[0];
           px_q   <= slot_q.x;
           py_q   <= slot_q.y;
           for (int k = 0; k < 3; k++) e_q[k] <= slot_q.base[k];
-          if (vw1_pre_q == 2'd2) begin
-            // Cut C: identical ik3-entry to fold_lane_w — N_c was already
-            // issued on lanes B/C/D at the prior S_F_V0 exit (ik4, or
-            // ik3 under unit_norm_w).
-            fp_kind_q <= 2'd0; fp_o_q <= 2'd0; fp_mod_q <= 1'b0;
-            fp_a_q <= fma2_res; fp_b_q <= vz_q[0];
-            fp_c_q <= 32'h0; fp_iss_q <= 1'b1;
-            fp2_o_q <= 2'd2; fp2_mod_q <= 1'b0;
-            fp2_a_q <= fma2_res; fp2_b_q <= vrw_q[0];
-            fp2_c_q <= '0; fp2_iss_q <= 1'b1;
-            fp3_o_q <= 2'd2; fp3_mod_q <= 1'b0;
-            fp3_a_q <= fma3_res; fp3_b_q <= vrw_q[1];
-            fp3_c_q <= '0; fp3_iss_q <= 1'b1;
-            fp4_o_q <= 2'd2; fp4_mod_q <= 1'b0;
-            fp4_a_q <= fma4_res; fp4_b_q <= vrw_q[2];
-            fp4_c_q <= '0; fp4_iss_q <= 1'b1;
-            lam_q[0] <= fma2_res;
-            lam_q[1] <= fma3_res;
-            lam_q[2] <= fma4_res;
-            ik_q <= 5'd3;
-          end else begin
-            fp2_o_q <= 2'd2; fp2_mod_q <= 1'b0; fp2_iss_q <= 1'b1;
-            fp2_a_q <= ahead_cv_q[0]; fp2_b_q <= rcpa_q; fp2_c_q <= '0;
-            fp3_o_q <= 2'd2; fp3_mod_q <= 1'b0; fp3_iss_q <= 1'b1;
-            fp3_a_q <= ahead_cv_q[1]; fp3_b_q <= rcpa_q; fp3_c_q <= '0;
-            fp4_o_q <= 2'd2; fp4_mod_q <= 1'b0; fp4_iss_q <= 1'b1;
-            fp4_a_q <= ahead_cv_q[2]; fp4_b_q <= rcpa_q; fp4_c_q <= '0;
-            ik_q <= 5'd2;
-          end
-          st_q <= S_F_LE0;
+          t_resume_edges();
         end else begin
           st_q <= (lane_q == 2'd3) ? S_SCAN : S_F_LNEXT;
         end
@@ -4932,78 +5160,216 @@ module g6lc_apu_rast
     // so the clear states are reachable and must keep their real arms.
     wire fe_pix_st_w = (st_q inside {
         // scan + fragment interpolation
-        S_SCAN, S_F_LNEXT,
+        S_SCAN, S_SCAN_WRAP, S_SCAN_XWRAP, S_SCAN_XSKIP, S_SCAN_YSKIP, S_F_LNEXT,
         S_F_LE0, S_F_LE1, S_F_LE2, S_F_L0, S_F_L1, S_F_L2,
         S_F_P0, S_F_P1, S_F_P2, S_F_S0, S_F_S1, S_F_RD,
         S_F_Z1, S_F_Z2, S_F_Z3,
-        S_F_PXI, S_F_PXM, S_F_PYI, S_F_PYM, S_F_PY2,
+        S_F_PXI, S_F_PXI2, S_F_PXM, S_F_PYI, S_F_PYM, S_F_PY2, S_F_PY3,
         S_F_W0, S_F_W1, S_F_LSET,
         S_F_WB0, S_F_WB1, S_F_WB2, S_F_WB3, S_F_WB4, S_F_WB5,
         S_F_V0, S_F_V1, S_F_V2, S_F_VS, S_F_VN,
         S_F_VW0, S_F_VW1,
-        // depth (single-sample + MSAA early-Z)
-        S_DZ_RD, S_DZ_DI, S_DZ_DM, S_DZ_C2, S_DZ_WR,
-        S_MSD0, S_MSD_RD, S_MSD_DI, S_MSD_DM, S_MSD_C, S_MSD_WR,
+        S_DZ_RD, S_DZ_DI, S_DZ_DM, S_DZ_C2, S_DZ_C2A, S_DZ_C2B, S_DZ_WR,
+        S_MSD0, S_MSD_RD, S_MSD_DI, S_MSD_DM, S_MSD_C, S_MSD_CB, S_MSD_WR,
         S_MSD_NX, S_MSD_DONE,
-        // fragment batch flush/launch + FS-done wait (S_DGATE excluded —
-        // GeomFeOnly reaches it at draw-end; S_FIN_* excluded likewise)
-        S_FLUSH, S_FS_WAIT,
+        // fragment batch flush/launch + FS-done wait (S_DGATE & S_FLUSH_FQ
+        // excluded — GeomFeOnly reaches S_FLUSH_FQ on primitive exhaustion!)
+        S_FLUSH, S_FS_WAIT, S_FS_OK,
         // point raster + point-coord payload
         S_PT_PSZ, S_PC_K, S_PC_X0, S_PC_Y0, S_PC_S0, S_PC_T0, S_PC_T1,
         // line raster
-        S_LN_VF, S_LN_VF2, S_LN_VF3, S_LN_INIT, S_LN_PIX, S_LN_STEP,
+        S_LN_VF, S_LN_VF2, S_LN_VF3, S_LN_INIT, S_LN_INIT2, S_LN_PIX0, S_LN_PIX, S_LN_STEP, S_LN_BSTEP,
         // depth bias + stencil
-        S_DB0, S_DBCR, S_DB1, S_DB2,
-        S_DS0, S_DS1, S_DS2, S_DS3, S_DS4, S_DS5, S_DS6,
+        S_DB0, S_DBCR, S_DB1, S_DB1B, S_DB2,
+        S_DS0, S_DS1, S_DS1B, S_DS2, S_DS2B, S_DS3, S_DS4, S_DS5, S_DS6,
         // ROP per-fragment colour/depth/logic-op drain
         S_ROP_R0, S_ROP_R1, S_ROP_R2, S_ROP_D1, S_ROP_D2, S_ROP_F8,
-        S_ROP_LRD, S_ROP_LDI, S_ROP_LDM, S_ROP_LC, S_ROP_LWR,
+        S_ROP_LRD, S_ROP_LDI, S_ROP_LDM, S_ROP_LC0, S_ROP_LC1, S_ROP_LC, S_ROP_LWR,
         S_ROP_DI, S_ROP_DM, S_ROP_DS, S_ROP_LOP, S_ROP_WR, S_ROP_NX,
         S_ROP_WI, S_ROP_WS, S_ROP_BN,
         // blend factor/pipe states
-        S_BL_SAT, S_BL_MM, S_BL_F1, S_BL_F1B, S_BL_F2B,
+        S_BL_SAT, S_BL_MM, S_BL_MMB, S_BL_F1, S_BL_F10, S_BL_F1A, S_BL_F1B, S_BL_F1B0, S_BL_F1C, S_BL_F2B,
         S_BL_M2, S_BL_OP, S_BL_ST,
         // line clip
-        S_LC_D0, S_LC_DG, S_LC_DD, S_LC_T0, S_LC_T1, S_LC_TL,
+        S_LC_D0, S_LC_DG, S_LC_DD, S_LC_T0, S_LC_T0B, S_LC_T1, S_LC_TL,
         S_LC_C0, S_LC_C1, S_LC_C2, S_LC_N
     });
-    // ---- Wave-44 Cut-1.1b: PixBeMode front-end dead-strip ---------------
-    // Mirror of fe_pix_st_w for the pixel-beast split.  A PixBeMode pipe is
-    // a pure pixel consumer: at S_DR_BATCH it parks in S_FE_WAIT (fe_peer_w)
-    // and adopts i_geom_fe's vso/brk/nv broadcast, then runs only the
-    // shared post-geometry region (S_PR_*/S_CP_*/raster/depth/ROP).  It
-    // NEVER executes the gather/VS/vertex-cache/TessGs/GS front-end — the
-    // only entry into that contiguous block (S_GA_ISET..S_GS_END) is the
-    // S_DR_BATCH ternary, which fe_peer_w routes to S_FE_WAIT instead.
-    // Every state in pb_fe_st_w is therefore unreachable while
-    // PixBeMode&&fe_peer_w; st_eff remaps them to S_IDLE so synthesis
-    // strips the vertex-gather decoder + VS/TessGs launch cone from every
-    // pixel pipe (PW = 2x Perf / 4x Ultra / 8x Max!).  S_PR_*/S_CP_* are
-    // deliberately NOT here — non-broadcast lines/points/wireframe still
-    // run primitive setup + clip on PixBeMode after S_FE_WAIT.
-    // GATE NOTE: this is PixBeMode&&fe_peer_w, NOT bare PixBeMode — a
-    // degenerate GeomFeEn&&RastPipes==1 config yields a PixBeMode=1 pipe
-    // with PipeCount==1 (fe_peer_w==0) that DOES run its own front-end via
-    // S_GA_ISET, so the strip must stay off there.  Because st_q never
-    // actually enters a front-end state under PixBeMode&&fe_peer_w,
-    // st_eff==st_q on every reachable cycle (zero functional change);
-    // when the gate is false, st_eff==st_q identically.
     wire pb_fe_st_w = (st_q inside {
-        S_GA_ISET, S_GA_IBX, S_GA_ATTR, S_GA_DIV, S_GA_RD, S_GA_CVT,
-        S_GA_U8I, S_GA_U8M, S_GA_U8S, S_GA_W0, S_GA_W1, S_GA_S8A, S_GA_S8B,
+        S_GA_ISET, S_GA_IBX, S_GA_IBXB, S_GA_ATTR, S_GA_DIV, S_GA_RD, S_GA_CVT0, S_GA_CVT, S_GA_CVT_F16,
+        S_GA_U8I, S_GA_U8M, S_GA_U8S, S_GA_U8SB, S_GA_W0, S_GA_W1, S_GA_S8A, S_GA_S8B,
         S_VT_TAG, S_VT_HIT, S_VT_CP, S_VT_MISS, S_VT_SC, S_VT_F0, S_VT_FL,
-        S_VS_ISS, S_VS_WAIT,
+        S_VS_ISS, S_VS_WAIT, S_POST_VS,
         S_TESS_GO, S_TESS_RUN,
         S_GS_GO, S_GS_RUN, S_GS_END
     });
     st_e st_eff;
-    assign st_eff = ((GeomFeOnly && fe_pix_st_w) ||
-                    (PixBeMode && fe_peer_w && pb_fe_st_w)) ? S_IDLE : st_q;
+    if (!GeomFeOnly && !PixBeMode) begin : g_st_direct
+      assign st_eff = st_q;
+    end else begin : g_st_strip
+      assign st_eff = ((GeomFeOnly && fe_pix_st_w) ||
+                       (PixBeMode && fe_peer_w && pb_fe_st_w)) ? S_IDLE : st_q;
+    end
+
+    // Pre-registered helper wires/flops for Pass 4 (< 20 FO4)
+    logic [127:0] ga_win_q;
+    logic [2:0]   ga_cls_q;
+    logic         ga_is_int_q, ga_ib_rst_q;
+    logic         pri0_rst0_q, pri0_rst12_q, pri0_done_q, rcd_owns_q, ln_pix_drop_q, bat_done_q, inst_done_q;
+    logic [1:0]   pri0_step_q;
+    logic [15:0]  pxc_p_q;
+    logic [4:0]   pxc_hi_q, pxc_sh_q;
+    logic [31:0]  lzc_reg_q, zc_reg_q, dz_rhs_q, db_clamp_q, bl_mm_val_q, bl_sf_val_q, bl_df_val_q, vs_sh_imm3_q, vs_sh_imm6_q;
+    logic [31:0]  oc_cob_q, iw2_addr_q, vf_addr_q, ilp_addr_q, u8s_val_q, di_i2f_q [4];
+    logic [31:0]  ga_f16_q [4];
+    logic [3:0]   bsf_reg_q_pad;
+    logic [4:0]   bsf_reg_q, bdf_reg_q;
+    logic         bl_lt_sd_q, bl_lt_ds_q, db_lt_hi_q, db_lt_lo_q, op_draw_bad_q, clr_bw_end_q;
+    logic         u8s_clamp_q, sat_lt_q;
+    logic [15:0]  di_srgb_lin_q;
+    logic [31:0]  di_fp_a_nxt_q;
+    logic [7:0]   di_raw_b_q [4];
+    logic [15:0]  clr_bw_nxt_q;
+    logic [39:0]  lzc_p40_q;
+    logic         lzc_dcmp_q, bl_sf_m_q, bl_df_m_q, ds_lt_q, lc_lt0_q, lc_lt1_q;
+    logic         dz_scmp_q, dz_dcmp_q, msd_scmp_q, msd_dcmp_q, clr_yskip_end_q;
+    logic [7:0]   dz_sop_f_q, dz_sop_d_q, dz_sop_p_q;
+    logic [4:0]   oc_or3_q, oc_and3_q, oc_or2_q, oc_and2_q;
+    logic [2:0]   pdn_npl_q;
+    logic signed [16:0] ln_dx_abs_q, ln_dy_abs_q;
+    logic [31:0]  fso_r_addr_q, fso_rp1_addr_q;
+    logic         di_is8_q, di_srgb_q, di_bpp1_q, di_bpp2_q, di_bpple2_q, bx1_ge2_q;
+    logic [15:0]  bx1_m2_q;
+    logic [3:0]   di_bpp_q;
+    logic [2:0]   di_lane_q, di_lane_p1_q;
+    logic [1:0]   di_cb_q [4];
+
+    // Pre-registered bbox ownership (2-stage) & ROP DI decode metadata & VS imm3/6 & VF/ILP addrs!
+    logic [15:0] rcd_bx0_q, rcd_bx1_q, rcd_by0_q, rcd_by1_q;
+    logic [12:0] rcd_t0_sum_q, rcd_t1_q;
+    logic        rcd_y_ok_q, rcd_x_ok4_q;
+    wire signed [63:0] ec_init64_w [3];
+    wire signed [63:0] ec_edy9_w   [3];
+    wire signed [63:0] ec_edy10_w  [3];
+    for (genvar gci = 0; gci < 3; gci++) begin : g_ec_init_w
+      wire signed [34:0] ei35_w = (ec_dpx_q[gci][32] ? 35'(edy_q[gci]) : 35'sd0) -
+                                  (ec_dpy_q[gci][32] ? 35'(edx_q[gci]) : 35'sd0);
+      assign ec_init64_w[gci] = {{29{ei35_w[34]}}, ei35_w};
+      assign ec_edy9_w[gci]   = {{23{edy_q[gci][31]}}, edy_q[gci], 9'h0};
+      assign ec_edy10_w[gci]  = {{22{edy_q[gci][31]}}, edy_q[gci], 10'h0};
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) begin
+        rcd_bx0_q <= '0; rcd_bx1_q <= '0; rcd_by0_q <= '0; rcd_by1_q <= '0;
+        rcd_t0_sum_q <= '0; rcd_t1_q <= '0;
+        rcd_y_ok_q <= 1'b0; rcd_x_ok4_q <= 1'b0;
+        rcd_owns_q <= 1'b0; vs_sh_imm3_q <= '0; vs_sh_imm6_q <= '0;
+        vf_addr_q <= '0; ilp_addr_q <= '0; di_fp_a_nxt_q <= '0;
+        di_is8_q <= 1'b0; di_srgb_q <= 1'b0;
+        di_bpp1_q <= 1'b0; di_bpp2_q <= 1'b0; di_bpple2_q <= 1'b0;
+        bx1_ge2_q <= 1'b0; bx1_m2_q <= '0;
+        di_bpp_q <= '0; di_lane_q <= '0; di_lane_p1_q <= '0;
+        for (int c = 0; c < 4; c++) di_cb_q[c] <= '0;
+      end else begin
+        rcd_bx0_q    <= bx0_q; rcd_bx1_q <= bx1_q; rcd_by0_q <= by0_q; rcd_by1_q <= by1_q;
+        bx1_ge2_q    <= (bx1_q >= 16'd2);
+        bx1_m2_q     <= bx1_q - 16'd2;
+        rcd_y_ok_q   <= (PipeCount <= 1) ? 1'b1
+                      : (PipeCount == 2) ? ((rcd_by1_q[15:TS] > rcd_by0_q[15:TS]) || (rcd_by0_q[TS] == PipeId[0]))
+                      : (PipeCount == 4) ? ((rcd_by1_q[15:TS] > rcd_by0_q[15:TS]) || (rcd_by0_q[TS] == PipeId[1]))
+                      :                    ((rcd_by1_q[15:TS] > rcd_by0_q[15:TS]) || (rcd_by0_q[TS] == PipeId[2]));
+        rcd_x_ok4_q  <= ((rcd_bx1_q[15:TS] > rcd_bx0_q[15:TS]) || (rcd_bx0_q[TS] == PipeId[0]));
+        rcd_t0_sum_q <= 13'(rcd_bx0_q[15:TS]) + 13'(2'(PipeId[1:0] - rcd_bx0_q[TS+1:TS]));
+        rcd_t1_q     <= 13'(rcd_bx1_q[15:TS]);
+        rcd_owns_q   <= rcd_y_ok_q &&
+                        ((PipeCount <= 2) ? 1'b1 :
+                         (PipeCount == 4) ? rcd_x_ok4_q :
+                                            (rcd_t0_sum_q <= rcd_t1_q));
+        vs_sh_imm3_q <= (dr_q.ib_type == 2'd0) ? ga_vbase_q : 32'h0;
+        vs_sh_imm6_q <= (dr_q.ib_type == 2'd0) ? dr_q.first_vertex : 32'(dr_q.vertex_offset);
+        vf_addr_q    <= cob_rec_w[31:0] + {24'h0, ({1'b0, lc_q[2:0]} + 4'd1), 4'h0};
+        ilp_addr_q   <= cob_rec_w[31:0] + {24'h0, ({1'b0, lc_q[2:0]} + 4'd1), 4'h8};
+        di_bpp_q     <= f_cbpp(dr_q.ca[at_q].fmt);
+        di_bpp1_q    <= (f_cbpp(dr_q.ca[at_q].fmt) == 4'd1);
+        di_bpp2_q    <= (f_cbpp(dr_q.ca[at_q].fmt) == 4'd2);
+        di_bpple2_q  <= (f_cbpp(dr_q.ca[at_q].fmt) <= 4'd2);
+        di_is8_q     <= (f_cbpp(dr_q.ca[at_q].fmt) == 4'd8);
+        di_srgb_q    <= f_is_srgb(dr_q.ca[at_q].fmt);
+        di_lane_q    <= 3'(f_x_bpp(fr_px, {4'h0, f_cbpp(dr_q.ca[at_q].fmt)}));
+        di_lane_p1_q <= 3'(f_x_bpp(fr_px, {4'h0, f_cbpp(dr_q.ca[at_q].fmt)})) + 3'd1;
+        for (int c = 0; c < 4; c++) di_cb_q[c] <= f_cbyte(dr_q.ca[at_q].fmt, 2'(c));
+        unique case (dd_q[1:0])
+          2'd1: di_fp_a_nxt_q <= di_bpple2_q ? di_i2f_q[0]
+                               : di_srgb_q   ? {16'h0, di_srgb_lin_q}
+                                             : {24'h0, di_raw_b_q[0]};
+          2'd2: di_fp_a_nxt_q <= di_bpp1_q   ? 32'h0
+                               : di_bpp2_q   ? di_i2f_q[1]
+                               : di_srgb_q   ? {16'h0, di_srgb_lin_q}
+                                             : {24'h0, di_raw_b_q[1]};
+          2'd3: di_fp_a_nxt_q <= di_bpple2_q ? 32'h0
+                               : di_srgb_q   ? {16'h0, di_srgb_lin_q}
+                                             : {24'h0, di_raw_b_q[2]};
+          default: di_fp_a_nxt_q <= di_bpple2_q ? 32'd255
+                                                : {24'h0, di_raw_b_q[3]};
+        endcase
+      end
+    end
+    function automatic logic [31:0] f_dec_i2f_fast(input logic [1:0] ch);
+      if (di_bpp_q == 4'd1)
+        return (ch == 2'd0) ? {24'h0, mp_res_q[{di_lane_q, 3'b0} +: 8]}
+             : (ch == 2'd3) ? 32'd255 : 32'd0;
+      if (di_bpp_q == 4'd2)
+        return (ch == 2'd0) ? {24'h0, mp_res_q[{di_lane_q, 3'b0} +: 8]}
+             : (ch == 2'd1) ? {24'h0, mp_res_q[{(di_lane_q + 3'd1), 3'b0} +: 8]}
+             : (ch == 2'd3) ? 32'd255 : 32'd0;
+      return (di_srgb_q && (ch != 2'd3))
+          ? {16'h0, APU_SRGB_TO_LIN[mp_res_q[{fr_px[0], di_cb_q[ch], 3'b0} +: 8]]}
+          : {24'h0, mp_res_q[{fr_px[0], di_cb_q[ch], 3'b0} +: 8]};
+    endfunction
+    wire [7:0] ga_j_off_w = (dr_q.ib_type == 2'd3) ? {2'b0, j_q}
+                          : (dr_q.ib_type == 2'd1) ? {1'b0, j_q, 1'b0}
+                          :                          {j_q, 2'b00};
+    wire signed [63:0] lnext_edge_w [3];
+    for (genvar gle = 0; gle < 3; gle++) begin : g_lnext_e
+      logic signed [63:0] dl_w;
+      always_comb begin
+        unique case (lane_q)
+          2'd0:    dl_w = 64'sd0;
+          2'd1:    dl_w = ec_le_d_q[gle][1];
+          2'd2:    dl_w = ec_le_d_q[gle][2];
+          default: dl_w = ec_le_d_q[gle][3];
+        endcase
+      end
+      assign lnext_edge_w[gle] = (quad_mode ? $signed(active_q.base[gle]) : ec[gle]) + dl_w;
+    end
+    wire [1:0] quad_mode_sel_w = (scan_skip_y || scan_wrap) ? 2'd0
+                               : scan_skip_x                ? 2'd1
+                               : scan_pair                  ? 2'd2 : 2'd3;
+    wire bstep_gt_ndy_w = ($signed({lerr_q, 1'b0}) > -$signed({2'b0, ldy_q}));
+    wire bstep_lt_dx_w  = ($signed({lerr_q, 1'b0}) <  $signed({2'b0, ldx_q}));
 
     // ---- the FSM ---------------------------------------------------------
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         st_q <= S_IDLE;
+        ga_win_q <= '0; ga_cls_q <= '0; ga_is_int_q <= 1'b0; ga_ib_rst_q <= 1'b0;
+        pri0_rst0_q <= 1'b0; pri0_rst12_q <= 1'b0; pri0_done_q <= 1'b0; pri0_step_q <= '0;
+        ln_pix_drop_q <= 1'b0; bat_done_q <= 1'b0; inst_done_q <= 1'b0;
+        pxc_p_q <= '0; pxc_hi_q <= '0; pxc_sh_q <= '0;
+        lzc_reg_q <= '0; zc_reg_q <= '0; dz_rhs_q <= '0; lzc_p40_q <= '0; lzc_dcmp_q <= 1'b0;
+        oc_cob_q <= '0; iw2_addr_q <= '0; u8s_val_q <= '0;
+        bsf_reg_q <= '0; bdf_reg_q <= '0;
+        bl_lt_sd_q <= 1'b0; bl_lt_ds_q <= 1'b0; db_lt_hi_q <= 1'b0; db_lt_lo_q <= 1'b0;
+        op_draw_bad_q <= 1'b0; clr_bw_end_q <= 1'b0; clr_bw_nxt_q <= '0;
+        u8s_clamp_q <= 1'b0; sat_lt_q <= 1'b0; bsf_reg_q_pad <= '0; di_srgb_lin_q <= '0;
+        for (int c = 0; c < 4; c++) begin di_i2f_q[c] <= '0; ga_f16_q[c] <= '0; di_raw_b_q[c] <= '0; end
+        db_clamp_q <= '0; bl_mm_val_q <= '0; bl_sf_val_q <= '0; bl_df_val_q <= '0;
+        bl_sf_m_q <= 1'b0; bl_df_m_q <= 1'b0; ds_lt_q <= 1'b0; lc_lt0_q <= 1'b0; lc_lt1_q <= 1'b0;
+        dz_scmp_q <= 1'b0; dz_dcmp_q <= 1'b0; msd_scmp_q <= 1'b0; msd_dcmp_q <= 1'b0;
+        clr_yskip_end_q <= 1'b0;
+        dz_sop_f_q <= '0; dz_sop_d_q <= '0; dz_sop_p_q <= '0;
+        oc_or3_q <= '0; oc_and3_q <= '0; oc_or2_q <= '0; oc_and2_q <= '0; pdn_npl_q <= '0;
+        ln_dx_abs_q <= '0; ln_dy_abs_q <= '0;
+        fso_r_addr_q <= '0; fso_rp1_addr_q <= '0;
         dr_q <= '{op: APU_RAST_OP_NONE, default: '0}; desc_q <= '{default: '0}; push_n_q <= '0; push_q <= '0;
         wid_q <= '0; robust_q <= '0; code_q <= '0;
         scr_ok_q <= 1'b0;
@@ -5063,7 +5429,7 @@ module g6lc_apu_rast
         brk_q <= '0; ln_q <= 1'b0; poly_ln_q <= 1'b0; poly_pt_q <= 1'b0;
         // TP5 reuse state
         mi_q <= '0; vt_w <= '0; vt_m <= '0; vt_j <= '0; vt_e <= '0;
-        vt_os <= '0; vt_ib <= '0; vt_gen <= '0;
+        vt_os <= '0; vt_ib <= '0; vt_gen <= '0; vt_filled_q <= '0; ec_s2_q <= 1'b0; ec_s3_q <= 1'b0;
         db_done_q <= 1'b0;
         for (int b = 0; b < 2; b++) begin
           for (int i = 0; i < 3; i++) ds_vz_q[b][i] <= '0;
@@ -5126,6 +5492,12 @@ module g6lc_apu_rast
       end else begin
         area_arm_q <= 1'b0;
         if (HasPixBe) begin
+          ec_s2_q <= ec_prep_q;
+          ec_s3_q <= ec_s2_q;
+          for (int k = 0; k < 3; k++) begin
+            ec_term_q[k] <= f_ec_dib_sel(edx_q[k], ec_edx3_q[k], ec_dpy_q[k][31:30]) -
+                            f_ec_dib_sel(edy_q[k], ec_edy3_q[k], ec_dpx_q[k][31:30]);
+          end
           if (ec_arm_q) begin
             ec_arm_q   <= 1'b0;
             ec_prep_q  <= 1'b1;
@@ -5142,12 +5514,8 @@ module g6lc_apu_rast
             ec_drain_q <= 1'b0;
             ec_cnt_q   <= 5'd15;
             for (int k = 0; k < 3; k++) begin
-              ec_row_q[k] <= 64'(35'((ec_dpx_q[k][32] ? 35'(edy_q[k]) : 35'sd0) -
-                                     (ec_dpy_q[k][32] ? 35'(edx_q[k]) : 35'sd0)));
-              ec_q[k]     <= 64'(35'((ec_dpx_q[k][32] ? 35'(edy_q[k]) : 35'sd0) -
-                                     (ec_dpy_q[k][32] ? 35'(edx_q[k]) : 35'sd0)));
-              ec_term_q[k] <= f_ec_dib_sel(edx_q[k], ec_edx3_q[k], ec_dpy_q[k][31:30]) -
-                              f_ec_dib_sel(edy_q[k], ec_edy3_q[k], ec_dpx_q[k][31:30]);
+              ec_row_q[k] <= ec_init64_w[k];
+              ec_q[k]     <= ec_init64_w[k];
               ec_dpx_q[k] <= {ec_dpx_q[k][30:0], 2'b00};
               ec_dpy_q[k] <= {ec_dpy_q[k][30:0], 2'b00};
             end
@@ -5155,46 +5523,42 @@ module g6lc_apu_rast
             ec_cnt_q   <= ec_cnt_q - 5'd1;
             ec_drain_q <= (ec_cnt_q == 5'd1);
             for (int k = 0; k < 3; k++) begin
-              ec_row_q[k]  <= (ec_row_q[k] <<< 2) + ec_term_q[k];
-              ec_q[k]      <= (ec_row_q[k] <<< 2) + ec_term_q[k];
-              ec_term_q[k] <= f_ec_dib_sel(edx_q[k], ec_edx3_q[k], ec_dpy_q[k][31:30]) -
-                              f_ec_dib_sel(edy_q[k], ec_edy3_q[k], ec_dpx_q[k][31:30]);
-              ec_dpx_q[k]  <= {ec_dpx_q[k][30:0], 2'b00};
-              ec_dpy_q[k]  <= {ec_dpy_q[k][30:0], 2'b00};
+              ec_row_q[k] <= (ec_row_q[k] <<< 2) + 64'(ec_term_q[k]);
+              ec_q[k]     <= (ec_row_q[k] <<< 2) + 64'(ec_term_q[k]);
+              ec_dpx_q[k] <= {ec_dpx_q[k][30:0], 2'b00};
+              ec_dpy_q[k] <= {ec_dpy_q[k][30:0], 2'b00};
             end
           end else if (ec_drain_q) begin
             ec_drain_q <= 1'b0;
             for (int k = 0; k < 3; k++) begin
-              ec_row_q[k] <= (ec_row_q[k] <<< 2) + ec_term_q[k];
-              ec_q[k]     <= (ec_row_q[k] <<< 2) + ec_term_q[k];
+              ec_row_q[k] <= (ec_row_q[k] <<< 2) + 64'(ec_term_q[k]);
+              ec_q[k]     <= (ec_row_q[k] <<< 2) + 64'(ec_term_q[k]);
             end
           end
         end
-        // The scanner advances independently up to one hit ahead. A full
-        // slot freezes the cursor, including on the dequeue edge.
         if (quad_mode && (walk_q || st_q == S_SCAN) && !slot_valid_q && !scan_end) begin
-          if (scan_skip_y) begin
-            sy_q <= 16'(sy_strip_nxt_w);
-            sx_q <= bx0_q & ~16'd1;
-            for (int k = 0; k < 3; k++) begin
-              ec_row_q[k] <= ec_row_q[k] + ec_yskip_delta_w[k];
-              ec_q[k]     <= ec_row_q[k] + ec_yskip_delta_w[k];
+          unique case (quad_mode_sel_w)
+            2'd0: begin
+              sy_q <= scan_skip_y ? 16'(sy_strip_nxt_w) : (sy_q + 16'd2);
+              sx_q <= bx0_q & ~16'd1;
+              for (int k = 0; k < 3; k++) begin
+                ec_row_q[k] <= ec_row_q[k] + ec_yskip_delta_w[k];
+                ec_q[k]     <= ec_row_q[k] + ec_yskip_delta_w[k];
+              end
             end
-          end else if (scan_wrap) begin
-            sy_q <= sy_q + 16'd2;
-            sx_q <= bx0_q & ~16'd1;
-            for (int k = 0; k < 3; k++) begin
-              ec_row_q[k] <= ec_row_q[k] + (64'(edx_q[k]) <<< 9);
-              ec_q[k]     <= ec_row_q[k] + (64'(edx_q[k]) <<< 9);
+            2'd1: begin
+              sx_q <= 16'(sx_skip_w);
+              for (int k = 0; k < 3; k++) ec_q[k] <= ec_q[k] - ec_xskip_delta_w[k];
             end
-          end else if (scan_skip_x) begin
-            sx_q <= 16'(sx_skip_w);
-            for (int k = 0; k < 3; k++) ec_q[k] <= ec_q[k] - ec_xskip_delta_w[k];
-          end else begin
-            sx_q <= sx_q + (scan_pair ? 16'd4 : 16'd2);
-            for (int k = 0; k < 3; k++)
-              ec_q[k] <= ec_q[k] - (scan_pair ? (64'(edy_q[k]) <<< 10) : (64'(edy_q[k]) <<< 9));
-          end
+            2'd2: begin
+              sx_q <= sx_q + 16'd4;
+              for (int k = 0; k < 3; k++) ec_q[k] <= ec_q[k] - ec_edy10_w[k];
+            end
+            default: begin
+              sx_q <= sx_q + 16'd2;
+              for (int k = 0; k < 3; k++) ec_q[k] <= ec_q[k] - ec_edy9_w[k];
+            end
+          endcase
         end
         done_o <= 1'b0;
         if (sh_done_i) begin
@@ -5303,10 +5667,10 @@ module g6lc_apu_rast
         end
         // split_hold_q survives an S_F_W0 XY stall only until the push is
         // accepted (or the fragment leaves W0); clear it in every other case.
-        if (st_eff != S_F_W0 || (wq_ok && !frag_bank_hold_w)) split_hold_q <= 1'b0;
+        if (st_eff != S_F_W0 || (coord_ready_w && !frag_bank_hold_w)) split_hold_q <= 1'b0;
         // Keep the tag with the held FMA operands until the second write
         // is accepted. S_F_V0 can arm a new tag later in this same block.
-        if (st_eff != S_F_VW1 || wq_ok) vw1_pre_q <= 2'd0;
+        if (!(st_eff inside {S_F_VW0,S_F_VW1}) || wq_ok) vw1_pre_q <= 2'd0;
         unique case (st_eff)
           // ============================================================
           S_IDLE: begin
@@ -5322,12 +5686,10 @@ module g6lc_apu_rast
               wid_q <= wid_q + 32'd1;
               robust_q <= '0;
               shd_q <= 1'b0; fshd_q <= 1'b0;
-              // TP5: a fresh generation per DRAW invalidates every cache
-              // entry from prior draws (same resolved index in a new
-              // vertex buffer/shader must miss).  CLEAR ops don't gather
-              // vertices; they harmlessly burn a generation value.
-              if (rd_i.op == APU_RAST_OP_DRAW)
+              if (rd_i.op == APU_RAST_OP_DRAW) begin
                 vt_gen <= vt_gen + 31'd1;
+                vt_filled_q <= '0;
+              end
               if (BatPipeEn && GeomFeOnly && scr_ok_q)
                 vso_q <= vso0_q;
               if (!scr_ok_q) st_q <= S_ALLOC;
@@ -5368,48 +5730,26 @@ module g6lc_apu_rast
           S_OP: begin
             unique case (dr_q.op)
               APU_RAST_OP_CLEAR: begin
+                cy_q <= '0; cx_q <= '0; clr_s_q <= '0;
                 if ((!dr_q.da_valid && !dr_q.ca_valid[0]) ||
-                    !fmt_ok || clr_w == 16'd0 || clr_h == 16'd0)
-                  begin code_q <= APU_SH_DONE_UNSUPPORTED;
-                        st_q <= S_FIN_BAD; end
-                // The geometry producer shares PipeId 0, not its clear tiles.
-                // Still validate and retire once for the cluster barrier.
-                else if (GeomFeOnly) st_q <= S_FIN_OK;
-                else if (clr_rdy_q) begin
-                  cy_q <= '0; cx_q <= '0; clr_s_q <= '0;
+                    !fmt_ok || clr_w == 16'd0 || clr_h == 16'd0) begin
+                  code_q <= APU_SH_DONE_UNSUPPORTED;
+                  st_q   <= S_FIN_BAD;
+                end else if (GeomFeOnly) begin
+                  st_q <= S_FIN_OK;
+                end else if (clr_rdy_q) begin
                   st_q <= S_CLR_X;
                 end
               end
               APU_RAST_OP_DRAW: begin
-                // list topologies batch (S_DR_BATCH); strips and fans
-                // carry vertices across primitives and stay one batch
-                if (ordered_bad || (dr_q.topology > 8'd10) ||
-                    (!topo_list_w &&
-                     dr_q.vertex_count > 32'(VSB)) ||
-                    (dr_q.ib_type != 2'd0 && dr_q.ib_size == 32'd0) ||
-                    // no-attachment draws are legal (RP-L1): fragments
-                    // still rasterize and count for occlusion queries —
-                    // there is simply no colour/depth target to write
-                    ca_fmt_bad ||
-                    (dr_q.da_valid && !f_dfmt_ok(dr_q.da.fmt)) ||
-                    ca_noblend || ca_blend_bad ||
-                    // logic op on a sub-word attachment is not
-                    // implemented — refuse rather than write the
-                    // un-op'ed source colour
-                    (dr_q.logic_op_en && ca_subw)) begin
-                  code_q <= APU_SH_DONE_UNSUPPORTED;
-                  st_q <= S_FIN_BAD;
-                end else if (dr_q.vertex_count == 32'd0 ||
-                             dr_q.instance_count == 32'd0) begin
-                  st_q <= S_FIN_OK;
-                end else begin
-                  // fp chain: vp.w*0.5, vp.h*0.5, maxz-minz
-                  fp_kind_q <= 2'd0; fp_o_q <= 2'd2; fp_mod_q <= 1'b0;
-                  fp_a_q <= act_vp_w.w;
-                  fp_b_q <= 32'h3F000000;           // 0.5f
-                  fp_ret_q <= S_DR_HW;
-                  t_fpgo();
-                end
+                op_draw_bad_q <= ordered_bad || (dr_q.topology > 8'd10) ||
+                                 (!topo_list_w && dr_q.vertex_count > 32'(VSB)) ||
+                                 (dr_q.ib_type != 2'd0 && dr_q.ib_size == 32'd0) ||
+                                 ca_fmt_bad ||
+                                 (dr_q.da_valid && !f_dfmt_ok(dr_q.da.fmt)) ||
+                                 ca_noblend || ca_blend_bad ||
+                                 (dr_q.logic_op_en && ca_subw);
+                st_q <= S_OP_DRAW;
               end
               default: begin
                 code_q <= APU_SH_DONE_UNSUPPORTED;
@@ -5417,27 +5757,26 @@ module g6lc_apu_rast
               end
             endcase
           end
+          S_OP_DRAW: begin
+            if (op_draw_bad_q) begin
+              code_q <= APU_SH_DONE_UNSUPPORTED;
+              st_q   <= S_FIN_BAD;
+            end else if (dr_q.vertex_count == 32'd0 || dr_q.instance_count == 32'd0) begin
+              st_q <= S_FIN_OK;
+            end else begin
+              fp_kind_q <= 2'd0; fp_o_q <= 2'd2; fp_mod_q <= 1'b0;
+              fp_a_q    <= act_vp_w.w;
+              fp_b_q    <= 32'h3F000000;
+              fp_ret_q  <= S_DR_HW;
+              t_fpgo();
+            end
+          end
           // ---- CLEAR: 8-byte beats across the clear target --------
           S_CLR_X: begin
-            // Wave-6: skip the whole non-owned 16-row strip in one cycle.
-            // cy_q is the absolute attachment row, so f_pipe_owns_y
-            // partitions identically to the draw scan's sy_q.  The jump
-            // lands on the next strip boundary; crossing clr_h ends the
-            // sample plane exactly like the per-row advance (clr_more
-            // sweeps planes, else FIN_OK).  PipeCount==1 folds this arm
-            // to dead logic.
             if (PipeCount > 1 && !f_pipe_owns_y(cy_q)) begin
-              cx_q <= '0;
-              if (clr_strip_nxt_w >= {16'h0, clr_h}) begin
-                if (clr_more) begin
-                  clr_s_q <= clr_s_q + 2'd1;
-                  cy_q     <= '0;
-                  st_q     <= S_CLR_X;
-                end else st_q <= S_FIN_OK;
-              end else begin
-                cy_q <= 16'(clr_strip_nxt_w);
-                st_q <= S_CLR_X;
-              end
+              cx_q            <= '0;
+              clr_yskip_end_q <= (clr_strip_nxt_w >= {16'h0, clr_h});
+              st_q            <= S_CLR_YSKIP;
             end
             // Wave-9: cx_q's 8-byte beat sits inside a non-owned 16-px X
             // tile — skip to the next tile boundary in one cycle.  A beat
@@ -5450,36 +5789,19 @@ module g6lc_apu_rast
             else if (PipeCount > 2 && !f_pipe_owns_x(16'(clr_cpx_w))) begin
               if (clr_xtile_by >= clr_rowb) begin
                 cx_q <= '0;
-                if (cy_q + 16'd1 >= clr_h) begin
-                  if (clr_more) begin
-                    clr_s_q <= clr_s_q + 2'd1;
-                    cy_q     <= '0;
-                    st_q     <= S_CLR_X;
-                  end else st_q <= S_FIN_OK;
-                end else begin
-                  cy_q <= cy_q + 16'd1;
-                  st_q <= S_CLR_X;
-                end
+                st_q <= S_CLR_Y;
               end else begin
                 cx_q <= 16'(clr_xtile_b);
                 st_q <= S_CLR_X;
               end
             end
-            // FP3: when a multi-beat burst fits on this row (and before
-            // the next 4 KiB AXI boundary), stream it on the mp port.
-            // clr_burst_go is param-folded 0 at ClearBurstBeats==1, so
-            // the legacy single-beat path below is then the only arm.
-            // The burst owns mp_req directly, so it must wait for the
-            // write-behind queue to drain first — holding here (rather
-            // than falling back to t_wq) keeps the queue empty so the
-            // burst engages on every eligible beat.
             else if (clr_burst_go) begin
               if (wq_empty_w) begin
-                clr_blen_q  <= 4'(clr_blen_x_w);
-                clr_brem_q  <= 4'(clr_blen_x_w);
-                clr_baddr_q <= clr_addr_w;
+                clr_blen_q   <= 4'(clr_blen_x_w);
+                clr_brem_q   <= 4'(clr_blen_x_w);
+                clr_baddr_q  <= clr_addr_w;
                 clr_mp_out_q <= 1'b1;
-                st_q        <= S_CLR_B;
+                st_q         <= S_CLR_B;
               end
             end else if (wq_ok) begin
               t_wq(clr_addr_w,
@@ -5491,61 +5813,55 @@ module g6lc_apu_rast
               st_q <= S_CLR_N;
             end
           end
-          // FP3 burst stream: mp_req_o holds the captured burst request
-          // (constant wdata/wstrb — the clear pattern is uniform); each
-          // req_ready accept is one 8-byte beat.  clr_brem_q counts the
-          // accepts down from clr_blen_q; the last one hands off to
-          // S_CLR_BW for the single write response.
           S_CLR_B: begin
+            clr_bw_end_q <= (({1'b0, cx_q} + {13'h0, clr_blen_q}) >= clr_row_beats_q);
+            clr_bw_nxt_q <= cx_q + {12'h0, clr_blen_q};
             if (mp_req_ready_i) begin
               if (clr_brem_q == 4'd1) st_q <= S_CLR_BW;
               else                    clr_brem_q <= clr_brem_q - 4'd1;
             end
           end
-          // Burst write response (one pulse after the AXI B beat).  The
-          // clear is fire-and-forget like the wq path, so rsp.err is not
-          // consumed — the pulse only paces the one-outstanding contract.
-          // Advance the cursor exactly like S_CLR_N but by clr_blen_q
-          // beats: the burst's last beat ends at (cx_q+clr_blen_q)*8.
           S_CLR_BW: begin
             if (mp_rsp_valid_i) begin
               clr_mp_out_q <= 1'b0;
-              if (({1'b0, cx_q} + {10'h0, clr_blen_q}) >= clr_row_beats_q)
-              begin
-                cx_q <= '0;
-                if (cy_q == clr_h_m1_q) begin
-                  if (clr_more) begin
-                    clr_s_q <= clr_s_q + 2'd1;
-                    cy_q     <= '0;
-                    st_q     <= S_CLR_X;
-                  end else st_q <= S_FIN_OK;
-                end else begin
-                  cy_q <= cy_q + 16'd1;
-                  st_q <= S_CLR_X;
-                end
+              cx_q         <= clr_bw_end_q ? 16'h0   : clr_bw_nxt_q;
+              st_q         <= clr_bw_end_q ? S_CLR_Y : S_CLR_X;
+            end
+          end
+          S_CLR_YSKIP: begin
+            if (clr_yskip_end_q) begin
+              if (clr_more) begin
+                clr_s_q <= clr_s_q + 2'd1;
+                cy_q    <= '0;
+                st_q    <= S_CLR_X;
               end else begin
-                cx_q <= cx_q + {12'h0, clr_blen_q};
-                st_q <= S_CLR_X;
+                st_q <= S_FIN_OK;
               end
+            end else begin
+              cy_q <= 16'(clr_strip_nxt_w);
+              st_q <= S_CLR_X;
             end
           end
           S_CLR_N: begin
             if (({1'b0, cx_q} + 17'd1) >= clr_row_beats_q) begin
               cx_q <= '0;
-              if (cy_q == clr_h_m1_q) begin
-                // plane finished — sweep the next sample plane, or
-                // finish once every covered sample plane is cleared
-                if (clr_more) begin
-                  clr_s_q <= clr_s_q + 2'd1;
-                  cy_q     <= '0;
-                  st_q     <= S_CLR_X;
-                end else st_q <= S_FIN_OK;
-              end else begin
-                cy_q <= cy_q + 16'd1;
-                st_q <= S_CLR_X;
-              end
+              st_q <= S_CLR_Y;
             end else begin
               cx_q <= cx_q + 16'd1;
+              st_q <= S_CLR_X;
+            end
+          end
+          S_CLR_Y: begin
+            if (cy_q == clr_h_m1_q) begin
+              if (clr_more) begin
+                clr_s_q <= clr_s_q + 2'd1;
+                cy_q    <= '0;
+                st_q    <= S_CLR_X;
+              end else begin
+                st_q <= S_FIN_OK;
+              end
+            end else begin
+              cy_q <= cy_q + 16'd1;
               st_q <= S_CLR_X;
             end
           end
@@ -5632,35 +5948,32 @@ module g6lc_apu_rast
             end
           end
           S_GA_ISET: begin
+            ib_i <= $signed(ga_vbase_q + {26'h0, j_q});
             if (dr_q.ib_type == 2'd0) begin
-              ib_i <= $signed(ga_vbase_q + {26'h0, j_q});
-              a_q <= '0;
+              a_q  <= '0;
               st_q <= S_GA_ATTR;
             end else begin
-              // Low-FO4 single-add index byte offset off pre-registered ga_ib_baddr_q!
-              caddr_q <= ga_ib_baddr_q +
-                         ((dr_q.ib_type == 2'd3) ? {58'h0, j_q}
-                        : (dr_q.ib_type == 2'd1) ? {57'h0, j_q, 1'b0}
-                        :                          {56'h0, j_q, 2'b00});
-              csz_q <= (dr_q.ib_type == 2'd3) ? 5'd1 :
-                       (dr_q.ib_type == 2'd1) ? 5'd2 : 5'd4;
+              caddr_q <= {ga_ib_baddr_q[63:32], (ga_ib_baddr_q[31:0] + {24'h0, ga_j_off_w})};
+              csz_q   <= (dr_q.ib_type == 2'd3) ? 5'd1 :
+                         (dr_q.ib_type == 2'd1) ? 5'd2 : 5'd4;
               gbase_q <= dr_q.ib_base;
               gsize_q <= dr_q.ib_size;
-              gret_q <= S_GA_IBX;
-              st_q <= S_GA_RD;
+              gret_q  <= S_GA_IBX;
+              st_q    <= S_GA_RD;
             end
           end
           S_GA_IBX: begin
-            // Restart is the raw index, before vertexOffset.  The
-            // slot stays in the batch so later assembly sees the
-            // break, and no attribute fetch uses the sentinel.
-            if (dr_q.restart && dr_q.ib_type != 2'd0 &&
-                ((dr_q.ib_type == 2'd3 &&
-                  win_q[8*caddr_q[2:0] +: 8] == 8'hFF) ||
-                 (dr_q.ib_type == 2'd1 &&
-                  win_q[8*caddr_q[2:0] +: 16] == 16'hFFFF) ||
-                 (dr_q.ib_type == 2'd2 &&
-                  win_q[8*caddr_q[2:0] +: 32] == 32'hFFFF_FFFF))) begin
+            ga_ib_rst_q <= dr_q.restart && (dr_q.ib_type != 2'd0) &&
+                           ((dr_q.ib_type == 2'd3 && win_q[8*caddr_q[2:0] +: 8]  == 8'hFF) ||
+                            (dr_q.ib_type == 2'd1 && win_q[8*caddr_q[2:0] +: 16] == 16'hFFFF) ||
+                            (dr_q.ib_type == 2'd2 && win_q[8*caddr_q[2:0] +: 32] == 32'hFFFF_FFFF));
+            ib_i  <= vt_cur_ib;
+            vt_ib <= vt_cur_ib;
+            vt_e  <= f_vt_ent(vt_cur_ib);
+            st_q  <= S_GA_IBXB;
+          end
+          S_GA_IBXB: begin
+            if (ga_ib_rst_q) begin
               brk_q[j_q] <= 1'b1;
               if (j_q + 6'd1 >= nv_q) st_q <= S_VS_ISS;
               else begin
@@ -5669,24 +5982,16 @@ module g6lc_apu_rast
               end
             end else begin
               brk_q[j_q] <= 1'b0;
-              ib_i <= vt_cur_ib;
-              // j_q<nv_q keeps the j_q==nv_q terminator iteration (which
-              // S_GA_ATTR turns into S_VS_ISS) from probing/filling the
-              // cache for a vertex that does not exist.
               if (reuse_en && j_q < nv_q) begin
-                // TP5 scatter-v1: probe the vertex-cache tag for this
-                // resolved index.  vt_ib/vt_e latch the key + direct-map
-                // slot; word0 of the entry is read through the shared mp
-                // port and classified hit/miss in S_VT_TAG.
-                vt_ib <= vt_cur_ib;
-                vt_e  <= f_vt_ent(vt_cur_ib);
-                mp_addr_q  <= vt_tag_addr_w;
+                mp_addr_q  <= vt_e_tag_w;
                 mp_we_q    <= 1'b0;
                 mp_data_q  <= '0;
                 mp_strb_q  <= '0;
                 mp_ret_q   <= S_VT_TAG;
                 mp_acked_q <= 1'b0;
-                st_q <= S_MPW;
+                // Draw mask mux: one packed-bit select on the FSM
+                // next-state; cold slots take S_VT_MISS with no SRAM read.
+                st_q <= vt_filled_q[VtBits'(f_vt_ent(vt_cur_ib))] ? S_MPW : S_VT_MISS;
               end else begin
                 a_q <= '0;
                 st_q <= S_GA_ATTR;
@@ -5715,13 +6020,14 @@ module g6lc_apu_rast
               gdiv_i_q <= '0;
               st_q     <= S_GA_DIV;
             end else begin
-              gdiv_v_q <= 1'b0;
-              caddr_q  <= dr_q.vb_base[a_bnd] + ga_voff_w + a_off;
-              csz_q    <= f_asz(a_fmt);
-              gbase_q  <= dr_q.vb_base[a_bnd];
-              gsize_q  <= dr_q.vb_size[a_bnd];
-              gret_q   <= S_GA_CVT;
-              st_q     <= S_GA_RD;
+              gdiv_v_q    <= 1'b0;
+              caddr_q     <= dr_q.vb_base[a_bnd] + ga_voff_w + a_off;
+              csz_q       <= f_asz(a_fmt);
+              gbase_q     <= dr_q.vb_base[a_bnd];
+              gsize_q     <= dr_q.vb_size[a_bnd];
+              ga_is_int_q <= f_is_int(a_fmt);
+              gret_q      <= S_GA_CVT0;
+              st_q        <= S_GA_RD;
             end
           end
           S_GA_DIV: begin
@@ -5754,102 +6060,82 @@ module g6lc_apu_rast
               st_q <= S_MPW;
             end
           end
+          S_GA_CVT0: begin
+            ga_win_q <= 128'(win_q >> {caddr_q[2:0], 3'b0});
+            unique case (a_fmt)
+              APU_RAST_VF_R8_UNORM,  APU_RAST_VF_RG8_UNORM,
+              APU_RAST_VF_RGB8_UNORM,APU_RAST_VF_RGBA8_UNORM,
+              APU_RAST_VF_R8_SNORM,  APU_RAST_VF_RG8_SNORM,
+              APU_RAST_VF_RGB8_SNORM,APU_RAST_VF_RGBA8_SNORM: ga_cls_q <= 3'd0;
+              APU_RAST_VF_R16_UNORM,  APU_RAST_VF_RG16_UNORM,
+              APU_RAST_VF_RGB16_UNORM,APU_RAST_VF_RGBA16_UNORM,
+              APU_RAST_VF_R16_SNORM,  APU_RAST_VF_RG16_SNORM,
+              APU_RAST_VF_RGB16_SNORM,APU_RAST_VF_RGBA16_SNORM: ga_cls_q <= 3'd1;
+              APU_RAST_VF_R16_SFLOAT,  APU_RAST_VF_RG16_SFLOAT,
+              APU_RAST_VF_RGB16_SFLOAT,APU_RAST_VF_RGBA16_SFLOAT: ga_cls_q <= 3'd2;
+              default: ga_cls_q <= (f_is_i8(a_fmt) || f_is_i16(a_fmt)) ? 3'd3 : 3'd4;
+            endcase
+            st_q <= S_GA_CVT;
+          end
           S_GA_CVT: begin
-            if (a_fmt == APU_RAST_VF_R8_UNORM ||
-                a_fmt == APU_RAST_VF_RG8_UNORM ||
-                a_fmt == APU_RAST_VF_RGB8_UNORM ||
-                a_fmt == APU_RAST_VF_RGBA8_UNORM ||
-                a_fmt == APU_RAST_VF_R8_SNORM ||
-                a_fmt == APU_RAST_VF_RG8_SNORM ||
-                a_fmt == APU_RAST_VF_RGB8_SNORM ||
-                a_fmt == APU_RAST_VF_RGBA8_SNORM) begin
-              // missing components are (0, 0, 0, 1)
-              conv_q[0] <= '0; conv_q[1] <= '0; conv_q[2] <= '0;
-              conv_q[3] <= 32'h3F800000;
-              snorm_q <= a_fmt == APU_RAST_VF_R8_SNORM ||
-                         a_fmt == APU_RAST_VF_RG8_SNORM ||
-                         a_fmt == APU_RAST_VF_RGB8_SNORM ||
-                         a_fmt == APU_RAST_VF_RGBA8_SNORM;
-              u16_q <= 1'b0;
-              u8n_q <= (a_fmt == APU_RAST_VF_R8_UNORM ||
-                        a_fmt == APU_RAST_VF_R8_SNORM) ? 3'd1 :
-                       (a_fmt == APU_RAST_VF_RG8_UNORM ||
-                        a_fmt == APU_RAST_VF_RG8_SNORM) ? 3'd2 :
-                       (a_fmt == APU_RAST_VF_RGB8_UNORM ||
-                        a_fmt == APU_RAST_VF_RGB8_SNORM) ? 3'd3 : 3'd4;
-              c_q <= '0;
-              st_q <= S_GA_U8I;
-            end else if (a_fmt == APU_RAST_VF_R16_UNORM ||
-                         a_fmt == APU_RAST_VF_RG16_UNORM ||
-                         a_fmt == APU_RAST_VF_RGBA16_UNORM ||
-                         a_fmt == APU_RAST_VF_R16_SNORM ||
-                         a_fmt == APU_RAST_VF_RG16_SNORM ||
-                         a_fmt == APU_RAST_VF_RGB16_SNORM ||
-                         a_fmt == APU_RAST_VF_RGBA16_SNORM ||
-                         a_fmt == APU_RAST_VF_RGB16_UNORM) begin
-              conv_q[0] <= '0; conv_q[1] <= '0; conv_q[2] <= '0;
-              conv_q[3] <= 32'h3F800000;
-              snorm_q <= a_fmt == APU_RAST_VF_R16_SNORM ||
-                         a_fmt == APU_RAST_VF_RG16_SNORM ||
-                         a_fmt == APU_RAST_VF_RGB16_SNORM ||
-                         a_fmt == APU_RAST_VF_RGBA16_SNORM;
-              u16_q <= 1'b1;
-              u8n_q <= (a_fmt == APU_RAST_VF_R16_UNORM ||
-                        a_fmt == APU_RAST_VF_R16_SNORM) ? 3'd1 :
-                       (a_fmt == APU_RAST_VF_RG16_UNORM ||
-                        a_fmt == APU_RAST_VF_RG16_SNORM) ? 3'd2 :
-                       (a_fmt == APU_RAST_VF_RGB16_UNORM ||
-                        a_fmt == APU_RAST_VF_RGB16_SNORM) ? 3'd3 : 3'd4;
-              c_q <= '0;
-              st_q <= S_GA_U8I;
-            end else if (a_fmt == APU_RAST_VF_R16_SFLOAT ||
-                         a_fmt == APU_RAST_VF_RG16_SFLOAT ||
-                         a_fmt == APU_RAST_VF_RGB16_SFLOAT ||
-                         a_fmt == APU_RAST_VF_RGBA16_SFLOAT) begin
-              conv_q[0] <= f_f16_f32(win_q[8*caddr_q[2:0] +: 16]);
-              conv_q[1] <= (csz_q >= 5'd4)
-                  ? f_f16_f32(win_q[8*caddr_q[2:0] + 16 +: 16]) : '0;
-              conv_q[2] <= (csz_q >= 5'd6)
-                  ? f_f16_f32(win_q[8*caddr_q[2:0] + 32 +: 16]) : '0;
-              conv_q[3] <= (csz_q >= 5'd8)
-                  ? f_f16_f32(win_q[8*caddr_q[2:0] + 48 +: 16])
-                  : 32'h3F800000;
-              st_q <= S_GA_W0;
-            end else if (f_is_i8(a_fmt) || f_is_i16(a_fmt)) begin
-              conv_q[0] <= f_icomp(win_q, caddr_q[2:0], 2'd0, f_is_i16(a_fmt),
-                                   f_is_sint(a_fmt), f_nc(a_fmt));
-              conv_q[1] <= f_icomp(win_q, caddr_q[2:0], 2'd1, f_is_i16(a_fmt),
-                                   f_is_sint(a_fmt), f_nc(a_fmt));
-              conv_q[2] <= f_icomp(win_q, caddr_q[2:0], 2'd2, f_is_i16(a_fmt),
-                                   f_is_sint(a_fmt), f_nc(a_fmt));
-              conv_q[3] <= f_icomp(win_q, caddr_q[2:0], 2'd3, f_is_i16(a_fmt),
-                                   f_is_sint(a_fmt), f_nc(a_fmt));
-              st_q <= S_GA_W0;
-            end else begin
-              // f32 formats: unpack; missing comps read (0,0,0,1)
-              conv_q[0] <= csz_q >= 5'd4
-                  ? win_q[8*caddr_q[2:0] +: 32] : '0;
-              conv_q[1] <= csz_q >= 5'd8
-                  ? win_q[8*caddr_q[2:0] + 32 +: 32] : '0;
-              conv_q[2] <= csz_q >= 5'd12
-                  ? win_q[8*caddr_q[2:0] + 64 +: 32] : '0;
-              conv_q[3] <= csz_q >= 5'd16
-                  ? win_q[8*caddr_q[2:0] + 96 +: 32]
-                  : (f_is_int(a_fmt) ? 32'h1 : 32'h3F800000);
-              st_q <= S_GA_W0;
-            end
+            unique case (ga_cls_q)
+              3'd0: begin
+                conv_q[0] <= '0; conv_q[1] <= '0; conv_q[2] <= '0;
+                conv_q[3] <= 32'h3F800000;
+                snorm_q <= (a_fmt == APU_RAST_VF_R8_SNORM  || a_fmt == APU_RAST_VF_RG8_SNORM ||
+                            a_fmt == APU_RAST_VF_RGB8_SNORM|| a_fmt == APU_RAST_VF_RGBA8_SNORM);
+                u16_q <= 1'b0;
+                u8n_q <= (a_fmt == APU_RAST_VF_R8_UNORM  || a_fmt == APU_RAST_VF_R8_SNORM)  ? 3'd1 :
+                         (a_fmt == APU_RAST_VF_RG8_UNORM || a_fmt == APU_RAST_VF_RG8_SNORM) ? 3'd2 :
+                         (a_fmt == APU_RAST_VF_RGB8_UNORM|| a_fmt == APU_RAST_VF_RGB8_SNORM)? 3'd3 : 3'd4;
+                c_q  <= '0;
+                st_q <= S_GA_U8I;
+              end
+              3'd1: begin
+                conv_q[0] <= '0; conv_q[1] <= '0; conv_q[2] <= '0;
+                conv_q[3] <= 32'h3F800000;
+                snorm_q <= (a_fmt == APU_RAST_VF_R16_SNORM  || a_fmt == APU_RAST_VF_RG16_SNORM ||
+                            a_fmt == APU_RAST_VF_RGB16_SNORM|| a_fmt == APU_RAST_VF_RGBA16_SNORM);
+                u16_q <= 1'b1;
+                u8n_q <= (a_fmt == APU_RAST_VF_R16_UNORM  || a_fmt == APU_RAST_VF_R16_SNORM)  ? 3'd1 :
+                         (a_fmt == APU_RAST_VF_RG16_UNORM || a_fmt == APU_RAST_VF_RG16_SNORM) ? 3'd2 :
+                         (a_fmt == APU_RAST_VF_RGB16_UNORM|| a_fmt == APU_RAST_VF_RGB16_SNORM)? 3'd3 : 3'd4;
+                c_q  <= '0;
+                st_q <= S_GA_U8I;
+              end
+              3'd2: begin
+                ga_f16_q[0] <= f_f16_f32(ga_win_q[0  +: 16]);
+                ga_f16_q[1] <= f_f16_f32(ga_win_q[16 +: 16]);
+                ga_f16_q[2] <= f_f16_f32(ga_win_q[32 +: 16]);
+                ga_f16_q[3] <= f_f16_f32(ga_win_q[48 +: 16]);
+                st_q        <= S_GA_CVT_F16;
+              end
+              3'd3: begin
+                conv_q[0] <= f_icomp({64'h0, ga_win_q}, 3'd0, 2'd0, f_is_i16(a_fmt), f_is_sint(a_fmt), f_nc(a_fmt));
+                conv_q[1] <= f_icomp({64'h0, ga_win_q}, 3'd0, 2'd1, f_is_i16(a_fmt), f_is_sint(a_fmt), f_nc(a_fmt));
+                conv_q[2] <= f_icomp({64'h0, ga_win_q}, 3'd0, 2'd2, f_is_i16(a_fmt), f_is_sint(a_fmt), f_nc(a_fmt));
+                conv_q[3] <= f_icomp({64'h0, ga_win_q}, 3'd0, 2'd3, f_is_i16(a_fmt), f_is_sint(a_fmt), f_nc(a_fmt));
+                st_q <= S_GA_W0;
+              end
+              default: begin
+                conv_q[0] <= (csz_q >= 5'd4)  ? ga_win_q[0  +: 32] : '0;
+                conv_q[1] <= (csz_q >= 5'd8)  ? ga_win_q[32 +: 32] : '0;
+                conv_q[2] <= (csz_q >= 5'd12) ? ga_win_q[64 +: 32] : '0;
+                conv_q[3] <= (csz_q >= 5'd16) ? ga_win_q[96 +: 32]
+                                              : (ga_is_int_q ? 32'h1 : 32'h3F800000);
+                st_q <= S_GA_W0;
+              end
+            endcase
           end
           S_GA_U8I: begin
             fp_kind_q <= 2'd2; fp_o_q <= 2'd0;
-            fp_mod_q <= snorm_q ? 1'b0 : 1'b1;
-            fp_a_q <= u16_q
-                ? (snorm_q
-                   ? f_sxt16(win_q[8*caddr_q[2:0] + 16*c_q +: 16])
-                   : {16'h0, win_q[8*caddr_q[2:0] + 16*c_q +: 16]})
-                : snorm_q
-                ? f_sxt8(win_q[8*caddr_q[2:0] + 8*c_q +: 8])
-                : {24'h0, win_q[8*caddr_q[2:0] + 8*c_q +: 8]};
-            fp_ret_q <= S_GA_U8M;
+            fp_mod_q  <= snorm_q ? 1'b0 : 1'b1;
+            fp_a_q    <= u16_q
+                ? (snorm_q ? f_sxt16(ga_win_q[{c_q[1:0], 4'b0} +: 16])
+                           : {16'h0, ga_win_q[{c_q[1:0], 4'b0} +: 16]})
+                : (snorm_q ? f_sxt8(ga_win_q[{c_q[1:0], 3'b0} +: 8])
+                           : {24'h0, ga_win_q[{c_q[1:0], 3'b0} +: 8]});
+            fp_ret_q  <= S_GA_U8M;
             t_fpgo();
           end
           S_GA_U8M: begin
@@ -5861,10 +6147,24 @@ module g6lc_apu_rast
             fp_ret_q <= S_GA_U8S;
             t_fpgo();
           end
+          S_GA_CVT_F16: begin
+            conv_q[0] <= ga_f16_q[0];
+            conv_q[1] <= (csz_q >= 5'd4) ? ga_f16_q[1] : '0;
+            conv_q[2] <= (csz_q >= 5'd6) ? ga_f16_q[2] : '0;
+            conv_q[3] <= (csz_q >= 5'd8) ? ga_f16_q[3] : 32'h3F800000;
+            st_q      <= S_GA_W0;
+          end
           S_GA_U8S: begin
-            // SNORM -128 maps to -1.  Values below -1 from rounding do too.
-            conv_q[c_q[1:0]] <= (snorm_q && f_f32_lt(fp_res_q, 32'hBF800000))
-                               ? 32'hBF800000 : fp_res_q;
+            u8s_clamp_q <= snorm_q && f_f32_lt(fp_res_q, 32'hBF800000);
+            st_q        <= S_GA_U8SB;
+          end
+          S_GA_U8SB: begin
+            unique case (c_q[1:0])
+              2'd0:    conv_q[0] <= u8s_clamp_q ? 32'hBF800000 : fp_res_q;
+              2'd1:    conv_q[1] <= u8s_clamp_q ? 32'hBF800000 : fp_res_q;
+              2'd2:    conv_q[2] <= u8s_clamp_q ? 32'hBF800000 : fp_res_q;
+              default: conv_q[3] <= u8s_clamp_q ? 32'hBF800000 : fp_res_q;
+            endcase
             if ({1'b0, c_q} + 4'd1 == {1'b0, u8n_q}) st_q <= S_GA_W0;
             else begin
               c_q <= c_q + 3'd1;
@@ -6026,6 +6326,7 @@ module g6lc_apu_rast
           S_VT_FL: begin
             if (wq_ok) begin
               t_wq(vt_cch_w, mp_res_q, 8'hFF);
+              if (vt_w == 5'd19) vt_filled_q[VtBits'(vt_e)] <= 1'b1;
               if (vt_w != 5'd19) begin
                 vt_w <= vt_w + 5'd1;
                 mp_addr_q  <= vt_src_rec + vt_woff_n;
@@ -6040,62 +6341,36 @@ module g6lc_apu_rast
                 vt_w  <= 5'd0;
                 st_q <= S_VT_F0;
               end else begin
-                // fill complete -> W8 TES/GS dispatch or primitive assembly
-                if (TessGsEn && dr_q.tes_en)
-                  st_q <= S_TESS_GO;
-                else if (TessGsEn && dr_q.gs_en)
-                  st_q <= S_GS_GO;
-                else if (dr_q.rast_discard)
-                  st_q <= S_BATNEXT;
-                else begin
-                  p_q <= '0; base_q <= '0; f_q <= '0;
-                  st_q <= S_PR_I0;
-                end
+                st_q <= S_POST_VS;
               end
             end
           end
-          // ---- VS batch wave ---------------------------------------------
+          S_POST_VS: begin
+            if (TessGsEn && dr_q.tes_en)
+              st_q <= S_TESS_GO;
+            else if (TessGsEn && dr_q.gs_en)
+              st_q <= S_GS_GO;
+            else if (dr_q.rast_discard)
+              st_q <= S_BATNEXT;
+            else begin
+              p_q <= '0; base_q <= '0; f_q <= '0;
+              st_q <= S_PR_I0;
+            end
+          end
           S_VS_ISS: begin
-            // RP4: hold the wave launch while record writes are still
-            // queued — the shader core must not start work that could
-            // observe memory before those writes have responded.
-            // TP5: under reuse the packed miss count is the wave size and
-            // the VS writes compact records into vso_c (scattered back to
-            // dense vso afterwards).  mi_q==0 means every vertex hit —
-            // vso is already complete, so skip the wave and the
-            // (empty) scatter/fill entirely.
             if (reuse_en && mi_q == 6'd0) begin
-              if (TessGsEn && dr_q.tes_en)
-                st_q <= S_TESS_GO;
-              else if (TessGsEn && dr_q.gs_en)
-                st_q <= S_GS_GO;
-              else if (dr_q.rast_discard)
-                st_q <= S_BATNEXT;
-              else begin
-                p_q <= '0; base_q <= '0; f_q <= '0;
-                st_q <= S_PR_I0;
-              end
+              st_q <= S_POST_VS;
             end else begin
-              // Present only while the launch gate is open and no
-              // handshake is in flight; the commit below runs every cycle
-              // once shv_q is high so an accepted wave always retires —
-              // gating it would strand the handshake and re-dispatch.
               if (!shv_q && wq_empty_w) begin
                 sh_ctype_o <= APU_SH_WORK_VS;
                 sh_slot_o <= dr_q.vs_slot;
                 sh_imm_o[0] <= {26'h0, reuse_en ? mi_q : nv_q};
                 sh_imm_o[1] <= vsi_q;
-                // sh_imm_o lanes are 32 b: the shader-side record base is
-                // truncated exactly like vsi_q/vso_q — the whole scratch
-                // aperture is 32 b-addressable by construction, so the
-                // low word of the 64 b vso_c_w is the true byte address.
                 sh_imm_o[2] <= reuse_en ? 32'(vso_c_w) : vso_q;
-                sh_imm_o[3] <= (dr_q.ib_type == 2'd0)
-                               ? dr_q.first_vertex + bat_q : '0;
+                sh_imm_o[3] <= vs_sh_imm3_q;
                 sh_imm_o[4] <= inst_q;
                 sh_imm_o[5] <= {dr_q.draw_idx, dr_q.view_idx};
-                sh_imm_o[6] <= (dr_q.ib_type == 2'd0)
-                               ? dr_q.first_vertex : 32'(dr_q.vertex_offset);
+                sh_imm_o[6] <= vs_sh_imm6_q;
                 sh_imm_o[7] <= dr_q.first_instance;
                 shv_q <= 1'b1;
               end
@@ -6117,9 +6392,6 @@ module g6lc_apu_rast
               end else begin
                 robust_q <= robust_q + shdp_q.robust;
                 if (reuse_en) begin
-                  // TP5: scatter the compacted vso_c records back to their
-                  // dense vso assembly slots, then fill the cache entries.
-                  // Reached only with mi_q>0 (mi_q==0 skipped the wave).
                   vt_m <= '0; vt_w <= 5'd0; vt_os <= out_sl_q[0];
                   mp_addr_q  <= {32'h0, vso_c_w};
                   mp_we_q    <= 1'b0;
@@ -6128,15 +6400,8 @@ module g6lc_apu_rast
                   mp_ret_q   <= S_VT_SC;
                   mp_acked_q <= 1'b0;
                   st_q <= S_MPW;
-                end else if (TessGsEn && dr_q.tes_en)
-                  st_q <= S_TESS_GO;
-                else if (TessGsEn && dr_q.gs_en)
-                  st_q <= S_GS_GO;
-                else if (dr_q.rast_discard)
-                  st_q <= S_BATNEXT;
-                else begin
-                  p_q <= '0; base_q <= '0; f_q <= '0;
-                  st_q <= S_PR_I0;
+                end else begin
+                  st_q <= S_POST_VS;
                 end
               end
             end
@@ -6212,67 +6477,51 @@ module g6lc_apu_rast
           // ---- primitive loop ---------------------------------------------
           // Position fetch: two words per vertex, t_q = 0..2
           S_PR_I0: begin
-            // Wave-10B: a broadcast peer never iterates the primitive
-            // stream — every "next primitive" is the next descriptor in its
-            // FIFO, so all S_PR_I0 entries funnel to S_PR_WAIT (which turns
-            // an eob token into S_BATNEXT and a descriptor into S_PR_VF).
-            if (bcastp_w) begin
-              st_q <= S_PR_WAIT;
-            // Wave-35: a GeomFeOnly producer on a NON-broadcastable draw
-            // (bcast0_w==0: points/lines/clears/wireframe/tess-GS) has
-            // already committed its fe_bat_valid front-end broadcast at
-            // this S_PR_I0 entry — it now skips ALL primitive assembly and
-            // advances straight to the batch boundary (S_BATNEXT), leaving
-            // every pixel pipe to run its own full front-end + raster.
-            end else if (GeomFeOnly && !bcast0_w) begin
-              st_q <= S_BATNEXT;
-            // clip mode: the fan cursor, not nv_q, bounds the loop —
-            // exhaustion was already decided in the prim-done advance
-            // A restart index ends the primitive.  The next index
-            // is the first vertex of a new list element, strip, or
-            // fan, and the strip/fan anchor moves with it.
-            end else if (!clip_q && dr_q.restart && dr_q.ib_type != 2'd0 &&
-                p_q < nv_q && brk_q[p_q]) begin
-              p_q    <= p_q + 6'd1;
-              base_q <= p_q + 6'd1;
-            end else if (!clip_q && dr_q.restart && dr_q.ib_type != 2'd0 &&
-                !point_w &&
-                (line_w ? p_q + 8'd1 : p_q + 8'd2) < nv_q &&
-                (brk_q[p_q + 6'd1] ||
-                 (!line_w && brk_q[p_q + 6'd2]))) begin
-              if (brk_q[p_q]) begin
+            pri0_rst0_q  <= !clip_q && dr_q.restart && (dr_q.ib_type != 2'd0) &&
+                            (p_q < nv_q) && brk_q[p_q];
+            pri0_rst12_q <= !clip_q && dr_q.restart && (dr_q.ib_type != 2'd0) &&
+                            !point_w &&
+                            ((line_w ? ({1'b0, p_q} + 7'd1) : ({1'b0, p_q} + 7'd2)) < {1'b0, nv_q}) &&
+                            (brk_q[p_q + 6'd1] || (!line_w && brk_q[p_q + 6'd2]));
+            pri0_step_q  <= brk_q[p_q] ? 2'd1 : brk_q[p_q + 6'd1] ? 2'd2 : 2'd3;
+            pri0_done_q  <= !clip_q &&
+                            (({1'b0, p_q} + (point_w ? 7'd0 : line_w ? 7'd1 : 7'd2)) >= {1'b0, nv_q});
+            if (bcastp_w)                 st_q <= S_PR_WAIT;
+            else if (GeomFeOnly && !bcast0_w) st_q <= S_BATNEXT;
+            else                          st_q <= S_PR_I0A;
+          end
+          S_PR_I0A: begin
+            unique casez ({pri0_rst0_q, pri0_rst12_q, pri0_done_q})
+              3'b1zz: begin
                 p_q    <= p_q + 6'd1;
                 base_q <= p_q + 6'd1;
-              end else if (brk_q[p_q + 6'd1]) begin
-                p_q    <= p_q + 6'd2;
-                base_q <= p_q + 6'd2;
-              end else begin
-                p_q    <= p_q + 6'd3;
-                base_q <= p_q + 6'd3;
+                st_q   <= S_PR_I0;
               end
-            end else if (!clip_q &&
-                         p_q + (point_w ? 8'd0 : line_w ? 8'd1 : 8'd2)
-                         >= nv_q) begin
-              if (f_q != 6'd0) begin
-                nf_q <= {1'b0, f_q}; f_q <= '0;
+              3'b01z: begin
+                p_q    <= p_q + {4'b0, pri0_step_q};
+                base_q <= p_q + {4'b0, pri0_step_q};
+                st_q   <= S_PR_I0;
+              end
+              3'b001: begin
                 flr_q <= S_BATNEXT;
-                dret_q <= S_FLUSH; st_q <= S_DGATE;
-              end else
-                st_q <= S_BATNEXT;
-            end else begin
-              t_q <= '0;
-              st_q <= S_PR_I0B;
-            end
+                st_q  <= S_FLUSH_FQ;
+              end
+              default: begin
+                t_q  <= '0;
+                st_q <= S_PR_I0W;
+              end
+            endcase
+          end
+          S_PR_I0W: begin
+            st_q <= S_PR_I0B;
           end
           S_PR_I0B: begin
-            mp_we_q <= 1'b0;
-            // clip fan tris read the clip_out ring, plain prims vso_q
-            mp_addr_q <= {32'h0, clip_q ? clp_q : vso_q} +
-                         f_mul160({12'h0, f_pi(t_q)});
-            mp_data_q <= '0; mp_strb_q <= '0;
-            mp_ret_q <= S_PR_I1;
+            mp_we_q    <= 1'b0;
+            mp_addr_q  <= clip_q ? clp_unsw_rec_q[t_q] : vso_unsw_rec_q[t_q];
+            mp_data_q  <= '0; mp_strb_q <= '0;
+            mp_ret_q   <= S_PR_I1;
             mp_acked_q <= 1'b0;
-            st_q <= S_MPW;
+            st_q       <= S_MPW;
           end
           S_PR_I1: begin
             pos_q[t_q][0] <= mp_res_q[31:0];
@@ -6355,9 +6604,14 @@ module g6lc_apu_rast
             st_q <= S_OC;
           end
           S_OC: begin
-            // Points and lines use only their own vertices.  A line
-            // that straddles a plane is clipped in registers; both
-            // ends behind the same plane are dropped.
+            oc_or2_q  <= oc_q[0] | oc_q[1];
+            oc_and2_q <= oc_q[0] & oc_q[1];
+            oc_or3_q  <= oc_q[0] | oc_q[1] | oc_q[2];
+            oc_and3_q <= oc_q[0] & oc_q[1] & oc_q[2];
+            oc_cob_q  <= (^(oc_q[0] | oc_q[1] | oc_q[2])) ? clp_q : ctp_q;
+            st_q      <= S_OCB;
+          end
+          S_OCB: begin
             if (point_w) begin
               if (|oc_q[0]) begin
                 t_pd();
@@ -6369,48 +6623,36 @@ module g6lc_apu_rast
                 t_fpgo();
               end
             end else if (line_w) begin
-              if (|(oc_q[0] & oc_q[1])) begin
+              if (|oc_and2_q) begin
                 t_pd();
                 st_q <= S_PR_I0;
-              end else if (!(|oc_q[0] || |oc_q[1])) begin
+              end else if (!(|oc_or2_q)) begin
                 fp_kind_q <= 2'd1; fp_o_q <= '0;
                 fp_a_q <= 32'h3F800000; fp_b_q <= pos_q[0][3];
                 fp_ret_q <= S_T0R;
                 t_fpgo();
               end else begin
-                cpm_q <= oc_q[0] | oc_q[1];
-                cpl_q <= f_lpl(oc_q[0] | oc_q[1]);
+                cpm_q <= oc_or2_q;
+                cpl_q <= f_lpl(oc_or2_q);
                 ce_q  <= '0;
                 st_q  <= S_LC_D0;
               end
-            end else if (|(oc_q[0] & oc_q[1] & oc_q[2])) begin
-              // trivially outside a common plane -> drop the prim
+            end else if (|oc_and3_q) begin
               p_q  <= p_q + f_topo_step(dr_q.topology);
               st_q <= S_PR_I0;
-            end else if (!(|oc_q[0] || |oc_q[1] || |oc_q[2])) begin
-              // all inside -> straight to perspective divide
+            end else if (!(|oc_or3_q)) begin
               fp_kind_q <= 2'd1; fp_o_q <= '0;
               fp_a_q <= 32'h3F800000; fp_b_q <= pos_q[0][3];
               fp_ret_q <= S_T0R;
               t_fpgo();
             end else begin
-              // clip needed: Sutherland–Hodgman over the violated
-              // planes.  in-ring = vso records (topology-mapped);
-              // out-ring parity keeps the final polygon in clip_out
-              // when popcount(cpm) is odd -> first out goes to clp_q
-              cpm_q <= oc_q[0] | oc_q[1] | oc_q[2];
-              cpl_q <= oc_q[0][0] | oc_q[1][0] | oc_q[2][0] ? 3'd0 :
-                       oc_q[0][1] | oc_q[1][1] | oc_q[2][1] ? 3'd1 :
-                       oc_q[0][2] | oc_q[1][2] | oc_q[2][2] ? 3'd2 :
-                       oc_q[0][3] | oc_q[1][3] | oc_q[2][3] ? 3'd3 :
-                                                             3'd4;
+              cpm_q  <= oc_or3_q;
+              cpl_q  <= oc_or3_q[0] ? 3'd0 : oc_or3_q[1] ? 3'd1 :
+                        oc_or3_q[2] ? 3'd2 : oc_or3_q[3] ? 3'd3 : 3'd4;
               cn_q   <= 4'd3; ce_q <= '0; co_q <= '0; cin_q <= '0;
               cib_q  <= vso_q; cmap_q <= 1'b1;
-              cob_q  <= ^(oc_q[0] | oc_q[1] | oc_q[2]) ? clp_q : ctp_q;
-              // Wave-10B: a broadcast triangle's clip writes Pipe0's clp_q
-              // page, which peers alias via their descriptors — park in
-              // S_CLP_WAIT until every peer has drained its clip reads.
-              st_q <= bcast0_w ? S_CLP_WAIT : S_CP_RP0;
+              cob_q  <= oc_cob_q;
+              st_q   <= bcast0_w ? S_CLP_WAIT : S_CP_RP0;
             end
           end
           // ---- clip-space clipping (G2b) ---------------------------------
@@ -6554,9 +6796,9 @@ module g6lc_apu_rast
             end else if (!dr_q.fs_in_mask[lc_q[2:0]]) begin
               lc_q <= lc_q + 4'd1;
             end else begin
-              mp_we_q <= 1'b0;
-              mp_addr_q <= crec_ce_q + 64'd16 +
-                           {28'h0, lc_q[2:0], 4'h0};
+              mp_we_q          <= 1'b0;
+              mp_addr_q[63:32] <= 32'h0;
+              mp_addr_q[31:0]  <= crec_ce16_q[31:0] + {25'h0, lc_q[2:0], 4'h0};
               mp_data_q <= '0; mp_strb_q <= '0;
               mp_ret_q <= S_CP_IR0;
               mp_acked_q <= 1'b0;
@@ -6605,6 +6847,7 @@ module g6lc_apu_rast
             fp_ret_q <= S_CP_IF; t_fpgo();
           end
           S_CP_IF: begin
+            iw2_addr_q <= cslot_q ? cob_rec_w[31:0] : vf_addr_q;
             fp_kind_q <= 2'd0; fp_o_q <= 2'd0; fp_mod_q <= 1'b0;
             fp_a_q <= ctt_q; fp_b_q <= fp_res_q;
             fp_c_q <= cslot_q ? cpos_q[ce_q][c_q[1:0]]
@@ -6614,17 +6857,16 @@ module g6lc_apu_rast
           S_CP_IW2: begin
             conv_q[c_q[1:0]] <= fp_res_q;
             if (c_q[1:0] == 2'd3) begin
-              mp_we_q <= 1'b1;
-              mp_addr_q <= {32'h0, cob_q} + f_mul160({10'h0, co_q}) +
-                           (cslot_q ? 64'd0
-                                    : 64'd16 + {28'h0, lc_q[2:0], 4'h0});
+              mp_we_q          <= 1'b1;
+              mp_addr_q[63:32] <= 32'h0;
+              mp_addr_q[31:0]  <= iw2_addr_q;
               mp_data_q <= {conv_q[1], conv_q[0]};
               mp_strb_q <= 8'hFF;
-              mp_ret_q <= S_CP_IW3;
+              mp_ret_q  <= S_CP_IW3;
               mp_acked_q <= 1'b0;
-              st_q <= S_MPW;
+              st_q      <= S_MPW;
             end else begin
-              c_q <= c_q + 3'd1;
+              c_q  <= c_q + 3'd1;
               st_q <= S_CP_IS;
             end
           end
@@ -6649,7 +6891,7 @@ module g6lc_apu_rast
           // ---- emit an unmodified inside vertex b --------------------
           S_CP_CB0: begin
             mp_we_q <= 1'b1;
-            mp_addr_q <= {32'h0, cob_q} + f_mul160({10'h0, co_q});
+            mp_addr_q <= cob_rec_w;
             mp_data_q <= {cpos_q[ceb_q][1], cpos_q[ceb_q][0]};
             mp_strb_q <= 8'hFF;
             mp_ret_q <= S_CP_CB1;
@@ -6673,38 +6915,38 @@ module g6lc_apu_rast
             end else if (!dr_q.fs_in_mask[lc_q[2:0]]) begin
               lc_q <= lc_q + 4'd1;
             end else begin
-              mp_we_q <= 1'b0;
-              mp_addr_q <= crec_ceb_q + 64'd16 +
-                           {28'h0, lc_q[2:0], 4'h0};
+              mp_we_q          <= 1'b0;
+              mp_addr_q[63:32] <= 32'h0;
+              mp_addr_q[31:0]  <= crec_ceb_q[31:0] + (32'd16 + {25'h0, lc_q[2:0], 4'h0});
               mp_data_q <= '0; mp_strb_q <= '0;
               mp_ret_q <= S_CP_CBR;
               mp_acked_q <= 1'b0;
               st_q <= S_MPW;
             end
           end
-          S_CP_CBR: begin                 // write loc lo, then read hi
-            mp_we_q <= 1'b1;
-            mp_addr_q <= {32'h0, cob_q} + f_mul160({10'h0, co_q}) +
-                         64'd16 + {28'h0, lc_q[2:0], 4'h0};
+          S_CP_CBR: begin
+            mp_we_q          <= 1'b1;
+            mp_addr_q[63:32] <= 32'h0;
+            mp_addr_q[31:0]  <= vf_addr_q;
             mp_data_q <= mp_res_q;
             mp_strb_q <= 8'hFF;
             mp_ret_q <= S_CP_CBQ;
             mp_acked_q <= 1'b0;
             st_q <= S_MPW;
           end
-          S_CP_CBQ: begin                 // read loc hi of vertex b
-            mp_we_q <= 1'b0;
-            mp_addr_q <= crec_ceb_q + 64'd16 +
-                         {28'h0, lc_q[2:0], 4'h0} + 64'd8;
+          S_CP_CBQ: begin
+            mp_we_q          <= 1'b0;
+            mp_addr_q[63:32] <= 32'h0;
+            mp_addr_q[31:0]  <= crec_ceb_q[31:0] + {24'h0, ({1'b0, lc_q[2:0]} + 4'd1), 4'h8};
             mp_data_q <= '0; mp_strb_q <= '0;
             mp_ret_q <= S_CP_CBW;
             mp_acked_q <= 1'b0;
             st_q <= S_MPW;
           end
-          S_CP_CBW: begin                 // write loc hi
-            mp_we_q <= 1'b1;
-            mp_addr_q <= {32'h0, cob_q} + f_mul160({10'h0, co_q}) +
-                         64'd16 + {28'h0, lc_q[2:0], 4'h0} + 64'd8;
+          S_CP_CBW: begin
+            mp_we_q          <= 1'b1;
+            mp_addr_q[63:32] <= 32'h0;
+            mp_addr_q[31:0]  <= ilp_addr_q;
             mp_data_q <= mp_res_q;
             mp_strb_q <= 8'hFF;
             mp_ret_q <= S_CP_CBL;
@@ -6714,25 +6956,26 @@ module g6lc_apu_rast
           end
           // plane done: swap the rings, next plane or finish
           S_CP_PDN: begin
+            pdn_npl_q <= f_npl(cpm_q, cpl_q);
             if (co_q < 4'd3) begin
-              // the clip consumed the whole primitive
               t_pd();
               st_q <= S_PR_I0;
             end else begin
-              cn_q   <= co_q;
-              co_q   <= '0; ce_q <= '0; cin_q <= '0;
-              cmap_q <= 1'b0;
-              cib_q  <= cob_q;
-              cob_q  <= (cob_q == clp_q) ? ctp_q : clp_q;
-              if (f_npl(cpm_q, cpl_q) == 3'd7) begin
-                // final polygon: cob (now cib) — always clp_q by the
-                // parity pick in S_OC — feeds the fan setup path
-                clip_q <= 1'b1; cfan_q <= 4'd1; cpn_q <= co_q;
-                st_q <= S_PR_I0;
-              end else begin
-                cpl_q <= f_npl(cpm_q, cpl_q);
-                st_q <= S_CP_RP0;
-              end
+              st_q <= S_CP_PDNB;
+            end
+          end
+          S_CP_PDNB: begin
+            cn_q   <= co_q;
+            co_q   <= '0; ce_q <= '0; cin_q <= '0;
+            cmap_q <= 1'b0;
+            cib_q  <= cob_q;
+            cob_q  <= (cob_q == clp_q) ? ctp_q : clp_q;
+            if (pdn_npl_q == 3'd7) begin
+              clip_q <= 1'b1; cfan_q <= 4'd1; cpn_q <= co_q;
+              st_q   <= S_PR_I0;
+            end else begin
+              cpl_q <= pdn_npl_q;
+              st_q  <= S_CP_RP0;
             end
           end
           // -- per-vertex: rcp_w then ndc = pos.xyz * rcp_w ----------------
@@ -6883,12 +7126,8 @@ module g6lc_apu_rast
                 t_pd();
                 st_q <= S_PR_I0;
               end else begin
-                // lgpt: fetch gl_PointSize (VS-out record slot 9 @ byte
-                // 144) before the varying/init path so S_LN_INIT can size
-                // the point square.
                 mp_we_q <= 1'b0;
-                mp_addr_q <= {32'h0, vso_q} +
-                             f_mul160({12'h0, f_pi(2'd0)}) + 64'd144;
+                mp_addr_q <= vso_unsw_rec_q[0] + 64'd144;
                 mp_data_q <= '0; mp_strb_q <= '0;
                 mp_ret_q <= S_PT_PSZ;
                 mp_acked_q <= 1'b0;
@@ -6957,8 +7196,7 @@ module g6lc_apu_rast
                 st_q <= S_PR_I0;
               end else if (dr_q.fs_in_mask[0]) begin
                 mp_we_q <= 1'b0;
-                mp_addr_q <= {32'h0, vso_q} +
-                             f_mul160({12'h0, f_pi(2'd0)}) + 64'd16;
+                mp_addr_q <= vso_unsw_rec_q[0] + 64'd16;
                 mp_data_q <= '0; mp_strb_q <= '0;
                 mp_ret_q <= S_LN_VF2;
                 mp_acked_q <= 1'b0;
@@ -7328,34 +7566,21 @@ module g6lc_apu_rast
           S_PR_RCD: begin
             rcpa_q <= fp_res_q;
             varm_q <= dr_q.fs_in_mask;
-            lc_q <= '0;
-            t_q <= '0;                       // vertex cursor for fetch
-            if (bcast0_w) begin
-              // Wave-10B/35: the producer hands this post-setup triangle to
-              // every consumer pipe that owns a tile of its bbox.  A legacy
-              // Pipe0 then rasterizes its own share (S_PR_VF) or retires the
-              // prim; a GeomFeOnly producer NEVER rasterizes — it retires
-              // straight to S_PR_I0 (next primitive) right after the push,
-              // skipping S_PR_VF/S_SCAN/S_F_*/S_ROP_* entirely.
-              // peer_mask_w==0 means no consumer owns it: keep the legacy
-              // path (retire when this producer owns no tile either).
-              if (|peer_mask_w) begin
-                push_eob_q <= 1'b0;
-                push_ret_q <= GeomFeOnly ? S_PR_I0 :
-                    (f_pipe_owns_bbox(16'(bx0_q), 16'(bx1_q),
-                                      16'(by0_q), 16'(by1_q))
-                     ? S_PR_VF : S_PR_I0);
-                st_q <= S_PR_PUSH;
-              end else if (!GeomFeOnly &&
-                           f_pipe_owns_bbox(16'(bx0_q), 16'(bx1_q),
-                                            16'(by0_q), 16'(by1_q))) begin
-                st_q <= S_PR_VF;
-              end else begin
-                t_pd();
-                st_q <= S_PR_I0;
-              end
-            end else begin
+            lc_q   <= '0;
+            t_q    <= '0;
+            if (bcast0_w) st_q <= S_PR_RCD2;
+            else          st_q <= S_PR_VF;
+          end
+          S_PR_RCD2: begin
+            if (|peer_mask_w) begin
+              push_eob_q <= 1'b0;
+              push_ret_q <= GeomFeOnly ? S_PR_I0 : (rcd_owns_q ? S_PR_VF : S_PR_I0);
+              st_q       <= S_PR_PUSH;
+            end else if (!GeomFeOnly && rcd_owns_q) begin
               st_q <= S_PR_VF;
+            end else begin
+              t_pd();
+              st_q <= S_PR_I0;
             end
           end
           // ---- Wave-10B broadcast push / peer pop / clip-ring gate --------
@@ -7465,8 +7690,8 @@ module g6lc_apu_rast
           // -- varying prefetch: masked locs × 3 verts → var_q --------------
           // (S_MPW chains the second word for mp_ret S_PR_VF/S_PR_VF2)
           S_PR_VF: begin
-            if ((ec_arm_q || ec_prep_q) && HasPixBe) begin
-              // wait 2 cycles for vf_pi_q -> vf_rec_q[0..2] to latch
+            if ((ec_arm_q || ec_prep_q || ec_s2_q || ec_s3_q) && HasPixBe) begin
+              // wait 4 cycles for vso_unsw_pi_q -> vf_pi_q -> vf_m_q -> vf_rec_q to latch
             end else if (lc_q == 4'd8) begin
               // All (vert,loc) varying reads consumed — a broadcast peer's
               // clip-ring reads are done, so Pipe0's S_CLP_WAIT may proceed.
@@ -7477,8 +7702,9 @@ module g6lc_apu_rast
             end else if (!varm_q[lc_q[2:0]]) begin
               lc_q <= lc_q + 4'd1;
             end else begin
-              mp_we_q <= 1'b0;
-              mp_addr_q <= vf_rec_q[t_q] + {57'h0, lc_q[2:0], 4'h0};
+              mp_we_q          <= 1'b0;
+              mp_addr_q[63:32] <= 32'h0;
+              mp_addr_q[31:0]  <= vf_rec_q[t_q][31:0] + {25'h0, lc_q[2:0], 4'h0};
               mp_data_q <= '0; mp_strb_q <= '0;
               // Wave3: RopFastEn issues the whole 16 B varying record as
               // one 2-beat NR1 read (S_PR_VB); legacy keeps the two
@@ -7520,35 +7746,11 @@ module g6lc_apu_rast
                 st_q <= S_PR_I0;
               end
             end else if (PipeCount > 1 && !f_pipe_owns_y(sy_q)) begin
-              if (sy_strip_nxt_w > {16'h0, by1_q}) begin
-                t_pd();
-                st_q <= S_PR_I0;
-              end else begin
-                sy_q <= 16'(sy_strip_nxt_w);
-                sx_q <= bx0_q & ~16'd1;
-                for (int k = 0; k < 3; k++) begin
-                  ec_row_q[k] <= ec_row_q[k] + ec_yskip_delta_w[k];
-                  ec_q[k]     <= ec_row_q[k] + ec_yskip_delta_w[k];
-                end
-                st_q <= S_SCAN;
-              end
+              st_q <= S_SCAN_YSKIP;
             end
             else if (sx_q > bx1_q) begin
               sx_q <= bx0_q & ~16'd1;
-              if (sy_q >= by1_q) begin
-                t_pd();
-                // A1.3: no per-primitive flush — same-facing
-                // primitives merge into the open batch; the batch
-                // closes on prim-stream end (S_PR_I0), a facing
-                // change (S_PR_AREA), or FSB full (S_F_LSET)
-                st_q <= S_PR_I0;
-              end else begin
-                sy_q <= sy_q + 16'd2;
-                for (int k = 0; k < 3; k++) begin
-                  ec_row_q[k] <= ec_row_q[k] + (64'(edx_q[k]) <<< 9);
-                  ec_q[k]     <= ec_row_q[k] + (64'(edx_q[k]) <<< 9);
-                end
-              end
+              st_q <= S_SCAN_XWRAP;
             end
             // Wave-9: sx_q sits inside a non-owned 16-px X tile — skip
             // the whole tile in one cycle, landing on the next 16-px
@@ -7557,26 +7759,7 @@ module g6lc_apu_rast
             // sx_q, advance sy_q or finish the primitive).  PipeCount<=2
             // folds f_pipe_owns_x to 1 and this arm to dead logic.
             else if (PipeCount > 2 && !f_pipe_owns_x(sx_q)) begin
-              // Seam-1b: PipeCount==8 sx_skip_w jumps to the next OWNED
-              // tile (up to 3 non-owned tiles in one cycle); <=4 keeps
-              // the single 16-px tile step.
-              if (sx_skip_w > {16'h0, bx1_q}) begin
-                sx_q <= bx0_q & ~16'd1;
-                if (sy_q >= by1_q) begin
-                  t_pd();
-                  st_q <= S_PR_I0;
-                end else begin
-                  sy_q <= sy_q + 16'd2;
-                  for (int k = 0; k < 3; k++) begin
-                    ec_row_q[k] <= ec_row_q[k] + (64'(edx_q[k]) <<< 9);
-                    ec_q[k]     <= ec_row_q[k] + (64'(edx_q[k]) <<< 9);
-                  end
-                end
-              end else begin
-                sx_q <= 16'(sx_skip_w);
-                for (int k = 0; k < 3; k++) ec_q[k] <= ec_q[k] - ec_xskip_delta_w[k];
-                st_q <= S_SCAN;
-              end
+              st_q <= S_SCAN_XSKIP;
             end else if (blk_hit_eff) begin
               lane_q <= 2'd0;
               // MSAA: a lane is a helper only when NONE of its samples
@@ -7585,26 +7768,76 @@ module g6lc_apu_rast
                                                      : !f_lcov(2'd0);
               px_q   <= sx_q;
               py_q   <= sy_q;
-              e_q[0] <= f_le(0, 2'd0);
-              e_q[1] <= f_le(1, 2'd0);
-              e_q[2] <= f_le(2, 2'd0);
+              e_q[0] <= ec[0];
+              e_q[1] <= ec[1];
+              e_q[2] <= ec[2];
               if (pipe4_w && !fp_iss_q) begin
                 fp_kind_q <= 2'd2; fp_o_q <= 2'd0; fp_mod_q <= 1'b0;
-                fp_a_q    <= 32'(f_le(0, 2'd0) >>> shf_q);
+                fp_a_q    <= 32'(ec[0] >>> shf_q);
                 fp_iss_q  <= 1'b1;
                 ik_q      <= 5'd1;
               end
               st_q <= S_F_LE0;
             end else begin
               if ((ScanQuadsPerClk >= 2) && (dr_q.msaa_samples <= 3'd1) &&
-                  ((sx_q + 16'd2) <= bx1_q) && !blk_hit_nx &&
+                  bx1_ge2_q && (sx_q <= bx1_m2_q) && !blk_hit_nx &&
                   !(PipeCount > 2 && sx_q[TS-1:0] == (TILE_PX - 2))) begin
                 sx_q <= sx_q + 16'd4;
-                for (int k = 0; k < 3; k++) ec_q[k] <= ec_q[k] - (64'(edy_q[k]) <<< 10);
+                for (int k = 0; k < 3; k++) ec_q[k] <= ec_q[k] - ec_edy10_w[k];
               end else begin
                 sx_q <= sx_q + 16'd2;
-                for (int k = 0; k < 3; k++) ec_q[k] <= ec_q[k] - (64'(edy_q[k]) <<< 9);
+                for (int k = 0; k < 3; k++) ec_q[k] <= ec_q[k] - ec_edy9_w[k];
               end
+            end
+          end
+          S_SCAN_WRAP: begin
+            for (int k = 0; k < 3; k++) begin
+              ec_row_q[k] <= ec_row_q[k] + (64'(edx_q[k]) <<< 9);
+              ec_q[k]     <= ec_row_q[k] + (64'(edx_q[k]) <<< 9);
+            end
+            st_q <= S_SCAN;
+          end
+          S_SCAN_XWRAP: begin
+            if (sy_q >= by1_q) begin
+              t_pd();
+              st_q <= S_PR_I0;
+            end else begin
+              sy_q <= sy_q + 16'd2;
+              for (int k = 0; k < 3; k++) begin
+                ec_row_q[k] <= ec_row_q[k] + (64'(edx_q[k]) <<< 9);
+                ec_q[k]     <= ec_row_q[k] + (64'(edx_q[k]) <<< 9);
+              end
+              st_q <= S_SCAN;
+            end
+          end
+          S_SCAN_YSKIP: begin
+            if (sy_strip_nxt_w > {16'h0, by1_q}) begin
+              t_pd();
+              st_q <= S_PR_I0;
+            end else begin
+              sy_q <= 16'(sy_strip_nxt_w);
+              sx_q <= bx0_q & ~16'd1;
+              for (int k = 0; k < 3; k++) begin
+                ec_row_q[k] <= ec_row_q[k] + ec_yskip_delta_w[k];
+                ec_q[k]     <= ec_row_q[k] + ec_yskip_delta_w[k];
+              end
+              st_q <= S_SCAN;
+            end
+          end
+          S_SCAN_XSKIP: begin
+            if (sx_skip_w > {16'h0, bx1_q}) begin
+              sx_q <= bx0_q & ~16'd1;
+              if (sy_q >= by1_q) begin
+                t_pd();
+                st_q <= S_PR_I0;
+              end else begin
+                sy_q <= sy_q + 16'd2;
+                st_q <= S_SCAN_WRAP;
+              end
+            end else begin
+              sx_q <= 16'(sx_skip_w);
+              for (int k = 0; k < 3; k++) ec_q[k] <= ec_q[k] - ec_xskip_delta_w[k];
+              st_q <= S_SCAN;
             end
           end
           // next lane of the block: reload its edge functions and
@@ -7614,8 +7847,7 @@ module g6lc_apu_rast
                       (dr_q.msaa_samples > 3'd1) ? !f_mlany(lane_q) : !f_lcov(lane_q);
             px_q <= (quad_mode ? active_q.x : sx_q) + {15'h0, lane_q[0]};
             py_q <= (quad_mode ? active_q.y : sy_q) + {15'h0, lane_q[1]};
-            for (int k = 0; k < 3; k++)
-              e_q[k] <= quad_mode ? f_active_edge(k, lane_q) : f_le(k, lane_q);
+            for (int k = 0; k < 3; k++) e_q[k] <= lnext_edge_w[k];
             if (ahead_mode && ahead_valid_q && !fp_iss_q) begin
               fp2_o_q <= 2'd2; fp2_mod_q <= 1'b0; fp2_iss_q <= 1'b1;
               fp3_o_q <= 2'd2; fp3_mod_q <= 1'b0; fp3_iss_q <= 1'b1;
@@ -7683,35 +7915,11 @@ module g6lc_apu_rast
                     end
                     5'd2: begin   // z0=N0*vz0+0 (A); P_c=N_c*vrw_c (B/C/D);
                                    // cap lam_q[0..2]<=N_c
-                      fp_kind_q <= 2'd0; fp_o_q <= 2'd0; fp_mod_q <= 1'b0;
-                      fp_a_q <= fma2_res; fp_b_q <= vz_q[0];
-                      fp_c_q <= 32'h0; fp_iss_q <= 1'b1;
-                      fp2_o_q <= 2'd2; fp2_mod_q <= 1'b0;
-                      fp2_a_q <= fma2_res; fp2_b_q <= vrw_q[0];
-                      fp2_c_q <= '0; fp2_iss_q <= 1'b1;
-                      fp3_o_q <= 2'd2; fp3_mod_q <= 1'b0;
-                      fp3_a_q <= fma3_res; fp3_b_q <= vrw_q[1];
-                      fp3_c_q <= '0; fp3_iss_q <= 1'b1;
-                      fp4_o_q <= 2'd2; fp4_mod_q <= 1'b0;
-                      fp4_a_q <= fma4_res; fp4_b_q <= vrw_q[2];
-                      fp4_c_q <= '0; fp4_iss_q <= 1'b1;
-                      lam_q[0] <= fma2_res;
-                      lam_q[1] <= fma3_res;
-                      lam_q[2] <= fma4_res;
+                      t_issue_z0_p();
                     end
                     5'd3: begin   // z01=N1*vz1+z0 (A); W01=P0+P1 (B);
                                    // cap pv_q[0..2]<=P_c
-                      fp_o_q <= 2'd0; fp_mod_q <= 1'b0;
-                      fp_a_q <= lam_q[1]; fp_b_q <= vz_q[1];
-                      fp_c_q <= fma_res; fp_iss_q <= 1'b1;
-                      fp2_o_q <= 2'd1; fp2_mod_q <= 1'b0;
-                      fp2_a_q <= '0; fp2_b_q <= fma2_res;
-                      fp2_c_q <= fma3_res; fp2_iss_q <= 1'b1;
-                      fp3_iss_q <= 1'b0; fp4_iss_q <= 1'b0;
-                      if (split_first_w) t_first_pair(1'b0, fma2_res);
-                      pv_q[0] <= fma2_res;
-                      pv_q[1] <= fma3_res;
-                      pv_q[2] <= fma4_res;
+                      t_issue_z01_w01();
                     end
                     5'd4: begin   // z=N2*vz2+z01 (A); WSUM=W01+P2 (B)
                       fp_o_q <= 2'd0; fp_mod_q <= 1'b0;
@@ -7967,109 +8175,121 @@ module g6lc_apu_rast
               end
               end
             end else begin
-            if (ik_q <= 5'd13) begin
               unique case (ik_q)
-                5'd0: begin   // CVT(e0)
+                5'd0: begin
                   fp_kind_q <= 2'd2; fp_o_q <= 2'd0; fp_mod_q <= 1'b0;
                   fp_a_q <= 32'(e_q[0] >>> shf_q);
                   fp_iss_q <= 1'b1;
+                  ik_q <= 5'd1;
                 end
                 5'd1: begin lam_q[0] <= cv_res;
                        fp_a_q <= 32'(e_q[1] >>> shf_q);
-                       fp_iss_q <= 1'b1; end
+                       fp_iss_q <= 1'b1; ik_q <= 5'd2; end
                 5'd2: begin lam_q[1] <= cv_res;
                        fp_a_q <= 32'(e_q[2] >>> shf_q);
-                       fp_iss_q <= 1'b1; end
+                       fp_iss_q <= 1'b1; ik_q <= 5'd3; end
                 5'd3: begin lam_q[2] <= cv_res;
                        fp_kind_q <= 2'd0; fp_o_q <= 2'd2; fp_mod_q <= 1'b0;
                        fp_a_q <= lam_q[0]; fp_b_q <= rcpa_q;
-                       fp_iss_q <= 1'b1; end
+                       fp_iss_q <= 1'b1; ik_q <= 5'd4; end
                 5'd4: begin lam_q[0] <= fma_res;
                        fp_a_q <= lam_q[1]; fp_b_q <= rcpa_q;
-                       fp_iss_q <= 1'b1; end
+                       fp_iss_q <= 1'b1; ik_q <= 5'd5; end
                 5'd5: begin lam_q[1] <= fma_res;
                        fp_a_q <= lam_q[2]; fp_b_q <= rcpa_q;
-                       fp_iss_q <= 1'b1; end
+                       fp_iss_q <= 1'b1; ik_q <= 5'd6; end
                 5'd6: begin lam_q[2] <= fma_res;
                        fp_a_q <= lam_q[0]; fp_b_q <= vrw_q[0];
-                       fp_iss_q <= 1'b1; end
+                       fp_iss_q <= 1'b1; ik_q <= 5'd7; end
                 5'd7: begin pv_q[0] <= fma_res;
                        fp_a_q <= lam_q[1]; fp_b_q <= vrw_q[1];
-                       fp_iss_q <= 1'b1; end
+                       fp_iss_q <= 1'b1; ik_q <= 5'd8; end
                 5'd8: begin pv_q[1] <= fma_res;
                        fp_a_q <= lam_q[2]; fp_b_q <= vrw_q[2];
-                       fp_iss_q <= 1'b1; end
-                5'd9: begin pv_q[2] <= fma_res;   // ADD(pv0,pv1)
+                       fp_iss_q <= 1'b1; ik_q <= 5'd9; end
+                5'd9: begin pv_q[2] <= fma_res;
                        fp_kind_q <= 2'd0; fp_o_q <= 2'd1; fp_mod_q <= 1'b0;
                        fp_a_q <= '0; fp_b_q <= pv_q[0]; fp_c_q <= pv_q[1];
-                       fp_iss_q <= 1'b1; end
-                5'd10: begin rs_q <= fma_res;      // FMADD(l0,z0,0)
+                       fp_iss_q <= 1'b1; ik_q <= 5'd10; end
+                5'd10: begin rs_q <= fma_res;
                         fp_kind_q <= 2'd0; fp_o_q <= 2'd0; fp_mod_q <= 1'b0;
                         fp_a_q <= lam_q[0]; fp_b_q <= vz_q[0];
                         fp_c_q <= 32'h0;
-                        fp_iss_q <= 1'b1; end
-                5'd11: begin fz_q <= fma_res;      // ADD(partial,pv2)
+                        fp_iss_q <= 1'b1; ik_q <= 5'd11; end
+                5'd11: begin fz_q <= fma_res;
                         fp_kind_q <= 2'd0; fp_o_q <= 2'd1; fp_mod_q <= 1'b0;
                         fp_a_q <= '0; fp_b_q <= rs_q; fp_c_q <= pv_q[2];
-                        fp_iss_q <= 1'b1; end
-                5'd12: begin rs_q <= fma_res;      // FMADD(l1,z1,z0)
+                        fp_iss_q <= 1'b1; ik_q <= 5'd12; end
+                5'd12: begin rs_q <= fma_res;
                         fp_kind_q <= 2'd0; fp_o_q <= 2'd0; fp_mod_q <= 1'b0;
                         fp_a_q <= lam_q[1]; fp_b_q <= vz_q[1];
                         fp_c_q <= fz_q;
-                        fp_iss_q <= 1'b1; end
-                5'd13: begin fz_q <= fma_res;      // DIV(1.0,wsum)
-                        // FragCoord.w is sum(lambda_i / w_i), not the
-                        // reciprocal used to normalize smooth varyings.
+                        fp_iss_q <= 1'b1; ik_q <= 5'd13; end
+                5'd13: begin fz_q <= fma_res;
                         frag_invw_q <= rs_q;
                         fp_kind_q <= 2'd1; fp_o_q <= 2'd0;
                         fp_a_q <= 32'h3F800000; fp_b_q <= rs_q;
-                        fp_iss_q <= 1'b1; end
+                        fp_iss_q <= 1'b1; ik_q <= 5'd14; end
+                5'd14: begin
+                  if (dq_ir) begin
+                    fp_kind_q <= 2'd0; fp_o_q <= 2'd0; fp_mod_q <= 1'b0;
+                    fp_a_q <= lam_q[2]; fp_b_q <= vz_q[2]; fp_c_q <= fz_q;
+                    fp_iss_q <= 1'b1;
+                    ik_q <= 5'd15;
+                  end
+                end
+                5'd15: begin
+                  fz_q <= fma_res;
+                  fp_iss_q <= 1'b0;
+                  if (dq_ov) begin rs_q <= dq_res; rsd_q <= 1'b1; end
+                  ik_q <= 5'd16;
+                end
+                5'd16: begin
+                  unique casez ({dq_ov, rsd_q, (!dr_q.da_valid || help_q || dr_q.fs_late)})
+                    3'b1zz: begin
+                      rs_q  <= dq_res;
+                      rsd_q <= 1'b0;
+                      ik_q  <= '0;
+                      st_q  <= S_F_PXI;
+                    end
+                    3'b01z: begin
+                      rsd_q <= 1'b0;
+                      ik_q  <= '0;
+                      st_q  <= S_F_PXI;
+                    end
+                    3'b001: begin
+                      rdiv_q <= 1'b1;
+                      ik_q   <= '0;
+                      st_q   <= S_F_PXI;
+                    end
+                    default: ;
+                  endcase
+                end
                 default: ;
               endcase
-              ik_q <= ik_q + 5'd1;
-            end else if (ik_q == 5'd14) begin
-              // the divider holds its accepted operands in its input
-              // pipe register, so fp_a_q/fp_b_q are free for the next
-              // FMA job as soon as dq_ir shows acceptance
-              if (dq_ir) begin
-                fp_kind_q <= 2'd0; fp_o_q <= 2'd0; fp_mod_q <= 1'b0;
-                fp_a_q <= lam_q[2]; fp_b_q <= vz_q[2]; fp_c_q <= fz_q;
-                fp_iss_q <= 1'b1;
-                ik_q <= ik_q + 5'd1;
-              end
-            end else if (ik_q == 5'd15) begin
-              fz_q <= fma_res;                    // z = Σ λ·z
-              fp_iss_q <= 1'b0;
-              if (dq_ov) begin rs_q <= dq_res; rsd_q <= 1'b1; end
-              ik_q <= ik_q + 5'd1;
-            end else if (ik_q == 5'd16) begin
-              if (rsd_q || dq_ov) begin
-                if (dq_ov) rs_q <= dq_res;        // 1/wsum
-                rsd_q <= 1'b0;
-                ik_q   <= '0;
-                st_q   <= S_F_PXI;
-              end else if (!dr_q.da_valid || help_q || dr_q.fs_late) begin
-                // FP6: on the direct-to-W0 path (no early-Z states
-                // between here and S_F_W1) no fp job issues and no
-                // second divider can run, so defer the 1/wsum wait:
-                // rdiv_q arms the asynchronous dq_res capture and the
-                // stall moves to S_F_W1 before varying interpolation.
-                rdiv_q <= 1'b1;
-                ik_q    <= '0;
-                st_q    <= S_F_PXI;
-              end
-            end
             end
           end
           S_F_PXI: begin
             if (pipe4_w) t_pxi_fold();
             else begin
-              conv_q[0] <= f_pxc(px_q);
-              st_q <= S_F_PY2;
+              pxc_p_q  <= px_q;
+              pxc_hi_q <= f_pxc_hi(px_q);
+              pxc_sh_q <= 5'd16 - f_pxc_hi(px_q);
+              st_q     <= S_F_PXI2;
             end
           end
+          S_F_PXI2: begin
+            conv_q[0] <= f_pxc_s2(pxc_p_q, pxc_hi_q, pxc_sh_q);
+            st_q      <= S_F_PY2;
+          end
           S_F_PY2: begin
-            conv_q[1] <= f_pxc(py_q);
+            pxc_p_q  <= py_q;
+            pxc_hi_q <= f_pxc_hi(py_q);
+            pxc_sh_q <= 5'd16 - f_pxc_hi(py_q);
+            st_q     <= S_F_PY3;
+          end
+          S_F_PY3: begin
+            conv_q[1] <= f_pxc_s2(pxc_p_q, pxc_hi_q, pxc_sh_q);
             t_route_depth(1'b0);
           end
           // ---- early-Z: read depth, compare, optionally write ----
@@ -8078,11 +8298,8 @@ module g6lc_apu_rast
             // behind every depth already written in its quad (LESS/
             // LEQUAL only), so the DRAM depth read is skipped entirely.
             // Mirrors the S_DZ_C2 depth-fail transition exactly.
-            if (hiz_can_rej_w) begin
-              help_q <= 1'b1;
-              perf_hiz_rej_q <= perf_hiz_rej_q + 32'd1;
-              st_q <= S_F_W0;
-            end else if ((HasDepthPipe && dpipe_hit_w) || rcache_a_take_w) begin
+            if (hiz_can_rej_w) t_hiz_reject();
+            else if ((HasDepthPipe && dpipe_hit_w) || rcache_a_take_w) begin
               // Wave-N / Cut-4: consume the prefetched or tile-cached 8B
               // depth beat without paying the S_MPW round-trip.
               t_depth_beat(dz_fast_w);
@@ -8128,42 +8345,50 @@ module g6lc_apu_rast
             if (dr_q.da.fmt == 8'(APU_IMG_FMT_D16_UNORM) ||
                 dr_q.da.fmt == 8'(APU_IMG_FMT_D24_UNORM_S8_UINT))
               dz_q <= fp_res_q;
-            // stencil on D24S8.  A fail still writes the stencil byte
-            // and does not write colour.  A pass updates the byte and
-            // then takes the normal depth result.
+            zc_reg_q   <= zc_w;
+            dz_rhs_q   <= (dr_q.da.fmt == 8'(APU_IMG_FMT_D16_UNORM) ||
+                           dr_q.da.fmt == 8'(APU_IMG_FMT_D24_UNORM_S8_UINT))
+                          ? fp_res_q : dz_q;
+            dz_scmp_q  <= f_scmp(st_cmp_w, stn_q, st_ref_w, st_cmask_w);
+            dz_sop_f_q <= f_sop(st_fail_w,  stn_q, st_ref_w, st_wmask_w);
+            dz_sop_d_q <= f_sop(st_dfail_w, stn_q, st_ref_w, st_wmask_w);
+            dz_sop_p_q <= f_sop(st_pass_w,  stn_q, st_ref_w, st_wmask_w);
+            if (inline_z_q && hiz_can_rej_w) t_hiz_reject();
+            else                             st_q <= S_DZ_C2A;
+          end
+          S_DZ_C2A: begin
+            dz_dcmp_q <= f_dcmp(dr_q.depth_op, zc_reg_q, dz_rhs_q);
+            st_q      <= S_DZ_C2B;
+          end
+          S_DZ_C2B: begin
             if (dr_q.stencil_en &&
                 dr_q.da.fmt == 8'(APU_IMG_FMT_D24_UNORM_S8_UINT) &&
-                !f_scmp(st_cmp_w, stn_q, st_ref_w, st_cmask_w)) begin
-              stn_q <= f_sop(st_fail_w, stn_q, st_ref_w, st_wmask_w);
+                !dz_scmp_q) begin
+              stn_q     <= dz_sop_f_q;
               st_hold_q <= 1'b1;
-              help_q <= 1'b1;
-              st_q <= S_DZ_WR;
+              help_q    <= 1'b1;
+              st_q      <= S_DZ_WR;
             end else if (dr_q.stencil_en &&
-                dr_q.da.fmt == 8'(APU_IMG_FMT_D24_UNORM_S8_UINT) &&
-                !f_dcmp(dr_q.depth_op, zc_w, fp_res_q)) begin
-              stn_q <= f_sop(st_dfail_w, stn_q, st_ref_w, st_wmask_w);
+                         dr_q.da.fmt == 8'(APU_IMG_FMT_D24_UNORM_S8_UINT) &&
+                         !dz_dcmp_q) begin
+              stn_q     <= dz_sop_d_q;
               st_hold_q <= 1'b1;
-              help_q <= 1'b1;
-              st_q <= S_DZ_WR;
+              help_q    <= 1'b1;
+              st_q      <= S_DZ_WR;
             end else begin
               st_hold_q <= 1'b0;
-              if (dr_q.stencil_en &&
-                  dr_q.da.fmt == 8'(APU_IMG_FMT_D24_UNORM_S8_UINT))
-                stn_q <= f_sop(st_pass_w, stn_q, st_ref_w, st_wmask_w);
-              if (!f_dcmp(dr_q.depth_op, zc_w,
-                          (dr_q.da.fmt == 8'(APU_IMG_FMT_D16_UNORM) ||
-                           dr_q.da.fmt == 8'(APU_IMG_FMT_D24_UNORM_S8_UINT))
-                          ? fp_res_q : dz_q)) begin
+              if (dr_q.stencil_en && dr_q.da.fmt == 8'(APU_IMG_FMT_D24_UNORM_S8_UINT))
+                stn_q <= dz_sop_p_q;
+              if (!dz_dcmp_q) begin
                 help_q <= 1'b1;
                 if (pipe4_w) t_try_frag_xy(conv_q[0], conv_q[1]);
-                else st_q <= S_F_W0;
+                else         st_q <= S_F_W0;
               end else if (dr_q.depth_write ||
-                           (dr_q.stencil_en &&
-                            dr_q.da.fmt == 8'(APU_IMG_FMT_D24_UNORM_S8_UINT)))
+                           (dr_q.stencil_en && dr_q.da.fmt == 8'(APU_IMG_FMT_D24_UNORM_S8_UINT))) begin
                 st_q <= S_DZ_WR;
-              else begin
+              end else begin
                 if (pipe4_w) t_try_frag_xy(conv_q[0], conv_q[1]);
-                else st_q <= S_F_W0;
+                else         st_q <= S_F_W0;
               end
             end
           end
@@ -8239,28 +8464,30 @@ module g6lc_apu_rast
             t_fpgo();
           end
           S_MSD_C: begin
-            // stencil compare fail: sfail op, depth held, sample fails —
-            // but the stencil byte still writes (D24S8+stencil_en).
-            if (ms_st_act && ms_st_fail) begin
-              stn_q               <= f_sop(st_fail_w, stn_q, st_ref_w, st_wmask_w);
-              st_hold_q           <= 1'b1;
+            msd_scmp_q <= ms_st_fail;
+            msd_dcmp_q <= ms_dcmp;
+            dz_sop_f_q <= f_sop(st_fail_w,  stn_q, st_ref_w, st_wmask_w);
+            dz_sop_d_q <= f_sop(st_dfail_w, stn_q, st_ref_w, st_wmask_w);
+            dz_sop_p_q <= f_sop(st_pass_w,  stn_q, st_ref_w, st_wmask_w);
+            st_q       <= S_MSD_CB;
+          end
+          S_MSD_CB: begin
+            if (ms_st_act && msd_scmp_q) begin
+              stn_q                <= dz_sop_f_q;
+              st_hold_q            <= 1'b1;
               ms_dpass_q[msaa_s_q] <= 1'b0;
-              st_q <= S_MSD_WR;
-            // stencil pass but depth fail: dfail op, depth held.
-            end else if (ms_st_act && !ms_dcmp) begin
-              stn_q               <= f_sop(st_dfail_w, stn_q, st_ref_w, st_wmask_w);
-              st_hold_q           <= 1'b1;
+              st_q                 <= S_MSD_WR;
+            end else if (ms_st_act && !msd_dcmp_q) begin
+              stn_q                <= dz_sop_d_q;
+              st_hold_q            <= 1'b1;
               ms_dpass_q[msaa_s_q] <= 1'b0;
-              st_q <= S_MSD_WR;
+              st_q                 <= S_MSD_WR;
             end else begin
               st_hold_q <= 1'b0;
-              if (ms_st_act)
-                stn_q <= f_sop(st_pass_w, stn_q, st_ref_w, st_wmask_w);
-              if (!ms_dcmp) begin
-                // depth fail with nothing to update -> sample fails,
-                // no write (stencil already handled above when active).
+              if (ms_st_act) stn_q <= dz_sop_p_q;
+              if (!msd_dcmp_q) begin
                 ms_dpass_q[msaa_s_q] <= 1'b0;
-                st_q <= S_MSD_NX;
+                st_q                 <= S_MSD_NX;
               end else begin
                 ms_dpass_q[msaa_s_q] <= 1'b1;
                 // write this sample's depth(+stencil): always for
@@ -8308,7 +8535,9 @@ module g6lc_apu_rast
             // do NOT issue t_wq or reach t_frag_done, which would
             // overwrite the fsxy_q/fs_help_q the drain is reading.  Every
             // frag-XY acceptance path shares t_try_frag_xy's
-            // wq_ok && !frag_bank_hold_w gate — the inline t_route_depth
+            // coord_ready_w && !frag_bank_hold_w gate (the FragCoord slot
+            // may be omitted on skip_coord_w but the bank hold still
+            // applies) — the inline t_route_depth
             // and S_DZ_C2 fast paths call it directly and only detour
             // through this state on a full queue or held bank, so no
             // fs_*_q[wr_bank_q] write can slip past the drain.
@@ -8321,8 +8550,9 @@ module g6lc_apu_rast
               // Wave5 5B: dispatch the first post-FragCoord step directly
               // from here, overlapping the 1/wsum divider with the
               // interpolation chain instead of draining it up front.
-              // Every arm pushes the identical {frag_invw_q,fz_q} record
-              // word as the legacy path; only the FOLLOW-ON state and
+              // Every arm pushes the identical {frag_invw_q,fz_q} FragCoord
+              // zw record word as the legacy path (omitted when
+              // skip_coord_w drops the slot); only the FOLLOW-ON state and
               // (for the rs_q consumers) the drain gate differ.
               if (|dr_q.fs_bary_mask != 2'b00) begin
                 // Case1 barycentric: rs_q feeds the WB0 perspective
@@ -8348,8 +8578,8 @@ module g6lc_apu_rast
                 // Case2: no active varying locations — land directly on
                 // the fragment-complete check (lc_q==8).  need_rs_w==0
                 // here so 5A already skipped the divider (rdiv_q==0).
-                if (wq_ok && !rdiv_q) begin
-                  t_fsi_wq({32'h0, fsi_wr_w} + f_mulfsin({10'h0, f_q}) + 64'd8,
+                if (coord_ready_w && !rdiv_q) begin
+                  if (!skip_coord_w) t_fsi_wq({32'h0, fsi_wr_w} + f_mulfsin({10'h0, f_q}) + 64'd8,
                        {frag_invw_q, fz_q}, 8'hFF);
                   lc_q <= 4'd8;
                   // Wave-29 29C: no varyings — run the fragment-complete
@@ -8360,8 +8590,8 @@ module g6lc_apu_rast
                 // Case3 PerVertexKHR first location: no interpolation
                 // and no rs_q — preload conv_q and take the VW0 write
                 // path immediately, without waiting on the divider.
-                if (wq_ok) begin
-                  t_fsi_wq({32'h0, fsi_wr_w} + f_mulfsin({10'h0, f_q}) + 64'd8,
+                if (coord_ready_w) begin
+                  if (!skip_coord_w) t_fsi_wq({32'h0, fsi_wr_w} + f_mulfsin({10'h0, f_q}) + 64'd8,
                        {frag_invw_q, fz_q}, 8'hFF);
                   conv_q[0] <= var_q[pv_idx_w][first_var_w[2:0]][0];
                   conv_q[1] <= var_q[pv_idx_w][first_var_w[2:0]][1];
@@ -8373,11 +8603,12 @@ module g6lc_apu_rast
                 end
               end else begin
                 // Case4 smooth first location (hot): push FragCoord.w/z
-                // now and run op1..op2 while the divider finishes; the
+                // now (skipped when skip_coord_w omits the slot) and run
+                // op1..op2 while the divider finishes; the
                 // S_F_V0 ik5 sub-step covers a still-in-flight rs_q at
                 // op3, so no rdiv drain is needed here.
-                if (wq_ok) begin
-                  t_fsi_wq({32'h0, fsi_wr_w} + f_mulfsin({10'h0, f_q}) + 64'd8,
+                if (coord_ready_w) begin
+                  if (!skip_coord_w) t_fsi_wq({32'h0, fsi_wr_w} + f_mulfsin({10'h0, f_q}) + 64'd8,
                        {frag_invw_q, fz_q}, 8'hFF);
                   lc_q <= first_var_w;
                   c_q  <= '0;
@@ -8483,7 +8714,7 @@ module g6lc_apu_rast
           S_F_LSET: begin
             if (lc_q == 4'd8) t_frag_done();
             else if (!varm_q[lc_q[2:0]]) begin
-              lc_q <= f_nvar(varm_q, lc_q);
+              lc_q <= lc_q + 4'd1;
             end else if (dr_q.fs_per_vtx_mask[lc_q[2:0]]) begin
               // KHR_fragment_shader_barycentric PerVertexKHR + EXT_provoking_vertex
               conv_q[0] <= var_q[pv_idx_w][lc_q[2:0]][0];
@@ -8530,7 +8761,7 @@ module g6lc_apu_rast
                 conv_q[3] <= fma4_res;
                 fp_res_q <= fma2_res;
               end
-              if (ik_q == 5'd4 || unit_norm_w) begin
+              if (ik_q == 5'd4 || unit_norm_w || early_unit_w) begin
                 fp_iss_q <= 1'b0; fp2_iss_q <= 1'b0;
                 fp3_iss_q <= 1'b0; fp4_iss_q <= 1'b0;
                 ik_q <= '0;
@@ -8549,7 +8780,7 @@ module g6lc_apu_rast
                   t_prelaunch_vw1();
                   st_q <= S_F_VW1;
                 end else begin
-                  vw1_pre_q <= 2'd0;
+                  if (pre_low_w) t_pre_edge(); else vw1_pre_q <= 2'd0;
                   st_q <= S_F_VW0;
                 end
               end else if (pipe4_w && ik_q == 5'd3 && rdiv_q) begin
@@ -8695,21 +8926,27 @@ module g6lc_apu_rast
                 // the prelaunch assert only the lanes it needs.  This is
                 // the same tag schedule the direct S_F_V0->S_F_VW1 route
                 // uses, moved onto the accepted write so nothing is
-                // speculated while the queue is full.
+                // speculated while the queue is full.  Cut Q2: when the
+                // low write stalled with the successor's N_c parked (tag
+                // 2), issue its z0/P_c/lam now (tag 3) so the fold resumes
+                // at ik4 — the S_F_VW1 window no longer carries lookahead.
                 fp_iss_q  <= 1'b0; fp2_iss_q <= 1'b0;
                 fp3_iss_q <= 1'b0; fp4_iss_q <= 1'b0;
-                t_prelaunch_vw1();
+                if (vw1_pre_q == 2'd2) begin
+                  t_issue_z0_p();
+                  vw1_pre_q <= 2'd3;
+                end else t_prelaunch_vw1();
               end
               st_q <= S_F_VW1;
             end
           end
           S_F_VW1: begin
             if (wq_ok) begin
-              // Cut C: vw1_pre_q still reads its pre-clear value this
+              // Cut C/Q2: vw1_pre_q still reads its pre-clear value this
               // cycle (the pre-case default-clear lands next edge), so
               // the branches below and t_frag_done see what the accepted
-              // S_F_V0 exit (ik4, or ik3 under unit_norm_w) or S_F_VW0
-              // write armed.  The flag self-clears via that default.
+              // S_F_V0 exit or S_F_VW0 low write armed.  The flag
+              // self-clears via that default.
               t_fsi_wq({32'h0, fsi_wr_w} + f_mulfsin({10'h0, f_q}) +
                    64'd16 + {28'h0, lc_q[2:0], 4'h0} + 64'd8,
                    {conv_q[3], conv_q[2]}, 8'hFF);
@@ -8739,7 +8976,8 @@ module g6lc_apu_rast
                 // Wave-29 29C: last location written — run the
                 // fragment-complete + quad advance inline and skip the
                 // S_F_LSET dispatch cycle (lc_q already latched to 8).
-                // vw1_pre_q==2 makes the fold arms enter S_F_LE0 at ik3.
+                // vw1_pre_q picks the fold's S_F_LE0 entry ik via
+                // t_resume_edges (2->ik3, 3->ik4, else->ik2).
                 t_frag_done();
               end else
                 st_q <= (nva_w == 4'd8) ? S_F_LSET : S_F_V0;
@@ -8755,8 +8993,7 @@ module g6lc_apu_rast
             psz_q <= mp_res_q[31:0];
             if (dr_q.fs_in_mask[0]) begin
               mp_we_q <= 1'b0;
-              mp_addr_q <= {32'h0, vso_q} +
-                           f_mul160({12'h0, f_pi(l0_w)}) + 64'd16;
+              mp_addr_q <= vso_unsw_rec_q[l0_w] + 64'd16;
               mp_data_q <= '0; mp_strb_q <= '0;
               mp_ret_q <= S_LN_VF2;
               mp_acked_q <= 1'b0;
@@ -8773,8 +9010,8 @@ module g6lc_apu_rast
           // fp jobs run the shared t_fpgo -> S_FPW -> fp_res_q path; the
           // result register is captured one state after each issue.
           S_PC_K: begin
-            pc_k_q <= fp_res_q;                 // K = 2^-8/size (f32)
-            st_q   <= S_LN_PIX;
+            pc_k_q <= fp_res_q;
+            st_q   <= S_LN_PIX0;
           end
           S_PC_X0: begin
             fp_kind_q <= 2'd2; fp_o_q <= 2'd0; fp_mod_q <= 1'b0;  // I2F
@@ -8828,53 +9065,35 @@ module g6lc_apu_rast
             st_q <= S_LN_INIT;
           end
           S_LN_INIT: begin
-            // lgpt: ln_*_w mux the point-square bounds (point_w) against
-            // the real line endpoints; the Bresenham/width setup below is
-            // shared so a point walks an s x s block through the verified
-            // line machinery.
-            lx_q  <= 16'(ln_x0_w);
-            ly_q  <= 16'(ln_y0_w);
-            lxe_q <= 16'(ln_x1_w);
-            lye_q <= 16'(ln_y1_w);
-            ldx_q <= (ln_x0_w >= ln_x1_w)
-                     ? 16'(ln_x0_w - ln_x1_w)
-                     : 16'(ln_x1_w - ln_x0_w);
-            ldy_q <= (ln_y0_w >= ln_y1_w)
-                     ? 16'(ln_y0_w - ln_y1_w)
-                     : 16'(ln_y1_w - ln_y0_w);
-            lxs_q <= (ln_x0_w < ln_x1_w) ? 16'sd1 : -16'sd1;
-            lys_q <= (ln_y0_w < ln_y1_w) ? 16'sd1 : -16'sd1;
-            lerr_q <= 17'((ln_x0_w >= ln_x1_w)
-                          ? (ln_x0_w - ln_x1_w)
-                          : (ln_x1_w - ln_x0_w))
-                      - 17'((ln_y0_w >= ln_y1_w)
-                            ? (ln_y0_w - ln_y1_w)
-                            : (ln_y1_w - ln_y0_w));
-            pv_q[0] <= 32'h3F800000;
-            pv_q[1] <= '0;
-            pv_q[2] <= '0;
-            rs_q    <= 32'h3F800000;
+            lx_q        <= 16'(ln_x0_w);
+            ly_q        <= 16'(ln_y0_w);
+            lxe_q       <= 16'(ln_x1_w);
+            lye_q       <= 16'(ln_y1_w);
+            ln_dx_abs_q <= (ln_x0_w >= ln_x1_w) ? 17'(ln_x0_w - ln_x1_w) : 17'(ln_x1_w - ln_x0_w);
+            ln_dy_abs_q <= (ln_y0_w >= ln_y1_w) ? 17'(ln_y0_w - ln_y1_w) : 17'(ln_y1_w - ln_y0_w);
+            lxs_q       <= (ln_x0_w < ln_x1_w) ? 16'sd1 : -16'sd1;
+            lys_q       <= (ln_y0_w < ln_y1_w) ? 16'sd1 : -16'sd1;
+            pv_q[0]     <= 32'h3F800000;
+            pv_q[1]     <= '0;
+            pv_q[2]     <= '0;
+            rs_q        <= 32'h3F800000;
             frag_invw_q <= 32'h3F800000;
-            fz_q    <= poly_pt_q ? vz_q[l0_w] : vz_q[0];
-            help_q  <= 1'b0;
+            fz_q        <= poly_pt_q ? vz_q[l0_w] : vz_q[0];
+            help_q      <= 1'b0;
             lstip_q     <= 16'd0;
             lstip_sub_q <= 8'd0;
             lstip_bit_q <= 4'd0;
-            // lgpt: a point's "line width" is its PointSize square side;
-            // lw_off walks [0, s-1] expanding the perpendicular (y) axis
-            // to cover the s rows of the square.  pt_sq_w covers both
-            // POINT_LIST and a PointSize-writing POLYGON_MODE_POINT.
             lw_px_q     <= pt_sq_w ? pt_sz_w : ln_lw_w;
             lw_lo_q     <= pt_sq_w ? 8'sd0 : -signed'({1'b0, (ln_lw_w - 7'd1) >> 1});
             lw_hi_q     <= pt_sq_w ? 8'(pt_sz_w - 7'd1) : signed'({1'b0, ln_lw_w >> 1});
             lw_off_q    <= pt_sq_w ? 8'sd0 : -signed'({1'b0, (ln_lw_w - 7'd1) >> 1});
             lw_xmaj_q   <= pt_sq_w ? 1'b1 : (ln_adx_w >= ln_ady_w);
-            // lgpt PointCoord: latch the per-point scale K = 1/(256*size)
-            // before this primitive's fragment walk.  A PointSize-writing
-            // VS sources size from the fetched gl_PointSize (psz_q) via
-            // one fp DIV; otherwise size == 1 so K == 2^-8 exactly.  The
-            // divide runs through the shared t_fpgo/S_FPW path and lands
-            // in pc_k_q at S_PC_K before the first fragment needs it.
+            st_q        <= S_LN_INIT2;
+          end
+          S_LN_INIT2: begin
+            ldx_q  <= ln_dx_abs_q[15:0];
+            ldy_q  <= ln_dy_abs_q[15:0];
+            lerr_q <= ln_dx_abs_q - ln_dy_abs_q;
             if (pc_en) begin
               if (dr_q.vs_ptsz) begin
                 fp_kind_q <= 2'd1; fp_o_q <= 2'd0; fp_mod_q <= 1'b0;
@@ -8883,117 +9102,108 @@ module g6lc_apu_rast
                 t_fpgo();
               end else begin
                 pc_k_q <= 32'h3B80_0000;
-                st_q   <= S_LN_PIX;
+                st_q   <= S_LN_PIX0;
               end
-            end else
-              st_q <= S_LN_PIX;
+            end else begin
+              st_q <= S_LN_PIX0;
+            end
+          end
+          S_LN_PIX0: begin
+            ln_pix_drop_q <= (ln_lxe_w < 16'sd0) || (ln_lye_w < 16'sd0) ||
+                             (ln_lxe_w < signed'(act_sc_x)) || (ln_lye_w < signed'(act_sc_y)) ||
+                             (ln_lxe_w >= (signed'(act_sc_x) + signed'(act_sc_w))) ||
+                             (ln_lye_w >= (signed'(act_sc_y) + signed'(act_sc_h))) ||
+                             (!poly_pt_q && dr_q.stip_en && !dr_q.stip_pat[lstip_bit_q]) ||
+                             (PipeCount > 1 && !f_pipe_owns_y(16'(ln_lye_w))) ||
+                             (PipeCount > 2 && !f_pipe_owns_x(16'(ln_lxe_w)));
+            st_q          <= S_LN_PIX;
           end
           S_LN_PIX: begin
-            // Wave-6: a line/point fragment whose pixel row falls in a
-            // non-owned 16-row strip is dropped to S_LN_STEP without
-            // emitting (no wq write, no f_q advance) — the owning pipe
-            // emits it.  py_q would be 16'(ln_lye_w), so ownership is
-            // tested on that same truncated row; for out-of-scissor
-            // pixels the scissor terms already reject, so the ownership
-            // value is don't-care there.  PipeCount==1 folds this term
-            // to dead logic.
-            if (ln_lxe_w < 16'sd0 || ln_lye_w < 16'sd0 ||
-                ln_lxe_w < signed'(act_sc_x) || ln_lye_w < signed'(act_sc_y) ||
-                ln_lxe_w >= signed'(act_sc_x) + signed'(act_sc_w) ||
-                ln_lye_w >= signed'(act_sc_y) + signed'(act_sc_h) ||
-                (!poly_pt_q && dr_q.stip_en && !dr_q.stip_pat[lstip_bit_q]) ||
-                (PipeCount > 1 && !f_pipe_owns_y(16'(ln_lye_w))) ||
-                // Wave-9: also drop the fragment when its pixel column
-                // falls in a non-owned 16-px X tile (PipeCount>2 only;
-                // f_pipe_owns_x folds to 1 for PipeCount<=2).
-                (PipeCount > 2 && !f_pipe_owns_x(16'(ln_lxe_w))))
+            if (ln_pix_drop_q)
               st_q <= S_LN_STEP;
             else begin
-              px_q  <= 16'(ln_lxe_w);
-              py_q  <= 16'(ln_lye_w);
-              lc_q  <= '0;
-              c_q   <= '0;
-              // lgpt PointCoord: a point fragment with the builtin
-              // declared detours through the {t,s} compute + FSIN@168
-              // write before the shared varying loop; everything else
-              // (lines, non-PointCoord shaders) goes straight to S_F_LSET.
-              st_q  <= pc_en ? S_PC_X0 : S_F_LSET;
+              px_q <= 16'(ln_lxe_w);
+              py_q <= 16'(ln_lye_w);
+              lc_q <= '0;
+              c_q  <= '0;
+              st_q <= pc_en ? S_PC_X0 : S_F_LSET;
             end
           end
           S_LN_STEP: begin
-            // lgpt: the perpendicular (lw_off) expansion draws the s rows
-            // of a point square.  A legacy POLYGON_MODE_POINT vertex is a
-            // degenerate 1 px point (lw_hi_q==0) so the span is a no-op;
-            // pt_sq_w (poly_pt + PointSize VS) must run it for real.
             if ((!poly_pt_q || pt_sq_w) && lw_off_q < lw_hi_q) begin
               lw_off_q <= lw_off_q + 8'sd1;
-              st_q     <= S_LN_PIX;
+              st_q     <= S_LN_PIX0;
             end else begin
-            lw_off_q <= lw_lo_q;
-            lstip_q  <= lstip_q + 16'd1;
-            if (lstip_sub_q + 8'd1 >= stip_fac_eff_w) begin
-              lstip_sub_q <= 8'd0;
-              lstip_bit_q <= lstip_bit_q + 4'd1;
-            end else begin
-              lstip_sub_q <= lstip_sub_q + 8'd1;
-            end
-            if (lx_q == lxe_q && ly_q == lye_q) begin
-              if ((poly_ln_q || poly_pt_q) && le_q != 2'd2) begin
-                // A polygon point takes that vertex's attributes.
-                // The line edges stay flat from vertex 0.
-                if (poly_pt_q && dr_q.vs_ptsz) begin
-                  // lgpt: POLYGON_MODE_POINT with a PointSize-writing VS —
-                  // fetch the next vertex's gl_PointSize (record slot 9
-                  // @ byte 144) first; S_PT_PSZ chains to that vertex's
-                  // varying fetch or S_LN_INIT, so S_LN_INIT sizes each
-                  // vertex's own point square.
-                  mp_we_q <= 1'b0;
-                  mp_addr_q <= vso_unsw_rec_q[le_q + 2'd1] + 64'd144;
-                  mp_data_q <= '0; mp_strb_q <= '0;
-                  mp_ret_q <= S_PT_PSZ;
-                  mp_acked_q <= 1'b0;
-                  le_q <= le_q + 2'd1;
-                  st_q <= S_MPW;
-                end else if (poly_pt_q && dr_q.fs_in_mask[0]) begin
-                  mp_we_q <= 1'b0;
-                  mp_addr_q <= vso_unsw_rec_q[le_q + 2'd1] + 64'd16;
-                  mp_data_q <= '0; mp_strb_q <= '0;
-                  mp_ret_q <= S_LN_VF2;
-                  mp_acked_q <= 1'b0;
-                  le_q <= le_q + 2'd1;
-                  st_q <= S_MPW;
+              lw_off_q <= lw_lo_q;
+              lstip_q  <= lstip_q + 16'd1;
+              if (lstip_sub_q + 8'd1 >= stip_fac_eff_w) begin
+                lstip_sub_q <= 8'd0;
+                lstip_bit_q <= lstip_bit_q + 4'd1;
+              end else begin
+                lstip_sub_q <= lstip_sub_q + 8'd1;
+              end
+              if (lx_q == lxe_q && ly_q == lye_q) begin
+                if ((poly_ln_q || poly_pt_q) && le_q != 2'd2) begin
+                  if (poly_pt_q && dr_q.vs_ptsz) begin
+                    mp_we_q    <= 1'b0;
+                    mp_addr_q  <= vso_unsw_rec_q[le_q + 2'd1] + 64'd144;
+                    mp_data_q  <= '0; mp_strb_q <= '0;
+                    mp_ret_q   <= S_PT_PSZ;
+                    mp_acked_q <= 1'b0;
+                    le_q       <= le_q + 2'd1;
+                    st_q       <= S_MPW;
+                  end else if (poly_pt_q && dr_q.fs_in_mask[0]) begin
+                    mp_we_q    <= 1'b0;
+                    mp_addr_q  <= vso_unsw_rec_q[le_q + 2'd1] + 64'd16;
+                    mp_data_q  <= '0; mp_strb_q <= '0;
+                    mp_ret_q   <= S_LN_VF2;
+                    mp_acked_q <= 1'b0;
+                    le_q       <= le_q + 2'd1;
+                    st_q       <= S_MPW;
+                  end else begin
+                    le_q <= le_q + 2'd1;
+                    st_q <= S_LN_INIT;
+                  end
                 end else begin
-                  le_q <= le_q + 2'd1;
-                  st_q <= S_LN_INIT;
+                  poly_ln_q <= 1'b0;
+                  poly_pt_q <= 1'b0;
+                  ln_q      <= 1'b0;
+                  t_pd();
+                  flr_q     <= S_PR_I0;
+                  st_q      <= S_FLUSH_FQ;
                 end
               end else begin
-              poly_ln_q <= 1'b0;
-              poly_pt_q <= 1'b0;
-              ln_q <= 1'b0;
-              t_pd();
-              if (f_q != 6'd0) begin
-                nf_q <= {1'b0, f_q}; f_q <= '0;
-                flr_q <= S_PR_I0;
-                dret_q <= S_FLUSH; st_q <= S_DGATE;
-              end else
-                st_q <= S_PR_I0;
+                st_q <= S_LN_BSTEP;
               end
-            end else begin
-              if ((32'(lerr_q) <<< 1) > -32'(ldy_q) &&
-                  (32'(lerr_q) <<< 1) < 32'(ldx_q)) begin
-                lerr_q <= lerr_q - 17'(ldy_q) + 17'(ldx_q);
+            end
+          end
+          S_LN_BSTEP: begin
+            unique case ({bstep_gt_ndy_w, bstep_lt_dx_w})
+              2'b11: begin
+                lerr_q <= (lerr_q - 17'(ldy_q)) + 17'(ldx_q);
                 lx_q   <= lx_q + lxs_q;
                 ly_q   <= ly_q + lys_q;
-              end else if ((32'(lerr_q) <<< 1) > -32'(ldy_q)) begin
+              end
+              2'b10: begin
                 lerr_q <= lerr_q - 17'(ldy_q);
                 lx_q   <= lx_q + lxs_q;
-              end else begin
+              end
+              default: begin
                 lerr_q <= lerr_q + 17'(ldx_q);
                 ly_q   <= ly_q + lys_q;
               end
-              st_q <= S_LN_PIX;
+            endcase
+            st_q <= S_LN_PIX0;
+          end
+          S_FLUSH_FQ: begin
+            if (f_q != 6'd0) begin
+              nf_q   <= {1'b0, f_q};
+              f_q    <= '0;
+              dret_q <= S_FLUSH;
+              st_q   <= S_DGATE;
+            end else begin
+              st_q <= flr_q;
             end
-            end // lw_off_q span done
           end
           // constantFactor * r, plus slopeFactor * max|dz|/span,
           // then depthBiasClamp, then add to z.
@@ -9025,16 +9235,22 @@ module g6lc_apu_rast
             t_fpgo();
           end
           S_DS1: begin
-            if (f_f32_lt(db_dz_q, {1'b0, fp_res_q[30:0]}))
-              db_dz_q <= {1'b0, fp_res_q[30:0]};
+            ds_lt_q <= f_f32_lt(db_dz_q, {1'b0, fp_res_q[30:0]});
+            st_q    <= S_DS1B;
+          end
+          S_DS1B: begin
+            if (ds_lt_q) db_dz_q <= {1'b0, fp_res_q[30:0]};
             fp_b_q <= svz2_w; fp_c_q <= svz1_w;
             fp_kind_q <= 2'd0; fp_o_q <= 2'd1; fp_mod_q <= 1'b1;
             fp_ret_q <= S_DS2;
             t_fpgo();
           end
           S_DS2: begin
-            if (f_f32_lt(db_dz_q, {1'b0, fp_res_q[30:0]}))
-              db_dz_q <= {1'b0, fp_res_q[30:0]};
+            ds_lt_q <= f_f32_lt(db_dz_q, {1'b0, fp_res_q[30:0]});
+            st_q    <= S_DS2B;
+          end
+          S_DS2B: begin
+            if (ds_lt_q) db_dz_q <= {1'b0, fp_res_q[30:0]};
             fp_kind_q <= 2'd2; fp_o_q <= 2'd0; fp_mod_q <= 1'b0;
             fp_a_q <= {16'h0, sspan_w};
             fp_ret_q <= S_DS3;
@@ -9059,22 +9275,19 @@ module g6lc_apu_rast
             t_fpgo();
           end
           S_DB1: begin
-            // RP3-style capture+issue fusion: the clamp select feeds the
-            // bias FMA's fp_c_q, so issue it here and drop the dedicated
-            // S_DB1B cycle (and the now-dead db_bias_q flop). fp_c_q uses
-            // the same clamp select db_bias_q would capture this cycle.
+            db_lt_hi_q <= f_f32_lt(dr_q.depth_bias_clamp, fp_res_q);
+            db_lt_lo_q <= f_f32_lt(fp_res_q, dr_q.depth_bias_clamp);
+            st_q       <= S_DB1B;
+          end
+          S_DB1B: begin
             fp_kind_q <= 2'd0; fp_o_q <= 2'd0; fp_mod_q <= 1'b0;
-            fp_a_q <= 32'h3F800000;
-            fp_b_q <= db_late_q ? lz_q : fz_q;
-            fp_c_q <= (dr_q.depth_bias_clamp[30:0] != 31'h0 &&
-                       !dr_q.depth_bias_clamp[31] &&
-                       f_f32_lt(dr_q.depth_bias_clamp, fp_res_q))
-                      ? dr_q.depth_bias_clamp
-                      : (dr_q.depth_bias_clamp[31] &&
-                         dr_q.depth_bias_clamp[30:0] != 31'h0 &&
-                         f_f32_lt(fp_res_q, dr_q.depth_bias_clamp))
-                        ? dr_q.depth_bias_clamp : fp_res_q;
-            fp_ret_q <= S_DB2;
+            fp_a_q    <= 32'h3F800000;
+            fp_b_q    <= db_late_q ? lz_q : fz_q;
+            fp_c_q    <= (dr_q.depth_bias_clamp[30:0] != 31'h0 &&
+                          ((!dr_q.depth_bias_clamp[31] && db_lt_hi_q) ||
+                           ( dr_q.depth_bias_clamp[31] && db_lt_lo_q)))
+                         ? dr_q.depth_bias_clamp : fp_res_q;
+            fp_ret_q  <= S_DB2;
             t_fpgo();
           end
           S_DB2: begin
@@ -9177,20 +9390,25 @@ module g6lc_apu_rast
                 st_q <= dret_q;
               // else: pend_v_q && !fshd_q -> FS wave still running
             end else if (fshd_q) begin
-              // legacy coupled drain (!drain_mode): the S_ROP_R* walk
-              // retires the pending batch; behaviour unchanged.
               fshd_q <= 1'b0;
               if (fsdp_q.code != APU_SH_DONE_OK) begin
-                code_q <= fsdp_q.code;
-                done_pl_o.pc <= fsdp_q.pc;
+                code_q         <= fsdp_q.code;
+                done_pl_o.pc   <= fsdp_q.pc;
                 done_pl_o.wave <= fsdp_q.wave;
-                st_q <= S_FIN_BAD;
+                st_q           <= S_FIN_BAD;
               end else begin
-                robust_q <= robust_q + fsdp_q.robust;
-                r_q <= '0; at_q <= ca_fst_w[2:0]; lzdone_q <= 1'b0;
-                st_q <= S_ROP_R0;
+                st_q <= S_FS_OK;
               end
             end
+          end
+          S_FS_OK: begin
+            robust_q       <= robust_q + fsdp_q.robust;
+            r_q            <= '0;
+            fso_r_addr_q   <= fso_q;
+            fso_rp1_addr_q <= fso_q + 32'd144;
+            at_q           <= ca_fst_w[2:0];
+            lzdone_q       <= 1'b0;
+            st_q           <= S_ROP_R0;
           end
           // ---- ROP: per fragment × per valid attachment ---------------
           // FS-out location l -> ca[l]; dst read-back + f32 blend when
@@ -9198,28 +9416,22 @@ module g6lc_apu_rast
           S_ROP_R0: begin
             db_done_q <= 1'b0;
             if (fs_help_q[pend_bank_q][r_q]) begin
-              // helper invocation: it only exists to complete the
-              // derivative quad — never let it reach a pixel write
               at_q <= ca_fst_w[2:0]; lzdone_q <= 1'b0;
               if ({1'b0, r_q} + 7'd1 >= dnf_q) begin pend_v_q <= 1'b0; st_q <= dret_q; end
               else if (RopFastEn && ({1'b0, r_q} + 7'd2 < dnf_q) &&
                        fs_help_q[pend_bank_q][r_p1_w]) begin
-                // Wave5 5E: two consecutive helper fragments — skip
-                // both in a single cycle (r_q+2 is guaranteed < dnf_q,
-                // so the landing fragment is always valid).
-                r_q <= r_q + 6'd2;
-                st_q <= S_ROP_R0;
+                r_q            <= r_q + 6'd2;
+                fso_r_addr_q   <= fso_rp1_addr_q + 32'd144;
+                fso_rp1_addr_q <= fso_rp1_addr_q + 32'd288;
+                st_q           <= S_ROP_R0;
               end else begin
-                r_q <= r_q + 6'd1;
+                r_q            <= r_q + 6'd1;
+                fso_r_addr_q   <= fso_rp1_addr_q;
+                fso_rp1_addr_q <= fso_rp1_addr_q + 32'd144;
                 if (hp1_can_rb_w) begin
-                  // Wave-33 33B: the helper-skip lands on frag r_p1_w
-                  // with at_q reset to ca_fst_w — when that fragment is
-                  // a plain colour read, launch its S_ROP_RB burst now
-                  // instead of spending a cycle re-evaluating S_ROP_R0.
-                  mp_we_q <= 1'b0;
-                  mp_addr_q <= {32'h0, fso_q} +
-                               f_mul144({10'h0, r_p1_w}) +
-                               {28'h0, ca_fst_w[2:0], 4'h0};
+                  mp_we_q          <= 1'b0;
+                  mp_addr_q[63:32] <= 32'h0;
+                  mp_addr_q[31:0]  <= fso_rp1_addr_q + {25'h0, ca_fst_w[2:0], 4'h0};
                   mp_data_q <= '0; mp_strb_q <= '0;
                   mp_ret_q <= S_ROP_RB;
                   mp_acked_q <= 1'b0;
@@ -9228,48 +9440,39 @@ module g6lc_apu_rast
                   st_q <= S_ROP_R0;
               end
             end else if (dr_q.fs_late && !lzdone_q) begin
-              // G3a-i: read FS-out record slot 8 (word0 FragDepth,
-              // word1 flags bit0 discard) before any attachment work
-              mp_we_q <= 1'b0;
-              mp_addr_q <= {32'h0, fso_q} +
-                           f_mul144({10'h0, r_q}) +
-                           64'(APU_SH_FSOUT_BI * 16);
+              mp_we_q          <= 1'b0;
+              mp_addr_q[63:32] <= 32'h0;
+              mp_addr_q[31:0]  <= fso_r_addr_q + 32'(APU_SH_FSOUT_BI * 16);
               mp_data_q <= '0; mp_strb_q <= '0;
               mp_ret_q <= S_ROP_F8;
               mp_acked_q <= 1'b0;
               st_q <= S_MPW;
             end else if (dr_q.ca_valid == 8'h0) begin
-              // no colour attachments at all (depth-only or
-              // no-attachment draw): nothing to blend/write, so the
-              // fragment is done in one step instead of stepping the
-              // at_q 0..7 skip loop.  Depth was already resolved in the
-              // early/deferred phase upstream of ROP.
               at_q <= ca_fst_w[2:0]; lzdone_q <= 1'b0;
               if ({1'b0, r_q} + 7'd1 >= dnf_q) begin pend_v_q <= 1'b0; st_q <= dret_q; end
               else begin
-                r_q <= r_q + 6'd1;
-                st_q <= S_ROP_R0;
+                r_q            <= r_q + 6'd1;
+                fso_r_addr_q   <= fso_rp1_addr_q;
+                fso_rp1_addr_q <= fso_rp1_addr_q + 32'd144;
+                st_q           <= S_ROP_R0;
               end
             end else if (!dr_q.ca_valid[at_q]) begin
-              // skip an absent attachment; at 7 the fragment is done
               if (ca_done_w) begin
                 at_q <= ca_fst_w[2:0]; lzdone_q <= 1'b0;
                 if ({1'b0, r_q} + 7'd1 >= dnf_q) begin pend_v_q <= 1'b0; st_q <= dret_q; end
                 else begin
-                  r_q <= r_q + 6'd1;
-                  st_q <= S_ROP_R0;
+                  r_q            <= r_q + 6'd1;
+                  fso_r_addr_q   <= fso_rp1_addr_q;
+                  fso_rp1_addr_q <= fso_rp1_addr_q + 32'd144;
+                  st_q           <= S_ROP_R0;
                 end
               end else
                 at_q <= ca_step_w;
             end else begin
-              mp_we_q <= 1'b0;
-              mp_addr_q <= {32'h0, fso_q} +
-                           f_mul144({10'h0, r_q}) +
-                           {28'h0, at_q, 4'h0};
+              mp_we_q          <= 1'b0;
+              mp_addr_q[63:32] <= 32'h0;
+              mp_addr_q[31:0]  <= fso_r_addr_q + {25'h0, at_q, 4'h0};
               mp_data_q <= '0; mp_strb_q <= '0;
-              // FP10-C: one 2-beat NR1 read returns all four src f32
-              // (src_q[0..3]) via S_ROP_RB, skipping the S_ROP_R1
-              // single-beat round-trip.  RopFastEn==0 keeps S_ROP_R1.
               mp_ret_q <= RopFastEn ? S_ROP_RB : S_ROP_R1;
               mp_acked_q <= 1'b0;
               st_q <= S_MPW;
@@ -9336,15 +9539,14 @@ module g6lc_apu_rast
                   if ({1'b0, r_q} + 7'd1 >= dnf_q) begin
                     pend_v_q <= 1'b0; st_q <= dret_q;
                   end else begin
-                    r_q <= r_q + 6'd1;
-                    // Same nxt_can_rb_w prefetch as S_ROP_WR — launch the
-                    // next fragment's S_ROP_RB colour read now.
+                    r_q            <= r_q + 6'd1;
+                    fso_r_addr_q   <= fso_rp1_addr_q;
+                    fso_rp1_addr_q <= fso_rp1_addr_q + 32'd144;
                     if (nxt_can_rb_w) begin
-                      db_done_q <= 1'b0;
-                      mp_we_q <= 1'b0;
-                      mp_addr_q <= {32'h0, fso_q} +
-                                   f_mul144({10'h0, nxt_r_w}) +
-                                   {28'h0, nxt_at_w, 4'h0};
+                      db_done_q        <= 1'b0;
+                      mp_we_q          <= 1'b0;
+                      mp_addr_q[63:32] <= 32'h0;
+                      mp_addr_q[31:0]  <= fso_rp1_addr_q + {25'h0, nxt_at_w, 4'h0};
                       mp_data_q <= '0; mp_strb_q <= '0;
                       mp_ret_q <= S_ROP_RB;
                       mp_acked_q <= 1'b0;
@@ -9355,11 +9557,10 @@ module g6lc_apu_rast
                 end else begin
                   at_q <= ca_step_w;
                   if (nxt_can_rb_w) begin
-                    db_done_q <= 1'b0;
-                    mp_we_q <= 1'b0;
-                    mp_addr_q <= {32'h0, fso_q} +
-                                 f_mul144({10'h0, nxt_r_w}) +
-                                 {28'h0, nxt_at_w, 4'h0};
+                    db_done_q        <= 1'b0;
+                    mp_we_q          <= 1'b0;
+                    mp_addr_q[63:32] <= 32'h0;
+                    mp_addr_q[31:0]  <= fso_r_addr_q + {25'h0, nxt_at_w, 4'h0};
                     mp_data_q <= '0; mp_strb_q <= '0;
                     mp_ret_q <= S_ROP_RB;
                     mp_acked_q <= 1'b0;
@@ -9368,20 +9569,18 @@ module g6lc_apu_rast
                     st_q <= S_ROP_R0;
                 end
               end else begin
-                // MSAA Stage D: shareable colour (no dst read) — loop the
-                // write over covered samples.  samples=1 keeps S_ROP_WR.
                 st_q <= (dr_q.msaa_samples > 3'd1) ? S_ROP_WI : S_ROP_WR;
               end
             end else if ((at_q == 3'd0) &&
                          ((dr_q.blend[0].src_c >= 5'd15) || (dr_q.blend[0].dst_c >= 5'd15) ||
                           (dr_q.blend[0].src_a >= 5'd15) || (dr_q.blend[0].dst_a >= 5'd15))) begin
-              // Vulkan dualSrcBlend: fetch secondary FS output slot 1 (src1_q[0..3])
-              mp_we_q <= 1'b0;
-              mp_addr_q <= {32'h0, fso_q} + f_mul144({10'h0, r_q}) + 64'd16;
-              mp_data_q <= '0; mp_strb_q <= '0;
-              mp_ret_q <= S_ROP_D1;
+              mp_we_q          <= 1'b0;
+              mp_addr_q[63:32] <= 32'h0;
+              mp_addr_q[31:0]  <= fso_r_addr_q + 32'd16;
+              mp_data_q  <= '0; mp_strb_q <= '0;
+              mp_ret_q   <= S_ROP_D1;
               mp_acked_q <= 1'b0;
-              st_q <= S_MPW;
+              st_q       <= S_MPW;
             end else begin
               // blend needs the dst texel decoded to f32
               c_q <= '0; dd_q <= '0;
@@ -9435,12 +9634,13 @@ module g6lc_apu_rast
           // depth test+write that fs_late deferred from early-Z ----
           S_ROP_F8: begin
             if (mp_res_q[32]) begin
-              // discard flag: no colour, no depth — next fragment
               at_q <= ca_fst_w[2:0]; lzdone_q <= 1'b0;
               if ({1'b0, r_q} + 7'd1 >= dnf_q) begin pend_v_q <= 1'b0; st_q <= dret_q; end
               else begin
-                r_q <= r_q + 6'd1;
-                st_q <= S_ROP_R0;
+                r_q            <= r_q + 6'd1;
+                fso_r_addr_q   <= fso_rp1_addr_q;
+                fso_rp1_addr_q <= fso_rp1_addr_q + 32'd144;
+                st_q           <= S_ROP_R0;
               end
             end else begin
               lz_q <= dr_q.fs_fdepth ? mp_res_q[31:0] : fsz_q[pend_bank_q][r_q];
@@ -9483,63 +9683,56 @@ module g6lc_apu_rast
             if (dr_q.depth_bias_en && !db_done_q) begin
               db_late_q <= 1'b1;
               db_ret_q  <= S_ROP_LC;
-              st_q <= S_DB0;
+              st_q      <= S_DB0;
             end else begin
-            db_done_q <= 1'b0;
-            if (dr_q.da.fmt == 8'(APU_IMG_FMT_D16_UNORM))
-              dz_q <= fp_res_q;
-            if (!f_dcmp(dr_q.depth_op, lzc_w,
-                        dr_q.da.fmt == 8'(APU_IMG_FMT_D16_UNORM)
-                        ? fp_res_q : dz_q)) begin
-              // late-Z fail: neither colour nor depth — next fragment
+              db_done_q <= 1'b0;
+              if (dr_q.da.fmt == 8'(APU_IMG_FMT_D16_UNORM))
+                dz_q <= fp_res_q;
+              lzc_reg_q <= lzc_w;
+              st_q      <= S_ROP_LC0;
+            end
+          end
+          S_ROP_LC0: begin
+            lzc_dcmp_q <= f_dcmp(dr_q.depth_op, lzc_reg_q, dz_q);
+            lzc_p40_q  <= {1'b1, lzc_reg_q[22:0], 16'h0000} -
+                          {16'h0000, 1'b1, lzc_reg_q[22:0]};
+            st_q       <= S_ROP_LC1;
+          end
+          S_ROP_LC1: begin
+            if (!lzc_dcmp_q) begin
               at_q <= ca_fst_w[2:0]; lzdone_q <= 1'b0;
               if ({1'b0, r_q} + 7'd1 >= dnf_q) begin pend_v_q <= 1'b0; st_q <= dret_q; end
               else begin
-                r_q <= r_q + 6'd1;
-                st_q <= S_ROP_R0;
+                r_q            <= r_q + 6'd1;
+                fso_r_addr_q   <= fso_rp1_addr_q;
+                fso_rp1_addr_q <= fso_rp1_addr_q + 32'd144;
+                st_q           <= S_ROP_R0;
               end
             end else if (dr_q.depth_write) begin
               lzdone_q  <= 1'b1;
-              lzc_u16_q <= f_f32_u16(lzc_w);
-              st_q <= S_ROP_LWR;
+              lzc_u16_q <= (lzc_reg_q[31] || lzc_reg_q[30:23] <= 8'd109) ? 16'h0000 :
+                           (lzc_reg_q[30:23] >= 8'd127)                  ? 16'hFFFF :
+                           16'(((lzc_p40_q[39:23] >> (5'(8'd126 - lzc_reg_q[30:23]))) + 17'd1) >> 1);
+              st_q      <= S_ROP_LWR;
             end else begin
               lzdone_q <= 1'b1;
-              st_q <= S_ROP_R0;
-            end
+              st_q     <= S_ROP_R0;
             end
           end
           S_ROP_LWR: begin
-            mp_we_q <= 1'b1;
-            mp_addr_q <= rop_da_addr_w;
-            mp_data_q <=
-              dr_q.da.fmt == 8'(APU_IMG_FMT_D16_UNORM)
-              ? {4{lzc_u16_q}} : {2{lzc_w}};
-            mp_strb_q <=
-              dr_q.da.fmt == 8'(APU_IMG_FMT_D16_UNORM)
-              ? 8'h03 << {fr_px[1:0], 1'b0}
-              : 8'h0F << {fr_px[0], 2'b00};
-            mp_ret_q <= S_ROP_R0;
+            mp_we_q          <= 1'b1;
+            mp_addr_q        <= rop_da_addr_w;
+            mp_data_q[31:0]  <= (dr_q.da.fmt == 8'(APU_IMG_FMT_D16_UNORM)) ? {2{lzc_u16_q}} : lzc_reg_q;
+            mp_data_q[63:32] <= (dr_q.da.fmt == 8'(APU_IMG_FMT_D16_UNORM)) ? {2{lzc_u16_q}} : lzc_reg_q;
+            mp_strb_q        <= (dr_q.da.fmt == 8'(APU_IMG_FMT_D16_UNORM))
+                                ? (8'h03 << {fr_px[1:0], 1'b0})
+                                : (8'h0F << {fr_px[0], 2'b00});
+            mp_ret_q   <= S_ROP_R0;
             mp_acked_q <= 1'b0;
-            st_q <= S_MPW;
+            st_q       <= S_MPW;
           end
-          // dst decode: UNORM byte -> I2F *1/255; sRGB -> LUT16 -> I2F
-          // *1/65535 (alpha stays on the linear byte path)
-          // dst decode: UNORM byte -> I2F *1/255; sRGB -> LUT16 -> I2F
-          // *1/65535 (alpha stays on the linear byte path).  RP3: the
-          // eight per-channel jobs (4x I2F on i_cvt, 4x scale-MUL on
-          // i_fma) issue back-to-back one per cycle and each step
-          // captures the previous job's result — the S_F_LE0 in-order
-          // discipline, since both units are ~1-cycle here.  dd_q==8
-          // lands the last MUL, then runs 1-dst.a through the normal
-          // fp wait so S_BL_SAT captures it and picks the blend op.
           S_ROP_DI: begin
-            if (f_cbpp(dr_q.ca[at_q].fmt) == 4'd8) begin
-              // RGBA16F dst decode: the whole 8 B beat is four fp16
-              // channels (little-endian R,G,B,A, matching rop_pix64's
-              // store packing).  Decode all four to f32 in one cycle —
-              // the UNORM i2f+scale pipeline below does not apply —
-              // then run the usual 1-dst.a precompute for
-              // SRC_ALPHA_SATURATE before the blend states.
+            if (di_is8_q) begin
               dst_q[0] <= f_f16_f32(mp_res_q[15:0]);
               dst_q[1] <= f_f16_f32(mp_res_q[31:16]);
               dst_q[2] <= f_f16_f32(mp_res_q[47:32]);
@@ -9550,47 +9743,55 @@ module g6lc_apu_rast
               fp_c_q <= f_f16_f32(mp_res_q[63:48]);
               fp_ret_q <= S_BL_SAT;
               t_fpgo();
-            end else if (dd_q != 4'd8) begin
+            end else if (dd_q == 4'd0) begin
+              fp_iss_q <= 1'b0;
+              for (int ch = 0; ch < 3; ch++)
+                di_raw_b_q[ch] <= mp_res_q[{fr_px[0], di_cb_q[ch], 3'b0} +: 8];
+              di_raw_b_q[3] <= (di_bpp_q <= 4'd2) ? mp_res_q[{di_lane_q, 3'b0} +: 8]
+                                                  : mp_res_q[{fr_px[0], di_cb_q[3], 3'b0} +: 8];
+              di_srgb_lin_q <= APU_SRGB_TO_LIN[mp_res_q[{fr_px[0], di_cb_q[0], 3'b0} +: 8]];
+              di_i2f_q[0]   <= {24'h0, mp_res_q[{di_lane_q,    3'b0} +: 8]};
+              di_i2f_q[1]   <= {24'h0, mp_res_q[{di_lane_p1_q, 3'b0} +: 8]};
+              dd_q <= 4'd1;
+              st_q <= S_ROP_DI;
+            end else if (dd_q == 4'd1) begin
+              fp_iss_q      <= 1'b0;
+              di_srgb_lin_q <= APU_SRGB_TO_LIN[di_raw_b_q[1]];
+              dd_q          <= 4'd2;
+              st_q          <= S_ROP_DI;
+            end else if (dd_q != 4'd10) begin
               fp_iss_q <= 1'b1;
               unique case (dd_q)
-                4'd0: begin fp_kind_q <= 2'd2; fp_o_q <= 2'd0;
-                       fp_mod_q <= 1'b1; fp_a_q <= f_dec_i2f(2'd0); end
-                4'd1: begin dcv_q[0] <= cv_res;
-                       fp_kind_q <= 2'd2; fp_o_q <= 2'd0;
-                       fp_mod_q <= 1'b1; fp_a_q <= f_dec_i2f(2'd1); end
-                4'd2: begin dcv_q[1] <= cv_res;
-                       fp_kind_q <= 2'd2; fp_o_q <= 2'd0;
-                       fp_mod_q <= 1'b1; fp_a_q <= f_dec_i2f(2'd2); end
-                4'd3: begin dcv_q[2] <= cv_res;
-                       fp_kind_q <= 2'd2; fp_o_q <= 2'd0;
-                       fp_mod_q <= 1'b1; fp_a_q <= f_dec_i2f(2'd3); end
-                4'd4: begin dcv_q[3] <= cv_res;
-                       fp_kind_q <= 2'd0; fp_o_q <= 2'd2;
-                       fp_mod_q <= 1'b0;
-                       fp_a_q <= dcv_q[0];
-                       fp_b_q <= f_dec_scale(2'd0); end
-                4'd5: begin dst_q[0] <= fma_res;
-                       fp_kind_q <= 2'd0; fp_o_q <= 2'd2;
-                       fp_mod_q <= 1'b0;
-                       fp_a_q <= dcv_q[1];
-                       fp_b_q <= f_dec_scale(2'd1); end
-                4'd6: begin dst_q[1] <= fma_res;
-                       fp_kind_q <= 2'd0; fp_o_q <= 2'd2;
-                       fp_mod_q <= 1'b0;
-                       fp_a_q <= dcv_q[2];
-                       fp_b_q <= f_dec_scale(2'd2); end
-                4'd7: begin dst_q[2] <= fma_res;
-                       fp_kind_q <= 2'd0; fp_o_q <= 2'd2;
-                       fp_mod_q <= 1'b0;
-                       fp_a_q <= dcv_q[3];
-                       fp_b_q <= f_dec_scale(2'd3); end
+                4'd2: begin fp_kind_q <= 2'd2; fp_o_q <= 2'd0; fp_mod_q <= 1'b1;
+                       di_srgb_lin_q <= APU_SRGB_TO_LIN[di_raw_b_q[2]];
+                       fp_a_q <= di_fp_a_nxt_q; end
+                4'd3: begin dcv_q[0] <= cv_res;
+                       fp_kind_q <= 2'd2; fp_o_q <= 2'd0; fp_mod_q <= 1'b1;
+                       fp_a_q <= di_fp_a_nxt_q; end
+                4'd4: begin dcv_q[1] <= cv_res;
+                       fp_kind_q <= 2'd2; fp_o_q <= 2'd0; fp_mod_q <= 1'b1;
+                       fp_a_q <= di_fp_a_nxt_q; end
+                4'd5: begin dcv_q[2] <= cv_res;
+                       fp_kind_q <= 2'd2; fp_o_q <= 2'd0; fp_mod_q <= 1'b1;
+                       fp_a_q <= di_fp_a_nxt_q; end
+                4'd6: begin dcv_q[3] <= cv_res;
+                       fp_kind_q <= 2'd0; fp_o_q <= 2'd2; fp_mod_q <= 1'b0;
+                       fp_a_q <= dcv_q[0]; fp_b_q <= f_dec_scale(2'd0); end
+                4'd7: begin dst_q[0] <= fma_res;
+                       fp_kind_q <= 2'd0; fp_o_q <= 2'd2; fp_mod_q <= 1'b0;
+                       fp_a_q <= dcv_q[1]; fp_b_q <= f_dec_scale(2'd1); end
+                4'd8: begin dst_q[1] <= fma_res;
+                       fp_kind_q <= 2'd0; fp_o_q <= 2'd2; fp_mod_q <= 1'b0;
+                       fp_a_q <= dcv_q[2]; fp_b_q <= f_dec_scale(2'd2); end
+                4'd9: begin dst_q[2] <= fma_res;
+                       fp_kind_q <= 2'd0; fp_o_q <= 2'd2; fp_mod_q <= 1'b0;
+                       fp_a_q <= dcv_q[3]; fp_b_q <= f_dec_scale(2'd3); end
                 default: ;
               endcase
               dd_q <= dd_q + 4'd1;
               st_q <= S_ROP_DI;
             end else begin
               dst_q[3] <= fma_res;
-              // precompute 1 - dst.a for SRC_ALPHA_SATURATE
               fp_kind_q <= 2'd0; fp_o_q <= 2'd1; fp_mod_q <= 1'b1;
               fp_a_q <= '0;
               fp_b_q <= 32'h3F800000; fp_c_q <= fma_res;
@@ -9599,61 +9800,69 @@ module g6lc_apu_rast
             end
           end
           S_BL_SAT: begin
-            omd3_q <= fp_res_q;
-            c_q <= '0;
-            st_q <= (dr_q.blend[at_q].op_c >= 3'd3) ? S_BL_MM
-                                                    : S_BL_F1;
+            omd3_q   <= fp_res_q;
+            sat_lt_q <= f_f32_lt(fp_res_q, src_q[3]);
+            c_q      <= '0;
+            st_q     <= (dr_q.blend[at_q].op_c >= 3'd3) ? S_BL_MM : S_BL_F1;
           end
           // MIN/MAX ignore the factors (fp f32 compare in int domain)
           S_BL_MM: begin
-            res_q[c_q[1:0]] <=
-              (bop_w == APU_RAST_BO_MIN)
-              ? (f_f32_lt(src_q[c_q[1:0]], dst_q[c_q[1:0]])
-                 ? src_q[c_q[1:0]] : dst_q[c_q[1:0]])
-              : (f_f32_lt(dst_q[c_q[1:0]], src_q[c_q[1:0]])
-                 ? src_q[c_q[1:0]] : dst_q[c_q[1:0]]);
+            bl_lt_sd_q <= f_f32_lt(src_q[c_q[1:0]], dst_q[c_q[1:0]]);
+            bl_lt_ds_q <= f_f32_lt(dst_q[c_q[1:0]], src_q[c_q[1:0]]);
+            st_q       <= S_BL_MMB;
+          end
+          S_BL_MMB: begin
+            unique case (c_q[1:0])
+              2'd0:    res_q[0] <= ((bop_w == APU_RAST_BO_MIN) ? bl_lt_sd_q : bl_lt_ds_q) ? src_q[0] : dst_q[0];
+              2'd1:    res_q[1] <= ((bop_w == APU_RAST_BO_MIN) ? bl_lt_sd_q : bl_lt_ds_q) ? src_q[1] : dst_q[1];
+              2'd2:    res_q[2] <= ((bop_w == APU_RAST_BO_MIN) ? bl_lt_sd_q : bl_lt_ds_q) ? src_q[2] : dst_q[2];
+              default: res_q[3] <= ((bop_w == APU_RAST_BO_MIN) ? bl_lt_sd_q : bl_lt_ds_q) ? src_q[3] : dst_q[3];
+            endcase
             if (c_q[1:0] == 2'd3) st_q <= S_ROP_WR;
             else begin
-              c_q <= c_q + 3'd1;
-              st_q <= (c_q[1:0] == 2'd2 &&
-                       dr_q.blend[at_q].op_a >= 3'd3) ? S_BL_MM
-                      : (c_q[1:0] == 2'd2 ||
-                         dr_q.blend[at_q].op_c < 3'd3) ? S_BL_F1
-                      : S_BL_MM;
+              c_q  <= c_q + 3'd1;
+              st_q <= (c_q[1:0] == 2'd2 && dr_q.blend[at_q].op_a >= 3'd3) ? S_BL_MM
+                    : (c_q[1:0] == 2'd2 || dr_q.blend[at_q].op_c < 3'd3)  ? S_BL_F1
+                    : S_BL_MM;
             end
           end
-          // factor selects: ONE_MINUS_* issue SUB(1.0, base)
           S_BL_F1: begin
-            if (f_fminus(bsf_w)) begin
+            bsf_reg_q <= bsf_w;
+            bdf_reg_q <= bdf_w;
+            st_q      <= S_BL_F10;
+          end
+          S_BL_F10: begin
+            bl_sf_m_q   <= f_fminus(bsf_reg_q);
+            bl_df_m_q   <= f_fminus(bdf_reg_q);
+            bl_sf_val_q <= f_fbase(bsf_reg_q, c_q[1:0]);
+            bl_df_val_q <= f_fbase(bdf_reg_q, c_q[1:0]);
+            st_q        <= S_BL_F1A;
+          end
+          S_BL_F1A: begin
+            if (bl_sf_m_q) begin
               fp_kind_q <= 2'd0; fp_o_q <= 2'd1; fp_mod_q <= 1'b1;
               fp_a_q <= '0;
               fp_b_q <= 32'h3F800000;
-              fp_c_q <= f_fbase(bsf_w, c_q[1:0]);
+              fp_c_q <= bl_sf_val_q;
               fp_ret_q <= S_BL_F1B;
               t_fpgo();
             end else begin
-              // RP3: fuse S_BL_F2's dst-factor dispatch here (S_BL_F1B does
-              // the same for the OM-src path), leaving S_BL_F2 unreachable.
-              // sf_q captures f_fbase(bsf_w) this cycle; the src*sf operand
-              // uses f_fbase(bsf_w) directly since sf_q is not yet updated.
-              sf_q <= f_fbase(bsf_w, c_q[1:0]);
-              if (f_fminus(bdf_w)) begin
+              sf_q <= bl_sf_val_q;
+              if (bl_df_m_q) begin
                 fp_kind_q <= 2'd0; fp_o_q <= 2'd1; fp_mod_q <= 1'b1;
                 fp_a_q <= '0;
                 fp_b_q <= 32'h3F800000;
-                fp_c_q <= f_fbase(bdf_w, c_q[1:0]);
+                fp_c_q <= bl_df_val_q;
                 fp_ret_q <= S_BL_F2B;
                 t_fpgo();
               end else begin
-                df_q <= f_fbase(bdf_w, c_q[1:0]);
+                df_q <= bl_df_val_q;
                 fp_kind_q <= 2'd0; fp_o_q <= 2'd2; fp_mod_q <= 1'b0;
                 fp_a_q <= src_q[c_q[1:0]];
-                fp_b_q <= f_fbase(bsf_w, c_q[1:0]);
-                // FP10-A: dual-issue dst*df on the merge-idle i_fma2 lane
-                // and bypass S_BL_M2 (df operand = f_fbase(bdf_w) now).
+                fp_b_q <= bl_sf_val_q;
                 fp2_o_q <= 2'd2; fp2_mod_q <= 1'b0;
                 fp2_a_q <= dst_q[c_q[1:0]];
-                fp2_b_q <= f_fbase(bdf_w, c_q[1:0]);
+                fp2_b_q <= bl_df_val_q;
                 fp2_c_q <= '0; fp2_iss_q <= 1'b1;
                 fp_ret_q <= S_BL_OP;
                 t_fpgo();
@@ -9661,27 +9870,30 @@ module g6lc_apu_rast
             end
           end
           S_BL_F1B: begin
-            // RP3: fuse the src-factor capture with S_BL_F2's dst-factor
-            // dispatch, which would otherwise cost a dedicated cycle. On the
-            // non-ONE_MINUS dst path the src*sf FMA is issued inline; its sf
-            // operand is fp_res_q (the value sf_q is capturing this cycle),
-            // not sf_q, since nonblocking captures have not yet updated it.
-            sf_q <= fp_res_q;
-            if (f_fminus(bdf_w)) begin
+            sf_q      <= fp_res_q;
+            bdf_reg_q <= bdf_w;
+            st_q      <= S_BL_F1B0;
+          end
+          S_BL_F1B0: begin
+            bl_df_m_q   <= f_fminus(bdf_reg_q);
+            bl_df_val_q <= f_fbase(bdf_reg_q, c_q[1:0]);
+            st_q        <= S_BL_F1C;
+          end
+          S_BL_F1C: begin
+            if (bl_df_m_q) begin
               fp_kind_q <= 2'd0; fp_o_q <= 2'd1; fp_mod_q <= 1'b1;
               fp_a_q <= '0;
               fp_b_q <= 32'h3F800000;
-              fp_c_q <= f_fbase(bdf_w, c_q[1:0]);
+              fp_c_q <= bl_df_val_q;
               fp_ret_q <= S_BL_F2B;
               t_fpgo();
             end else begin
-              df_q <= f_fbase(bdf_w, c_q[1:0]);
+              df_q <= bl_df_val_q;
               fp_kind_q <= 2'd0; fp_o_q <= 2'd2; fp_mod_q <= 1'b0;
-              fp_a_q <= src_q[c_q[1:0]]; fp_b_q <= fp_res_q;
-              // FP10-A: dual-issue dst*df on i_fma2, bypass S_BL_M2.
+              fp_a_q <= src_q[c_q[1:0]]; fp_b_q <= sf_q;
               fp2_o_q <= 2'd2; fp2_mod_q <= 1'b0;
               fp2_a_q <= dst_q[c_q[1:0]];
-              fp2_b_q <= f_fbase(bdf_w, c_q[1:0]);
+              fp2_b_q <= bl_df_val_q;
               fp2_c_q <= '0; fp2_iss_q <= 1'b1;
               fp_ret_q <= S_BL_OP;
               t_fpgo();
@@ -9776,16 +9988,14 @@ module g6lc_apu_rast
                   if ({1'b0, r_q} + 7'd1 >= dnf_q) begin
                     pend_v_q <= 1'b0; st_q <= dret_q;
                   end else begin
-                    r_q <= r_q + 6'd1;
-                    // Wave5 5E: the advance lands on a (frag,att) that
-                    // S_ROP_R0 would turn straight into an S_ROP_RB read
-                    // — launch it now and skip the R0 evaluation cycle.
+                    r_q            <= r_q + 6'd1;
+                    fso_r_addr_q   <= fso_rp1_addr_q;
+                    fso_rp1_addr_q <= fso_rp1_addr_q + 32'd144;
                     if (nxt_can_rb_w) begin
-                      db_done_q <= 1'b0;
-                      mp_we_q <= 1'b0;
-                      mp_addr_q <= {32'h0, fso_q} +
-                                   f_mul144({10'h0, nxt_r_w}) +
-                                   {28'h0, nxt_at_w, 4'h0};
+                      db_done_q        <= 1'b0;
+                      mp_we_q          <= 1'b0;
+                      mp_addr_q[63:32] <= 32'h0;
+                      mp_addr_q[31:0]  <= fso_rp1_addr_q + {25'h0, nxt_at_w, 4'h0};
                       mp_data_q <= '0; mp_strb_q <= '0;
                       mp_ret_q <= S_ROP_RB;
                       mp_acked_q <= 1'b0;
@@ -9796,11 +10006,10 @@ module g6lc_apu_rast
                 end else begin
                   at_q <= ca_step_w;
                   if (nxt_can_rb_w) begin
-                    db_done_q <= 1'b0;
-                    mp_we_q <= 1'b0;
-                    mp_addr_q <= {32'h0, fso_q} +
-                                 f_mul144({10'h0, nxt_r_w}) +
-                                 {28'h0, nxt_at_w, 4'h0};
+                    db_done_q        <= 1'b0;
+                    mp_we_q          <= 1'b0;
+                    mp_addr_q[63:32] <= 32'h0;
+                    mp_addr_q[31:0]  <= fso_r_addr_q + {25'h0, nxt_at_w, 4'h0};
                     mp_data_q <= '0; mp_strb_q <= '0;
                     mp_ret_q <= S_ROP_RB;
                     mp_acked_q <= 1'b0;
@@ -9818,8 +10027,10 @@ module g6lc_apu_rast
               at_q <= ca_fst_w[2:0]; lzdone_q <= 1'b0;
               if ({1'b0, r_q} + 7'd1 >= dnf_q) begin pend_v_q <= 1'b0; st_q <= dret_q; end
               else begin
-                r_q <= r_q + 6'd1;
-                st_q <= S_ROP_R0;
+                r_q            <= r_q + 6'd1;
+                fso_r_addr_q   <= fso_rp1_addr_q;
+                fso_rp1_addr_q <= fso_rp1_addr_q + 32'd144;
+                st_q           <= S_ROP_R0;
               end
             end else begin
               at_q <= ca_step_w;
@@ -9880,36 +10091,29 @@ module g6lc_apu_rast
           end
           // ---- batch / instance advance ------------------------------------
           S_BATNEXT: begin
-            // Wave-10B: Pipe0 ends each vertex batch's descriptor stream with
-            // one eob token to every peer before the batch/instance/draw
-            // advance — peers pop it in S_PR_WAIT and follow this same
-            // S_BATNEXT path.  eob_sent_q (cleared at each batch's fe_bv
-            // commit) makes the push fire exactly once per batch.  Peers
-            // (PipeId>0) arrive here via their own eob pop and skip this.
             if (fe_prod_w && tb_peer_q && !eob_sent_q) begin
               push_eob_q <= 1'b1;
               push_ret_q <= S_BATNEXT;
-              st_q <= S_PR_PUSH;
-            end else if (bat_q + {26'h0, nv_q} >= dr_q.vertex_count) begin
+              st_q       <= S_PR_PUSH;
+            end else begin
+              bat_done_q  <= ((bat_q + {26'h0, nv_q}) >= dr_q.vertex_count);
+              inst_done_q <= ((inst_q + 32'd1) >= (dr_q.first_instance + dr_q.instance_count));
+              st_q        <= S_BATNEXT2;
+            end
+          end
+          S_BATNEXT2: begin
+            if (bat_done_q) begin
               bat_q <= '0;
-              if (inst_q + 32'd1 >=
-                  dr_q.first_instance + dr_q.instance_count)
-                // FP6: a frag wave may still be pending drain — route
-                // through S_DGATE so S_FS_WAIT/S_ROP finish it before
-                // S_FIN_OK reports the draw done (dret_q=S_FIN_OK).
-                // Draw-end joins at the cluster done port, so it does NOT
-                // take the batch barrier.
-                begin dret_q <= S_FIN_OK; st_q <= S_DGATE; end
-              else begin
+              if (inst_done_q) begin
+                dret_q <= S_FIN_OK;
+                st_q   <= S_DGATE;
+              end else begin
                 inst_q <= inst_q + 32'd1;
-                // Wave-7: barrier before the next batch/instance's
-                // S_DR_BATCH so Pipe 0 cannot start a fresh front-end
-                // (overwriting vso_q) while a peer still reads it.
-                st_q <= (PipeCount > 1) ? S_BATSYNC : S_DR_BATCH;
+                st_q   <= (PipeCount > 1) ? S_BATSYNC : S_DR_BATCH;
               end
             end else begin
               bat_q <= bat_q + {26'h0, nv_q};
-              st_q <= (PipeCount > 1) ? S_BATSYNC : S_DR_BATCH;
+              st_q  <= (PipeCount > 1) ? S_BATSYNC : S_DR_BATCH;
             end
           end
           // Wave-7 batch-end barrier: every pipe holds here (fe_bat_done_o
@@ -10102,20 +10306,23 @@ module g6lc_apu_rast
               st_q <= S_LC_T0;
           end
           S_LC_T0: begin
-            if (f_f32_lt(cdis_q[0], 32'h0) && f_f32_lt(cdis_q[1], 32'h0)) begin
+            lc_lt0_q <= f_f32_lt(cdis_q[0], 32'h0);
+            lc_lt1_q <= f_f32_lt(cdis_q[1], 32'h0);
+            st_q     <= S_LC_T0B;
+          end
+          S_LC_T0B: begin
+            if (lc_lt0_q && lc_lt1_q) begin
               t_pd();
               st_q <= S_PR_I0;
-            end else if (!f_f32_lt(cdis_q[0], 32'h0) &&
-                         !f_f32_lt(cdis_q[1], 32'h0)) begin
+            end else if (!lc_lt0_q && !lc_lt1_q) begin
               st_q <= S_LC_N;
             end else begin
-              // Index of the outside endpoint.
-              lc_out_q <= !f_f32_lt(cdis_q[0], 32'h0);
+              lc_out_q  <= !lc_lt0_q;
               fp_kind_q <= 2'd0; fp_o_q <= 2'd1; fp_mod_q <= 1'b1;
-              fp_a_q <= '0;
-              fp_b_q <= f_f32_lt(cdis_q[0], 32'h0) ? cdis_q[0] : cdis_q[1];
-              fp_c_q <= f_f32_lt(cdis_q[0], 32'h0) ? cdis_q[1] : cdis_q[0];
-              fp_ret_q <= S_LC_T1;
+              fp_a_q    <= '0;
+              fp_b_q    <= lc_lt0_q ? cdis_q[0] : cdis_q[1];
+              fp_c_q    <= lc_lt0_q ? cdis_q[1] : cdis_q[0];
+              fp_ret_q  <= S_LC_T1;
               t_fpgo();
             end
           end
@@ -10293,10 +10500,15 @@ module g6lc_apu_rast
     wire interp_div_wait = pipe4_w && st_q == S_F_V0 && ik_q == 5'd5 && rdiv_q;
     wire interp_vary = pipe4_w && st_q == S_F_V0;
     wire interp_edges = pipe4_w && st_q == S_F_LE0;
+    assert property (@(posedge clk_i) disable iff (!rst_ni)
+        depth_inline_w |=> inline_z_q && st_q == S_DZ_C2 &&
+          fz_q == $past(fma_res) &&
+          dz_q == $past(rcache_a_data_w[32*px_q[0] +: 32]));
     wire interp_xy = pipe4_w && st_q == S_F_W0;
     wire interp_zw = pipe4_w && st_q == S_F_W1;
     wire interp_vwrite = pipe4_w && (st_q inside {S_F_VW0, S_F_VW1});
-    wire interp_full = (interp_xy || interp_zw || interp_vwrite) && !wq_ok;
+    wire interp_full = ((interp_xy || interp_zw) && !coord_ready_w) ||
+                       (interp_vwrite && !wq_ok);
     wire interp_lost_grant = interp_full && drain_write && wc_pix_ready;
     wire interp_wc_wait = interp_full && RopWcEn && !wc_ready_raw;
     wire interp_zw_wait = interp_full && interp_zw;
@@ -10308,8 +10520,12 @@ module g6lc_apu_rast
         (RopWcEn && interp_full) |-> (interp_lost_grant ^ interp_wc_wait));
     assert property (@(posedge clk_i) disable iff (!rst_ni)
         (drain_write && (&wc_defer_q)) |-> wc_drain_sel && !wc_pop_w);
-    wire interp_bank = interp_xy && wq_ok && frag_bank_hold_w;
-    wire interp_reuse = split_hold_q && interp_xy && wq_ok && !frag_bank_hold_w;
+    wire interp_bank = interp_xy && coord_ready_w && frag_bank_hold_w;
+    assert property (@(posedge clk_i) disable iff (!rst_ni)
+        (interp_xy && frag_bank_hold_w) |=> st_q == S_F_W0);
+    assert property (@(posedge clk_i) disable iff (!rst_ni)
+        (skip_coord_w && interp_zw) |-> !frag_bank_hold_w);
+    wire interp_reuse = split_hold_q && interp_xy && coord_ready_w && !frag_bank_hold_w;
     assert property (@(posedge clk_i) disable iff (!rst_ni)
         split_hold_q |-> (interp_xy && first_smooth_w && !fp3_iss_q && !fp4_iss_q));
     assert property (@(posedge clk_i) disable iff (!rst_ni)
@@ -10322,7 +10538,7 @@ module g6lc_apu_rast
         (st_q == S_F_LE0 && split_first_w && (ik_q == 5'd4 || ik_q == 5'd5))
         |-> (fma3_ov && fma4_ov));
     assert property (@(posedge clk_i) disable iff (!rst_ni)
-        (split_take_w && wsum_rcp_w[32] && wq_ok && !frag_bank_hold_w)
+        (split_take_w && wsum_rcp_w[32] && coord_ready_w && !frag_bank_hold_w)
         |=> (st_q == S_F_W1 && ik_q == 5'd2));
     assert property (@(posedge clk_i) disable iff (!rst_ni)
         interp_window_hit |=> !rdiv_q && rs_q == $past(wsum_rcp_w[31:0]) &&
@@ -10343,8 +10559,9 @@ module g6lc_apu_rast
                      (PipeCount <= 2 || f_pipe_owns_x(16'(clr_cpx_w)));
     assert property (@(posedge clk_i) disable iff (!rst_ni)
         (((st_q == S_CLR_X && clr_owned) ||
+          ((st_q inside {S_F_W0,S_F_W1}) && !skip_coord_w) ||
           st_q inside {S_GA_W0, S_GA_W1, S_GA_S8A, S_GA_S8B,
-                      S_DZ_WR, S_MSD_WR, S_F_W0, S_F_W1, S_F_VW0, S_F_VW1,
+                      S_DZ_WR, S_MSD_WR, S_F_VW0, S_F_VW1,
                       S_ROP_WR, S_ROP_WS, S_F_WB3, S_F_WB4, S_F_WB5, S_PC_T1}) && !wq_ok)
         |=> (st_q == $past(st_q))) else $fatal(1, "blocked write advanced to %s", st_q.name());
     //  - fpnew ops issue from S_FPW (the t_fpgo path) or from the
@@ -10357,6 +10574,7 @@ module g6lc_apu_rast
         (st_q == S_FPW || st_q == S_F_LE0 || st_q == S_F_V0 ||
          (st_q == S_F_W1 && first_smooth_w && !dq_iv && !cv_iv) ||
          st_q == S_ROP_DI || st_q == S_F_VW1 || st_q == S_F_LSET ||
+         (st_q == S_F_VW0 && vw1_pre_q == 2'd2 && !cv_iv && !dq_iv) ||
          st_q == S_TVP_A || st_q == S_TVP ||
          st_q inside {S_F_WB0, S_F_WB1, S_F_WB2}));
     //  - out_valid pulses are consumed in S_FPW, or land inside the
@@ -10371,6 +10589,7 @@ module g6lc_apu_rast
         (st_q == S_FPW || st_q == S_F_LE0 || st_q == S_F_V0 ||
          (st_q == S_F_W1 && first_smooth_w && !cv_ov) ||
          (st_q == S_F_VW1 && pipe4_w && vw1_pre_q != 0 && !cv_ov) ||
+         (st_q == S_F_VW0 && vw1_pre_q == 2'd2 && !cv_iv && !dq_iv) ||
          st_q == S_ROP_DI || st_q == S_TVP_A || st_q == S_TVP ||
          st_q inside {S_F_WB0, S_F_WB1, S_F_WB2}));
     assert property (@(posedge clk_i) disable iff (!rst_ni)
@@ -10381,7 +10600,27 @@ module g6lc_apu_rast
     assert property (@(posedge clk_i) disable iff (!rst_ni)
         (st_q == S_DZ_RD && dpipe_busy) |=> st_q != S_MPW);
     assert property (@(posedge clk_i) disable iff (!rst_ni)
-        (vw1_pre_q == 2'd2 && wq_ok) |-> (fold_lane_w || fold_quad_w));
+        (st_q == S_F_VW1 && vw1_pre_q[1] && wq_ok) |-> (fold_lane_w || fold_quad_w));
+    wire interp_look = st_q == S_F_VW1 && vw1_pre_q == 2'd3 && wq_ok;
+    assert property (@(posedge clk_i) disable iff (!rst_ni)
+        (vw1_pre_q == 2'd3) |-> !dr_q.da_valid && st_q == S_F_VW1 &&
+        fma_ov && fma2_ov && fma3_ov && fma4_ov);
+    // Cut Q2: the z0/P lookahead now resolves on the low (S_F_VW0) write,
+    // so a tag still parked at S_F_VW1 simply holds — assert only that the
+    // fragment bookkeeping and the tag itself stay stable through the stall.
+    assert property (@(posedge clk_i) disable iff (!rst_ni)
+        (st_q == S_F_VW1 && vw1_pre_q[1] && !wq_ok) |=>
+        $stable({px_q,py_q,lane_q,f_q,wr_bank_q,conv_q[3],conv_q[2],vw1_pre_q}));
+    assert property (@(posedge clk_i) disable iff (!rst_ni)
+        interp_look |=> st_q == S_F_LE0 && ik_q == 5'd4 && split_first_w == $past(split_first_w));
+    assert property (@(posedge clk_i) disable iff (!rst_ni)
+        (st_q == S_F_VW0 && vw1_pre_q == 2'd2) |->
+        fma2_ov && fma3_ov && fma4_ov && can_pre_edge_w);
+    assert property (@(posedge clk_i) disable iff (!rst_ni)
+        (st_q == S_F_V0 && early_unit_w) |=>
+        st_q == S_F_VW0 && vw1_pre_q == 2'd2 &&
+        {conv_q[3],conv_q[2],conv_q[1],conv_q[0]} ==
+        $past({fma4_res,fma3_res,fma2_res,fma_res}));
     assert property (@(posedge clk_i) disable iff (!rst_ni)
         dq_ov |->
         (st_q == S_FPW || st_q == S_F_LE0 || st_q == S_F_V0 || rdiv_q ||

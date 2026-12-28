@@ -174,8 +174,11 @@ module g6lc_apu_cmdrec
     logic [4:0]         rw_i_q;        // record word index
     logic [15:0]        ps_i_q;        // payload stream index
     logic [31:0]        pt_q;          // frozen ptop for this append
+    logic [31:0]        pt_end_q, newc_end_q, pt_after_q;
     apu_cmdrec_status_e dead_st_q;     // drain-report status
     logic [31:0]        newc_q;        // freshly allocated chunk base
+    logic               opc_ok_q, opc_hop_ok_q, opc_large_ok_q;
+    logic [31:0]        opc_p_rfirst_q;
     // ---- prefetch scratch -------------------------------------------
     logic [31:0]        pf_pa_q;       // record addr being fetched
 
@@ -203,6 +206,7 @@ module g6lc_apu_cmdrec
     wire [31:0] pf_bck_sel_w  = pf_b_q[1'(pf_n_q - 2'd1)];
     wire [31:0] pf_base_w     = (pf_n_q == 2'd0) ? ca_q[ce_q] : pf_a_q[1'(pf_n_q - 2'd1)];
     wire [31:0] pf_bck_w      = (pf_n_q == 2'd0) ? ck_q[ce_q] : pf_bck_sel_w;
+    wire [31:0] pf_next_pa_w  = pf_base_w + 32'd16;
     wire        pf_in_chunk_w = in_chunk_next(pf_base_w, pf_bck_w);
 
     logic [CbOpen-1:0] cbd_hit_v_w;
@@ -236,6 +240,10 @@ module g6lc_apu_cmdrec
     wire [31:0] rd_cand_w     = rd_cur_hit_w ? ca_q[ce_q]
                               : rd_next_in_w ? (ca_q[ce_q] + 32'd16)
                               : (d_rech + 32'(RFIRST));
+    wire        rd_pf_hit_w   = rd_have_w && (pf_n_q != 2'd0) &&
+                                (pf_a_q[0][15:0]  == rd_cand_w[15:0]) &&
+                                (pf_a_q[0][31:16] == rd_cand_w[31:16]);
+    wire [31:0] rd_ck_sel_w   = (req_q.idx == 16'h0) ? d_rech : ck_q[ce_q];
 
     function automatic int cbd_hit(input logic [31:0] a);
       int r;
@@ -279,12 +287,27 @@ module g6lc_apu_cmdrec
     assign op_req_o       = opq_q;
     assign op_cpl_ready_o = 1'b1;
 
+    wire pf_can_go_w = (pf_n_q != 2'd2) && cv_q[ce_q] && cxv_q[ce_q] &&
+                       ((cx_q[ce_q] + {30'h0, pf_n_q} + 32'd1) < d_count);
+    wire lb_wr_en_w  = (state_q == StOWait) && op_cpl_valid_i &&
+                       (op_cpl_i.status == APU_OBJPAY_OK) &&
+                       (opq_q.op == APU_OBJPAY_OP_READN);
+    for (genvar gw = 0; gw < 16; gw++) begin : g_lb_word
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni) lb_q[gw*32 +: 32] <= '0;
+        else if (lb_wr_en_w && (obi_q[3:0] == 4'(gw)))
+          lb_q[gw*32 +: 32] <= op_cpl_i.rdata;
+      end
+    end
+
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q <= StIdle;
         req_q <= '0; cpl_q <= '0;
         opq_q <= '0; opret_q <= StIdle; opn_q <= '0; obi_q <= '0;
-        lb_q <= '0; opc_st_q <= APU_OBJPAY_OK; opc_rd_q <= '0;
+        opc_st_q <= APU_OBJPAY_OK; opc_rd_q <= '0;
+        opc_ok_q <= 1'b0; opc_hop_ok_q <= 1'b0; opc_large_ok_q <= 1'b0;
+        opc_p_rfirst_q <= '0;
         ob_q <= '0; ob_ret_q <= StIdle;
         ev_i_q <= '0; ev_ret_q <= StIdle;
         fr_head_q <= '0; fr_nxt_q <= '0; fr_pay_q <= 1'b0;
@@ -292,6 +315,7 @@ module g6lc_apu_cmdrec
         wk_chunk_q <= '0; wk_i_q <= '0; wk_addr_q <= '0; wk_rem_q <= '0;
         pl_cur_q <= '0; pl_own_q <= '0; pl_next_q <= '0;
         rw_i_q <= '0; ps_i_q <= '0; pt_q <= '0;
+        pt_end_q <= '0; newc_end_q <= '0; pt_after_q <= '0;
         dead_st_q <= APU_CMDREC_OK; newc_q <= '0; pf_pa_q <= '0;
         vic_q <= '0; ce_q <= '0; pf_n_q <= '0;
         for (int i = 0; i < CbOpen; i++) begin
@@ -328,13 +352,12 @@ module g6lc_apu_cmdrec
                 end
               end
             endcase
-          end else if (pf_n_q != 2'd2 && cv_q[ce_q] && cxv_q[ce_q] &&
-                       cx_q[ce_q] + 32'(pf_n_q) + 32'd1 < d_count) begin
+          end else if (pf_can_go_w) begin
             // fill one FIFO slot behind the sequential cursor (uses pre-muxed wires)
             if (pf_in_chunk_w) begin
-              pf_pa_q <= pf_base_w + 32'd16;
+              pf_pa_q <= pf_next_pa_w;
               pf_ck_q <= pf_bck_w;
-              op_go(APU_OBJPAY_OP_READN, pf_base_w + 32'd16, 32'd16, '0,
+              op_go(APU_OBJPAY_OP_READN, pf_next_pa_w, 32'd16, '0,
                     StPfRd);
             end else begin
               // w0 of the chunk holding `pf_base_w` is the next-chunk link
@@ -357,20 +380,17 @@ module g6lc_apu_cmdrec
 //pragma translate_on
         end
         StOWait: if (op_cpl_valid_i) begin
-          opc_st_q <= op_cpl_i.status;
-          // ALLOC answers its extent base in `base`; READ/READN beats
-          // carry the word in `rdata`
-          opc_rd_q <= opq_q.op == APU_OBJPAY_OP_ALLOC
-                      ? op_cpl_i.base : op_cpl_i.rdata;
+          opc_st_q       <= op_cpl_i.status;
+          opc_rd_q       <= (opq_q.op == APU_OBJPAY_OP_ALLOC)
+                            ? op_cpl_i.base : op_cpl_i.rdata;
+          opc_ok_q       <= (op_cpl_i.status == APU_OBJPAY_OK);
+          opc_hop_ok_q   <= (op_cpl_i.status == APU_OBJPAY_OK) && (op_cpl_i.rdata != 32'h0);
+          opc_large_ok_q <= (op_cpl_i.status == APU_OBJPAY_OK) && op_cpl_i.rdata[31];
+          opc_p_rfirst_q <= op_cpl_i.rdata + 32'(RFIRST);
           if (op_cpl_i.status != APU_OBJPAY_OK) begin
-            // a failed beat ends the op: ObjPay answers an out-of-
-            // bounds READN with a single completion, not a beat
-            // stream (e.g. RESET on a descriptor block the first
-            // free already reclaimed)
             obi_q   <= '0;
             state_q <= opret_q;
           end else if (opq_q.op == APU_OBJPAY_OP_READN) begin
-            lb_q[{obi_q[3:0], 5'b0} +: 32] <= op_cpl_i.rdata;
             if (obi_q == opn_q - 5'd1) begin
               obi_q   <= '0;
               state_q <= opret_q;
@@ -544,16 +564,13 @@ module g6lc_apu_cmdrec
         end
         StFrDo: begin
           // opc_rd_q = w0.  Bit 31 marks a fitted payload extent whose
-          // size lives at w1; a standard chunk frees CW words.  A
-          // corrupt link stops the walk.
-          if (opc_st_q == APU_OBJPAY_OK &&
-              (opc_rd_q & APU_CB_PAY_LARGE) != 32'h0) begin
-            fr_nxt_q <= opc_rd_q & ~APU_CB_PAY_LARGE;
+          // size lives at w1; a standard chunk frees CW words.
+          fr_nxt_q <= {1'b0, opc_rd_q[30:0]};
+          if (opc_large_ok_q) begin
             op_go(APU_OBJPAY_OP_READN, opq_q.addr + 32'd1, 32'd1, '0,
                   StFrBig);
           end else begin
-            fr_head_q <= opc_st_q == APU_OBJPAY_OK
-                         ? opc_rd_q & ~APU_CB_PAY_LARGE : 32'h0;
+            fr_head_q <= opc_ok_q ? {1'b0, opc_rd_q[30:0]} : 32'h0;
             op_go(APU_OBJPAY_OP_FREE, opq_q.addr, 32'(CW), '0, StFrTop);
           end
         end
@@ -656,14 +673,15 @@ module g6lc_apu_cmdrec
           cd_q[ce_q] <= 1'b1;
           state_q    <= StAppPayP;
         end
-        // Stage 1: snapshot cw_q[ce_q] tail/top so the 32-bit space add/compare
-        // never serializes after the dynamic 2D cw_q[ce_q] array mux!
+        // Stage 1: snapshot cw_q[ce_q] tail/top + pre-add chunk/payload ends (H-RL4b)
         StAppPayP: begin
-          pt_q    <= d_ptop;
-          newc_q  <= d_payt;
-          state_q <= StAppPay;
+          pt_q       <= d_ptop;
+          newc_q     <= d_payt;
+          pt_end_q   <= d_ptop + {16'h0, req_q.pay_n};
+          newc_end_q <= d_payt + 32'(CW);
+          state_q    <= StAppPay;
         end
-        // Stage 2: payload-space check on registered newc_q / pt_q
+        // Stage 2: payload-space check on registered newc_q / pt_end_q / newc_end_q
         StAppPay: begin
 // pragma translate_off
 `ifdef G6LC_APU_DBG_LOST
@@ -678,15 +696,10 @@ module g6lc_apu_cmdrec
             rw_i_q  <= '0;
             state_q <= StApRecW;
           end else if (32'(req_q.pay_n) > 32'(CW - 1)) begin
-            // one standard chunk holds CW-1 data words.  A larger
-            // payload (vkCmdUpdateBuffer up to 65536 bytes) gets a
-            // fitted extent: 2 header words + the payload, rounded
-            // up to the 64-word ObjPay grain.
             op_go(APU_OBJPAY_OP_ALLOC, '0,
                   (32'(req_q.pay_n) + 32'd2 + 32'd63) & ~32'd63,
                   '0, StApPayBig);
-          end else if (newc_q == 32'h0 ||
-                       pt_q + 32'(req_q.pay_n) > newc_q + 32'(CW)) begin
+          end else if ((newc_q == 32'h0) || (pt_end_q > newc_end_q)) begin
             op_go(APU_OBJPAY_OP_ALLOC, '0, 32'(CW), '0, StApPayOk);
           end else begin
             rw_i_q  <= '0;
@@ -785,6 +798,7 @@ module g6lc_apu_cmdrec
         end
         // write the 16 record words at rect + row*16 (imm[7] = pt_q)
         StApRecW: begin
+          pt_after_q <= pt_q + {16'h0, req_q.pay_n};
           if (rw_i_q == 5'd16) begin
             if (req_q.pay_n == 16'h0) begin
               state_q <= StPayDone;
@@ -818,7 +832,7 @@ module g6lc_apu_cmdrec
           // with it would reset the chain bump pointer to the start
           // of reserved chunk 0
           if (req_q.pay_n != 16'h0)
-            cw_q[ce_q][APU_CBD_PTOP] <= pt_q + 32'(req_q.pay_n);
+            cw_q[ce_q][APU_CBD_PTOP] <= pt_after_q;
           cd_q[ce_q]  <= 1'b1;
           cxv_q[ce_q] <= 1'b0;
           pf_n_q      <= '0;
@@ -860,7 +874,7 @@ module g6lc_apu_cmdrec
               op_go(APU_OBJPAY_OP_READN, ck_q[ce_q], 32'd1, '0,
                     StRdHop);
             end
-          end else if (rd_have_w && pf_n_q != 2'd0 && pf_a_q[0] == rd_cand_w) begin
+          end else if (rd_pf_hit_w) begin
             // prefetch FIFO hit — serve the held line, pop
             cpl_q <= '{status: APU_CMDREC_OK, count: d_count,
                        pdata: '0,
@@ -871,13 +885,12 @@ module g6lc_apu_cmdrec
             pf_n_q    <= pf_n_q - 2'd1;
             cx_q[ce_q] <= req_q.idx;
             ca_q[ce_q] <= rd_cand_w;
-            ck_q[ce_q] <= req_q.idx == 16'h0 ? d_rech : ck_q[ce_q];
+            ck_q[ce_q] <= rd_ck_sel_w;
             state_q    <= StCpl;
           end else if (rd_have_w) begin
-            pf_n_q    <= '0;
-            wk_addr_q <= rd_cand_w;
-            wk_chunk_q <= req_q.idx == 16'h0 ? d_rech
-                                             : ck_q[ce_q];
+            pf_n_q     <= '0;
+            wk_addr_q  <= rd_cand_w;
+            wk_chunk_q <= rd_ck_sel_w;
             op_go(APU_OBJPAY_OP_READN, rd_cand_w, 32'd16, '0, StRdFetch);
           end else begin
             // walk the chain from the head (ROWS=63 records/chunk -> 62 steps after row 0)
@@ -1039,10 +1052,10 @@ module g6lc_apu_cmdrec
         // ================ prefetch ==================================
         StPfHop: begin
           // w0 read of the previous chunk returned opc_rd_q = next
-          if (opc_st_q == APU_OBJPAY_OK && opc_rd_q != 32'h0) begin
-            pf_pa_q <= opc_rd_q + 32'(RFIRST);
-            pf_ck_q <= opc_rd_q;
-            op_go(APU_OBJPAY_OP_READN, opc_rd_q + 32'(RFIRST),
+          pf_pa_q <= opc_p_rfirst_q;
+          pf_ck_q <= opc_rd_q;
+          if (opc_hop_ok_q) begin
+            op_go(APU_OBJPAY_OP_READN, opc_p_rfirst_q,
                   32'd16, '0, StPfRd);
           end else begin
             state_q <= StIdle;

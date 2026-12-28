@@ -520,6 +520,7 @@ module tb_g6lc_apu_apmem;
       // (c) flush drops a not-yet-issued request (AR held off the wire)
       rsp_b = rsp_cnt[2];
       f_b   = fault_cnt;
+      ar_b   = slv.ar_n;
       ar_hold = 1'b1;                          // slave stops accepting AR
       issue(2, 1'b1, 1'b0, 64'h0480, '0, '0);   // -> S_RD_ISS, AR blocked
       flush = 1'b1;
@@ -530,6 +531,7 @@ module tb_g6lc_apu_apmem;
       repeat (8) @(negedge clk);
       check(rsp_cnt[2] == rsp_b, "T8c flush drop -> no response");
       check(fault_cnt == f_b, "T8c flush drop -> no fault");
+      check(slv.ar_n == ar_b, "T8c flush drop -> no AR on wire");
       rdq(2, 64'h0480, r);                      // port recovers
       check(r.err === 1'b0, "T8c port recovers after drop");
     end
@@ -804,6 +806,50 @@ module tb_g6lc_apu_apmem;
           check(r.last  === 1'b1, "T14c same-id single last");
         end
       end
+      // ---- T14d: stalled read id pinned across a lower-id release ----
+      // Port 0's AR is accepted and its read goes in flight holding id 0.
+      // Port NP-1's AR is then held off the wire (ar_hold) while it must
+      // reserve the SECOND read id — id 0 is still checked out — and after
+      // port 0's R frees id 0 the held offer must keep presenting id 1,
+      // never the just-freed id 0.  Exercises the offer-time (not
+      // handshake-time) reservation in g_id_port.
+      begin
+        repeat (4) @(negedge clk);
+        issue(0,1,0,64'hd000,'0,'0);
+        while (!areq.ar_valid) @(negedge clk);
+        @(negedge clk); ar_hold=1;
+        issue(NP-1,1,0,64'hd008,'0,'0);
+        while (!areq.ar_valid) @(negedge clk);
+        check(areq.ar.id!=0,"held AR uses second ID");
+        wait_rsp(0,r); check(!r.err && r.rdata==expw(64'hd000),"first AR payload");
+        repeat (4) @(negedge clk);
+        check(areq.ar_valid && areq.ar.id!=0,"AR ID pinned after lower ID frees"); ar_hold=0;
+        wait_rsp(NP-1,r); check(!r.err && r.rdata==expw(64'hd008),"held AR payload");
+      end
+
+      // ---- T14e: stalled write id pinned across a lower-id release ----
+      // Same offer-time reservation rule on the write pool: port 0's write
+      // is accepted and sits awaiting B (long SLV_WRLAT) holding id 0;
+      // port NP-1's AW is then held off the wire (wr_hold) while it
+      // reserves the second write id, and must keep id 1 after port 0's B
+      // frees id 0.  Gated on SLV_WRLAT>=16: a shorter write latency can
+      // retire port 0's B before the blocked second offer is even
+      // presented, leaving nothing pinned to check.
+      if (SLV_WRLAT >= 16) begin
+        repeat (4) @(negedge clk);
+        issue(0,1,1,64'hd010,64'h55,8'hff);
+        while (!areq.aw_valid) @(negedge clk);
+        @(negedge clk); wr_hold=1;
+        issue(NP-1,1,1,64'hd018,64'h66,8'hff);
+        while (!areq.aw_valid) @(negedge clk);
+        check(areq.aw.id!=0,"held AW uses second ID");
+        wait_rsp(0,r); check(!r.err && r.last,"first write B");
+        repeat (4) @(negedge clk);
+        check(areq.aw_valid && areq.aw.id!=0,"AW ID pinned after lower ID frees"); wr_hold=0;
+        wait_rsp(NP-1,r); check(!r.err && r.last,"held write B");
+        rdq(0,64'hd010,r);   check(!r.err && r.rdata==64'h55,"first write readback");
+        rdq(NP-1,64'hd018,r); check(!r.err && r.rdata==64'h66,"held write readback");
+      end
       $display("T14 NP=%0d MEMOUTST=%0d pooled-id stress done", NP, MEMOUTST);
     end
 
@@ -830,11 +876,13 @@ endmodule
 // (the apmem SlotsEn path issues one AR and one AW+W per port).  The AXI
 // id is the mp port index and is echoed on R/B so the DUT can route.
 //
-// Write AW+W are accepted atomically: arsp.aw_ready == arsp.w_ready, so
-// the pair always handshakes in the same cycle (the DUT re-drives AW/W
-// while either beat is unaccepted — splitting them would double-issue).
-// The W data is committed to memw[] at accept; the B beat is scheduled
-// WR_LAT cycles later.  Reads commit nothing; the R beat is scheduled
+// Write AW and W handshake independently (aw_ready/w_ready are separate):
+// a burst's first W beat may be accepted in the same cycle as its AW
+// header, and the remaining beats stream on later cycles while pw_act
+// tracks the pending write (W has no ID, so only one AW awaits data at a
+// time).  Each W beat's WLAST is checked against its position.  W data is
+// committed to memw[] at accept; the B beat is scheduled WR_LAT cycles
+// after the last W beat.  Reads commit nothing; the R beat is scheduled
 // RD_LAT cycles after AR accept.  R and B beats are serialised onto the
 // shared response channels one per cycle (id-routed, order-free legal).
 //
@@ -946,8 +994,8 @@ module tb_apu_axi4_slv
     arsp.ar_ready = rd_free && !ar_hold_i;
     // AW is accepted when a B slot is free and no write is mid-W-stream
     // (W has no ID, so only one AW may await data).  W accepts a beat when
-    // a burst is awaiting beats (pw_act) or an AW+W pair handshakes together
-    // (single write: aw_valid && aw_ready this cycle).
+    // a burst is awaiting beats (pw_act) or the first beat rides with its
+    // AW header (aw_valid && aw_ready this cycle).
     arsp.aw_ready = b_free && !wr_hold_i && !pw_act;
     arsp.w_ready  = !wr_hold_i &&
                     (pw_act || (areq.aw_valid && arsp.aw_ready));
@@ -992,10 +1040,11 @@ module tb_apu_axi4_slv
       end
 
       // ---- write accept: AW arms the pending-write tracker + reserves a
-      // B slot; W beats commit bytes.  A single write presents AW+W in the
-      // same cycle (beat0 with the header); a burst AW lands alone and its
-      // beats stream on later cycles (apmem serialises W, so only one AW
-      // awaits data at a time -> the pw_* tracker is a single instance).
+      // B slot; W beats commit bytes.  A write's first W beat (beat0) may
+      // be accepted in the same cycle as its AW header; the remaining
+      // beats of a burst stream on later cycles while pw_act tracks them
+      // (apmem serialises W, so only one AW awaits data at a time -> the
+      // pw_* tracker is a single instance).
       begin
         bit aw_hs = areq.aw_valid && arsp.aw_ready;
         bit w_hs  = areq.w_valid  && arsp.w_ready;
@@ -1023,17 +1072,22 @@ module tb_apu_axi4_slv
         end
         if (w_hs) begin
           if (aw_hs) begin
-            // beat0 riding with the AW: a single-beat write completes now
-            if (areq.aw.len != 8'd0)
-              $fatal(1, "SLV: burst AW+W presented same cycle");
+            // beat0 riding with the AW header: WLAST is 1 only for a
+            // single-beat write (aw.len==0); a burst's first beat has
+            // w.last==0 and streams the rest under pw_act.
+            if (areq.w.last != (areq.aw.len == 0)) $fatal(1,"bad first WLAST");
             memw[areq.aw.addr[15:3]] <=
                 wr_word(areq.aw.addr, areq.w.data, areq.w.strb);
             w_n <= w_n + 1;
-            b_tmr[s_idx]    <= WR_LAT;
-            b_wpend[s_idx]  <= 1'b0;
-            pw_act <= 1'b0;                  // overrides the arm above
+            if (areq.aw.len == 0) begin
+              b_tmr[s_idx]    <= WR_LAT;
+              b_wpend[s_idx]  <= 1'b0;
+              pw_act <= 1'b0;                // overrides the arm above
+            end else pw_beat <= 1;            // beat0 consumed; next is 1
           end else if (pw_act) begin
-            // burst W beat: commit at base+beat, arm B on the last one
+            // burst W beat: WLAST is 1 only on the final beat; commit at
+            // base+beat and arm B when the last one lands.
+            if (areq.w.last != (pw_beat == pw_len)) $fatal(1,"bad burst WLAST");
             s_widx = pw_widx + pw_beat;
             memw[s_widx[12:0]] <=
                 wr_word_idx(s_widx, areq.w.data, areq.w.strb);

@@ -39,7 +39,9 @@
 localparam int unsigned RECBASE = 32'hF0000;   // 960 KiB, 2 KiB/set
 
 module tb_g6lc_apu_shwave
-  #(parameter int unsigned RowCacheEntries = 1024,
+  #(parameter int unsigned ShaderLanes = 8,
+    parameter int unsigned MaxWaves = 32,
+    parameter int unsigned RowCacheEntries = 1024,
     parameter bit          TexUnitEn      = 1'b0,
     parameter bit          WavePipeEn     = 1'b0,
     // Wave-28 seam check: 1 = route the wave engine's tu_* client bundle to
@@ -166,6 +168,7 @@ module tb_g6lc_apu_shwave
   logic [63:0]     tu_i_faddr;
 
   g6lc_apu_shcore #(.Enable(1), .PerfCountersEn(1), .OrderedQuadsEn(1),
+                    .ShaderLanes(ShaderLanes), .MaxWaves(MaxWaves),
                     .TexUnitEn(TexUnitEn), .WavePipeEn(WavePipeEn),
                     .ExtTexUnit(ExtTexUnit),
                     .RowCacheEntries(RowCacheEntries)) dut (
@@ -1022,13 +1025,34 @@ module tb_g6lc_apu_shwave
   int          cur_nidx, cur_seed, ou_mism, ou_mism_t, ou_words;
   bit          is_opt;
 
+  localparam int Capacity = ShaderLanes * MaxWaves;
+  bit check_residency, forbid_requests;
+  logic [255:0] stored;
+  int dst_addr;
+  // Check accepted writes independently of the final memory image.
+  always @(posedge clk) begin
+    if (forbid_requests && (mem_we || mem_re || otb_v))
+      $fatal(1, "work rejected after an external request");
+    if (check_residency && mem_we) begin
+      if (|mem_addr[63:20]) $fatal(1,"residency store outside fixture");
+      for (int h = 0; h < 2; h++) begin
+        if (|mem_wstrb[4*h +: 4]) begin
+          automatic int i = int'(mem_addr[19:3])*2 + h - (dst_addr >> 2);
+          if (i < 0 || i >= 256 || mem_wstrb[4*h +: 4] != 4'hf || stored[i])
+            $fatal(1, "unexpected or duplicate store index=%0d", i);
+          stored[i] = 1;
+        end
+      end
+    end
+  end
+
   // §12.3 3d-d: null_mode=1 is the record-handle negative arm — the
   // otb_* stub knobs are set by the caller so every record resolves
   // dead/stale/out-of-bounds: the dispatch must still commit OK with
   // a nonzero robust count (zero loads / dropped stores), and the
   // output compares below do not apply.
   task automatic run_vec(input string nm, input string file,
-                         input int null_mode = 0);
+                         input int null_mode = 0, input int resident_count = 0);
     int n, nb, np, gx, gy, gz, flags;
     bit gfx;
     int gstage, gcount, gin, gout, gvb, ginst, gnin;
@@ -1057,6 +1081,24 @@ module tb_g6lc_apu_shwave
     if (flags[4]) begin
       dbx = int'(wbuf[8]); dby = int'(wbuf[9]); dbz = int'(wbuf[10]);
       hoff = 11;
+    end
+    if (resident_count != 0) begin
+      // Retarget both LocalSize and the WorkgroupSize constant in the
+      // existing x-only shader. The original oracle is valid for its prefix.
+      int modes, sizes;
+      modes = 0; sizes = 0;
+      if (file != "localsize256_1" || nb != 2 || gx != 1 || gy != 1 || gz != 1)
+        $fatal(1,"bad residency fixture");
+      for (int p=hoff+5; p<hoff+n; p+=wbuf[p]>>16) begin
+        if (wbuf[p][31:16]==0) $fatal(1,"invalid SPIR-V word count");
+        if (wbuf[p]==32'h00060010 && wbuf[p+2]==17 && wbuf[p+3]==256) begin
+          wbuf[p+3]=resident_count; modes++;
+        end
+        if (wbuf[p]==32'h0004002b && wbuf[p+3]==256) begin
+          wbuf[p+3]=resident_count; sizes++;
+        end
+      end
+      if (modes!=1 || sizes!=1) $fatal(1,"unexpected LocalSize fixture");
     end
 
     // Mutate the validated pixel module before committing the original.
@@ -1090,6 +1132,12 @@ module tb_g6lc_apu_shwave
     // commit module words at [hoff..hoff+n)
     wr_words(hoff, n, 0);
     do_commit(n, 0, cpl);
+    if (resident_count > 256) begin
+      cmp("scanner rejected oversized X", cpl.ok, 0);
+      cmp("scanner local size fault", cpl.fault.code, APU_SH_FAULT_LOCALSIZE);
+      retire_do(0);
+      return;
+    end
     if (ebuf[0] != 0) begin                 // expected commit fault
       cmp({file, ".ok"}, {31'h0, cpl.ok}, 0);
       cmp({file, ".code"}, {24'h0, cpl.fault.code}, ebuf[0]);
@@ -1105,6 +1153,10 @@ module tb_g6lc_apu_shwave
       retire_do(0);
       return;
     end
+    if (file == "fs_color_1" || file == "fs_kill_1" || file == "vs_passthru_1")
+      cmp({file, ".keep_coord"}, {31'h0,cpl.entry.fs_skip_coord}, 0);
+    if (file == "fs_ubo_1")
+      cmp({file, ".skip_coord"}, {31'h0,cpl.entry.fs_skip_coord}, 1);
 
     // bindings → F5 aperture descriptor records + desc sideband.
     // Each entry is 5 words {set,binding,size,addr,aux} where
@@ -1297,6 +1349,68 @@ module tb_g6lc_apu_shwave
            w2++)
         mem[(gout >> 3) + w2] = '0;
     end
+    if (resident_count != 0) begin
+      cmp("entry local size", 32'(cpl.entry.lx)+1, resident_count);
+      dst_addr = wbuf[boff_w[1]+3];
+      stored = '0;
+      forbid_requests = 1;
+      if (resident_count == ShaderLanes+1) begin
+        int accepts, replies, stalls;
+        accepts=0; replies=0; stalls=0;
+        @(negedge clk);
+        work_ctype=32'(APU_VN_TYPE_VK_CMD_DISPATCH_EXT); work_imm='0; disp_slot=0; work=1;
+        for (int tick=0; tick<100; tick++) begin
+          @(posedge clk);
+          if (work && work_ready) accepts++;
+          if (work && !work_ready) stalls++;
+          if (done) begin
+            cmp("queued grid status",done_pl.code,replies==0 ? APU_SH_DONE_OK : APU_SH_DONE_UNSUPPORTED);
+            replies++;
+          end
+          @(negedge clk);
+          work=accepts<4;
+          work_ctype=accepts==2 ? 32'(APU_VN_TYPE_VK_CMD_DISPATCH_INDIRECT_EXT) :
+                     accepts==3 ? 32'(APU_VN_TYPE_VK_CMD_DISPATCH_BASE_EXT) : 32'(APU_VN_TYPE_VK_CMD_DISPATCH_EXT);
+          work_imm='0;
+          if (accepts==1) work_imm[31:0]=65536;
+          if (accepts==2) work_imm[95:64]=65537;
+          if (accepts==3) begin
+            work_imm[63:32]=65535; work_imm[159:128]=1;
+          end
+        end
+        work=0;
+        cmp("queued grid accepted",accepts,4);
+        cmp("queued grid completions",replies,4);
+        cmp("queued grid backpressure",stalls>0,1);
+      end
+      do_dispatch(0,1,1,0,dpl);
+      cmp("empty dispatch",dpl.code,APU_SH_DONE_OK);
+      forbid_requests = resident_count > Capacity;
+      check_residency = 1;
+      do_dispatch(1,1,1,0,dpl);
+      check_residency = 0; forbid_requests = 0;
+      cmp("residency status", dpl.code, resident_count > Capacity ? APU_SH_DONE_UNSUPPORTED : APU_SH_DONE_OK);
+      cmp("residency robust", dpl.robust, 0);
+      for (int i=0; i<256; i++) begin
+        automatic bit live = resident_count<=Capacity && i<resident_count;
+        cmp("invocation coverage",stored[i],live);
+        if (live) cmp("invocation value",mem[(dst_addr>>3)+i/2][32*(i%2) +: 32],ebuf[13+i]);
+      end
+      $display("RESIDENT count=%0d lanes=%0d waves=%0d stores=%0d code=%0d",resident_count,ShaderLanes,MaxWaves,$countones(stored),dpl.code);
+      retire_do(0);
+      return;
+    end
+    if ($test$plusargs("residency") && (file=="fs_color_1" || file=="vs_passthru_1")) begin
+      // The next standard vector must recover in the very same slot.
+      forbid_requests=1;
+      for (int k=0; k<3; k++) begin
+        do_gfx(gstage==0 ? APU_SH_WORK_VS : APU_SH_WORK_FS,
+               k==0 ? Capacity+1 : k==1 ? -1 : 0,gin,gout,gvb,ginst,0,0,0,dpl);
+        cmp("invalid graphics count",dpl.code,APU_SH_DONE_UNSUPPORTED);
+        cmp("rejected graphics ID",dpl.work_id,gstage==0 ? APU_SH_WORK_VS : APU_SH_WORK_FS);
+      end
+      forbid_requests=0;
+    end
 
     // dispatch
     if (gfx && (flags[5] || nm == "fs_interlock")) begin
@@ -1433,6 +1547,20 @@ module tb_g6lc_apu_shwave
       cmp({file, ".done"}, {24'h0, dpl.code}, APU_SH_DONE_OK);
     end else if (ebuf[3] == 2) begin
       cmp({file, ".done"}, {24'h0, dpl.code}, APU_SH_DONE_FAULT);
+    end
+    // The stored subgroup oracle is eight-wide. For this signed sequence
+    // [-1,2,-3,4,-5,6,-7,8] each four-lane half sums to 2 and rotates
+    // independently by three. Do not compare to an eight-lane oracle.
+    if (ShaderLanes==4 && (file=="sg_i8_add_1" || file=="sg_i8_rot_n_1")) begin
+      cmp("subgroup robust",dpl.robust,0);
+      for (int i=0; i<8; i++) begin
+        automatic int j=(i/4)*4+(i+3)%4;
+        automatic int value=(j%2==0) ? -(j+1) : j+1;
+        cmp("subgroup result",mem[(wbuf[boff_w[1]+3]>>3)+i/2][32*(i%2) +: 32],
+            file=="sg_i8_add_1" ? 2 : value);
+      end
+      retire_do(0);
+      return;
     end
     if (null_mode) begin
       // null records: every access robust-faulted but the dispatch
@@ -1983,6 +2111,18 @@ module tb_g6lc_apu_shwave
     repeat (4) @(negedge clk);
 
     is_opt = 0; cur_nidx = -1; cur_seed = 0; ou_words = 0;
+    if ($test$plusargs("residency")) begin
+      int limit;
+      limit = Capacity > 256 ? 256 : Capacity;
+      for (int l=0; l<ShaderLanes; l++) begin
+        cmp("subgroup GE",dut.gen_on.i_wave.gen_on.f_bi(APU_SH_BI_SGGEMASK,4'(l),0), (1<<ShaderLanes)-(1<<l));
+        cmp("subgroup GT",dut.gen_on.i_wave.gen_on.f_bi(APU_SH_BI_SGGTMASK,4'(l),0), (1<<ShaderLanes)-(2<<l));
+      end
+      for (int i=0; i<4; i++) begin
+        cases++;
+        run_vec("localsize256","localsize256_1",0,i==3 ? ShaderLanes+1 : limit+i-1);
+      end
+    end
     foreach (directed_names[i]) begin
       if (only_skip(directed_names[i])) continue;
       for (int s = 1; s <= n_seeds; s++) begin

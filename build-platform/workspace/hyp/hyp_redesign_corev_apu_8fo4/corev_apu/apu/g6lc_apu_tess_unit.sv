@@ -118,10 +118,23 @@ module g6lc_apu_tess_unit #(
     wire patch_disc = (dom_q == 2'd0) ? (lvl_q[0] == 7'd0 || lvl_q[1] == 7'd0 || lvl_q[2] == 7'd0)
                     : (dom_q == 2'd1) ? (lvl_q[0] == 7'd0 || lvl_q[1] == 7'd0 || lvl_q[2] == 7'd0 || lvl_q[3] == 7'd0)
                     : (lvl_q[0] == 7'd0 || lvl_q[1] == 7'd0);
-    wire [6:0] nu_cand = (dom_q == 2'd0) ? ((lvl_q[4] > lvl_q[0]) ? lvl_q[4] : lvl_q[0])
-                       : (dom_q == 2'd1) ? ((lvl_q[1] > lvl_q[3]) ? lvl_q[1] : lvl_q[3]) : lvl_q[1];
-    wire [6:0] nv_cand = (dom_q == 2'd0) ? ((lvl_q[4] > lvl_q[0]) ? lvl_q[4] : lvl_q[0])
-                       : (dom_q == 2'd1) ? ((lvl_q[0] > lvl_q[2]) ? lvl_q[0] : lvl_q[2]) : lvl_q[0];
+    // Evaluate constant reciprocal LUT per normalized level in parallel with
+    // the 7-bit max comparisons (A120 / BalanceMux: removes serial max -> 65:1 LUT chain).
+    wire [15:0] rcp_lvl_w [5];
+    for (genvar k = 0; k < 5; k++) begin : g_rcp_lvl
+      assign rcp_lvl_w[k] = RCP_LUT[lvl_q[k]];
+    end
+    wire        u_gt0_w    = (lvl_q[4] > lvl_q[0]);
+    wire        u_gt1_w    = (lvl_q[1] > lvl_q[3]);
+    wire        v_gt1_w    = (lvl_q[0] > lvl_q[2]);
+    wire [6:0]  nu_cand    = (dom_q == 2'd0) ? (u_gt0_w ? lvl_q[4] : lvl_q[0])
+                           : (dom_q == 2'd1) ? (u_gt1_w ? lvl_q[1] : lvl_q[3]) : lvl_q[1];
+    wire [6:0]  nv_cand    = (dom_q == 2'd0) ? (u_gt0_w ? lvl_q[4] : lvl_q[0])
+                           : (dom_q == 2'd1) ? (v_gt1_w ? lvl_q[0] : lvl_q[2]) : lvl_q[0];
+    wire [15:0] step_u_cnd = (dom_q == 2'd0) ? (u_gt0_w ? rcp_lvl_w[4] : rcp_lvl_w[0])
+                           : (dom_q == 2'd1) ? (u_gt1_w ? rcp_lvl_w[1] : rcp_lvl_w[3]) : rcp_lvl_w[1];
+    wire [15:0] step_v_cnd = (dom_q == 2'd0) ? (u_gt0_w ? rcp_lvl_w[4] : rcp_lvl_w[0])
+                           : (dom_q == 2'd1) ? (v_gt1_w ? rcp_lvl_w[0] : rcp_lvl_w[2]) : rcp_lvl_w[0];
 
     wire emit_st   = (st_q == T_QUAD_EMIT || st_q == T_TRI_EMIT || st_q == T_ISO_EMIT);
     wire emit_fire = emit_st && vtx_ready_i;
@@ -184,16 +197,16 @@ module g6lc_apu_tess_unit #(
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         nu_q <= 7'd1; nv_q <= 7'd1; step_u_q <= 16'hFFFF; step_v_q <= 16'hFFFF;
-      end else if (st_q == T_PREP && !patch_disc) begin
+      end else if (st_q == T_PREP) begin
         nu_q     <= nu_cand;
         nv_q     <= nv_cand;
-        step_u_q <= RCP_LUT[nu_cand];
-        step_v_q <= RCP_LUT[nv_cand];
+        step_u_q <= step_u_cnd;
+        step_v_q <= step_v_cnd;
       end
     end
 
-    wire [15:0] prep_un_w = (nu_cand <= 7'd1) ? 16'hFFFF : RCP_LUT[nu_cand];
-    wire [15:0] prep_vn_w = (nv_cand <= 7'd1) ? 16'hFFFF : RCP_LUT[nv_cand];
+    wire [15:0] prep_un_w = step_u_cnd;
+    wire [15:0] prep_vn_w = step_v_cnd;
     wire [15:0] nxt_un_w  = (iu_p1 + 7'd1 >= nu_q) ? 16'hFFFF : (u_next_q + step_u_q);
     wire [15:0] nxt_vn_w  = (iv_p1 + 7'd1 >= nv_q) ? 16'hFFFF : (v_next_q + step_v_q);
     wire [15:0] row_un_w  = (nu_q <= 7'd1) ? 16'hFFFF : step_u_q;

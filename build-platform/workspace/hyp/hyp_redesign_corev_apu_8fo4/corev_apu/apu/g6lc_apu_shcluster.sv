@@ -305,11 +305,15 @@ module g6lc_apu_shcluster
 
     wire is_disp  = (work_ctype_i == 32'(APU_VN_TYPE_VK_CMD_DISPATCH_EXT));
     wire is_dbase = (work_ctype_i == 32'(APU_VN_TYPE_VK_CMD_DISPATCH_BASE_EXT));
-    wire is_compute_work = is_disp || is_dbase;
+    wire is_compute_work = is_disp || is_dbase ||
+                           (work_ctype_i ==
+                            32'(APU_VN_TYPE_VK_CMD_DISPATCH_INDIRECT_EXT));
 
     // DispatchBase carries {bx,by,bz} in imm words 0..2 and the counts
-    // {gx,gy,gz} in words 3..5; Dispatch carries {gx,gy,gz} in words
-    // 0..2.  Only the low 16 bits of each count/base are significant.
+    // {gx,gy,gz} in words 3..5; Dispatch and Indirect (whose executor
+    // prefetches the same words) carry {gx,gy,gz} in words 0..2.
+    // Only the low 16 bits of each count/base are significant;
+    // apu_sh_grid_valid rejects unrepresentable grids before narrowing.
     wire [31:0] bx_in = is_dbase ? work_imm_i[31:0]    : 32'd0;
     wire [31:0] by_in = is_dbase ? work_imm_i[63:32]   : 32'd0;
     wire [31:0] bz_in = is_dbase ? work_imm_i[95:64]   : 32'd0;
@@ -319,7 +323,8 @@ module g6lc_apu_shcluster
 
     wire [31:0]   gx_quot = gx_in >> CIDW;             // power-of-two exact shift (0 dividers!)
     wire [CIDW-1:0] gx_rem = gx_in[CIDW-1:0];
-    wire stripe = is_compute_work && (gx_in >= 32'(ShaderCores)) &&
+    wire stripe = is_compute_work && apu_sh_grid_valid(work_imm_i, is_dbase) &&
+                  (gx_in >= 32'(ShaderCores)) &&
                   (gy_in != 32'd0) && (gz_in != 32'd0);
     wire all_wready      = &core_wready;
 

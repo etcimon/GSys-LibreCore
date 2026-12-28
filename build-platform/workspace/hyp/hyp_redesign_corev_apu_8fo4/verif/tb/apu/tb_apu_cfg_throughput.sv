@@ -478,6 +478,7 @@ module tb_apu_cfg_throughput;
     // ApuHyp8Venus: hartless hyp8 preset legal across 1x1, 1x2 SMT2, and 4x2 MC
     begin
       config_pkg::cva6_cfg_t c1x1, c1x2, c4x2;
+      apu_cfg_t dev;
       c1x1 = '0; c1x1.NrCores = 1; c1x1.NrHarts = 1;
       c1x2 = '0; c1x2.NrCores = 1; c1x2.NrHarts = 2;
       c4x2 = '0; c4x2.NrCores = 4; c4x2.NrHarts = 2;
@@ -489,6 +490,11 @@ module tb_apu_cfg_throughput;
       chk(apu_soc_legal(ApuHyp8Venus, c1x1), "ApuHyp8Venus 1x1 hyp8 scalar legal");
       chk(apu_soc_legal(ApuHyp8Venus, c1x2), "ApuHyp8Venus 1x2 hyp8 smt2 legal");
       chk(apu_soc_legal(ApuHyp8Venus, c4x2), "ApuHyp8Venus 4x2 hyp8 mc legal");
+      dev=ApuHyp8Venus; dev.ShaderLanes=4; dev.MaxWaves=32;
+      chk(!apu_soc_legal(dev,c1x1), "4x32 cannot expose Venus");
+      dev.MaxWaves=64; chk(apu_soc_legal(dev,c1x1), "4x64 Venus");
+      dev.ShaderLanes=8; dev.MaxWaves=16; chk(!apu_soc_legal(dev,c1x1), "8x16 cannot expose Venus");
+      dev.MaxWaves=32; chk(apu_soc_legal(dev,c1x1), "8x32 Venus");
     end
 
     if (fails == 0)

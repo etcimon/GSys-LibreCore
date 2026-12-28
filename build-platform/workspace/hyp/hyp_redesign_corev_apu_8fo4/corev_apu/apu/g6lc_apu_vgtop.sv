@@ -249,6 +249,10 @@ module g6lc_apu_vgtop
                     (|chain_desc_i[2]) | (|chain_desc_i[3]);
   end else begin : gen_on
 
+    if (!g6lc_apu_cfg_pkg::apu_venus_geometry_legal(ShaderLanes, MaxWaves)) begin : gen_bad_geometry
+      $error("Vulkan 1.4 requires 256 resident invocations on four or eight lanes");
+    end
+
     // shared engine interconnect — declared before the instances that
     // use them (slang requires declaration before use)
     logic            ot_req_valid, ot_cpl_valid;
@@ -397,7 +401,8 @@ module g6lc_apu_vgtop
 
     g6lc_apu_vnpump #(.Enable(1'b1), .Rings(Rings),
                       .AliveTickLog2(AliveTickLog2),
-                      .PerfClassEn(PerfCountersEn)) i_pump (
+                      .PerfClassEn(PerfCountersEn),
+                      .ShaderLanes(ShaderLanes)) i_pump (
       .clk_i(clk_i), .rst_ni(rst_ni), .testmode_i(testmode_i),
       .xs_valid_i(vc_xs_v), .xs_ready_o(vc_xs_rdy),
       .xs_desc_i(vc_xs_desc), .xs_ndesc_i(vc_xs_n),

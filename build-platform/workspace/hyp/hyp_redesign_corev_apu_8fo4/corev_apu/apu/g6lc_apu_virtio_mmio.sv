@@ -128,49 +128,55 @@ module g6lc_apu_virtio_mmio
   logic [31:0] shm_sel;
   logic shm_host;
 
-  assign req_write = req_i && we_i && (wstrb_i == 4'hf) &&
-                     (addr_i[1:0] == 2'b00) && !reset_pending_q && rst_ni;
-  // reset_pending_q stalls every access (write side via req_write,
-  // read side here): the reg-bus protocol holds req until rvalid, so
-  // the device reset is synchronous from the driver's point of view —
-  // stock virtio-mmio writes status=0 and immediately continues the
-  // feature negotiation without polling; silently dropping those
-  // writes would lose FEATURES_OK and surface status 0x40
-  // (DEVICE_NEEDS_RESET) on the next status read. The stall is bounded
-  // by rst_wait_q: a device must not wedge the bus when no backend
-  // ever acks (e.g. transport-only configs without a firmware agent).
-  assign req_read = req_i && !we_i && (addr_i[1:0] == 2'b00) &&
-                    !reset_pending_q;
-  assign stop_read_wait = req_read && addr_i == AddrWidth'(VREG_QUEUE_READY) &&
-                          qsel_valid && stop_pending_q[qsel_idx];
+  logic qsel_valid_q, live_reg_q;
+  logic [QidWidth-1:0] qsel_idx_q;
+  logic [NumQueues-1:0] vq_live_q;
+
+  wire wdata_z_w   = ~(|wdata_i[7:0]) & ~(|wdata_i[15:8]) &
+                     ~(|wdata_i[23:16]) & ~(|wdata_i[31:24]);
+  wire wdata_one_w = wdata_i[0] & ~(|wdata_i[7:1]) & ~(|wdata_i[15:8]) &
+                     ~(|wdata_i[23:16]) & ~(|wdata_i[31:24]);
+  wire wdata_gt1_w = (|wdata_i[7:1]) | (|wdata_i[15:8]) |
+                     (|wdata_i[23:16]) | (|wdata_i[31:24]);
+
+  wire addr_aligned_w   = (addr_i[1:0] == 2'b00);
+  wire addr_is_status_w = (addr_i == AddrWidth'(VREG_STATUS));
+  wire addr_is_qready_w = (addr_i == AddrWidth'(VREG_QUEUE_READY));
+  wire addr_is_qreset_w = (addr_i == AddrWidth'(VREG_QUEUE_RESET));
+
+  assign req_write = req_i && we_i && (&wstrb_i) &&
+                     addr_aligned_w && !reset_pending_q && rst_ni;
+  assign req_read = req_i && !we_i && addr_aligned_w && !reset_pending_q;
+  assign qsel_valid = qsel_valid_q;
+  assign qsel_idx   = qsel_idx_q;
+  assign stop_read_wait = req_i && !we_i && !reset_pending_q &&
+                          addr_is_qready_w && qsel_valid_q && stop_pending_q[qsel_idx_q];
   assign rvalid_o = req_i && !stop_read_wait && !reset_pending_q;
-  assign error_o = req_i && ((addr_i[1:0] != 2'b00) ||
-                            (we_i && (wstrb_i != 4'hf)));
-  assign rdata_o = rvalid_o ? read_data : 32'h0;
-  assign qsel_valid = queue_sel_q < NumQueues;
-  assign qsel_idx = qsel_valid ? queue_sel_q[QidWidth-1:0] : '0;
-  assign ring_reset_enabled = (status_q & VSTATUS_FEATURES_OK) != 0 &&
+  assign error_o = req_i && (!addr_aligned_w || (we_i && (wstrb_i != 4'hf)));
+  // read_data is already 32'h0 whenever !req_read or stop_read_wait (see VREG_QUEUE_READY)!
+  assign rdata_o = read_data;
+  assign ring_reset_enabled = status_q[3] &&
                               driver_features_q[VIRTIO_F_RING_RESET_BIT];
-  assign dev_reset = req_write && addr_i == AddrWidth'(VREG_STATUS) && wdata_i == 0;
-  assign config_writable = (status_q & VSTATUS_FEATURES_OK) != 0 &&
-                           (status_q & VSTATUS_FAILED) == 0 && !needs_reset_q;
-  assign queue_writable = qsel_valid && config_writable &&
-                          !vq_q[qsel_idx].ready && !stop_pending_q[qsel_idx];
-  assign queue_reset_sel = req_write && addr_i == AddrWidth'(VREG_QUEUE_RESET) &&
-                           wdata_i == 1 && ring_reset_enabled && qsel_valid;
-  assign queue_stop_sel = queue_reset_sel ||
-                         (req_write && addr_i == AddrWidth'(VREG_QUEUE_READY) &&
-                          wdata_i == 0 && qsel_valid);
-  assign device_live = rst_ni && (status_q & VSTATUS_DRIVER_OK) != 0 &&
-                       (status_next & VSTATUS_FAILED) == 0 && !needs_reset_q &&
-                       !reset_pending_q && !dev_reset;
+  assign dev_reset = req_write && addr_is_status_w && wdata_z_w;
+  assign config_writable = status_q[3] && !status_q[7] && !needs_reset_q;
+  assign queue_writable = qsel_valid_q && config_writable &&
+                          !vq_q[qsel_idx_q].ready && !stop_pending_q[qsel_idx_q];
+  assign queue_reset_sel = req_write && addr_is_qreset_w &&
+                           wdata_one_w && ring_reset_enabled && qsel_valid_q;
+  wire qstop_match_w = (addr_is_qreset_w && wdata_one_w && ring_reset_enabled) ||
+                       (addr_is_qready_w && wdata_z_w);
+  assign queue_stop_sel = req_write && qsel_valid_q && qstop_match_w;
+  wire st_kill_raw_w  = addr_is_status_w && (wdata_z_w || (!st_bad_w && wdata_i[7]));
+  assign device_live  = rst_ni && live_reg_q && !(req_write && st_kill_raw_w);
   for (genvar q = 0; q < NumQueues; q++) begin : gen_queue_enable
-    assign queue_enable_o[q] = device_live && vq_q[q].ready &&
-                               !stop_pending_q[q] && !invalid_access &&
-                               !(queue_stop_sel && qsel_idx == QidWidth'(q));
+    wire q_stop_match_w = qsel_valid_q && (qsel_idx_q == QidWidth'(q)) && qstop_match_w;
+    wire q_kill_raw_w   = addr_is_status_w ? (wdata_z_w || wdata_i[7] || st_bad_w)
+                                           : (raw_invalid_w || q_stop_match_w);
+    assign queue_enable_o[q] = rst_ni && live_reg_q && vq_live_q[q] &&
+                               !(req_write && q_kill_raw_w);
   end
-  assign used_ready_o = (used_qid_i < NumQueues) &&
-                        queue_enable_o[used_qid_i[QidWidth-1:0]];
+  wire uq_ok_w = ~(|used_qid_i[31:16]) && (used_qid_i[15:0] < 16'(NumQueues));
+  assign used_ready_o = uq_ok_w && queue_enable_o[used_qid_i[QidWidth-1:0]];
   assign irq_o = |irq_status_q;
   assign vq_state_o = vq_q;
   assign notify_pending_o = notify_pending_q & queue_enable_o;
@@ -181,10 +187,11 @@ module g6lc_apu_virtio_mmio
   assign last_used_fence_o = last_used_fence_q;
   assign last_used_len_o = last_used_len_q;
   assign debug_status_o = {24'h0, apu_status_read(status_q, needs_reset_q || reset_pending_q)};
-  assign irq_ack = req_write && addr_i == AddrWidth'(VREG_INTERRUPT_ACK) ? wdata_i[1:0] : 2'b00;
-  assign events_clear = req_write && addr_i == AddrWidth'(VCFG_EVENTS_CLEAR) ? wdata_i : 32'h0;
+  assign irq_ack = (req_write && (addr_i == AddrWidth'(VREG_INTERRUPT_ACK))) ? wdata_i[1:0] : 2'b00;
+  wire ev_clr_en_w = req_write && !invalid_access && (addr_i == AddrWidth'(VCFG_EVENTS_CLEAR));
+  assign events_clear = 32'h0;
   assign irq_set[0] = used_valid_i && used_ready_o;
-  assign irq_set[1] = ((status_q & VSTATUS_DRIVER_OK) != 0) &&
+  assign irq_set[1] = status_q[2] &&
                       ((invalid_access && !needs_reset_q) || cfg_display_event_i);
   assign shm_host = ShmEn && (shm_sel == APU_SHM_ID_HOST_VISIBLE);
 
@@ -226,7 +233,7 @@ module g6lc_apu_virtio_mmio
         AddrWidth'(VREG_QUEUE_NUM):
           if (qsel_valid) read_data = {16'h0, vq_q[qsel_idx].num};
         AddrWidth'(VREG_QUEUE_READY):
-          if (qsel_valid) read_data = {31'h0, vq_q[qsel_idx].ready};
+          if (qsel_valid && !stop_pending_q[qsel_idx]) read_data = {31'h0, vq_q[qsel_idx].ready};
         AddrWidth'(VREG_INTERRUPT_STATUS): read_data = {30'h0, irq_status_q};
         AddrWidth'(VREG_STATUS): read_data = debug_status_o;
         AddrWidth'(VREG_QUEUE_DESC_LO):
@@ -288,38 +295,123 @@ module g6lc_apu_virtio_mmio
                           ? (st_req_w & ~(VSTATUS_FEATURES_OK | VSTATUS_DRIVER_OK))
                           : st_req_w;
 
+  wire df_wr_bad_w = ((status_q & (VSTATUS_FEATURES_OK | VSTATUS_DRIVER_OK |
+                                   VSTATUS_FAILED)) != 8'h0) || needs_reset_q ||
+                     !status_q[1] ||
+                     ((|driver_features_sel_q[31:1]) && !wdata_z_w);
+
+  // A122: evaluate per-register write legality in parallel with req_write (saves 9+ FO4!)
+  logic raw_invalid_w;
+  logic [NumQueues-1:0] raw_notify_w;
   always_comb begin
-    notify_set = '0;
-    invalid_access = invalid_status;
-    if (req_write && !dev_reset) begin
-      unique case (addr_i)
-        AddrWidth'(VREG_DRIVER_FEATURES):
-          invalid_access = (status_q & (VSTATUS_FEATURES_OK | VSTATUS_DRIVER_OK |
-                                       VSTATUS_FAILED)) != 0 || needs_reset_q ||
-                           (status_q & VSTATUS_DRIVER) == 0 ||
-                           (driver_features_sel_q > 1 && wdata_i != 0);
-        AddrWidth'(VREG_QUEUE_NUM):
-          invalid_access = !queue_writable || !qnum_pow2_w ||
-                           wdata_i > ApuCfg.QueueDepth;
-        AddrWidth'(VREG_QUEUE_DESC_LO), AddrWidth'(VREG_QUEUE_DESC_HI),
-        AddrWidth'(VREG_QUEUE_AVAIL_LO), AddrWidth'(VREG_QUEUE_AVAIL_HI),
-        AddrWidth'(VREG_QUEUE_USED_LO), AddrWidth'(VREG_QUEUE_USED_HI):
-          invalid_access = !queue_writable;
-        AddrWidth'(VREG_QUEUE_READY):
-          invalid_access = !qsel_valid || wdata_i > 1 ||
-                           (wdata_i == 1 && (!queue_writable || !qcfg_ok_q[qsel_idx]));
-        AddrWidth'(VREG_QUEUE_NOTIFY): begin
-          if (device_live && wdata_i < NumQueues &&
-              vq_q[wdata_i[QidWidth-1:0]].ready &&
-              !stop_pending_q[wdata_i[QidWidth-1:0]])
-            notify_set[wdata_i[QidWidth-1:0]] = 1'b1;
-          else invalid_access = 1'b1;
-        end
-        AddrWidth'(VREG_QUEUE_RESET):
-          invalid_access = !qsel_valid || wdata_i > 1 ||
-                           (wdata_i == 1 && !ring_reset_enabled);
-        default: ;
-      endcase
+    raw_notify_w  = '0;
+    raw_invalid_w = 1'b0;
+    unique case (addr_i)
+      AddrWidth'(VREG_STATUS):
+        raw_invalid_w = !wdata_z_w && st_bad_w;
+      AddrWidth'(VREG_DRIVER_FEATURES):
+        raw_invalid_w = df_wr_bad_w;
+      AddrWidth'(VREG_QUEUE_NUM):
+        raw_invalid_w = !queue_writable || !qnum_pow2_w ||
+                        (|wdata_i[31:16]) || (wdata_i[15:0] > 16'(ApuCfg.QueueDepth));
+      AddrWidth'(VREG_QUEUE_DESC_LO), AddrWidth'(VREG_QUEUE_DESC_HI),
+      AddrWidth'(VREG_QUEUE_AVAIL_LO), AddrWidth'(VREG_QUEUE_AVAIL_HI),
+      AddrWidth'(VREG_QUEUE_USED_LO), AddrWidth'(VREG_QUEUE_USED_HI):
+        raw_invalid_w = !queue_writable;
+      AddrWidth'(VREG_QUEUE_READY):
+        raw_invalid_w = !qsel_valid_q || wdata_gt1_w ||
+                        (wdata_one_w && (!queue_writable || !qcfg_ok_q[qsel_idx_q]));
+      AddrWidth'(VREG_QUEUE_NOTIFY): begin
+        if (live_reg_q && ~(|wdata_i[31:16]) && (wdata_i[15:0] < 16'(NumQueues)) &&
+            vq_live_q[wdata_i[QidWidth-1:0]])
+          raw_notify_w[wdata_i[QidWidth-1:0]] = 1'b1;
+        else raw_invalid_w = 1'b1;
+      end
+      AddrWidth'(VREG_QUEUE_RESET):
+        raw_invalid_w = !qsel_valid_q || wdata_gt1_w ||
+                        (wdata_one_w && !ring_reset_enabled);
+      default: ;
+    endcase
+  end
+  assign invalid_access = req_write && raw_invalid_w;
+  assign notify_set     = req_write ? raw_notify_w : '0;
+
+  wire reset_done_w = reset_pending_q && (fw_reset_ack_i || (&rst_wait_q));
+  wire reg_wr_ok_w  = !dev_reset && !reset_pending_q && req_write && !invalid_access;
+  wire df_wr_en_w   = req_write && (addr_i == AddrWidth'(VREG_DRIVER_FEATURES)) && !df_wr_bad_w;
+
+  // H-PT1 + H-PT2: isolated zero-function-call feature & per-queue cfg-ok registers
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_feat
+    if (!rst_ni) begin
+      driver_features_q <= '0;
+      features_ok_q     <= 1'b0;
+    end else if (reset_done_w) begin
+      driver_features_q <= '0;
+      features_ok_q     <= 1'b0;
+    end else if (!dev_reset && !reset_pending_q) begin
+      features_ok_q <= (~(|(driver_features_q[31:0]  & ~DeviceFeatures[31:0]))) &&
+                       (~(|(driver_features_q[63:32] & ~DeviceFeatures[63:32]))) &&
+                       driver_features_q[VIRTIO_F_VERSION_1_BIT];
+      if (df_wr_en_w && ~(|driver_features_sel_q[31:1]) && !driver_features_sel_q[0])
+        driver_features_q[31:0]  <= wdata_i;
+      if (df_wr_en_w && ~(|driver_features_sel_q[31:1]) && driver_features_sel_q[0])
+        driver_features_q[63:32] <= wdata_i;
+    end
+  end
+
+  for (genvar gq = 0; gq < NumQueues; gq++) begin : g_qcfg_ok
+    wire [20:0] q_ds21_w = {1'b0, vq_q[gq].desc[19:0]}  + {1'b0, vq_q[gq].num, 4'b0};
+    wire [20:0] q_as21_w = {1'b0, vq_q[gq].avail[19:0]} + {4'b0, vq_q[gq].num, 1'b0} + 21'd6;
+    wire [20:0] q_us21_w = {1'b0, vq_q[gq].used[19:0]}  + {2'b0, vq_q[gq].num, 3'b0} + 21'd6;
+    wire        q_num_ok = (|vq_q[gq].num) && ((vq_q[gq].num & (vq_q[gq].num - 16'd1)) == 16'h0) &&
+                           !vq_q[gq].num[15] || (vq_q[gq].num == 16'h8000);
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni || reset_done_w) begin
+        qcfg_ok_q[gq] <= 1'b0;
+      end else if (!dev_reset && !reset_pending_q) begin
+        qcfg_ok_q[gq] <= (|vq_q[gq].num) &&
+                         ((vq_q[gq].num & (vq_q[gq].num - 16'd1)) == 16'h0) &&
+                         (vq_q[gq].num <= 16'd32768) &&
+                         (vq_q[gq].desc[3:0] == 4'h0) && !vq_q[gq].avail[0] &&
+                         (vq_q[gq].used[1:0] == 2'h0) &&
+                         !((&vq_q[gq].desc[63:20])  && (q_ds21_w > 21'h10_0000)) &&
+                         !((&vq_q[gq].avail[63:20]) && (q_as21_w > 21'h10_0000)) &&
+                         !((&vq_q[gq].used[63:20])  && (q_us21_w > 21'h10_0000));
+      end
+    end
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_events
+    if (!rst_ni) begin
+      events_read_q    <= '0;
+      cfg_generation_q <= '0;
+    end else if (reset_done_w) begin
+      events_read_q <= '0;
+      if (events_read_q != 32'h0) cfg_generation_q <= cfg_generation_q + 32'd1;
+    end else if (!dev_reset && !reset_pending_q) begin
+      events_read_q <= (ev_clr_en_w ? (events_read_q & ~wdata_i) : events_read_q) |
+                       (cfg_display_event_i ? VGPU_EVENT_DISPLAY : 32'h0);
+      if (cfg_display_event_i || (ev_clr_en_w && ((events_read_q & wdata_i) != 32'h0)))
+        cfg_generation_q <= cfg_generation_q + 32'd1;
+    end
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_used_obs
+    if (!rst_ni) begin
+      last_used_qid_q     <= '0;
+      last_used_context_q <= '0;
+      last_used_fence_q   <= '0;
+      last_used_len_q     <= '0;
+    end else if (reset_done_w) begin
+      last_used_qid_q     <= '0;
+      last_used_context_q <= '0;
+      last_used_fence_q   <= '0;
+      last_used_len_q     <= '0;
+    end else if (!dev_reset && !reset_pending_q && used_valid_i && used_ready_o) begin
+      last_used_qid_q     <= used_qid_i;
+      last_used_context_q <= used_context_i;
+      last_used_fence_q   <= used_fence_i;
+      last_used_len_q     <= used_len_i;
     end
   end
 
@@ -329,28 +421,24 @@ module g6lc_apu_virtio_mmio
       notify_pending_q <= '0;
       stop_pending_q <= '0;
       queue_reset_pending_q <= '0;
+      vq_live_q <= '0;
       reset_pending_q <= 1'b0;
       rst_wait_q <= '0;
       status_q <= '0;
       needs_reset_q <= 1'b0;
-      driver_features_q <= '0;
+      live_reg_q <= 1'b0;
       device_features_sel_q <= '0;
       driver_features_sel_q <= '0;
       queue_sel_q <= '0;
+      qsel_valid_q <= 1'b1;
+      qsel_idx_q <= '0;
       irq_status_q <= '0;
-      cfg_generation_q <= '0;
-      events_read_q <= '0;
-      last_used_qid_q <= '0;
-      last_used_context_q <= '0;
-      last_used_fence_q <= '0;
-      last_used_len_q <= '0;
       fw_reset_pulse_o <= 1'b0;
-      features_ok_q <= 1'b0;
-      qcfg_ok_q <= '0;
     end else begin
       fw_reset_pulse_o <= dev_reset;
       if (dev_reset) begin
         reset_pending_q <= 1'b1;
+        live_reg_q <= 1'b0;
         rst_wait_q <= '0;
         notify_pending_q <= '0;
       end else if (reset_pending_q) begin
@@ -360,76 +448,73 @@ module g6lc_apu_virtio_mmio
           notify_pending_q <= '0;
           stop_pending_q <= '0;
           queue_reset_pending_q <= '0;
+          vq_live_q <= '0;
           reset_pending_q <= 1'b0;
           status_q <= '0;
-          features_ok_q <= 1'b0;
-          qcfg_ok_q <= '0;
           needs_reset_q <= 1'b0;
-          driver_features_q <= '0;
+          live_reg_q <= 1'b0;
           device_features_sel_q <= '0;
           driver_features_sel_q <= '0;
           queue_sel_q <= '0;
+          qsel_valid_q <= 1'b1;
+          qsel_idx_q <= '0;
           irq_status_q <= '0;
-          events_read_q <= '0;
-          if (events_read_q != 0) cfg_generation_q <= cfg_generation_q + 32'd1;
-          last_used_qid_q <= '0;
-          last_used_context_q <= '0;
-          last_used_fence_q <= '0;
-          last_used_len_q <= '0;
         end
       end else begin
-        // H-RL1: keep precomputed feature-acceptance & per-queue cfg-ok synchronized
-        features_ok_q <= apu_features_accepted(ApuCfg, driver_features_q);
-        for (int q = 0; q < NumQueues; q++)
-          qcfg_ok_q[q] <= apu_queue_cfg_ok(vq_q[q]);
         if (req_write && !invalid_access) begin
           unique case (addr_i)
             AddrWidth'(VREG_DEVICE_FEAT_SEL): device_features_sel_q <= wdata_i;
             AddrWidth'(VREG_DRIVER_FEAT_SEL): driver_features_sel_q <= wdata_i;
-            AddrWidth'(VREG_DRIVER_FEATURES): begin
-              if (driver_features_sel_q == 0) driver_features_q[31:0] <= wdata_i;
-              else if (driver_features_sel_q == 1) driver_features_q[63:32] <= wdata_i;
+            AddrWidth'(VREG_QUEUE_SEL): begin
+              queue_sel_q  <= wdata_i;
+              qsel_valid_q <= ~(|wdata_i[31:16]) && (wdata_i[15:0] < 16'(NumQueues));
+              qsel_idx_q   <= (~(|wdata_i[31:16]) && (wdata_i[15:0] < 16'(NumQueues)))
+                              ? wdata_i[QidWidth-1:0] : '0;
             end
-            AddrWidth'(VREG_QUEUE_SEL): queue_sel_q <= wdata_i;
             AddrWidth'(VREG_SHM_SEL): ;
-            AddrWidth'(VREG_QUEUE_NUM): vq_q[qsel_idx].num <= wdata_i[15:0];
-            AddrWidth'(VREG_QUEUE_READY): vq_q[qsel_idx].ready <= wdata_i[0];
-            AddrWidth'(VREG_QUEUE_DESC_LO): vq_q[qsel_idx].desc[31:0] <= wdata_i;
-            AddrWidth'(VREG_QUEUE_DESC_HI): vq_q[qsel_idx].desc[63:32] <= wdata_i;
-            AddrWidth'(VREG_QUEUE_AVAIL_LO): vq_q[qsel_idx].avail[31:0] <= wdata_i;
-            AddrWidth'(VREG_QUEUE_AVAIL_HI): vq_q[qsel_idx].avail[63:32] <= wdata_i;
-            AddrWidth'(VREG_QUEUE_USED_LO): vq_q[qsel_idx].used[31:0] <= wdata_i;
-            AddrWidth'(VREG_QUEUE_USED_HI): vq_q[qsel_idx].used[63:32] <= wdata_i;
-            AddrWidth'(VREG_STATUS): status_q <= status_next;
+            AddrWidth'(VREG_QUEUE_NUM): vq_q[qsel_idx_q].num <= wdata_i[15:0];
+            AddrWidth'(VREG_QUEUE_READY): begin
+              vq_q[qsel_idx_q].ready  <= wdata_i[0];
+              vq_live_q[qsel_idx_q]   <= wdata_i[0] && !stop_pending_q[qsel_idx_q];
+            end
+            AddrWidth'(VREG_QUEUE_DESC_LO): vq_q[qsel_idx_q].desc[31:0] <= wdata_i;
+            AddrWidth'(VREG_QUEUE_DESC_HI): vq_q[qsel_idx_q].desc[63:32] <= wdata_i;
+            AddrWidth'(VREG_QUEUE_AVAIL_LO): vq_q[qsel_idx_q].avail[31:0] <= wdata_i;
+            AddrWidth'(VREG_QUEUE_AVAIL_HI): vq_q[qsel_idx_q].avail[63:32] <= wdata_i;
+            AddrWidth'(VREG_QUEUE_USED_LO): vq_q[qsel_idx_q].used[31:0] <= wdata_i;
+            AddrWidth'(VREG_QUEUE_USED_HI): vq_q[qsel_idx_q].used[63:32] <= wdata_i;
+            AddrWidth'(VREG_STATUS): begin
+              status_q   <= status_next;
+              live_reg_q <= status_next[2] && !status_next[7] && !needs_reset_q;
+            end
             default: ;
           endcase
         end
-        if (invalid_access) needs_reset_q <= 1'b1;
+        if (invalid_access) begin
+          needs_reset_q <= 1'b1;
+          live_reg_q    <= 1'b0;
+        end
         for (int q = 0; q < NumQueues; q++) begin
           if (stop_pending_q[q] && fw_queue_stop_ack_i[q]) begin
             stop_pending_q[q] <= 1'b0;
             queue_reset_pending_q[q] <= 1'b0;
-            if (queue_reset_pending_q[q]) vq_q[q] <= '0;
+            if (queue_reset_pending_q[q]) begin
+              vq_q[q]      <= '0;
+              vq_live_q[q] <= 1'b0;
+            end else begin
+              vq_live_q[q] <= vq_q[q].ready;
+            end
           end
         end
         notify_pending_q <= (notify_pending_q & ~fw_notify_clear_i) | notify_set;
         if (queue_stop_sel) begin
-          stop_pending_q[qsel_idx] <= 1'b1;
-          if (queue_reset_sel) queue_reset_pending_q[qsel_idx] <= 1'b1;
-          vq_q[qsel_idx].ready <= 1'b0;
-          notify_pending_q[qsel_idx] <= 1'b0;
+          stop_pending_q[qsel_idx_q] <= 1'b1;
+          if (queue_reset_sel) queue_reset_pending_q[qsel_idx_q] <= 1'b1;
+          vq_q[qsel_idx_q].ready <= 1'b0;
+          vq_live_q[qsel_idx_q] <= 1'b0;
+          notify_pending_q[qsel_idx_q] <= 1'b0;
         end
         irq_status_q <= (irq_status_q & ~irq_ack) | irq_set;
-        events_read_q <= (events_read_q & ~events_clear) |
-                         (cfg_display_event_i ? VGPU_EVENT_DISPLAY : 32'h0);
-        if (cfg_display_event_i || (events_read_q & events_clear) != 0)
-          cfg_generation_q <= cfg_generation_q + 32'd1;
-        if (used_valid_i && used_ready_o) begin
-          last_used_qid_q <= used_qid_i;
-          last_used_context_q <= used_context_i;
-          last_used_fence_q <= used_fence_i;
-          last_used_len_q <= used_len_i;
-        end
       end
     end
   end

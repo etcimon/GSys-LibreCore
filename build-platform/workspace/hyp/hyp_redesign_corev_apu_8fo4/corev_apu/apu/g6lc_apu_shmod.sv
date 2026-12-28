@@ -191,12 +191,12 @@ module g6lc_apu_shmod
 
     // ---- FSM state ------------------------------------------------------
     typedef enum logic [4:0] {
-      S_IDLE, S_CLR, S_HDR, S_IW, S_W0, S_LD, S_OP,
-      S_DRC, S_MDC, S_TYC, S_CON, S_VRB, S_RES, S_BRC, S_ENT, S_DONE,
-      S_PTS, S_BRP, S_MDF
+      S_IDLE, S_CLR, S_HDR, S_IW, S_IW_END, S_W0, S_W0D, S_LD, S_DEC, S_OP,
+      S_DRC, S_MDC, S_TYC, S_TYC_K, S_CON, S_CCAT, S_WGS0, S_WGS, S_M16_WG, S_VRB, S_VRB2,
+      S_RES, S_RES_GO, S_BRC, S_ENT, S_DONE, S_PTS, S_BRP, S_MDF0, S_MDF
     } st_e;
-    st_e st_q;
-    logic [2:0]  slot_q;
+    st_e st_q, st_io_q;
+    logic [2:0]  slot_q, slot_a_q, slot_b_q, slot_c_q, slot_d_q, slot_e_q;
     logic [15:0] nw_q, at_q, i_q, nl_q;
     logic [31:0] w0_q;
     logic [31:0] ops_q [OPB];
@@ -229,6 +229,7 @@ module g6lc_apu_shmod
     // entry.fs_pcoord tells the rasterizer to emit the 8 B {s,t} vec2
     // at FS-in record +168 for point-primitive fragments
     logic        fs_pcoord_q;
+    logic        fs_coord_q;
     typedef enum logic [3:0] { IlOff, IlCap, IlExt, IlMode, IlBody,
                                IlHeld, IlReleased, IlReturn, IlDone } il_e;
     il_e il_q, il_d;
@@ -282,66 +283,36 @@ module g6lc_apu_shmod
     logic [7:0]  in_mask_q, out_mask_q;
     logic [3:0]  vfl_q;
     logic [6:0]  md_n_q;
-    // forward-branch check queue (H-PT1 + H-PT2: single-port row-local flops!)
+    // forward-branch & call check queues (H-PT1 + H-PT2: 1-cycle deferred dw_br_q / dw_cl_q!)
     logic [15:0] br_at_q [BRN];
     logic [9:0]  br_tg_q [BRN];
     logic [7:0]  br_n_q;
     logic [4:0]  br_k_q, br_kn_q;
     st_e         br_ret_q;
     logic        br_adv_at_q;
-    logic        br_push_v_w;
-    logic [9:0]  br_push_tg_w;
-    always_comb begin
-      br_push_v_w  = 1'b0;
-      br_push_tg_w = '0;
-      if (st_q == S_BRP) begin
-        br_push_v_w  = 1'b1;
-        br_push_tg_w = (opc_q == 16'd246) ? ops_q[1][9:0] :
-                       (opc_q == 16'd250) ? ops_q[2][9:0] :
-                                            ops_q[3 + {br_k_q[3:0], 1'b0}][9:0];
-      end else if (st_q == S_OP) begin
-        unique case (opc_q)
-          16'd245: if (!(wc_q < 3 || ((wc_q - 3) & 16'd1) != 0 ||
-                         ((wc_q - 3) >> 1) > 4 ||
-                         br_n_q + 8'((wc_q - 3) >> 1) > 8'(BRN)) &&
-                       id_ok1 && (((wc_q - 3) >> 1) != 0)) begin
-            br_push_v_w  = 1'b1;
-            br_push_tg_w = ops_q[3][9:0];
-          end
-          16'd246: if (!(lp_n_q >= 4'(CFD) || br_n_q + 8'd2 > 8'(BRN))) begin
-            br_push_v_w  = 1'b1;
-            br_push_tg_w = ops_q[0][9:0];
-          end
-          16'd247: if (!(br_n_q >= 8'(BRN))) begin
-            br_push_v_w  = 1'b1;
-            br_push_tg_w = ops_q[0][9:0];
-          end
-          16'd249: if (!(br_n_q >= 8'(BRN)) && id_ok0) begin
-            br_push_v_w  = 1'b1;
-            br_push_tg_w = ops_q[0][9:0];
-          end
-          16'd250: if ((mp_q || tg_is_lc(ops_q[1][9:0]) || tg_is_lc(ops_q[2][9:0])) &&
-                       !(br_n_q + 8'd2 > 8'(BRN))) begin
-            br_push_v_w  = 1'b1;
-            br_push_tg_w = ops_q[1][9:0];
-          end
-          16'd251: if (sw_merge_free() && !(wc_q < 3 ||
-                       br_n_q + 8'(((wc_q - 3) >> 1) + 1) > 8'(BRN))) begin
-            br_push_v_w  = 1'b1;
-            br_push_tg_w = ops_q[1][9:0];
-          end
-          default: ;
-        endcase
-      end
-    end
+    logic        dw_br_q, dw_cl_q;
+    logic [6:0]  dw_br_idx_q, dw_cl_idx_q;
+    logic [15:0] dw_br_at_q, dw_cl_at_q;
+    logic [9:0]  dw_br_tg_q, dw_cl_id_q;
     for (genvar gb = 0; gb < BRN; gb++) begin : g_br_row
       always_ff @(posedge clk_i or negedge rst_ni) begin
         if (!rst_ni) begin
           br_at_q[gb] <= '0;
           br_tg_q[gb] <= '0;
-        end else if (br_push_v_w && (br_n_q[6:0] == 7'(gb))) begin
-          br_at_q[gb] <= at_q;
-          br_tg_q[gb] <= br_push_tg_w;
+        end else if (dw_br_q && (dw_br_idx_q == 7'(gb))) begin
+          br_at_q[gb] <= dw_br_at_q;
+          br_tg_q[gb] <= dw_br_tg_q;
+        end
+      end
+    end
+    for (genvar gc = 0; gc < CLN; gc++) begin : g_cl_row
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni) begin
+          cl_at_q[gc] <= '0;
+          cl_id_q[gc] <= '0;
+        end else if (dw_cl_q && (dw_cl_idx_q == 7'(gc))) begin
+          cl_at_q[gc] <= dw_cl_at_q;
+          cl_id_q[gc] <= dw_cl_id_q;
         end
       end
     end
@@ -767,59 +738,59 @@ module g6lc_apu_shmod
       end else begin
         if (dw_rm_q) begin
           rm_req = 1'b1; rm_we = 1'b1;
-          rm_addr = {slot_q, dw_rm_id_q}; rm_wdata = dw_rm_w_q;
+          rm_addr = {slot_c_q, dw_rm_id_q}; rm_wdata = dw_rm_w_q;
         end
         if (dw_bk_q) begin
           bk_req = 1'b1; bk_we = 1'b1;
-          bk_addr = {slot_q, dw_bk_id_q}; bk_wdata = dw_bk_w_q;
+          bk_addr = {slot_c_q, dw_bk_id_q}; bk_wdata = dw_bk_w_q;
         end
         if (dw_ph_q) begin
           ph_req = 1'b1; ph_we = 1'b1;
-          ph_addr = {slot_q, dw_ph_id_q}; ph_wdata = dw_ph_w_q;
+          ph_addr = {slot_d_q, dw_ph_id_q}; ph_wdata = dw_ph_w_q;
         end
         if (dw_fn_q) begin
           fu_req = 1'b1; fu_we = 1'b1;
-          fu_addr = {slot_q, dw_fn_id_q}; fu_wdata = dw_fn_w_q;
+          fu_addr = {slot_e_q, dw_fn_id_q}; fu_wdata = dw_fn_w_q;
         end
         if (dw_pt_q) begin
           pt_req = 1'b1; pt_we = 1'b1;
-          pt_addr = {slot_q, dw_pt_id_q}; pt_wdata = dw_pt_w_q;
+          pt_addr = {slot_e_q, dw_pt_id_q}; pt_wdata = dw_pt_w_q;
         end
-        unique case (st_q)
+        unique case (st_io_q)
           S_CLR: begin
-            ty_req = 1'b1; ty_we = 1'b1; ty_addr = {slot_q, clr_q};
-            co_req = 1'b1; co_we = 1'b1; co_addr = {slot_q, clr_q};
-            de_req = 1'b1; de_we = 1'b1; de_addr = {slot_q, clr_q};
-            va_req = 1'b1; va_we = 1'b1; va_addr = {slot_q, clr_q};
-            rm_req = 1'b1; rm_we = 1'b1; rm_addr = {slot_q, clr_q};
-            bk_req = 1'b1; bk_we = 1'b1; bk_addr = {slot_q, clr_q};
+            ty_req = 1'b1; ty_we = 1'b1; ty_addr = {slot_a_q, clr_q};
+            co_req = 1'b1; co_we = 1'b1; co_addr = {slot_a_q, clr_q};
+            de_req = 1'b1; de_we = 1'b1; de_addr = {slot_b_q, clr_q};
+            va_req = 1'b1; va_we = 1'b1; va_addr = {slot_b_q, clr_q};
+            rm_req = 1'b1; rm_we = 1'b1; rm_addr = {slot_c_q, clr_q};
+            bk_req = 1'b1; bk_we = 1'b1; bk_addr = {slot_c_q, clr_q};
             if (clr_q < 10'(ShaderMembers)) begin
               mb_req = 1'b1; mb_we = 1'b1;
-              mb_addr = {slot_q, clr_q[MW-1:0]};
+              mb_addr = {slot_d_q, clr_q[MW-1:0]};
             end
             if (clr_q < 10'(ShaderInit)) begin
               in_req = 1'b1; in_we = 1'b1;
-              in_addr = {slot_q, clr_q[INW-1:0]};
+              in_addr = {slot_d_q, clr_q[INW-1:0]};
             end
-            ph_req = 1'b1; ph_we = 1'b1; ph_addr = {slot_q, clr_q};
-            fu_req = 1'b1; fu_we = 1'b1; fu_addr = {slot_q, clr_q};
+            ph_req = 1'b1; ph_we = 1'b1; ph_addr = {slot_d_q, clr_q};
+            fu_req = 1'b1; fu_we = 1'b1; fu_addr = {slot_e_q, clr_q};
             if (clr_q < 10'(MaxFuncs * MaxParams)) begin
               pt_req = 1'b1; pt_we = 1'b1;
-              pt_addr = {slot_q, PTW'(clr_q)};
+              pt_addr = {slot_e_q, PTW'(clr_q)};
             end
           end
           S_HDR: begin
-            pr_req = (i_q < 5); pr_addr = {slot_q, PW'(i_q)};
+            pr_req = (i_q < 5); pr_addr = {slot_e_q, PW'(i_q)};
           end
           S_IW: begin
-            pr_req = 1'b1; pr_addr = {slot_q, at_q[LSW-1:0]};
+            pr_req = 1'b1; pr_addr = {slot_e_q, at_q[LSW-1:0]};
           end
           S_LD: begin
             pr_req = (i_q < nl_q);
-            pr_addr = {slot_q, ld_sum[LSW-1:0]};
+            pr_addr = {slot_e_q, ld_sum[LSW-1:0]};
           end
           S_DRC: begin
-            de_req = 1'b1; de_addr = {slot_q, ops_q[0][9:0]};
+            de_req = 1'b1; de_addr = {slot_b_q, ops_q[0][9:0]};
             if (ph_q == 1) begin
               de_we = 1'b1;
               // builtin field defaults to 8'hFF (Python
@@ -868,10 +839,10 @@ module g6lc_apu_shmod
               25,27: begin
                 if (ph_q == 0) begin
                   ty_req = 1'b1;
-                  ty_addr = {slot_q, ops_q[1][9:0]};
+                  ty_addr = {slot_a_q, ops_q[1][9:0]};
                 end else if (ph_q == 2) begin
                   ty_req = 1'b1; ty_we = 1'b1;
-                  ty_addr = {slot_q, ops_q[0][9:0]};
+                  ty_addr = {slot_a_q, ops_q[0][9:0]};
                   // IMG row: sign = depth, comps[0] = arrayed,
                   // cols[1:0] = sampled (1 sampled / 2 storage),
                   // nm = dim (nmemb unused for images; ty_nmemb[28:25])
@@ -888,7 +859,7 @@ module g6lc_apu_shmod
               26: begin
                 if (ph_q == 1) begin
                   ty_req = 1'b1; ty_we = 1'b1;
-                  ty_addr = {slot_q, ops_q[0][9:0]};
+                  ty_addr = {slot_a_q, ops_q[0][9:0]};
                   ty_wdata = mk_type(APU_SH_TK_SAMP, 1'b0, 3'h0, 3'h0,
                                      4'h0, 10'h0, 4'h0, 16'h0, 16'h0,
                                      16'd4, 16'h0, APU_SH_EC_NONE);
@@ -897,11 +868,11 @@ module g6lc_apu_shmod
               23,24,32: begin
                 if (ph_q == 0) begin
                   ty_req = 1'b1;
-                  ty_addr = {slot_q,
+                  ty_addr = {slot_a_q,
                              ops_q[(opc_q == 32) ? 2 : 1][9:0]};
                 end else if (ph_q == 2) begin
                   ty_req = 1'b1; ty_we = 1'b1;
-                  ty_addr = {slot_q, ops_q[0][9:0]};
+                  ty_addr = {slot_a_q, ops_q[0][9:0]};
                   unique case (opc_q)
                     23: begin
                       // element-packed byte size + sign: narrow
@@ -932,15 +903,15 @@ module g6lc_apu_shmod
               28: begin
                 unique case (ph_q)
                   0: begin ty_req = 1'b1;
-                       ty_addr = {slot_q, ops_q[1][9:0]}; end
+                       ty_addr = {slot_a_q, ops_q[1][9:0]}; end
                   2: begin rm_req = 1'b1;
-                       rm_addr = {slot_q, ops_q[2][9:0]}; end
+                       rm_addr = {slot_c_q, ops_q[2][9:0]}; end
                   3: begin co_req = 1'b1;
-                       co_addr = {slot_q, ops_q[2][9:0]}; end
+                       co_addr = {slot_a_q, ops_q[2][9:0]}; end
                   4: begin de_req = 1'b1;
-                       de_addr = {slot_q, ops_q[0][9:0]}; end
+                       de_addr = {slot_b_q, ops_q[0][9:0]}; end
                   6: begin ty_req = 1'b1; ty_we = 1'b1;
-                       ty_addr = {slot_q, ops_q[0][9:0]};
+                       ty_addr = {slot_a_q, ops_q[0][9:0]};
                        ty_wdata = mk_type(APU_SH_TK_ARRAY, 0, 0, 0, 0,
                                    ops_q[1][9:0], 0, lw_q, sz_q,
                                    esize_q, stride_q, APU_SH_EC_NONE); end
@@ -950,11 +921,11 @@ module g6lc_apu_shmod
               29: begin
                 unique case (ph_q)
                   0: begin ty_req = 1'b1;
-                       ty_addr = {slot_q, ops_q[1][9:0]}; end
+                       ty_addr = {slot_a_q, ops_q[1][9:0]}; end
                   2: begin de_req = 1'b1;
-                       de_addr = {slot_q, ops_q[0][9:0]}; end
+                       de_addr = {slot_b_q, ops_q[0][9:0]}; end
                   4: begin ty_req = 1'b1; ty_we = 1'b1;
-                       ty_addr = {slot_q, ops_q[0][9:0]};
+                       ty_addr = {slot_a_q, ops_q[0][9:0]};
                        ty_wdata = mk_type(APU_SH_TK_RARRAY, 0, 0, 0, 0,
                                    ops_q[1][9:0], 0, 0, 0, 0,
                                    stride_q, APU_SH_EC_NONE); end
@@ -964,11 +935,11 @@ module g6lc_apu_shmod
               30: begin
                 if (!ph_q[0] && (ph_q >> 1) < 6'(wc_q - 2)) begin
                   ty_req = 1'b1;
-                  ty_addr = {slot_q, ops_q[1 + (ph_q >> 1)][9:0]};
+                  ty_addr = {slot_a_q, ops_q[1 + (ph_q >> 1)][9:0]};
                 end
                 if (ph_q[0] && (ph_q >> 1) < 6'(wc_q - 2)) begin
                   mb_req = 1'b1; mb_we = 1'b1;
-                  mb_addr = {slot_q, MW'(n_memb_q + (ph_q >> 1))};
+                  mb_addr = {slot_d_q, MW'(n_memb_q + (ph_q >> 1))};
                   // [63:50]: the member's word offset inside a VALUE of
                   // the struct (logical image) — lw_q before this member.
                   // [15:0] off = memb_rec_off: builtin members carry their
@@ -979,7 +950,7 @@ module g6lc_apu_shmod
                 end
                 if (ph_q == 6'(2 * (wc_q - 2))) begin
                   ty_req = 1'b1; ty_we = 1'b1;
-                  ty_addr = {slot_q, ops_q[0][9:0]};
+                  ty_addr = {slot_a_q, ops_q[0][9:0]};
                   // spare bit29: struct carries builtin members
                   // (gl_PerVertex) — lets S_VRB distinguish it from a
                   // Location-less plain struct
@@ -996,10 +967,10 @@ module g6lc_apu_shmod
                 // not restricted to a void return.
                 if (!ph_q[0] && (ph_q >> 1) < 6'(wc_q - 2)) begin
                   ty_req = 1'b1;
-                  ty_addr = {slot_q, ops_q[1 + (ph_q >> 1)][9:0]};
+                  ty_addr = {slot_a_q, ops_q[1 + (ph_q >> 1)][9:0]};
                 end else if (ph_q == 6'(2 * (wc_q - 2))) begin
                   ty_req = 1'b1; ty_we = 1'b1;
-                  ty_addr = {slot_q, ops_q[0][9:0]};
+                  ty_addr = {slot_a_q, ops_q[0][9:0]};
                   ty_wdata = mk_type(APU_SH_TK_FUNC, 0, 0, 0, 0, 0,
                                      0, 0, 0, 0, 0, APU_SH_EC_NONE);
                 end
@@ -1007,7 +978,7 @@ module g6lc_apu_shmod
               default: begin
                 if (ph_q == 1) begin
                   ty_req = 1'b1; ty_we = 1'b1;
-                  ty_addr = {slot_q, ops_q[0][9:0]};
+                  ty_addr = {slot_a_q, ops_q[0][9:0]};
                   unique case (opc_q)
                     19: ty_wdata = mk_type(APU_SH_TK_VOID, 0, 0, 0, 0,
                                            0, 0, 0, 0, 0, 0, APU_SH_EC_NONE);
@@ -1051,51 +1022,48 @@ module g6lc_apu_shmod
               46: begin
                 unique case (ph_q)
                   0: begin ty_req = 1'b1;
-                       ty_addr = {slot_q, ops_q[0][9:0]}; end
+                       ty_addr = {slot_a_q, ops_q[0][9:0]}; end
                   2: begin co_req = 1'b1; co_we = 1'b1;
-                       co_addr = {slot_q, ops_q[1][9:0]};
+                       co_addr = {slot_a_q, ops_q[1][9:0]};
                        co_wdata = crow_q; end
                   3: begin rm_req = 1'b1; rm_we = 1'b1;
-                       rm_addr = {slot_q, ops_q[1][9:0]};
+                       rm_addr = {slot_c_q, ops_q[1][9:0]};
                        rm_wdata = {2'b01, cn_q[3:0], ops_q[0][9:0],
                                    ops_q[1][15:0]}; end
                   default: ;
                 endcase
               end
               44,51: begin
-                if (ph_q < 6'(3 * (wc_q - 3))) begin
-                  if (ph_q % 3 == 0) begin
-                    rm_req = 1'b1;
-                    rm_addr = {slot_q, ops_q[2 + (ph_q / 3)][9:0]};
-                  end else if (ph_q % 3 == 1) begin
-                    co_req = 1'b1;
-                    co_addr = {slot_q, ops_q[2 + (ph_q / 3)][9:0]};
-                  end
-                end else if (ph_q == 6'(3 * (wc_q - 3))) begin
+                if (cph_q == 3'd0) begin
+                  rm_req = 1'b1;
+                  rm_addr = {slot_c_q, ops_q[2 + cidx_q][9:0]};
+                end else if (cph_q == 3'd1) begin
+                  co_req = 1'b1;
+                  co_addr = {slot_a_q, ops_q[2 + cidx_q][9:0]};
+                end else if (cph_q == 3'd3) begin
                   co_req = 1'b1; co_we = 1'b1;
-                  co_addr = {slot_q, ops_q[1][9:0]};
+                  co_addr = {slot_a_q, ops_q[1][9:0]};
                   co_wdata = crow_q;
-                  // decor of the composite, sampled on the next phase
                   if (opc_q == 16'd51) begin
                     de_req = 1'b1;
-                    de_addr = {slot_q, ops_q[1][9:0]};
+                    de_addr = {slot_b_q, ops_q[1][9:0]};
                   end
-                end else begin
+                end else if (cph_q == 3'd4 && ph_q != 8'd0) begin
                   rm_req = 1'b1; rm_we = 1'b1;
-                  rm_addr = {slot_q, ops_q[1][9:0]};
+                  rm_addr = {slot_c_q, ops_q[1][9:0]};
                   rm_wdata = {2'b01, cn_q[3:0], ops_q[0][9:0],
                               ops_q[1][15:0]};
                 end
               end
               default: begin
                 unique case (ph_q)
-                  0: if (opc_q == 16'd50) begin
-                       // OpSpecConstant: decor arrives next cycle
+                  3: if (opc_q == 16'd50) begin
+                       // OpSpecConstant: decor arrives next cycle (ph_q==1)
                        de_req = 1'b1;
-                       de_addr = {slot_q, ops_q[1][9:0]};
+                       de_addr = {slot_b_q, ops_q[1][9:0]};
                      end
                   1: begin co_req = 1'b1; co_we = 1'b1;
-                       co_addr = {slot_q, ops_q[1][9:0]};
+                       co_addr = {slot_a_q, ops_q[1][9:0]};
                        // cn_q==2 is a 64-bit constant: both the low and
                        // high literal words take the specialization
                        co_wdata = {crow_q[511:64],
@@ -1109,7 +1077,7 @@ module g6lc_apu_shmod
                                           opc_q == 16'd50 &&
                                           de_rdata[25])}; end
                   2: begin rm_req = 1'b1; rm_we = 1'b1;
-                       rm_addr = {slot_q, ops_q[1][9:0]};
+                       rm_addr = {slot_c_q, ops_q[1][9:0]};
                        rm_wdata = {2'b01, cn_q[3:0], ops_q[0][9:0],
                                    ops_q[1][15:0]}; end
                   default: ;
@@ -1120,14 +1088,14 @@ module g6lc_apu_shmod
           S_VRB: begin
             unique case (ph_q)
               0: begin ty_req = 1'b1;
-                   ty_addr = {slot_q, ops_q[0][9:0]}; end
+                   ty_addr = {slot_a_q, ops_q[0][9:0]}; end
               1: begin
-                   ty_req = 1'b1; ty_addr = {slot_q, ty_elem};
-                   de_req = 1'b1; de_addr = {slot_q, ops_q[1][9:0]};
+                   ty_req = 1'b1; ty_addr = {slot_a_q, ty_elem};
+                   de_req = 1'b1; de_addr = {slot_b_q, ops_q[1][9:0]};
                    // initializer operand present → fetch its const row
                    // so ph2 can check it reads all-zero
                    if (wc_q == 5) begin
-                     co_req = 1'b1; co_addr = {slot_q, ops_q[3][9:0]};
+                     co_req = 1'b1; co_addr = {slot_a_q, ops_q[3][9:0]};
                    end
                 end
               2: begin
@@ -1138,21 +1106,21 @@ module g6lc_apu_shmod
                    // is in hand one phase later.  Other storage classes
                    // and non-array pointees issue no read here.
                    if (ops_q[2][3:0] == APU_SH_SC_UNIFORMCONST &&
-                       (ty_kind == APU_SH_TK_ARRAY ||
-                        ty_kind == APU_SH_TK_RARRAY)) begin
-                     ty_req = 1'b1; ty_addr = {slot_q, ty_elem};
+                       (ty_kind_k == APU_SH_TK_ARRAY ||
+                        ty_kind_k == APU_SH_TK_RARRAY)) begin
+                     ty_req = 1'b1; ty_addr = {slot_a_q, ty_elem};
                    end
                 end
               3: begin
                    va_req = 1'b1; va_we = 1'b1;
-                   va_addr = {slot_q, ops_q[1][9:0]};
+                   va_addr = {slot_b_q, ops_q[1][9:0]};
                    va_wdata = {var_w1, var_w0};
                    in_req = 1'b1; in_we = 1'b1;
-                   in_addr = {slot_q, n_init_q[INW-1:0]};
+                   in_addr = {slot_d_q, n_init_q[INW-1:0]};
                    // [79:72] is binding[15:8]; the low byte stays in init_w1
                    in_wdata = {de_rdata[47:40], 8'h0, init_w1, init_w0};
                    rm_req = 1'b1; rm_we = 1'b1;
-                   rm_addr = {slot_q, ops_q[1][9:0]};
+                   rm_addr = {slot_c_q, ops_q[1][9:0]};
                    rm_wdata = {2'b00, 4'h0, ops_q[0][9:0], n_regs_q};
                 end
               default: ;
@@ -1161,16 +1129,16 @@ module g6lc_apu_shmod
           S_BRC: begin
             if (ph_q < 8'(br_n_q)) begin
               bk_req = 1'b1;
-              bk_addr = {slot_q, br_tg_q[ph_q]};
+              bk_addr = {slot_c_q, br_tg_q[ph_q]};
             end else if (ph_q < 8'(br_n_q) + 8'(cl_n_q)) begin
               fu_req = 1'b1;
-              fu_addr = {slot_q, cl_id_q[ph_q - 8'(br_n_q)]};
+              fu_addr = {slot_e_q, cl_id_q[ph_q - 8'(br_n_q)]};
             end
           end
           S_RES: begin
             // read the result type row: matrix results occupy one regmap
             // slot per column (ty_cols)
-            ty_req = (ph_q == 0); ty_addr = {slot_q, ops_q[0][9:0]};
+            ty_req = (ph_q == 0); ty_addr = {slot_a_q, ops_q[0][9:0]};
           end
           S_ENT: begin
             en_req = 1'b1; en_we = 1'b1; en_addr = slot_q;
@@ -1191,7 +1159,7 @@ module g6lc_apu_shmod
             // lgpt: read the access-chain member-index const (scalar int
             // literal lands at co_rdata[31:0]); one-cycle registered read
             if (ph_q == 0) begin
-              co_req = 1'b1; co_addr = {slot_q, ptsi_cid_q};
+              co_req = 1'b1; co_addr = {slot_a_q, ptsi_cid_q};
             end
           end
           default: ;
@@ -1278,7 +1246,7 @@ module g6lc_apu_shmod
     localparam int unsigned ID_NT = (ID_AW > ID_LW) ? (1 << (ID_AW - ID_LW)) : 1;
     localparam int unsigned ID_TW = (ID_NT > 1) ? (ID_AW - ID_LW) : 1;
     typedef logic [ID_TW-1:0]              id_tile_t;
-    logic [ID_TW-1:0]                      ty_rdt_q;
+    logic [ID_TW-1:0]                      ty_rdt_q, ty_rdt_k_q;
     logic [95:0]                           ty_rda [ID_NT];
     wire [ID_TW-1:0]                       ty_tile_w = ty_addr[ID_AW-1 -: ID_TW];
     for (genvar t = 0; t < ID_NT; t++) begin : g_tyt
@@ -1292,8 +1260,13 @@ module g6lc_apu_shmod
     end
     assign ty_rdata = ty_rda[ty_rdt_q];
     always_ff @(posedge clk_i or negedge rst_ni) begin
-      if (!rst_ni) ty_rdt_q <= '0;
-      else if (ty_req && !ty_we) ty_rdt_q <= ty_tile_w;
+      if (!rst_ni) begin
+        ty_rdt_q   <= '0;
+        ty_rdt_k_q <= '0;
+      end else if (ty_req && !ty_we) begin
+        ty_rdt_q   <= ty_tile_w;
+        ty_rdt_k_q <= ty_tile_w;
+      end
     end
     // i_const: 8192 x 512 -> CO_NW=4 width banks x ID_NT depth tiles of
     // <=4096 x 128 tc_sram (width+depth envelope).  co_rda[t][w] is the
@@ -1322,7 +1295,7 @@ module g6lc_apu_shmod
       if (!rst_ni) co_rdt_q <= '0;
       else if (co_req && !co_we) co_rdt_q <= co_tile_w;
     end
-    logic [ID_TW-1:0]                       de_rdt_q;
+    logic [ID_TW-1:0]                       de_rdt_q, de_rdt_k_q;
     logic [63:0]                            de_rda [ID_NT];
     wire [ID_TW-1:0]                        de_tile_w = de_addr[ID_AW-1 -: ID_TW];
     for (genvar t = 0; t < ID_NT; t++) begin : g_det
@@ -1336,8 +1309,13 @@ module g6lc_apu_shmod
     end
     assign de_rdata = de_rda[de_rdt_q];
     always_ff @(posedge clk_i or negedge rst_ni) begin
-      if (!rst_ni) de_rdt_q <= '0;
-      else if (de_req && !de_we) de_rdt_q <= de_tile_w;
+      if (!rst_ni) begin
+        de_rdt_q   <= '0;
+        de_rdt_k_q <= '0;
+      end else if (de_req && !de_we) begin
+        de_rdt_q   <= de_tile_w;
+        de_rdt_k_q <= de_tile_w;
+      end
     end
     logic [ID_TW-1:0]                       va_rdt_q;
     logic [63:0]                            va_rda [ID_NT];
@@ -1577,27 +1555,166 @@ module g6lc_apu_shmod
       end
     end
 
-    // Low-FO4 combinational constant-row builders (zero module-scope `integer t`,
-    // zero dynamic 32*t multiplies inside always_ff!)
-    logic [511:0] crow_lit_w, crow_cat_w;
+    // H-PT2: row-local 16x32b crow_w_q + 1-word/cycle S_CCAT (eliminates 512b dynamic shifters!)
+    logic [31:0]  crow_w_q [16];
+    logic         crow_clr_q, crow_b0_q, crow_b0_v_q, crow_lit_q;
+    logic [4:0]   crow_lit_n_q, ccat_k_q;
+    logic [31:0]  ccat_word_w;
     always_comb begin
-      crow_lit_w = '0;
-      crow_cat_w = crow_q;
-      for (int i = 0; i < 16; i++) begin
-        if (i < 5'(wc_q - 3))
-          crow_lit_w[{i[3:0], 5'b0} +: 32] = ops_q[2 + i];
-        if (i >= 5'(cn_q) && i < 5'(cn_q) + cn_i_q)
-          crow_cat_w[{i[3:0], 5'b0} +: 32] = co_rdata[{(5'(i) - cn_q), 5'b0} +: 32];
+      unique case (ccat_k_q[3:0])
+        4'd0:  ccat_word_w = co_rdata[0*32  +: 32];
+        4'd1:  ccat_word_w = co_rdata[1*32  +: 32];
+        4'd2:  ccat_word_w = co_rdata[2*32  +: 32];
+        4'd3:  ccat_word_w = co_rdata[3*32  +: 32];
+        4'd4:  ccat_word_w = co_rdata[4*32  +: 32];
+        4'd5:  ccat_word_w = co_rdata[5*32  +: 32];
+        4'd6:  ccat_word_w = co_rdata[6*32  +: 32];
+        4'd7:  ccat_word_w = co_rdata[7*32  +: 32];
+        4'd8:  ccat_word_w = co_rdata[8*32  +: 32];
+        4'd9:  ccat_word_w = co_rdata[9*32  +: 32];
+        4'd10: ccat_word_w = co_rdata[10*32 +: 32];
+        4'd11: ccat_word_w = co_rdata[11*32 +: 32];
+        4'd12: ccat_word_w = co_rdata[12*32 +: 32];
+        4'd13: ccat_word_w = co_rdata[13*32 +: 32];
+        4'd14: ccat_word_w = co_rdata[14*32 +: 32];
+        default: ccat_word_w = co_rdata[15*32 +: 32];
+      endcase
+    end
+    for (genvar gr = 0; gr < 16; gr++) begin : g_crow_w
+      assign crow_q[gr*32 +: 32] = crow_w_q[gr];
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni) crow_w_q[gr] <= '0;
+        else if (crow_clr_q) crow_w_q[gr] <= '0;
+        else if (crow_b0_q)  crow_w_q[gr] <= (gr == 0) ? {31'h0, crow_b0_v_q} : 32'h0;
+        else if (crow_lit_q) crow_w_q[gr] <= (5'(gr) < crow_lit_n_q) ? ops_q[2 + gr] : 32'h0;
+        else if ((st_io_q == S_CCAT) && (cn_q[3:0] == 4'(gr))) crow_w_q[gr] <= ccat_word_w;
       end
     end
 
+    // H-PT2: row-local md_*_q[0..MDN-1] (unique case eliminates 3-deep else-if!)
+    wire md_mbi_drop_w = is_mbi_drop(ops_q[3][15:0]);
+    for (genvar gm = 0; gm < MDN; gm++) begin : g_md_row
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni) begin
+          md_id_q[gm]  <= '0; md_m_q[gm]  <= '0; md_off_q[gm] <= '0;
+          md_ms_q[gm]  <= '0; md_fl_q[gm] <= '0; md_bi_q[gm]  <= '0;
+        end else if ((st_io_q == S_MDC) && (md_hit_d == $clog2(MDN)'(gm))) begin
+          if (md_found_d) begin
+            unique case (ops_q[2])
+              32'd35: md_off_q[gm] <= ops_q[3][15:0];
+              32'd7:  md_ms_q[gm]  <= ops_q[3][15:0];
+              32'd11: begin
+                md_bi_q[gm] <= ops_q[3][6:0];
+                md_fl_q[gm] <= md_fl_q[gm] | (md_mbi_drop_w ? APU_SH_MF_DROP : 8'h0);
+              end
+              default: md_fl_q[gm] <= md_fl_q[gm] | 8'(8'h1 << ops_q[2][2:0]);
+            endcase
+          end else begin
+            md_id_q[gm] <= ops_q[0][9:0];
+            md_m_q[gm]  <= ops_q[1][4:0];
+            unique case (ops_q[2])
+              32'd35: begin
+                md_off_q[gm] <= ops_q[3][15:0]; md_ms_q[gm] <= '0;
+                md_fl_q[gm]  <= 8'h0;           md_bi_q[gm] <= 7'h7F;
+              end
+              32'd7: begin
+                md_off_q[gm] <= '0;             md_ms_q[gm] <= ops_q[3][15:0];
+                md_fl_q[gm]  <= 8'h0;           md_bi_q[gm] <= 7'h7F;
+              end
+              32'd11: begin
+                md_off_q[gm] <= '0;             md_ms_q[gm] <= '0;
+                md_fl_q[gm]  <= md_mbi_drop_w ? APU_SH_MF_DROP : 8'h0;
+                md_bi_q[gm]  <= ops_q[3][6:0];
+              end
+              default: begin
+                md_off_q[gm] <= '0;             md_ms_q[gm] <= '0;
+                md_fl_q[gm]  <= 8'(8'h1 << ops_q[2][2:0]);
+                md_bi_q[gm]  <= 7'h7F;
+              end
+            endcase
+          end
+        end
+      end
+    end
+
+    // H-PT4: hoist all pure combinational functions out of always_ff (calls=0!)
+    wire        w0_acc_w     = is_accepted(w0_q[15:0]);
+    wire [15:0] w0_need_w    = ops_need(w0_q[15:0], w0_q[31:16] - 16'd1);
+    wire        opc_ty_w     = is_type_op(opc_q);
+    wire        opc_con_w    = is_const_op(opc_q);
+    wire        opc_hres_w   = has_result(opc_q);
+    wire        opc_agg_w    = agg_ok(opc_q);
+    wire        ext450_ok_w  = is_ext450(ops_q[3][15:0]);
+    wire        dec_id_ok_w  = is_dec_id(ops_q[1][15:0]);
+    wire        bi_ok_w      = is_bi_ok(ops_q[2][15:0]);
+    wire        dec_mbr_ok_w = is_dec_mbr(ops_q[2][15:0]);
+    wire        mbi_ok_w     = is_mbi_ok(ops_q[3][15:0]);
+    wire        sc_op2_ok_w  = is_sc_ok(ops_q[2][3:0]);
+    wire        sc_op1_ok_w  = is_sc_ok(ops_q[1][3:0]);
+    wire        tg_lc1_w     = tg_is_lc(ops_q[1][9:0]);
+    wire        tg_lc2_w     = tg_is_lc(ops_q[2][9:0]);
+    wire        sw_free_w    = sw_merge_free();
+    wire [15:0] res_rows_w   = res_rows();
+    wire [159:0] phi_pack_w  = phi_pack();
+    logic [PTSN-1:0] ptsz_hit_v;
+    for (genvar gp = 0; gp < PTSN; gp++) begin : g_ptsz_hit
+      assign ptsz_hit_v[gp] = (4'(gp) < ptsz_np_q) && (ops_q[0][9:0] == ptsz_ptr_q[gp]);
+    end
+
+    // Dedicated 4-bit ty_kind_k_fast_w driven by ty_rdt_k_q (4 loads vs 96 loads -> 0 launch FO4!)
+    wire [3:0]  ty_kind_k  = ty_rda[ty_rdt_k_q][3:0];
+    wire        de_has_bi_k = de_rda[de_rdt_k_q][29];
+    wire        de_has_loc_k = de_rda[de_rdt_k_q][30];
+    wire [31:0] de_loc_k   = de_rda[de_rdt_k_q][63:32];
+
+    // Pre-decoded registers latched in S_W0 / S_DEC / S_RES / S_BRC
+    logic        w0_bad_w_q, w0_bad_op_q, w0_bad_nl_q;
+    logic [15:0] w0_nl_q, res_rows_q, brc_at_q, brc_br_at_q, brc_cl_at_q;
+    logic        brc_is_br_q, res_void_q, res_bad_agg_q, res_ovf_q;
+    logic        d_sw_ok_q, d_lc_ok_q, d_br1_ovf_q, d_br2_ovf_q, d_brsw_ovf_q, d_brphi_ovf_q;
+    logic        d_m16_il_q, d_m16_ok_q, d_m15_bad_q, d_m14_bad_q, d_m11_bad_q, d_m12_bad_q;
+    logic        d_m71_bad_q, d_m72_bad_q, d_m59_bad_q, d_m59_sc_q, d_ptsz_hit_q;
+    logic        d_il_bad_q, d_m17_il_q, d_m17_ok_q, d_m57_bad_q, d_ops_ovf_q;
+    logic        d_ty23_bad_q, d_ty25_bad_q, rm_const_ok_q, wgs_ovf_q, d_is_fs_q, ccat_ovf_q;
+    logic        vrb_vin_bi_ok_q, ty_k_none_q, wgs_bad_final_q, d_m250_bad_q;
+    logic [6:0]  brc_cl_idx_q;
+    il_e         d_il_d_q;
+    logic [4:0]  d_phi_cnt_q;
+    logic [17:0] d_ops_xy_q, wgs_xy_q;
+    logic [31:0] ph_op_id_q;
+    logic        mdf_bad0_q, mdf_bad1_q, mdf_bad2_q, vrb2_bi_bad_q, vrb2_vin_bad_q, vrb_loc_bad_q, vrb_has_bi_q;
+    logic [2:0]  cph_q;
+    logic [4:0]  cidx_q, cmax_q;
+    logic [7:0]  wc_m2_x2_q;
+    logic        wgs_ov_q;
+
+    wire [17:0] ops_xyz_q_w =
+        (ops_q[4][0] ? {9'h0, d_ops_xy_q[8:0]}       : 18'h0) +
+        (ops_q[4][1] ? {8'h0, d_ops_xy_q[8:0], 1'b0} : 18'h0) +
+        (ops_q[4][2] ? {7'h0, d_ops_xy_q[8:0], 2'b0} : 18'h0) +
+        (ops_q[4][3] ? {6'h0, d_ops_xy_q[8:0], 3'b0} : 18'h0) +
+        (ops_q[4][4] ? {5'h0, d_ops_xy_q[8:0], 4'b0} : 18'h0) +
+        (ops_q[4][5] ? {4'h0, d_ops_xy_q[8:0], 5'b0} : 18'h0) +
+        (ops_q[4][6] ? {3'h0, d_ops_xy_q[8:0], 6'b0} : 18'h0);
+    wire [17:0] wgs_xyz_q_w =
+        (crow_w_q[2][0] ? {9'h0, wgs_xy_q[8:0]}       : 18'h0) +
+        (crow_w_q[2][1] ? {8'h0, wgs_xy_q[8:0], 1'b0} : 18'h0) +
+        (crow_w_q[2][2] ? {7'h0, wgs_xy_q[8:0], 2'b0} : 18'h0) +
+        (crow_w_q[2][3] ? {6'h0, wgs_xy_q[8:0], 3'b0} : 18'h0) +
+        (crow_w_q[2][4] ? {5'h0, wgs_xy_q[8:0], 4'b0} : 18'h0) +
+        (crow_w_q[2][5] ? {4'h0, wgs_xy_q[8:0], 5'b0} : 18'h0) +
+        (crow_w_q[2][6] ? {3'h0, wgs_xy_q[8:0], 6'b0} : 18'h0);
+
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
-        st_q <= S_IDLE; busy_q <= 1'b0; done_o <= 1'b0;
+        begin st_q <= S_IDLE; st_io_q <= S_IDLE; end busy_q <= 1'b0; done_o <= 1'b0;
         done_pl_o <= '0; fail_q <= 1'b0; fl_code_q <= '0;
         fl_opc_q <= '0; fl_word_q <= '0; live_q <= '0;
         at_q <= '0; i_q <= '0; nl_q <= '0; w0_q <= '0; opc_q <= '0;
-        wc_q <= '0; ph_q <= '0; slot_q <= '0; nw_q <= '0;
+        wc_q <= '0; ph_q <= '0;
+        slot_q <= '0; slot_a_q <= '0; slot_b_q <= '0;
+        slot_c_q <= '0; slot_d_q <= '0; slot_e_q <= '0;
+        nw_q <= '0;
         clr_q <= '0; n_regs_q <= '0; n_init_q <= '0; n_memb_q <= '0;
         scratch_q <= '0; slab_q <= '0; lx_q <= '0; ly_q <= '0;
         lz_q <= '0; entry_off_q <= '0; glsl_id_q <= '0; elem_q <= '0;
@@ -1605,7 +1722,31 @@ module g6lc_apu_shmod
         esize_q <= '0; stride_q <= '0; sz_q <= '0; voff_q <= '0;
         lw_q <= '0; lwe_q <= '0;
         nat_off_q <= '0; moff_end_q <= '0;
-        crow_q <= '0; cn_q <= '0; cn_i_q <= '0;
+        cn_q <= '0; cn_i_q <= '0;
+        crow_clr_q <= 1'b0; crow_b0_q <= 1'b0; crow_b0_v_q <= 1'b0; crow_lit_q <= 1'b0;
+        crow_lit_n_q <= '0; ccat_k_q <= '0;
+        dw_br_q <= 1'b0; dw_cl_q <= 1'b0;
+        dw_br_idx_q <= '0; dw_cl_idx_q <= '0;
+        dw_br_at_q <= '0; dw_cl_at_q <= '0;
+        dw_br_tg_q <= '0; dw_cl_id_q <= '0;
+        w0_bad_w_q <= 1'b0; w0_bad_op_q <= 1'b0; w0_bad_nl_q <= 1'b0;
+        w0_nl_q <= '0; res_rows_q <= '0; brc_at_q <= '0;
+        brc_br_at_q <= '0; brc_cl_at_q <= '0;
+        brc_is_br_q <= 1'b0; res_void_q <= 1'b0; res_bad_agg_q <= 1'b0; res_ovf_q <= 1'b0;
+        d_sw_ok_q <= 1'b0; d_lc_ok_q <= 1'b0;
+        d_br1_ovf_q <= 1'b0; d_br2_ovf_q <= 1'b0; d_brsw_ovf_q <= 1'b0; d_brphi_ovf_q <= 1'b0;
+        d_m16_il_q <= 1'b0; d_m16_ok_q <= 1'b0; d_m15_bad_q <= 1'b0; d_m14_bad_q <= 1'b0;
+        d_m11_bad_q <= 1'b0; d_m12_bad_q <= 1'b0; d_m71_bad_q <= 1'b0; d_m72_bad_q <= 1'b0;
+        d_m59_bad_q <= 1'b0; d_m59_sc_q <= 1'b0; d_ptsz_hit_q <= 1'b0;
+        d_il_bad_q <= 1'b0; d_il_d_q <= IlOff;
+        d_m17_il_q <= 1'b0; d_m17_ok_q <= 1'b0; d_m57_bad_q <= 1'b0; d_ops_ovf_q <= 1'b0;
+        d_ty23_bad_q <= 1'b0; d_ty25_bad_q <= 1'b0; rm_const_ok_q <= 1'b0; wgs_ovf_q <= 1'b0;
+        d_is_fs_q <= 1'b0; ccat_ovf_q <= 1'b0; vrb_vin_bi_ok_q <= 1'b0; brc_cl_idx_q <= '0;
+        ty_k_none_q <= 1'b0; wgs_bad_final_q <= 1'b0; d_m250_bad_q <= 1'b0;
+        d_phi_cnt_q <= '0; d_ops_xy_q <= '0; wgs_xy_q <= '0; ph_op_id_q <= '0;
+        mdf_bad0_q <= 1'b0; mdf_bad1_q <= 1'b0; mdf_bad2_q <= 1'b0;
+        vrb2_bi_bad_q <= 1'b0; vrb2_vin_bad_q <= 1'b0; vrb_loc_bad_q <= 1'b0; vrb_has_bi_q <= 1'b0;
+        cph_q <= 3'd4; cidx_q <= '0; cmax_q <= '0; wc_m2_x2_q <= '0; wgs_ov_q <= 1'b0;
         dw_rm_q <= 1'b0; dw_bk_q <= 1'b0; dw_ph_q <= 1'b0;
         dw_rm_id_q <= '0; dw_bk_id_q <= '0; dw_ph_id_q <= '0;
         dw_rm_w_q <= '0; dw_bk_w_q <= '0; dw_ph_w_q <= '0;
@@ -1616,16 +1757,13 @@ module g6lc_apu_shmod
         fn_cnt_q <= '0; fn_par_q <= '0; fn_pb_q <= '0;
         fn_head_q <= 1'b0; is_par_q <= 1'b0;
         fs_late_q <= 1'b0; fs_fdepth_q <= 1'b0; fs_bary_q <= 1'b0; fs_pcoord_q <= 1'b0; il_q <= IlOff;
+        fs_coord_q <= 1'b0;
         vs_sidefx_q <= 1'b0; vs_store_q <= 1'b0; vs_sbuf_q <= 1'b0;
         vs_ptsz_q <= 1'b0; ptsz_base_v_q <= 1'b0; ptsz_midx_v_q <= 1'b0;
         ptsz_np_q <= '0;
         cl_n_q <= '0;
         md_n_q <= '0; br_n_q <= '0; mp_q <= 1'b0; lp_n_q <= '0;
         for (int t = 0; t < OPB; t++) ops_q[t] <= '0;
-        for (int t = 0; t < MDN; t++) begin
-          md_id_q[t] <= '0; md_m_q[t] <= '0; md_off_q[t] <= '0;
-          md_ms_q[t] <= '0; md_fl_q[t] <= '0; md_bi_q[t] <= '0;
-        end
         em_q <= APU_SH_EM_GLCOMPUTE; sbi_q <= 1'b0;
         in_mask_q <= '0; out_mask_q <= '0; vfl_q <= '0;
         br_k_q <= '0; br_kn_q <= '0; br_ret_q <= S_IDLE; br_adv_at_q <= 1'b0;
@@ -1633,39 +1771,18 @@ module g6lc_apu_shmod
         done_o <= 1'b0;
         dw_rm_q <= 1'b0; dw_bk_q <= 1'b0; dw_ph_q <= 1'b0;
         dw_fn_q <= 1'b0; dw_pt_q <= 1'b0;
-        if (st_q == S_MDC) begin
-          if (md_found_d) begin
-            if (ops_q[2] == 35) md_off_q[md_hit_d] <= ops_q[3][15:0];
-            else if (ops_q[2] == 7) md_ms_q[md_hit_d] <=
-                                     ops_q[3][15:0];
-            else if (ops_q[2] == 11) begin
-              md_bi_q[md_hit_d] <= ops_q[3][6:0];
-              md_fl_q[md_hit_d] <= md_fl_q[md_hit_d] |
-                  (is_mbi_drop(ops_q[3][15:0]) ? APU_SH_MF_DROP : 8'h0);
-            end else md_fl_q[md_hit_d] <= md_fl_q[md_hit_d] |
-                                      8'(8'h1 << ops_q[2][2:0]);
-          end else begin
-            md_id_q[md_hit_d] <= ops_q[0][9:0];
-            md_m_q[md_hit_d]  <= ops_q[1][4:0];
-            md_off_q[md_hit_d] <= (ops_q[2] == 35) ?
-                                   ops_q[3][15:0] : '0;
-            md_ms_q[md_hit_d] <= (ops_q[2] == 7) ? ops_q[3][15:0] : '0;
-            md_fl_q[md_hit_d] <= (ops_q[2] == 35 || ops_q[2] == 7) ?
-                                  8'h0 :
-                (ops_q[2] == 11) ?
-                (is_mbi_drop(ops_q[3][15:0]) ? APU_SH_MF_DROP : 8'h0) :
-                8'(8'h1 << ops_q[2][2:0]);
-            md_bi_q[md_hit_d] <= (ops_q[2] == 11) ? ops_q[3][6:0]
-                                                  : 7'h7F;
-            md_n_q <= md_n_q + 1;
-          end
-        end
+        dw_br_q <= 1'b0; dw_cl_q <= 1'b0;
+        crow_clr_q <= 1'b0; crow_b0_q <= 1'b0; crow_lit_q <= 1'b0;
+        if ((st_q == S_MDC) && !md_found_d) md_n_q <= md_n_q + 7'd1;
         unique case (st_q)
           S_IDLE: begin
             busy_q <= 1'b0;
             if (retire_i) live_q[retire_slot_i] <= 1'b0;
             if (commit_i && !busy_q) begin
-              busy_q <= 1'b1; slot_q <= commit_pl_i.slot;
+              busy_q <= 1'b1;
+              slot_q   <= commit_pl_i.slot; slot_a_q <= commit_pl_i.slot;
+              slot_b_q <= commit_pl_i.slot; slot_c_q <= commit_pl_i.slot;
+              slot_d_q <= commit_pl_i.slot; slot_e_q <= commit_pl_i.slot;
               nw_q <= commit_pl_i.nwords;
               fail_q <= 1'b0; fl_code_q <= '0; fl_opc_q <= '0;
               fl_word_q <= '0; n_regs_q <= '0; n_init_q <= '0;
@@ -1679,6 +1796,7 @@ module g6lc_apu_shmod
               ent_fn_q <= '0; fn_cnt_q <= '0; fn_par_q <= '0;
               fn_pb_q <= '0; fn_head_q <= 1'b0; is_par_q <= 1'b0;
               fs_late_q <= 1'b0; fs_fdepth_q <= 1'b0; fs_bary_q <= 1'b0; fs_pcoord_q <= 1'b0; il_q <= IlOff;
+              fs_coord_q <= 1'b0;
               vs_sidefx_q <= 1'b0; vs_store_q <= 1'b0; vs_sbuf_q <= 1'b0;
               vs_ptsz_q <= 1'b0; ptsz_base_v_q <= 1'b0; ptsz_midx_v_q <= 1'b0;
               ptsz_np_q <= '0;
@@ -1687,300 +1805,324 @@ module g6lc_apu_shmod
               live_q[commit_pl_i.slot] <= 1'b0;
               if (commit_pl_i.nwords < 5) begin
                 fl_code_q <= APU_SH_FAULT_MAGIC; fail_q <= 1'b1;
-                st_q <= S_DONE;
+                begin st_q <= S_DONE; st_io_q <= S_DONE; end
               end else begin
-                clr_q <= '0; st_q <= S_CLR;
+                clr_q <= '0; begin st_q <= S_CLR; st_io_q <= S_CLR; end
               end
             end
           end
           S_CLR: begin
             if (clr_q == IW'(ShaderIds - 1)) begin
-              i_q <= '0; at_q <= '0; st_q <= S_HDR;
+              i_q <= '0; at_q <= '0; begin st_q <= S_HDR; st_io_q <= S_HDR; end
             end else clr_q <= clr_q + 1;
           end
           // ---- header: issue words 0..4, check on arrival ------------
           S_HDR: begin
-            if (i_q == 1) begin
-              if (pr_rdata != 32'h0723_0203) begin
-                fl_code_q <= APU_SH_FAULT_MAGIC; fl_word_q <= '0;
-                fail_q <= 1'b1; st_q <= S_DONE;
-              end else i_q <= i_q + 1;
-            end else if (i_q == 2) begin
-              if (pr_rdata[23:16] > 8'd6) begin
-                fl_code_q <= APU_SH_FAULT_VERSION; fl_word_q <= 1;
-                fail_q <= 1'b1; st_q <= S_DONE;
-              end else i_q <= i_q + 1;
-            end else if (i_q == 4) begin
-              if (pr_rdata > 32'(ShaderIds)) begin
-                fl_code_q <= APU_SH_FAULT_BOUND; fl_word_q <= 3;
-                fail_q <= 1'b1; st_q <= S_DONE;
-              end else i_q <= i_q + 1;
-            end else if (i_q >= 5) begin
-              at_q <= 5; st_q <= S_IW;
-            end else i_q <= i_q + 1;
+            unique case (i_q[2:0])
+              3'd1: begin
+                if (pr_rdata != 32'h0723_0203) begin
+                  fl_code_q <= APU_SH_FAULT_MAGIC; fl_word_q <= '0;
+                  fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
+                end else i_q <= i_q + 16'd1;
+              end
+              3'd2: begin
+                if (pr_rdata[23:16] > 8'd6) begin
+                  fl_code_q <= APU_SH_FAULT_VERSION; fl_word_q <= 16'd1;
+                  fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
+                end else i_q <= i_q + 16'd1;
+              end
+              3'd4: begin
+                if (pr_rdata > 32'(ShaderIds)) begin
+                  fl_code_q <= APU_SH_FAULT_BOUND; fl_word_q <= 16'd3;
+                  fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
+                end else i_q <= i_q + 16'd1;
+              end
+              3'd5: begin
+                at_q <= 16'd5; begin st_q <= S_IW; st_io_q <= S_IW; end
+              end
+              default: i_q <= i_q + 16'd1;
+            endcase
           end
-          // ---- instruction walk ---------------------------------------
           S_IW: begin
-            if (at_q >= nw_q) begin
-              if (!entry_seen_q) begin
+            if (at_q >= nw_q) begin st_q <= S_IW_END; st_io_q <= S_IW_END; end
+            else              begin st_q <= S_W0;     st_io_q <= S_W0;     end
+          end
+          S_IW_END: begin
+            unique casez ({!entry_seen_q, in_func_q, (il_q != IlOff && il_q != IlDone), (br_n_q != 8'd0)})
+              4'b1zzz: begin
                 fl_code_q <= APU_SH_FAULT_ENTRY; fail_q <= 1'b1;
-                st_q <= S_DONE;
-              end else if (in_func_q) begin
+                begin st_q <= S_DONE; st_io_q <= S_DONE; end
+              end
+              4'b01zz: begin
                 fl_code_q <= APU_SH_FAULT_WORDS;
-                fl_word_q <= nw_q - 1; fail_q <= 1'b1; st_q <= S_DONE;
-              end else if (il_q != IlOff && il_q != IlDone) begin
-                fl_code_q <= APU_SH_FAULT_EXECMODE; fl_opc_q <= 16;
-                fl_word_q <= at_q; fail_q <= 1'b1; st_q <= S_DONE;
-              end else if (br_n_q != 0) begin
-                ph_q <= '0; st_q <= S_BRC;
-              end else st_q <= S_ENT;
-            end else st_q <= S_W0;
+                fl_word_q <= nw_q - 16'd1; fail_q <= 1'b1;
+                begin st_q <= S_DONE; st_io_q <= S_DONE; end
+              end
+              4'b001z: begin
+                fl_code_q <= APU_SH_FAULT_EXECMODE; fl_opc_q <= 16'd16;
+                fl_word_q <= at_q; fail_q <= 1'b1;
+                begin st_q <= S_DONE; st_io_q <= S_DONE; end
+              end
+              4'b0001: begin
+                ph_q         <= '0;
+                brc_br_at_q  <= br_at_q[0];
+                brc_cl_at_q  <= cl_at_q[0];
+                brc_cl_idx_q <= (br_n_q == 8'd1) ? 7'd1 : 7'd0;
+                begin st_q <= S_BRC; st_io_q <= S_BRC; end
+              end
+              default: begin st_q <= S_ENT; st_io_q <= S_ENT; end
+            endcase
           end
           S_W0: begin
-            w0_q <= pr_rdata; opc_q <= pr_rdata[15:0];
-            wc_q <= pr_rdata[31:16];
-            // remember whether the instruction just dispatched was a
-            // structured merge (gates the next conditional/switch)
-            mp_q <= (opc_q == 246 || opc_q == 247);
-            if (pr_rdata[31:16] == 0 ||
-                32'(at_q) + 32'(pr_rdata[31:16]) > 32'(nw_q)) begin
-              fl_code_q <= APU_SH_FAULT_WORDS;
-              fl_opc_q <= pr_rdata[15:0]; fl_word_q <= at_q;
-              fail_q <= 1'b1; st_q <= S_DONE;
-            end else if (!is_accepted(pr_rdata[15:0]) &&
-                         !(OrderedQuadsEn && il_q != IlOff &&
-                           (pr_rdata[15:0] == 5364 || pr_rdata[15:0] == 5365))) begin
-              fl_code_q <= APU_SH_FAULT_OPCODE;
-              fl_opc_q <= pr_rdata[15:0]; fl_word_q <= at_q;
-              fail_q <= 1'b1; st_q <= S_DONE;
-            end else if (ops_need(pr_rdata[15:0],
-                                  pr_rdata[31:16] - 1) > 16'(OPB)) begin
-              fl_code_q <= APU_SH_FAULT_WORDS;
-              fl_opc_q <= pr_rdata[15:0]; fl_word_q <= at_q;
-              fail_q <= 1'b1; st_q <= S_DONE;
-            end else begin
-              nl_q <= ops_need(pr_rdata[15:0], pr_rdata[31:16] - 1);
-              i_q <= '0; st_q <= S_LD;
-              // TP5 vertex-cache purity: ImageWrite and the atomic family
-              // are unconditionally global side-effects in any model; a
-              // VS has no workgroup shared memory so every VS atomic must
-              // target SBUF/global.  OpStore is flagged separately and
-              // only counts when the module also declares an SBUF var.
-              if (pr_rdata[15:0] == 16'd99 ||
-                  (pr_rdata[15:0] >= 16'd227 &&
-                   pr_rdata[15:0] <= 16'd242))
-                vs_sidefx_q <= 1'b1;
-              else if (pr_rdata[15:0] == 16'd62)
-                vs_store_q <= 1'b1;
-            end
+            w0_q        <= pr_rdata;
+            opc_q       <= pr_rdata[15:0];
+            wc_q        <= pr_rdata[31:16];
+            mp_q        <= (opc_q == 16'd246 || opc_q == 16'd247);
+            w0_bad_w_q  <= (pr_rdata[31:16] == 16'd0) ||
+                           (({1'b0, at_q} + {1'b0, pr_rdata[31:16]}) > {1'b0, nw_q});
+            fl_opc_q    <= pr_rdata[15:0];
+            fl_word_q   <= at_q;
+            begin st_q <= S_W0D; st_io_q <= S_W0D; end
+          end
+          S_W0D: begin
+            unique casez ({w0_bad_w_q,
+                           (!w0_acc_w && !(OrderedQuadsEn && il_q != IlOff &&
+                                           (opc_q == 16'd5364 || opc_q == 16'd5365))),
+                           (w0_need_w > 16'(OPB))})
+              3'b1zz: begin
+                fl_code_q <= APU_SH_FAULT_WORDS;
+                fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
+              end
+              3'b01z: begin
+                fl_code_q <= APU_SH_FAULT_OPCODE;
+                fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
+              end
+              3'b001: begin
+                fl_code_q <= APU_SH_FAULT_WORDS;
+                fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
+              end
+              default: begin
+                nl_q <= w0_need_w;
+                i_q  <= '0; begin st_q <= S_LD; st_io_q <= S_LD; end
+                if (opc_q == 16'd99 || (opc_q >= 16'd227 && opc_q <= 16'd242))
+                  vs_sidefx_q <= 1'b1;
+                else if (opc_q == 16'd62)
+                  vs_store_q <= 1'b1;
+              end
+            endcase
           end
           S_LD: begin
             if (i_q != 0) ops_q[i_q - 1] <= pr_rdata;
             if (i_q == nl_q) begin
-              ph_q <= '0; st_q <= S_OP;
+              ph_q <= '0; begin st_q <= S_DEC; st_io_q <= S_DEC; end
             end else i_q <= i_q + 1;
           end
-          S_OP: begin
-            il_q <= il_d;
+          S_DEC: begin
+            d_il_bad_q    <= il_bad;
+            d_il_d_q      <= il_d;
+            d_sw_ok_q     <= sw_free_w;
+            d_lc_ok_q     <= mp_q || tg_lc1_w || tg_lc2_w;
+            d_m250_bad_q  <= !(mp_q || tg_lc1_w || tg_lc2_w) || (br_n_q + 8'd2 > 8'(BRN));
+            d_br1_ovf_q   <= (br_n_q >= 8'(BRN));
+            d_br2_ovf_q   <= (br_n_q + 8'd2 > 8'(BRN));
+            d_brsw_ovf_q  <= (wc_q < 16'd3) || (wc_q > 16'd257) ||
+                             (({1'b0, br_n_q} + {2'b0, (wc_q[7:1] - 7'd1)}) > 9'(BRN));
+            d_brphi_ovf_q <= (wc_q < 16'd5) || !wc_q[0] || (wc_q > 16'd11) ||
+                             ((br_n_q + 8'((wc_q[4:0] - 5'd3) >> 1)) > 8'(BRN));
+            d_phi_cnt_q   <= 5'((wc_q[5:0] - 6'd3) >> 1);
+            d_m17_il_q    <= OrderedQuadsEn && (ops_q[0] == 32'd5378) && (wc_q == 16'd2) &&
+                             !entry_seen_q && (il_q == IlOff);
+            d_m17_ok_q    <= cap_ok_w;
+            d_m16_il_q    <= OrderedQuadsEn && (il_q == IlExt) && (em_q == APU_SH_EM_FRAGMENT) &&
+                             (wc_q == 16'd3) && (ops_q[0] == {16'h0, ent_fn_q}) && (ops_q[1] == 32'd5366);
+            d_m16_ok_q    <= (ops_q[1] <= 32'd5) || (ops_q[1] == 32'd7) || (ops_q[1] == 32'd10) ||
+                             (ops_q[1] == 32'd12) || (ops_q[1] == 32'd14) || (ops_q[1] == 32'd15) ||
+                             (ops_q[1] == 32'd16) || (ops_q[1] >= 32'd19 && ops_q[1] <= 32'd29) ||
+                             (ops_q[1] == 32'd4421) || (ops_q[1] == 32'd5088) ||
+                             (ops_q[1] == 32'd5089) || (ops_q[1] == 32'd5289) || (ops_q[1] == 32'd6023);
+            d_ops_xy_q    <= ops_xy_w;
+            d_ops_ovf_q   <= ops_wg_ovf_w || (ops_xy_w > 18'd256);
+            d_m15_bad_q   <= (ops_q[0] != APU_SH_EM_VERTEX) && (ops_q[0] != APU_SH_EM_TESS_CTRL) &&
+                             (ops_q[0] != APU_SH_EM_TESS_EVAL) && (ops_q[0] != APU_SH_EM_GEOMETRY) &&
+                             (ops_q[0] != APU_SH_EM_FRAGMENT) && (ops_q[0] != APU_SH_EM_GLCOMPUTE);
+            d_m14_bad_q   <= !((ops_q[0] == 32'd0 || ops_q[0] == 32'd5348) &&
+                               (ops_q[1] == 32'd1 || ops_q[1] == 32'd3));
+            d_m11_bad_q   <= (nl_q < 16'd5) || (ops_q[1] != 32'h4C53_4C47) ||
+                             (ops_q[2] != 32'h6474_732E) || (ops_q[3] != 32'h3035_342E) || (ops_q[4] != 32'd0);
+            d_m12_bad_q   <= (ops_q[2][9:0] != glsl_id_q) || !ext450_ok_w;
+            d_m71_bad_q   <= !dec_id_ok_w || (ops_q[1] == 32'd11 && !bi_ok_w);
+            d_m72_bad_q   <= !dec_mbr_ok_w || (ops_q[2] == 32'd11 && !mbi_ok_w);
+            d_m57_bad_q   <= !id_ok1 || (ops_q[2] >= 32'(ShaderIds));
+            d_m59_bad_q   <= (wc_q > 16'd5) ||
+                             (wc_q == 16'd5 && ops_q[2][3:0] != APU_SH_SC_WORKGROUP &&
+                              ops_q[2][3:0] != APU_SH_SC_PRIVATE && ops_q[2][3:0] != APU_SH_SC_FUNCTION) ||
+                             (wc_q == 16'd5 && ops_q[2][3:0] == APU_SH_SC_FUNCTION && fn_id_q != ent_fn_q);
+            d_m59_sc_q    <= sc_op2_ok_w;
+            d_ptsz_hit_q  <= |ptsz_hit_v;
+            d_ty23_bad_q  <= (ops_q[2] == 32'd0) || (ops_q[2] > 32'd4);
+            d_ty25_bad_q  <= (ops_q[1] >= 32'(ShaderIds)) ||
+                             !(ops_q[2] <= 32'd3 ||
+                               ((ops_q[2] == 32'd5 || ops_q[2] == 32'd6) &&
+                                ops_q[3] == 32'd0 && ops_q[4] == 32'd0)) ||
+                             (ops_q[3] > 32'd1) || (ops_q[4] > 32'd1) || (ops_q[5] != 32'd0) ||
+                             (ops_q[6] != 32'd1 && ops_q[6] != 32'd2) || (ops_q[7] > 32'd41);
+            d_is_fs_q     <= (em_q == APU_SH_EM_FRAGMENT);
+            cph_q         <= 3'd5;
+            cidx_q        <= '0;
+            cmax_q        <= 5'(wc_q - 16'd3);
+            wc_m2_x2_q    <= {wc_q[6:0] - 7'd2, 1'b0};
+            ph_op_id_q    <= ops_q[1];
+            il_q          <= il_d;
             if (il_bad) begin
-              fl_code_q <= APU_SH_FAULT_EXECMODE; fl_opc_q <= opc_q;
-              fl_word_q <= at_q; fail_q <= 1'b1; st_q <= S_DONE;
-            end else unique case (opc_q)
+              fl_code_q <= APU_SH_FAULT_EXECMODE;
+              fail_q    <= 1'b1;
+              begin st_q <= S_DONE; st_io_q <= S_DONE; end
+            end else begin
+              begin st_q <= S_OP; st_io_q <= S_OP; end
+            end
+          end
+          S_OP: begin
+            unique case (opc_q)
               0,3,5,6,7,8: begin
-                at_q <= at_q + wc_q; st_q <= S_IW;
+                at_q <= at_q + wc_q; begin st_q <= S_IW; st_io_q <= S_IW; end
               end
               17: begin
-                // §12.3 C/5b: Capability Shader (1), ImageQuery (50)
-                // and G2b DerivativeControl (51 — enables the Fine/
-                // Coarse derivative ops this module accepts for
-                // fragment execution models); G3a-i adds
-                // DemoteToHelperInvocation (5379); §12.3 texel-buffer
-                // adds SampledBuffer (46) and ImageBuffer (47);
-                // StorageImageExtendedFormats (49 — rg32f storage
-                // image; the descriptor record's format governs decode
-                // exactly as for the core set, so the capability only
-                // widens which OpTypeImage formats glslang declares);
-                // §12.3 F5 descriptor arrays add the six
-                // *ArrayDynamicIndexing caps — the dsc_idx_q record
-                // select is storage-class agnostic, so UniformBuffer/
-                // SampledImage/StorageBuffer/StorageImage (28-31) and
-                // Uniform/StorageTexelBuffer (5304/5305) arrays are all
-                // admitted.  InputAttachment (5303) and the NonUniform
-                // variants (5306-5312) stay refused.
-                if (OrderedQuadsEn && ops_q[0] == 5378 && wc_q == 2 &&
-                    !entry_seen_q && il_q == IlOff) begin
+                if (d_m17_il_q) begin
                   il_q <= IlCap;
-                  at_q <= at_q + wc_q; st_q <= S_IW;
-                end else if (!cap_ok_w) begin
-                  fl_code_q <= APU_SH_FAULT_CAP; fl_opc_q <= opc_q;
-                  fl_word_q <= at_q; fail_q <= 1'b1; st_q <= S_DONE;
+                  at_q <= at_q + wc_q; begin st_q <= S_IW; st_io_q <= S_IW; end
+                end else if (!d_m17_ok_q) begin
+                  fl_code_q <= APU_SH_FAULT_CAP; fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
                 end else begin
-                  at_q <= at_q + wc_q; st_q <= S_IW;
+                  at_q <= at_q + wc_q; begin st_q <= S_IW; st_io_q <= S_IW; end
                 end
               end
               14: begin
-                if (!((ops_q[0] == 32'd0 || ops_q[0] == 32'd5348) &&
-                      (ops_q[1] == 32'd1 || ops_q[1] == 32'd3))) begin
+                if (d_m14_bad_q) begin
                   fl_code_q <= APU_SH_FAULT_MEMMODEL;
-                  fl_opc_q <= opc_q; fl_word_q <= at_q;
-                  fail_q <= 1'b1; st_q <= S_DONE;
+                  fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
                 end else begin
-                  at_q <= at_q + wc_q; st_q <= S_IW;
+                  at_q <= at_q + wc_q; begin st_q <= S_IW; st_io_q <= S_IW; end
                 end
               end
               15: begin
-                // Vertex(0)/TCS(1)/TES(2)/Geometry(3)/Fragment(4)/GLCompute(5)
-                if (ops_q[0] != APU_SH_EM_VERTEX &&
-                    ops_q[0] != APU_SH_EM_TESS_CTRL &&
-                    ops_q[0] != APU_SH_EM_TESS_EVAL &&
-                    ops_q[0] != APU_SH_EM_GEOMETRY &&
-                    ops_q[0] != APU_SH_EM_FRAGMENT &&
-                    ops_q[0] != APU_SH_EM_GLCOMPUTE) begin
-                  fl_code_q <= APU_SH_FAULT_ENTRY; fl_opc_q <= opc_q;
-                  fl_word_q <= at_q; fail_q <= 1'b1; st_q <= S_DONE;
+                if (d_m15_bad_q) begin
+                  fl_code_q <= APU_SH_FAULT_ENTRY;
+                  fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
                 end else if (entry_seen_q) begin
                   fl_code_q <= APU_SH_FAULT_TWO_ENTRY;
-                  fl_opc_q <= opc_q; fl_word_q <= at_q;
-                  fail_q <= 1'b1; st_q <= S_DONE;
+                  fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
                 end else begin
                   entry_seen_q <= 1'b1;
                   em_q <= ops_q[0][3:0];
                   ent_fn_q <= ops_q[1][15:0];
-                  at_q <= at_q + wc_q; st_q <= S_IW;
+                  at_q <= at_q + wc_q; begin st_q <= S_IW; st_io_q <= S_IW; end
                 end
               end
               16: begin
-                // Fragment (OriginUpperLeft/Depth*), Tessellation (Spacing*/
-                // VertexOrder*/PointMode/Triangles/Quads/Isolines/OutputVertices),
-                // and Geometry (Invocations/Input*/Output*) execution modes
-                if (OrderedQuadsEn && il_q == IlExt && em_q == APU_SH_EM_FRAGMENT &&
-                    wc_q == 3 && ops_q[0] == {16'h0, ent_fn_q} && ops_q[1] == 5366) begin
-                  il_q <= IlMode;
-                  at_q <= at_q + wc_q; st_q <= S_IW;
-                end else if (ops_q[1] <= 32'd5 || ops_q[1] == 32'd7 || ops_q[1] == 32'd10 ||
-                    ops_q[1] == 32'd12 || ops_q[1] == 32'd14 ||
-                    ops_q[1] == 32'd15 || ops_q[1] == 32'd16 ||
-                    (ops_q[1] >= 32'd19 && ops_q[1] <= 32'd29) ||
-                    ops_q[1] == 32'd4421 || ops_q[1] == 32'd5088 ||
-                    ops_q[1] == 32'd5089 || ops_q[1] == 32'd5289 ||
-                    ops_q[1] == 32'd6023) begin
-                  at_q <= at_q + wc_q; st_q <= S_IW;
-                end else if (ops_q[1] != 17) begin
-                  fl_code_q <= APU_SH_FAULT_EXECMODE;
-                  fl_opc_q <= opc_q; fl_word_q <= at_q;
-                  fail_q <= 1'b1; st_q <= S_DONE;
-                end else if (ops_wg_bad_w) begin
-                  fl_code_q <= APU_SH_FAULT_LOCALSIZE;
-                  fl_opc_q <= opc_q; fl_word_q <= at_q;
-                  fail_q <= 1'b1; st_q <= S_DONE;
-                end else begin
-                  lx_q <= ops_q[2][8:0]; ly_q <= ops_q[3][8:0];
-                  lz_q <= ops_q[4][8:0];
-                  at_q <= at_q + wc_q; st_q <= S_IW;
-                end
+                unique casez ({d_m16_il_q, d_m16_ok_q, (ops_q[1] != 32'd17)})
+                  3'b1zz: begin
+                    il_q <= IlMode;
+                    at_q <= at_q + wc_q; begin st_q <= S_IW; st_io_q <= S_IW; end
+                  end
+                  3'b01z: begin
+                    at_q <= at_q + wc_q; begin st_q <= S_IW; st_io_q <= S_IW; end
+                  end
+                  3'b001: begin
+                    fl_code_q <= APU_SH_FAULT_EXECMODE;
+                    fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
+                  end
+                  default: begin
+                    d_ops_ovf_q <= d_ops_ovf_q || (ops_xyz_q_w > 18'd256);
+                    begin st_q <= S_M16_WG; st_io_q <= S_M16_WG; end
+                  end
+                endcase
               end
               11: begin
-                // OpExtInstImport "GLSL.std.450\0": id + 4 name words
-                if (nl_q < 5 || ops_q[1] != 32'h4C53_4C47 ||
-                    ops_q[2] != 32'h6474_732E ||
-                    ops_q[3] != 32'h3035_342E || ops_q[4] != 0) begin
+                if (d_m11_bad_q) begin
                   fl_code_q <= APU_SH_FAULT_OPCODE;
-                  fl_opc_q <= opc_q; fl_word_q <= at_q;
-                  fail_q <= 1'b1; st_q <= S_DONE;
+                  fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
                 end else begin
                   glsl_id_q <= ops_q[0][9:0];
-                  at_q <= at_q + wc_q; st_q <= S_IW;
+                  at_q <= at_q + wc_q; begin st_q <= S_IW; st_io_q <= S_IW; end
                 end
               end
               12: begin
-                if (ops_q[2][9:0] != glsl_id_q ||
-                    !is_ext450(ops_q[3][15:0])) begin
+                if (d_m12_bad_q) begin
                   fl_code_q <= APU_SH_FAULT_OPCODE;
-                  fl_opc_q <= ops_q[3][15:0]; fl_word_q <= at_q;
-                  fail_q <= 1'b1; st_q <= S_DONE;
+                  fl_opc_q  <= ops_q[3][15:0];
+                  fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
                 end else if (n_regs_q >= 16'(ShaderRegs)) begin
-                  fl_code_q <= APU_SH_FAULT_REGS; fl_word_q <= at_q;
-                  fail_q <= 1'b1; st_q <= S_DONE;
+                  fl_code_q <= APU_SH_FAULT_REGS;
+                  fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
                 end else if (!id_ok1) begin
-                  fl_code_q <= APU_SH_FAULT_BOUND; fl_word_q <= at_q;
-                  fail_q <= 1'b1; st_q <= S_DONE;
+                  fl_code_q <= APU_SH_FAULT_BOUND;
+                  fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
                 end else begin
                   dw_rm_q <= 1'b1; dw_rm_id_q <= ops_q[1][9:0];
                   dw_rm_w_q <= {2'b00, 4'h0, ops_q[0][9:0], n_regs_q};
                   n_regs_q <= n_regs_q + 1;
-                  at_q <= at_q + wc_q; st_q <= S_IW;
+                  at_q <= at_q + wc_q; begin st_q <= S_IW; st_io_q <= S_IW; end
                 end
               end
               71: begin
-                if (!is_dec_id(ops_q[1][15:0]) ||
-                    (ops_q[1] == 11 && !is_bi_ok(ops_q[2][15:0]))) begin
-                  // G2a: BuiltIn FragDepth (22) is a recognised
-                  // graphics builtin the engine cannot honour — a
-                  // distinct FAULT_VAR, not a malformed-decoration
+                if (d_m71_bad_q) begin
                   fl_code_q <= (ops_q[1] == 11 && ops_q[2][15:0] == 16'd22)
                                ? APU_SH_FAULT_VAR : APU_SH_FAULT_DECOR;
-                  fl_opc_q <= opc_q; fl_word_q <= at_q;
-                  fail_q <= 1'b1; st_q <= S_DONE;
+                  fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
                 end else if (!id_ok0) begin
-                  fl_code_q <= APU_SH_FAULT_BOUND; fl_word_q <= at_q;
-                  fail_q <= 1'b1; st_q <= S_DONE;
+                  fl_code_q <= APU_SH_FAULT_BOUND;
+                  fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
                 end else begin
-                  ph_q <= '0; st_q <= S_DRC;
+                  ph_q <= '0; begin st_q <= S_DRC; st_io_q <= S_DRC; end
                 end
               end
               72: begin
-                if (!is_dec_mbr(ops_q[2][15:0]) ||
-                    (ops_q[2] == 11 &&
-                     !is_mbi_ok(ops_q[3][15:0]))) begin
+                if (d_m72_bad_q) begin
                   fl_code_q <= APU_SH_FAULT_DECOR;
-                  fl_opc_q <= opc_q; fl_word_q <= at_q;
-                  fail_q <= 1'b1; st_q <= S_DONE;
+                  fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
                 end else if (!md_found_d && md_n_q >= 7'(MDN)) begin
                   fl_code_q <= APU_SH_FAULT_DECOR;
-                  fl_opc_q <= opc_q; fl_word_q <= at_q;
-                  fail_q <= 1'b1; st_q <= S_DONE;
+                  fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
                 end else begin
-                  st_q <= S_MDC;
+                  begin st_q <= S_MDC; st_io_q <= S_MDC; end
                 end
               end
               245: begin
-                // OpPhi {rty, rid, (value,parent)*}: the pair table row
-                // rides into the phi SRAM from S_RES; parents become
-                // branch-existence checks like any jump target.
-                if (wc_q < 5 || !wc_q[0] || wc_q > 11) begin
-                  fl_code_q <= APU_SH_FAULT_BRANCH; fl_opc_q <= opc_q;
-                  fl_word_q <= at_q; fail_q <= 1'b1; st_q <= S_DONE;
-                end else if (br_n_q + 6'((wc_q - 3) >> 1) > 8'(BRN)) begin
-                  fl_code_q <= APU_SH_FAULT_BRANCH; fl_opc_q <= opc_q;
-                  fl_word_q <= at_q; fail_q <= 1'b1; st_q <= S_DONE;
+                if (d_brphi_ovf_q) begin
+                  fl_code_q <= APU_SH_FAULT_BRANCH;
+                  fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
                 end else if (!id_ok1) begin
-                  fl_code_q <= APU_SH_FAULT_BOUND; fl_word_q <= at_q;
-                  fail_q <= 1'b1; st_q <= S_DONE;
+                  fl_code_q <= APU_SH_FAULT_BOUND;
+                  fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
+                end else if (d_phi_cnt_q == 5'd0) begin
+                  ph_q <= '0; begin st_q <= S_RES; st_io_q <= S_RES; end
                 end else begin
-                  if (((wc_q - 3) >> 1) == 0) begin
-                    ph_q <= '0; st_q <= S_RES;
-                  end else if (((wc_q - 3) >> 1) == 1) begin
-                    br_n_q <= br_n_q + 8'd1;
-                    ph_q <= '0; st_q <= S_RES;
+                  dw_br_q     <= 1'b1;
+                  dw_br_idx_q <= br_n_q[6:0];
+                  dw_br_at_q  <= at_q;
+                  dw_br_tg_q  <= ops_q[3][9:0];
+                  br_n_q      <= br_n_q + 8'd1;
+                  ph_q        <= '0;
+                  if (d_phi_cnt_q == 5'd1) begin
+                    begin st_q <= S_RES; st_io_q <= S_RES; end
                   end else begin
-                    br_n_q      <= br_n_q + 8'd1;
                     br_k_q      <= 5'd1;
-                    br_kn_q     <= 5'((wc_q - 3) >> 1);
+                    br_kn_q     <= d_phi_cnt_q;
                     br_ret_q    <= S_RES;
                     br_adv_at_q <= 1'b0;
-                    ph_q        <= '0;
-                    st_q        <= S_BRP;
+                    begin st_q <= S_BRP; st_io_q <= S_BRP; end
                   end
                 end
               end
               246: begin
-                // OpLoopMerge {merge, continue, ctl}: push the open loop
-                // so merge-less BranchConditional/Switch inside it may
-                // still target its merge/continue blocks (commit rule).
-                if (lp_n_q >= 4'(CFD) || br_n_q + 8'd2 > 8'(BRN)) begin
-                  fl_code_q <= APU_SH_FAULT_BRANCH; fl_opc_q <= opc_q;
-                  fl_word_q <= at_q; fail_q <= 1'b1; st_q <= S_DONE;
+                if (lp_n_q >= 4'(CFD) || d_br2_ovf_q) begin
+                  fl_code_q <= APU_SH_FAULT_BRANCH;
+                  fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
                 end else begin
+                  dw_br_q     <= 1'b1;
+                  dw_br_idx_q <= br_n_q[6:0];
+                  dw_br_at_q  <= at_q;
+                  dw_br_tg_q  <= ops_q[0][9:0];
                   br_n_q      <= br_n_q + 8'd1;
                   br_k_q      <= 5'd0;
                   br_kn_q     <= 5'd1;
@@ -1989,101 +2131,100 @@ module g6lc_apu_shmod
                   lp_m_q[lp_n_q] <= ops_q[0][9:0];
                   lp_c_q[lp_n_q] <= ops_q[1][9:0];
                   lp_n_q <= lp_n_q + 1;
-                  st_q   <= S_BRP;
+                  begin st_q <= S_BRP; st_io_q <= S_BRP; end
                 end
               end
               247: begin
-                if (br_n_q >= 8'(BRN)) begin
+                if (d_br1_ovf_q) begin
                   fl_code_q <= APU_SH_FAULT_BRANCH;
-                  fl_opc_q <= opc_q; fl_word_q <= at_q;
-                  fail_q <= 1'b1; st_q <= S_DONE;
+                  fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
                 end else begin
+                  dw_br_q     <= 1'b1;
+                  dw_br_idx_q <= br_n_q[6:0];
+                  dw_br_at_q  <= at_q;
+                  dw_br_tg_q  <= ops_q[0][9:0];
                   br_n_q <= br_n_q + 8'd1;
-                  at_q <= at_q + wc_q; st_q <= S_IW;
+                  at_q <= at_q + wc_q; begin st_q <= S_IW; st_io_q <= S_IW; end
                 end
               end
               248: begin
                 if (!id_ok0) begin
-                  fl_code_q <= APU_SH_FAULT_BOUND; fl_word_q <= at_q;
-                  fail_q <= 1'b1; st_q <= S_DONE;
+                  fl_code_q <= APU_SH_FAULT_BOUND;
+                  fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
                 end else begin
                   dw_bk_q <= 1'b1; dw_bk_id_q <= ops_q[0][9:0];
                   dw_bk_w_q <= {16'h0, 1'b1, at_q[14:0]};
-                  fn_head_q <= 1'b0;   // param window closed
-                  // reaching a loop merge label closes the innermost
-                  // open loop (commit-time nesting depth tracking)
-                  if (lp_n_q != 0 &&
-                      lp_m_q[lp_n_q-4'd1] == ops_q[0][9:0])
+                  fn_head_q <= 1'b0;
+                  if (lp_n_q != 0 && lp_m_q[lp_n_q-4'd1] == ops_q[0][9:0])
                     lp_n_q <= lp_n_q - 4'd1;
-                  at_q <= at_q + wc_q; st_q <= S_IW;
+                  at_q <= at_q + wc_q; begin st_q <= S_IW; st_io_q <= S_IW; end
                 end
               end
               249: begin
-                if (br_n_q >= 8'(BRN)) begin
+                if (d_br1_ovf_q) begin
                   fl_code_q <= APU_SH_FAULT_BRANCH;
-                  fl_opc_q <= opc_q; fl_word_q <= at_q;
-                  fail_q <= 1'b1; st_q <= S_DONE;
+                  fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
                 end else if (!id_ok0) begin
-                  fl_code_q <= APU_SH_FAULT_BOUND; fl_word_q <= at_q;
-                  fail_q <= 1'b1; st_q <= S_DONE;
+                  fl_code_q <= APU_SH_FAULT_BOUND;
+                  fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
                 end else begin
+                  dw_br_q     <= 1'b1;
+                  dw_br_idx_q <= br_n_q[6:0];
+                  dw_br_at_q  <= at_q;
+                  dw_br_tg_q  <= ops_q[0][9:0];
                   br_n_q <= br_n_q + 8'd1;
-                  at_q <= at_q + wc_q; st_q <= S_IW;
+                  at_q <= at_q + wc_q; begin st_q <= S_IW; st_io_q <= S_IW; end
                 end
               end
               250: begin
-                // OpBranchConditional {cond, T, F}
-                if (!mp_q && !tg_is_lc(ops_q[1][9:0]) &&
-                    !tg_is_lc(ops_q[2][9:0])) begin
-                  fl_code_q <= APU_SH_FAULT_BRANCH; fl_opc_q <= opc_q;
-                  fl_word_q <= at_q; fail_q <= 1'b1; st_q <= S_DONE;
-                end else if (br_n_q + 8'd2 > 8'(BRN)) begin
-                  fl_code_q <= APU_SH_FAULT_BRANCH; fl_opc_q <= opc_q;
-                  fl_word_q <= at_q; fail_q <= 1'b1; st_q <= S_DONE;
+                if (d_m250_bad_q) begin
+                  fl_code_q <= APU_SH_FAULT_BRANCH;
+                  fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
                 end else begin
+                  dw_br_q     <= 1'b1;
+                  dw_br_idx_q <= br_n_q[6:0];
+                  dw_br_at_q  <= at_q;
+                  dw_br_tg_q  <= ops_q[1][9:0];
                   br_n_q      <= br_n_q + 8'd1;
                   br_k_q      <= 5'd0;
                   br_kn_q     <= 5'd1;
                   br_ret_q    <= S_IW;
                   br_adv_at_q <= 1'b1;
-                  st_q        <= S_BRP;
+                  begin st_q <= S_BRP; st_io_q <= S_BRP; end
                 end
               end
               251: begin
-                // OpSwitch {sel, default, (lit,label)*}
-                if (!sw_merge_free()) begin
-                  fl_code_q <= APU_SH_FAULT_BRANCH; fl_opc_q <= opc_q;
-                  fl_word_q <= at_q; fail_q <= 1'b1; st_q <= S_DONE;
-                end else if (wc_q < 3 ||
-                    br_n_q + 8'(((wc_q - 3) >> 1) + 1) > 8'(BRN)) begin
-                  fl_code_q <= APU_SH_FAULT_BRANCH; fl_opc_q <= opc_q;
-                  fl_word_q <= at_q; fail_q <= 1'b1; st_q <= S_DONE;
-                end else if (((wc_q - 3) >> 1) == 0) begin
-                  br_n_q <= br_n_q + 8'd1;
-                  at_q <= at_q + wc_q; st_q <= S_IW;
+                if (!d_sw_ok_q || d_brsw_ovf_q) begin
+                  fl_code_q <= APU_SH_FAULT_BRANCH;
+                  fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
                 end else begin
+                  dw_br_q     <= 1'b1;
+                  dw_br_idx_q <= br_n_q[6:0];
+                  dw_br_at_q  <= at_q;
+                  dw_br_tg_q  <= ops_q[1][9:0];
                   br_n_q      <= br_n_q + 8'd1;
-                  br_k_q      <= 5'd0;
-                  br_kn_q     <= 5'((wc_q - 3) >> 1);
-                  br_ret_q    <= S_IW;
-                  br_adv_at_q <= 1'b1;
-                  st_q        <= S_BRP;
+                  if (((wc_q - 16'd3) >> 1) == 0) begin
+                    at_q <= at_q + wc_q; begin st_q <= S_IW; st_io_q <= S_IW; end
+                  end else begin
+                    br_k_q      <= 5'd0;
+                    br_kn_q     <= 5'((wc_q - 16'd3) >> 1);
+                    br_ret_q    <= S_IW;
+                    br_adv_at_q <= 1'b1;
+                    begin st_q <= S_BRP; st_io_q <= S_BRP; end
+                  end
                 end
               end
               52: begin
-                fl_code_q <= APU_SH_FAULT_SPEC; fl_opc_q <= opc_q;
-                fl_word_q <= at_q; fail_q <= 1'b1; st_q <= S_DONE;
+                fl_code_q <= APU_SH_FAULT_SPEC; fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
               end
               54: begin
                 // G3a-i: multiple OpFunction bodies — each occupies a
                 // function-table row {npar, pbase, off}; entry_off is
                 // the row whose id the OpEntryPoint named
                 if (in_func_q) begin
-                  fl_code_q <= APU_SH_FAULT_WORDS; fl_opc_q <= opc_q;
-                  fl_word_q <= at_q; fail_q <= 1'b1; st_q <= S_DONE;
+                  fl_code_q <= APU_SH_FAULT_WORDS; fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
                 end else if (fn_cnt_q >= 5'(MaxFuncs)) begin
-                  fl_code_q <= APU_SH_FAULT_FUNC; fl_opc_q <= opc_q;
-                  fl_word_q <= at_q; fail_q <= 1'b1; st_q <= S_DONE;
+                  fl_code_q <= APU_SH_FAULT_FUNC; fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
                 end else begin
                   in_func_q <= 1'b1; fn_head_q <= 1'b1;
                   fn_par_q <= '0;
@@ -2092,7 +2233,7 @@ module g6lc_apu_shmod
                   fn_cnt_q <= fn_cnt_q + 5'd1;
                   if (ops_q[1][15:0] == ent_fn_q)
                     entry_off_q <= at_q;
-                  at_q <= at_q + wc_q; st_q <= S_IW;
+                  at_q <= at_q + wc_q; begin st_q <= S_IW; st_io_q <= S_IW; end
                 end
               end
               55: begin
@@ -2102,194 +2243,144 @@ module g6lc_apu_shmod
                 // wave can copy arguments in
                 if (!in_func_q || !fn_head_q ||
                     fn_par_q >= 5'(MaxParams)) begin
-                  fl_code_q <= APU_SH_FAULT_FUNC; fl_opc_q <= opc_q;
-                  fl_word_q <= at_q; fail_q <= 1'b1; st_q <= S_DONE;
+                  fl_code_q <= APU_SH_FAULT_FUNC; fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
                 end else if (!id_ok0 || !id_ok1) begin
-                  fl_code_q <= APU_SH_FAULT_BOUND; fl_word_q <= at_q;
-                  fail_q <= 1'b1; st_q <= S_DONE;
+                  fl_code_q <= APU_SH_FAULT_BOUND;
+                  fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
                 end else begin
                   is_par_q <= 1'b1;
-                  ph_q <= '0; st_q <= S_RES;
+                  ph_q <= '0; begin st_q <= S_RES; st_io_q <= S_RES; end
                 end
               end
               56: begin
                 // OpFunctionEnd — publishes the function row
                 if (!in_func_q) begin
-                  fl_code_q <= APU_SH_FAULT_WORDS; fl_opc_q <= opc_q;
-                  fl_word_q <= at_q; fail_q <= 1'b1; st_q <= S_DONE;
+                  fl_code_q <= APU_SH_FAULT_WORDS; fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
                 end else begin
                   in_func_q <= 1'b0;
                   dw_fn_q <= 1'b1; dw_fn_id_q <= fn_id_q[9:0];
                   dw_fn_w_q <= {fn_par_q[3:0], 12'(fn_pb_q),
                                 fn_at_q[15:0]};
-                  at_q <= at_q + wc_q; st_q <= S_IW;
+                  at_q <= at_q + wc_q; begin st_q <= S_IW; st_io_q <= S_IW; end
                 end
               end
               57: begin
-                // OpFunctionCall — result + target id; the target's
-                // function-table row is existence-checked at S_BRC
-                // (forward definitions are legal)
-                if (!in_func_q) begin
-                  fl_code_q <= APU_SH_FAULT_OPCODE; fl_opc_q <= opc_q;
-                  fl_word_q <= at_q; fail_q <= 1'b1; st_q <= S_DONE;
-                end else if (cl_n_q >= 8'(CLN)) begin
-                  fl_code_q <= APU_SH_FAULT_FUNC; fl_opc_q <= opc_q;
-                  fl_word_q <= at_q; fail_q <= 1'b1; st_q <= S_DONE;
-                end else if (!id_ok1 || ops_q[2] >= 32'(ShaderIds)) begin
-                  fl_code_q <= APU_SH_FAULT_BOUND; fl_word_q <= at_q;
-                  fail_q <= 1'b1; st_q <= S_DONE;
-                end else begin
-                  cl_at_q[cl_n_q] <= at_q;
-                  cl_id_q[cl_n_q] <= ops_q[2][9:0];
-                  cl_n_q <= cl_n_q + 1;
-                  ph_q <= '0; st_q <= S_RES;
-                end
+                unique casez ({!in_func_q, (cl_n_q >= 8'(CLN)), d_m57_bad_q})
+                  3'b1zz: begin fl_code_q <= APU_SH_FAULT_OPCODE; fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end end
+                  3'b01z: begin fl_code_q <= APU_SH_FAULT_FUNC;   fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end end
+                  3'b001: begin fl_code_q <= APU_SH_FAULT_BOUND;  fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end end
+                  default: begin
+                    dw_cl_q     <= 1'b1;
+                    dw_cl_idx_q <= cl_n_q[6:0];
+                    dw_cl_at_q  <= at_q;
+                    dw_cl_id_q  <= ops_q[2][9:0];
+                    cl_n_q      <= cl_n_q + 8'd1;
+                    ph_q        <= '0; begin st_q <= S_RES; st_io_q <= S_RES; end
+                  end
+                endcase
               end
               254: begin
                 if (!in_func_q) begin
-                  fl_code_q <= APU_SH_FAULT_OPCODE; fl_opc_q <= opc_q;
-                  fl_word_q <= at_q; fail_q <= 1'b1; st_q <= S_DONE;
+                  fl_code_q <= APU_SH_FAULT_OPCODE; fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
                 end else begin
-                  at_q <= at_q + wc_q; st_q <= S_IW;
+                  at_q <= at_q + wc_q; begin st_q <= S_IW; st_io_q <= S_IW; end
                 end
               end
-              // G3a-i: kill/demote family — fragment-only; arms fs_late
-              252, 4416, 5380, 5381: begin
-                if (em_q != APU_SH_EM_FRAGMENT) begin
-                  fl_code_q <= APU_SH_FAULT_OPCODE; fl_opc_q <= opc_q;
-                  fl_word_q <= at_q; fail_q <= 1'b1; st_q <= S_DONE;
-                end else if (opc_q == 16'd5381 && !id_ok1) begin
-                  fl_code_q <= APU_SH_FAULT_BOUND; fl_word_q <= at_q;
-                  fail_q <= 1'b1; st_q <= S_DONE;
+              252, 4416, 5380: begin
+                if (!d_is_fs_q) begin
+                  fl_code_q <= APU_SH_FAULT_OPCODE; fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
                 end else begin
-                  if (opc_q != 16'd5381) fs_late_q <= 1'b1;
-                  if (opc_q == 16'd5381) begin
-                    ph_q <= '0; st_q <= S_RES;
-                  end else begin
-                    at_q <= at_q + wc_q; st_q <= S_IW;
-                  end
+                  fs_late_q <= 1'b1;
+                  at_q <= at_q + wc_q; begin st_q <= S_IW; st_io_q <= S_IW; end
+                end
+              end
+              5381: begin
+                if (!d_is_fs_q) begin
+                  fl_code_q <= APU_SH_FAULT_OPCODE; fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
+                end else if (!id_ok1) begin
+                  fl_code_q <= APU_SH_FAULT_BOUND;
+                  fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
+                end else begin
+                  ph_q <= '0; begin st_q <= S_RES; st_io_q <= S_RES; end
                 end
               end
               59: begin
-                // wc==5 carries an Initializer operand: legal only on
-                // the pre-zeroed classes (W_SC0 clears Function/Private
-                // lane scratch per wave, W_SCLR the Workgroup slab)
-                // and only when S_VRB ph2 sees an all-zero const row —
-                // mirrors h_59 in spirv_scan.py.  A Function-class
-                // init is a no-op only in the entry function: entry
-                // scratch clears per wave, a callee's frame does not
-                // re-clear per call, so a dropped zero-init there
-                // would silently differ — fault VAR instead
-                if (wc_q > 5 ||
-                    (wc_q == 5 &&
-                     ops_q[2][3:0] != APU_SH_SC_WORKGROUP &&
-                     ops_q[2][3:0] != APU_SH_SC_PRIVATE &&
-                     ops_q[2][3:0] != APU_SH_SC_FUNCTION) ||
-                    (wc_q == 5 &&
-                     ops_q[2][3:0] == APU_SH_SC_FUNCTION &&
-                     fn_id_q != ent_fn_q)) begin
-                  fl_code_q <= APU_SH_FAULT_VAR; fl_opc_q <= opc_q;
-                  fl_word_q <= at_q; fail_q <= 1'b1; st_q <= S_DONE;
-                end else if (!is_sc_ok(ops_q[2][3:0])) begin
-                  // §12.3 C/5b: UNIFORMCONST vars stay legal only when
-                  // the pointee is an image-family type — S_VRB ph2
-                  // checks the element type row once it is in hand
+                if (d_m59_bad_q) begin
+                  fl_code_q <= APU_SH_FAULT_VAR;
+                  fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
+                end else if (!d_m59_sc_q) begin
                   fl_code_q <= APU_SH_FAULT_STORAGE;
-                  fl_opc_q <= opc_q; fl_word_q <= at_q;
-                  fail_q <= 1'b1; st_q <= S_DONE;
+                  fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
                 end else if (n_regs_q >= 16'(ShaderRegs) ||
                              n_init_q >= 16'(ShaderInit)) begin
-                  fl_code_q <= APU_SH_FAULT_REGS; fl_word_q <= at_q;
-                  fail_q <= 1'b1; st_q <= S_DONE;
+                  fl_code_q <= APU_SH_FAULT_REGS;
+                  fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
                 end else if (!id_ok0 || !id_ok1) begin
-                  fl_code_q <= APU_SH_FAULT_BOUND; fl_word_q <= at_q;
-                  fail_q <= 1'b1; st_q <= S_DONE;
+                  fl_code_q <= APU_SH_FAULT_BOUND;
+                  fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
                 end else begin
-                  // TP5: an SBUF (SSBO) variable means an OpStore in this
-                  // module could reach global memory — mark reuse-unsafe
-                  // when combined with a store opcode (vs_store_q).
-                  if (ops_q[2][3:0] == APU_SH_SC_SBUF)
-                    vs_sbuf_q <= 1'b1;
-                  ph_q <= '0; st_q <= S_VRB;
+                  if (ops_q[2][3:0] == APU_SH_SC_SBUF) vs_sbuf_q <= 1'b1;
+                  ph_q <= '0; begin st_q <= S_VRB; st_io_q <= S_VRB; end
                 end
               end
-              // fragment-only opcodes — the implicit-lod samples
-              // (87/89/91/93) and QueryLod (105) need quad derivatives
-              // and the 207-215 family produces them; neither exists
-              // in VS/compute waves
               87,89,91,93,105,207,208,209,210,211,212,213,214,215: begin
-                if (em_q != APU_SH_EM_FRAGMENT) begin
+                if (!d_is_fs_q) begin
                   fl_code_q <= APU_SH_FAULT_OPCODE;
-                  fl_opc_q <= opc_q; fl_word_q <= at_q;
-                  fail_q <= 1'b1; st_q <= S_DONE;
+                  fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
                 end else if (!id_ok1) begin
                   fl_code_q <= APU_SH_FAULT_BOUND;
-                  fl_word_q <= at_q; fail_q <= 1'b1; st_q <= S_DONE;
+                  fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
                 end else begin
-                  ph_q <= '0; st_q <= S_RES;
+                  ph_q <= '0; begin st_q <= S_RES; st_io_q <= S_RES; end
                 end
               end
               62: begin
-                // lgpt: OpStore %ptr %val — if %ptr names a tracked
-                // PointSize access-chain result, this VS writes
-                // gl_PointSize.  ops_q[0] is the pointer operand (OpStore
-                // carries no result type/id).
-                for (int t = 0; t < PTSN; t++) begin
-                  if ((4'(t) < ptsz_np_q) &&
-                      (ops_q[0][9:0] == ptsz_ptr_q[t]))
-                    vs_ptsz_q <= 1'b1;
-                end
-                at_q <= at_q + wc_q; st_q <= S_IW;
+                if (d_ptsz_hit_q) vs_ptsz_q <= 1'b1;
+                at_q <= at_q + wc_q; begin st_q <= S_IW; st_io_q <= S_IW; end
               end
               65,66: begin
-                // lgpt: OpAccessChain / OpInBoundsAccessChain — a
-                // single-index chain off the gl_PerVertex OUTPUT block
-                // whose index const resolves to the PointSize member
-                // ordinal yields a PointSize pointer.  The const read
-                // runs in S_PTS, which then falls through to S_RES so
-                // the result is still register-allocated.
                 if (!id_ok1) begin
-                  fl_code_q <= APU_SH_FAULT_BOUND; fl_word_q <= at_q;
-                  fail_q <= 1'b1; st_q <= S_DONE;
+                  fl_code_q <= APU_SH_FAULT_BOUND;
+                  fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
                 end else if (ptsz_base_v_q && ptsz_midx_v_q &&
-                           (ops_q[2][9:0] == ptsz_base_q) &&
-                           (wc_q == 5)) begin
-                  // ops_q: [0]=result type, [1]=result id, [2]=base,
-                  //       [3]=member-index const id (single index)
+                             (ops_q[2][9:0] == ptsz_base_q) && (wc_q == 16'd5)) begin
                   ptsi_res_q <= ops_q[1][9:0];
                   ptsi_cid_q <= ops_q[3][9:0];
-                  ph_q <= '0; st_q <= S_PTS;
+                  ph_q <= '0; begin st_q <= S_PTS; st_io_q <= S_PTS; end
                 end else begin
-                  ph_q <= '0; st_q <= S_RES;
+                  ph_q <= '0; begin st_q <= S_RES; st_io_q <= S_RES; end
                 end
               end
               default: begin
-                if (is_type_op(opc_q)) begin
-                  if (!id_ok0) begin
-                    fl_code_q <= APU_SH_FAULT_BOUND;
-                    fl_word_q <= at_q; fail_q <= 1'b1; st_q <= S_DONE;
-                  end else begin
-                    ph_q <= '0; st_q <= S_TYC;
+                unique casez ({opc_ty_w, opc_con_w, opc_hres_w})
+                  3'b1zz: begin
+                    if (!id_ok0) begin
+                      fl_code_q <= APU_SH_FAULT_BOUND;
+                      fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
+                    end else begin
+                      ph_q <= '0; begin st_q <= S_TYC; st_io_q <= S_TYC; end
+                    end
                   end
-                end else if (is_const_op(opc_q)) begin
-                  if (!id_ok1) begin
-                    fl_code_q <= APU_SH_FAULT_BOUND;
-                    fl_word_q <= at_q; fail_q <= 1'b1; st_q <= S_DONE;
-                  end else begin
-                    ph_q <= '0; st_q <= S_CON;
+                  3'b01z: begin
+                    if (!id_ok1) begin
+                      fl_code_q <= APU_SH_FAULT_BOUND;
+                      fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
+                    end else begin
+                      ph_q <= '0; begin st_q <= S_CON; st_io_q <= S_CON; end
+                    end
                   end
-                end else if (has_result(opc_q)) begin
-                  if (!id_ok1) begin
-                    fl_code_q <= APU_SH_FAULT_BOUND;
-                    fl_word_q <= at_q; fail_q <= 1'b1; st_q <= S_DONE;
-                  end else begin
-                    // the result type row decides how many regmap slots
-                    // the value reserves (matrices = one per column)
-                    ph_q <= '0; st_q <= S_RES;
+                  3'b001: begin
+                    if (!id_ok1) begin
+                      fl_code_q <= APU_SH_FAULT_BOUND;
+                      fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
+                    end else begin
+                      ph_q <= '0; begin st_q <= S_RES; st_io_q <= S_RES; end
+                    end
                   end
-                end else begin
-                  at_q <= at_q + wc_q; st_q <= S_IW;
-                end
+                  default: begin
+                    at_q <= at_q + wc_q; begin st_q <= S_IW; st_io_q <= S_IW; end
+                  end
+                endcase
               end
             endcase
           end
@@ -2297,12 +2388,12 @@ module g6lc_apu_shmod
           S_DRC: begin
             if (ph_q == 0) ph_q <= 1;
             else begin
-              at_q <= at_q + wc_q; st_q <= S_IW;
+              at_q <= at_q + wc_q; begin st_q <= S_IW; st_io_q <= S_IW; end
             end
           end
           // ---- OpMemberDecorate window append -------------------------
           S_MDC: begin
-            at_q <= at_q + wc_q; st_q <= S_IW;
+            at_q <= at_q + wc_q; begin st_q <= S_IW; st_io_q <= S_IW; end
           end
           // ---- type ops ----------------------------------------------
           S_TYC: begin
@@ -2311,46 +2402,29 @@ module g6lc_apu_shmod
               25: begin
                 unique case (ph_q)
                   0: begin
-                    // {sampled_type, dim, depth, arrayed, ms, sampled,
-                    //  format, [aq]} — 2D plus Dim=Buffer (texel buffer),
-                    // no MSAA, sampled ∈ {1,2}; Buffer requires depth=0
-                    // and arrayed=0.  The declared ImageFormat is
-                    // informational (the descriptor record format
-                    // governs decode) so any defined SPIR-V value
-                    // (<=41) is accepted
-                    if (ops_q[1] >= 32'(ShaderIds) ||
-                        !(ops_q[2] <= 32'd3 ||
-                          ((ops_q[2] == 32'd5 || ops_q[2] == 32'd6) &&
-                           ops_q[3] == 32'd0 && ops_q[4] == 32'd0)) ||
-                        ops_q[3] > 32'd1 ||
-                        ops_q[4] > 32'd1 || ops_q[5] != 32'd0 ||
-                        (ops_q[6] != 32'd1 && ops_q[6] != 32'd2) ||
-                        ops_q[7] > 32'd41) begin
+                    if (d_ty25_bad_q) begin
                       fl_code_q <= APU_SH_FAULT_TYPE;
-                      fl_opc_q <= opc_q; fl_word_q <= at_q;
-                      fail_q <= 1'b1; st_q <= S_DONE;
+                      fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
                     end else ph_q <= 1;
                   end
                   1: begin
-                    if (ty_kind != APU_SH_TK_INT &&
-                        ty_kind != APU_SH_TK_FLOAT) begin
+                    if (ty_kind_k != APU_SH_TK_INT &&
+                        ty_kind_k != APU_SH_TK_FLOAT) begin
                       fl_code_q <= APU_SH_FAULT_TYPE;
-                      fl_opc_q <= opc_q; fl_word_q <= at_q;
-                      fail_q <= 1'b1; st_q <= S_DONE;
+                      fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
                     end else ph_q <= 2;
                   end
                   default: begin
-                    at_q <= at_q + wc_q; st_q <= S_IW;
+                    at_q <= at_q + wc_q; begin st_q <= S_IW; st_io_q <= S_IW; end
                   end
                 endcase
               end
               26: begin
                 if (wc_q != 2) begin          // OpTypeSampler %id
-                  fl_code_q <= APU_SH_FAULT_TYPE; fl_opc_q <= opc_q;
-                  fl_word_q <= at_q; fail_q <= 1'b1; st_q <= S_DONE;
+                  fl_code_q <= APU_SH_FAULT_TYPE; fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
                 end else if (ph_q == 0) ph_q <= 1;
                 else begin
-                  at_q <= at_q + wc_q; st_q <= S_IW;
+                  at_q <= at_q + wc_q; begin st_q <= S_IW; st_io_q <= S_IW; end
                 end
               end
               27: begin
@@ -2358,22 +2432,20 @@ module g6lc_apu_shmod
                   0: begin
                     if (ops_q[1] >= 32'(ShaderIds)) begin
                       fl_code_q <= APU_SH_FAULT_FWDREF;
-                      fl_opc_q <= opc_q; fl_word_q <= at_q;
-                      fail_q <= 1'b1; st_q <= S_DONE;
+                      fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
                     end else ph_q <= 1;
                   end
                   1: begin
                     // the sampled-image's element must be a sampled
                     // (cols==1) image type
-                    if (ty_kind != APU_SH_TK_IMG ||
+                    if (ty_kind_k != APU_SH_TK_IMG ||
                         ty_rdata[10:8] != 3'd1) begin
                       fl_code_q <= APU_SH_FAULT_TYPE;
-                      fl_opc_q <= opc_q; fl_word_q <= at_q;
-                      fail_q <= 1'b1; st_q <= S_DONE;
+                      fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
                     end else ph_q <= 2;
                   end
                   default: begin
-                    at_q <= at_q + wc_q; st_q <= S_IW;
+                    at_q <= at_q + wc_q; begin st_q <= S_IW; st_io_q <= S_IW; end
                   end
                 endcase
               end
@@ -2383,35 +2455,33 @@ module g6lc_apu_shmod
                                         ops_q[1] == 32'd32 || ops_q[1] == 32'd64)) ||
                       (opc_q == 22 && !(ops_q[1] == 32'd16 || ops_q[1] == 32'd32 ||
                                         ops_q[1] == 32'd64))) begin
-                    fl_code_q <= APU_SH_FAULT_TYPE; fl_opc_q <= opc_q;
-                    fl_word_q <= at_q; fail_q <= 1'b1; st_q <= S_DONE;
+                    fl_code_q <= APU_SH_FAULT_TYPE; fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
                   end else ph_q <= 1;
                 end else begin
-                  at_q <= at_q + wc_q; st_q <= S_IW;
+                  at_q <= at_q + wc_q; begin st_q <= S_IW; st_io_q <= S_IW; end
                 end
               end
               23,24: begin
                 unique case (ph_q)
                   0: begin
-                    if (ops_q[1] >= 32'(ShaderIds)) begin
-                      fl_code_q <= APU_SH_FAULT_FWDREF;
-                      fl_opc_q <= opc_q; fl_word_q <= at_q;
-                      fail_q <= 1'b1; st_q <= S_DONE;
-                    end else if (ops_q[2] == 0 || ops_q[2] > 4) begin
-                      fl_code_q <= APU_SH_FAULT_TYPE;
-                      fl_opc_q <= opc_q; fl_word_q <= at_q;
-                      fail_q <= 1'b1; st_q <= S_DONE;
-                    end else ph_q <= 1;
+                    unique casez ({(ops_q[1] >= 32'(ShaderIds)), d_ty23_bad_q})
+                      2'b1z: begin
+                        fl_code_q <= APU_SH_FAULT_FWDREF;
+                        fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
+                      end
+                      2'b01: begin
+                        fl_code_q <= APU_SH_FAULT_TYPE;
+                        fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
+                      end
+                      default: ph_q <= 8'd1;
+                    endcase
                   end
                   1: begin
-                    if (ty_kind == APU_SH_TK_NONE) begin
-                      fl_code_q <= APU_SH_FAULT_FWDREF;
-                      fl_opc_q <= opc_q; fl_word_q <= at_q;
-                      fail_q <= 1'b1; st_q <= S_DONE;
-                    end else ph_q <= 2;
+                    ty_k_none_q <= (ty_kind_k == APU_SH_TK_NONE);
+                    begin st_q <= S_TYC_K; st_io_q <= S_TYC_K; end
                   end
                   default: begin
-                    at_q <= at_q + wc_q; st_q <= S_IW;
+                    at_q <= at_q + wc_q; begin st_q <= S_IW; st_io_q <= S_IW; end
                   end
                 endcase
               end
@@ -2421,26 +2491,21 @@ module g6lc_apu_shmod
                     if (ops_q[1] >= 32'(ShaderIds) ||
                         ops_q[2] >= 32'(ShaderIds)) begin
                       fl_code_q <= APU_SH_FAULT_FWDREF;
-                      fl_opc_q <= opc_q; fl_word_q <= at_q;
-                      fail_q <= 1'b1; st_q <= S_DONE;
+                      fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
                     end else ph_q <= 1;
                   end
                   1: begin
-                    if (ty_kind == APU_SH_TK_NONE) begin
-                      fl_code_q <= APU_SH_FAULT_FWDREF;
-                      fl_opc_q <= opc_q; fl_word_q <= at_q;
-                      fail_q <= 1'b1; st_q <= S_DONE;
-                    end else begin
-                      esize_q <= ty_size; lwe_q <= ty_lw; ph_q <= 2;
-                    end
+                    ty_k_none_q <= (ty_kind_k == APU_SH_TK_NONE);
+                    esize_q     <= ty_size;
+                    lwe_q       <= ty_lw;
+                    begin st_q <= S_TYC_K; st_io_q <= S_TYC_K; end
                   end
                   2: ph_q <= 3;
                   3: begin
                     // length operand must be a registered constant
                     if (rm_rdata[31:30] != 2'b01) begin
                       fl_code_q <= APU_SH_FAULT_FWDREF;
-                      fl_opc_q <= opc_q; fl_word_q <= at_q;
-                      fail_q <= 1'b1; st_q <= S_DONE;
+                      fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
                     end else ph_q <= 4;
                   end
                   4: begin
@@ -2453,7 +2518,7 @@ module g6lc_apu_shmod
                     stride_q <= de_rdata[63:32]; ph_q <= 6;
                   end
                   default: begin
-                    at_q <= at_q + wc_q; st_q <= S_IW;
+                    at_q <= at_q + wc_q; begin st_q <= S_IW; st_io_q <= S_IW; end
                   end
                 endcase
               end
@@ -2462,125 +2527,105 @@ module g6lc_apu_shmod
                   0: begin
                     if (ops_q[1] >= 32'(ShaderIds)) begin
                       fl_code_q <= APU_SH_FAULT_FWDREF;
-                      fl_opc_q <= opc_q; fl_word_q <= at_q;
-                      fail_q <= 1'b1; st_q <= S_DONE;
+                      fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
                     end else ph_q <= 1;
                   end
                   1: begin
-                    if (ty_kind == APU_SH_TK_NONE) begin
-                      fl_code_q <= APU_SH_FAULT_FWDREF;
-                      fl_opc_q <= opc_q; fl_word_q <= at_q;
-                      fail_q <= 1'b1; st_q <= S_DONE;
-                    end else ph_q <= 2;
+                    ty_k_none_q <= (ty_kind_k == APU_SH_TK_NONE);
+                    begin st_q <= S_TYC_K; st_io_q <= S_TYC_K; end
                   end
                   2: ph_q <= 3;
                   3: begin
                     stride_q <= de_rdata[63:32]; ph_q <= 4;
                   end
                   default: begin
-                    at_q <= at_q + wc_q; st_q <= S_IW;
+                    at_q <= at_q + wc_q; begin st_q <= S_IW; st_io_q <= S_IW; end
                   end
                 endcase
               end
               30: begin
-                if (ph_q[0] && (ph_q >> 1) < 6'(wc_q - 2)) begin
-                  if (ty_kind == APU_SH_TK_NONE ||
-                      ops_q[1 + (ph_q >> 1)] >= 32'(ShaderIds)) begin
-                    fl_code_q <= APU_SH_FAULT_FWDREF;
-                    fl_opc_q <= opc_q; fl_word_q <= at_q;
-                    fail_q <= 1'b1; st_q <= S_DONE;
-                  end else if (n_memb_q + (ph_q >> 1) >=
-                               16'(ShaderMembers)) begin
-                    fl_code_q <= APU_SH_FAULT_WORDS;
-                    fl_opc_q <= opc_q; fl_word_q <= at_q;
-                    fail_q <= 1'b1; st_q <= S_DONE;
-                  end else if (((ph_q >> 1) == 0 &&
-                                mdv_bi != 7'h7F &&
-                                mdv_bi != 7'(APU_SH_BI_POSITION)) ||
-                             ((ph_q >> 1) != 0 && sbi_q &&
-                              mdv_bi != 7'(APU_SH_BI_POINTSIZE) &&
-                              mdv_bi != 7'(APU_SH_BI_CLIPDIST) &&
-                              mdv_bi != 7'(APU_SH_BI_CULLDIST)) ||
-                             ((ph_q >> 1) != 0 && !sbi_q &&
-                              mdv_bi != 7'h7F)) begin
-                    // gl_PerVertex is the only builtin-member shape:
-                    // member0 = Position; every later member a dropped
-                    // builtin — anything else faults
-                    fl_code_q <= APU_SH_FAULT_DECOR;
-                    fl_opc_q <= opc_q; fl_word_q <= at_q;
-                    fail_q <= 1'b1; st_q <= S_DONE;
-                  end else begin
-                    if ((ph_q >> 1) == 0)
-                      sbi_q <= (mdv_bi != 7'h7F);
-                    if (mdv_bi == 7'(APU_SH_BI_POINTSIZE)) begin
-                      ptsz_midx_q  <= ph_q[5:1];
-                      ptsz_midx_v_q <= 1'b1;
-                    end
+                unique casez ({(ph_q == 8'd0),
+                               (ph_q < wc_m2_x2_q),
+                               ph_q[0],
+                               (ph_q == wc_m2_x2_q)})
+                  4'b1zzz: begin
+                    sz_q <= '0; sbi_q <= 1'b0; nat_off_q <= '0; lw_q <= '0;
+                    ph_op_id_q <= ops_q[1];
+                    ph_q       <= (wc_m2_x2_q == 8'd0) ? 8'd1 : 8'd1;
+                  end
+                  4'b010z: begin
+                    ph_op_id_q <= ops_q[1 + (ph_q >> 1)];
+                    ph_q       <= ph_q + 8'd1;
+                  end
+                  4'b011z: begin
+                    mdf_bad0_q <= (ty_kind_k == APU_SH_TK_NONE) ||
+                                  (ph_op_id_q >= 32'(ShaderIds));
+                    mdf_bad1_q <= ((n_memb_q + (ph_q >> 1)) >= 16'(ShaderMembers));
+                    mdf_bad2_q <= (((ph_q >> 1) == 0) && (mdv_bi != 7'h7F) && (mdv_bi != 7'(APU_SH_BI_POSITION))) ||
+                                  (((ph_q >> 1) != 0) && sbi_q &&
+                                   (mdv_bi != 7'(APU_SH_BI_POINTSIZE)) &&
+                                   (mdv_bi != 7'(APU_SH_BI_CLIPDIST))  &&
+                                   (mdv_bi != 7'(APU_SH_BI_CULLDIST))) ||
+                                  (((ph_q >> 1) != 0) && !sbi_q && (mdv_bi != 7'h7F));
                     moff_end_q <= moff_w + ty_size;
                     nat_off_q  <= moff_w + ty_size;
                     lw_q       <= lw_q + ty_lw;
-                    st_q       <= S_MDF;
+                    if ((ph_q >> 1) == 0) sbi_q <= (mdv_bi != 7'h7F);
+                    if (mdv_bi == 7'(APU_SH_BI_POINTSIZE)) begin
+                      ptsz_midx_q   <= ph_q[5:1];
+                      ptsz_midx_v_q <= 1'b1;
+                    end
+                    begin st_q <= S_MDF0; st_io_q <= S_MDF0; end
                   end
-                end else if (ph_q == 6'(2 * (wc_q - 2)) + 1) begin
-                  at_q <= at_q + wc_q; st_q <= S_IW;
-                end else if (ph_q == 6'(2 * (wc_q - 2))) begin
-                  n_memb_q <= n_memb_q + (wc_q - 2);
-                  ph_q <= ph_q + 1;
-                end else begin
-                  // ph0: start the struct-size max-accumulation clean —
-                  // sz_q may still hold a preceding OpTypeArray length.
-                  if (ph_q == 0) begin
-                    sz_q <= '0; sbi_q <= 1'b0; nat_off_q <= '0;
-                    lw_q <= '0;
+                  4'b00z1: begin
+                    n_memb_q <= n_memb_q + (wc_q - 16'd2);
+                    ph_q     <= ph_q + 8'd1;
                   end
-                  ph_q <= ph_q + 1;
-                end
+                  default: begin
+                    at_q <= at_q + wc_q; begin st_q <= S_IW; st_io_q <= S_IW; end
+                  end
+                endcase
               end
               32: begin
                 unique case (ph_q)
                   0: begin
-                    if (!is_sc_ok(ops_q[1][3:0])) begin
+                    if (!sc_op1_ok_w) begin
                       fl_code_q <= APU_SH_FAULT_STORAGE;
-                      fl_opc_q <= opc_q; fl_word_q <= at_q;
-                      fail_q <= 1'b1; st_q <= S_DONE;
+                      fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
                     end else if (ops_q[2] >= 32'(ShaderIds)) begin
                       fl_code_q <= APU_SH_FAULT_FWDREF;
-                      fl_opc_q <= opc_q; fl_word_q <= at_q;
-                      fail_q <= 1'b1; st_q <= S_DONE;
+                      fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
                     end else ph_q <= 1;
                   end
                   1: begin
-                    if (ty_kind == APU_SH_TK_NONE) begin
-                      fl_code_q <= APU_SH_FAULT_FWDREF;
-                      fl_opc_q <= opc_q; fl_word_q <= at_q;
-                      fail_q <= 1'b1; st_q <= S_DONE;
-                    end else ph_q <= 2;
+                    ty_k_none_q <= (ty_kind_k == APU_SH_TK_NONE);
+                    begin st_q <= S_TYC_K; st_io_q <= S_TYC_K; end
                   end
                   default: begin
-                    at_q <= at_q + wc_q; st_q <= S_IW;
+                    at_q <= at_q + wc_q; begin st_q <= S_IW; st_io_q <= S_IW; end
                   end
                 endcase
               end
               33: begin
-                // G3a-i: OpTypeFunction %id %ret %param... — two
-                // phases per operand (even reads the type row, odd
-                // checks bound + declared); operands live at
-                // ops_q[1..wc-2].
-                if (ph_q[0] && (ph_q >> 1) < 6'(wc_q - 2)) begin
-                  if (ops_q[1 + (ph_q >> 1)] >= 32'(ShaderIds) ||
-                      ty_kind == APU_SH_TK_NONE) begin
-                    fl_code_q <= APU_SH_FAULT_FWDREF;
-                    fl_opc_q <= opc_q; fl_word_q <= at_q;
-                    fail_q <= 1'b1; st_q <= S_DONE;
-                  end else ph_q <= ph_q + 1;
-                end else if (ph_q == 6'(2 * (wc_q - 2)) + 1) begin
-                  at_q <= at_q + wc_q; st_q <= S_IW;
-                end else begin
-                  ph_q <= ph_q + 1;
-                end
+                unique casez ({(ph_q < wc_m2_x2_q), ph_q[0], (ph_q == (wc_m2_x2_q + 8'd1))})
+                  3'b10z: begin
+                    ph_op_id_q <= ops_q[1 + (ph_q >> 1)];
+                    ph_q       <= ph_q + 8'd1;
+                  end
+                  3'b11z: begin
+                    if ((ph_op_id_q >= 32'(ShaderIds)) || (ty_kind_k == APU_SH_TK_NONE)) begin
+                      fl_code_q <= APU_SH_FAULT_FWDREF;
+                      fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
+                    end else ph_q <= ph_q + 8'd1;
+                  end
+                  3'b0z1: begin
+                    at_q <= at_q + wc_q; begin st_q <= S_IW; st_io_q <= S_IW; end
+                  end
+                  default: ph_q <= ph_q + 8'd1;
+                endcase
               end
               default: begin
-                at_q <= at_q + wc_q; st_q <= S_IW;
+                at_q <= at_q + wc_q; begin st_q <= S_IW; st_io_q <= S_IW; end
               end
             endcase
           end
@@ -2590,32 +2635,34 @@ module g6lc_apu_shmod
               41,42,48,49: begin
                 unique case (ph_q)
                   0: begin
-                    crow_q <= '0;
-                    crow_q[0] <= (opc_q == 41 || opc_q == 48);
-                    cn_q <= 1; ph_q <= 1;
+                    crow_b0_q   <= 1'b1;
+                    crow_b0_v_q <= (opc_q == 16'd41 || opc_q == 16'd48);
+                    cn_q <= 5'd1; ph_q <= 8'd3;
                   end
-                  1: ph_q <= 2;
+                  3: ph_q <= 8'd1;
+                  1: ph_q <= 8'd2;
                   default: begin
-                    at_q <= at_q + wc_q; st_q <= S_IW;
+                    at_q <= at_q + wc_q; begin st_q <= S_IW; st_io_q <= S_IW; end
                   end
                 endcase
               end
               43,50: begin
                 unique case (ph_q)
                   0: begin
-                    if (wc_q - 3 > 16) begin
+                    if (wc_q > 16'd19) begin
                       fl_code_q <= APU_SH_FAULT_CONST;
-                      fl_opc_q <= opc_q; fl_word_q <= at_q;
-                      fail_q <= 1'b1; st_q <= S_DONE;
+                      fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
                     end else begin
-                      crow_q <= crow_lit_w;
-                      cn_q <= 5'(wc_q - 3);
-                      ph_q <= 1;
+                      crow_lit_q   <= 1'b1;
+                      crow_lit_n_q <= 5'(wc_q - 16'd3);
+                      cn_q         <= 5'(wc_q - 16'd3);
+                      ph_q         <= 8'd3;
                     end
                   end
-                  1: ph_q <= 2;
+                  3: ph_q <= 8'd1;
+                  1: ph_q <= 8'd2;
                   default: begin
-                    at_q <= at_q + wc_q; st_q <= S_IW;
+                    at_q <= at_q + wc_q; begin st_q <= S_IW; st_io_q <= S_IW; end
                   end
                 endcase
               end
@@ -2624,75 +2671,60 @@ module g6lc_apu_shmod
                   0: begin
                     if (ops_q[0] >= 32'(ShaderIds)) begin
                       fl_code_q <= APU_SH_FAULT_FWDREF;
-                      fl_opc_q <= opc_q; fl_word_q <= at_q;
-                      fail_q <= 1'b1; st_q <= S_DONE;
-                    end else ph_q <= 1;
+                      fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
+                    end else begin
+                      crow_clr_q <= 1'b1;
+                      ph_q       <= 8'd1;
+                    end
                   end
                   1: begin
-                    cn_q <= ty_size == 0 ? 5'd1 :
-                            5'((32'(ty_size) + 3) >> 2);
-                    crow_q <= '0;
-                    ph_q <= 2;
+                    cn_q <= (ty_size == 16'd0) ? 5'd1 : 5'((32'(ty_size) + 32'd3) >> 2);
+                    ph_q <= 8'd2;
                   end
-                  2: ph_q <= 3;
+                  2: ph_q <= 8'd3;
                   default: begin
-                    at_q <= at_q + wc_q; st_q <= S_IW;
+                    at_q <= at_q + wc_q; begin st_q <= S_IW; st_io_q <= S_IW; end
                   end
                 endcase
               end
               44,51: begin
-                if (ph_q == 0) begin
-                  crow_q <= '0; cn_q <= '0; ph_q <= ph_q + 1;
-                end else if (ph_q < 6'(3 * (wc_q - 3))) begin
-                  if (ph_q % 3 == 0) begin
-                    ph_q <= ph_q + 1;
-                  end else if (ph_q % 3 == 1) begin
-                    if (rm_rdata[31:30] != 2'b01) begin
+                unique case (cph_q)
+                  3'd5: begin
+                    crow_clr_q <= 1'b1;
+                    cn_q       <= '0;
+                    cidx_q     <= '0;
+                    cph_q      <= (cmax_q == 5'd0) ? 3'd3 : 3'd0;
+                    ph_q       <= 8'd1;
+                  end
+                  3'd0: cph_q <= 3'd1;
+                  3'd1: begin
+                    automatic logic [4:0] cni_w = (rm_rdata[29:26] == 0) ? 5'd1 : {1'b0, rm_rdata[29:26]};
+                    cn_i_q     <= cni_w;
+                    ccat_ovf_q <= (rm_rdata[31:30] != 2'b01) || ((cn_q + cni_w) > 5'd16);
+                    cph_q      <= 3'd2;
+                  end
+                  3'd2: begin
+                    if (ccat_ovf_q) begin
                       fl_code_q <= APU_SH_FAULT_CONST;
-                      fl_opc_q <= opc_q; fl_word_q <= at_q;
-                      fail_q <= 1'b1; st_q <= S_DONE;
+                      fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
                     end else begin
-                      cn_i_q <= rm_rdata[29:26] == 0 ? 5'd1
-                                : {1'b0, rm_rdata[29:26]};
-                      ph_q <= ph_q + 1;
-                    end
-                  end else begin
-                    if (cn_q + cn_i_q > 16) begin
-                      fl_code_q <= APU_SH_FAULT_CONST;
-                      fl_opc_q <= opc_q; fl_word_q <= at_q;
-                      fail_q <= 1'b1; st_q <= S_DONE;
-                    end else begin
-                      crow_q <= crow_cat_w;
-                      cn_q <= cn_q + cn_i_q;
-                      ph_q <= ph_q + 1;
+                      ccat_k_q <= '0;
+                      begin st_q <= S_CCAT; st_io_q <= S_CCAT; end
                     end
                   end
-                end else if (ph_q == 6'(3 * (wc_q - 3))) begin
-                  ph_q <= ph_q + 1;
-                end else begin
-                  // WorkgroupSize spec composite overrides the literal
-                  // LocalSize execution mode, which glslang leaves at
-                  // the default 1,1,1.
-                  if (opc_q == 16'd51 && de_rdata[29] &&
-                      de_rdata[23:16] == 8'(APU_SH_BI_WGSIZE) &&
-                      cn_q == 5'd3) begin
-                    if (wg_spec_bad_w) begin
-                      fl_code_q <= APU_SH_FAULT_LOCALSIZE;
-                      fl_opc_q <= opc_q; fl_word_q <= at_q;
-                      fail_q <= 1'b1; st_q <= S_DONE;
-                    end else begin
-                      lx_q <= crow_q[8:0];
-                      ly_q <= crow_q[40:32];
-                      lz_q <= crow_q[72:64];
-                      at_q <= at_q + wc_q; st_q <= S_IW;
-                    end
-                  end else begin
-                    at_q <= at_q + wc_q; st_q <= S_IW;
+                  3'd3: cph_q <= 3'd4;
+                  default: begin
+                    wgs_ov_q  <= (opc_q == 16'd51) && de_has_bi_k &&
+                                 (de_rdata[23:16] == 8'(APU_SH_BI_WGSIZE)) &&
+                                 (cn_q == 5'd3);
+                    wgs_xy_q  <= wg_xy_prod_w;
+                    wgs_ovf_q <= wg_xy_gt256_w || (wg_xy_prod_w > 18'd256);
+                    begin st_q <= S_WGS0; st_io_q <= S_WGS0; end
                   end
-                end
+                endcase
               end
               default: begin
-                at_q <= at_q + wc_q; st_q <= S_IW;
+                at_q <= at_q + wc_q; begin st_q <= S_IW; st_io_q <= S_IW; end
               end
             endcase
           end
@@ -2701,11 +2733,10 @@ module g6lc_apu_shmod
             unique case (ph_q)
               0: begin vfl_q <= '0; voff_q <= '0; ph_q <= 1; end
               1: begin
-                if (ty_kind != APU_SH_TK_PTR) begin
-                  fl_code_q <= APU_SH_FAULT_TYPE; fl_opc_q <= opc_q;
-                  fl_word_q <= at_q; fail_q <= 1'b1; st_q <= S_DONE;
+                if (ty_kind_k != APU_SH_TK_PTR) begin
+                  fl_code_q <= APU_SH_FAULT_TYPE; fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
                 end else begin
-                  elem_q <= ty_elem; ph_q <= 2;
+                  elem_q <= ty_elem; begin st_q <= S_VRB2; st_io_q <= S_VRB2; end
                 end
               end
               2: begin
@@ -2714,14 +2745,13 @@ module g6lc_apu_shmod
                     voff_q <= slab_q;
                     slab_q <= slab_q +
                               16'((32'(ty_size) + 15) & 32'hFFFF_FFF0);
-                    if (vrb_has_bi &&
+                    if (vrb_has_bi_q &&
                         (em_q != APU_SH_EM_GLCOMPUTE ||
                          !(vrb_bi >= 7'd24 && vrb_bi <= 7'd29))) begin
                       // builtins are interface-only under graphics;
                       // compute accepts only its own 24..29 set
-                      fl_code_q <= APU_SH_FAULT_VAR; fl_opc_q <= opc_q;
-                      fl_word_q <= at_q; fail_q <= 1'b1;
-                      st_q <= S_DONE;
+                      fl_code_q <= APU_SH_FAULT_VAR; fail_q <= 1'b1;
+                      begin st_q <= S_DONE; st_io_q <= S_DONE; end
                     end
                   end
                   APU_SH_SC_FUNCTION, APU_SH_SC_PRIVATE: begin
@@ -2729,12 +2759,11 @@ module g6lc_apu_shmod
                     scratch_q <= scratch_q +
                                  16'((32'(ty_size) + 15) &
                                      32'hFFFF_FFF0);
-                    if (vrb_has_bi &&
+                    if (vrb_has_bi_q &&
                         (em_q != APU_SH_EM_GLCOMPUTE ||
                          !(vrb_bi >= 7'd24 && vrb_bi <= 7'd29))) begin
-                      fl_code_q <= APU_SH_FAULT_VAR; fl_opc_q <= opc_q;
-                      fl_word_q <= at_q; fail_q <= 1'b1;
-                      st_q <= S_DONE;
+                      fl_code_q <= APU_SH_FAULT_VAR; fail_q <= 1'b1;
+                      begin st_q <= S_DONE; st_io_q <= S_DONE; end
                     end
                   end
                   APU_SH_SC_UNIFORMCONST: begin
@@ -2744,21 +2773,19 @@ module g6lc_apu_shmod
                     // An ARRAY/RARRAY pointee is a descriptor array:
                     // its base element kind is verified one phase later
                     // at ph_q=4 once that element's type row is read.
-                    if (ty_kind != APU_SH_TK_IMG &&
-                        ty_kind != APU_SH_TK_SAMP &&
-                        ty_kind != APU_SH_TK_SIMG &&
-                        ty_kind != APU_SH_TK_ARRAY &&
-                        ty_kind != APU_SH_TK_RARRAY) begin
+                    if (ty_kind_k != APU_SH_TK_IMG &&
+                        ty_kind_k != APU_SH_TK_SAMP &&
+                        ty_kind_k != APU_SH_TK_SIMG &&
+                        ty_kind_k != APU_SH_TK_ARRAY &&
+                        ty_kind_k != APU_SH_TK_RARRAY) begin
                       fl_code_q <= APU_SH_FAULT_STORAGE;
-                      fl_opc_q <= opc_q; fl_word_q <= at_q;
-                      fail_q <= 1'b1; st_q <= S_DONE;
-                    end else if (vrb_has_bi &&
+                      fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
+                    end else if (vrb_has_bi_q &&
                                  (em_q != APU_SH_EM_GLCOMPUTE ||
                                   !(vrb_bi >= 7'd24 &&
                                     vrb_bi <= 7'd29))) begin
-                      fl_code_q <= APU_SH_FAULT_VAR; fl_opc_q <= opc_q;
-                      fl_word_q <= at_q; fail_q <= 1'b1;
-                      st_q <= S_DONE;
+                      fl_code_q <= APU_SH_FAULT_VAR; fail_q <= 1'b1;
+                      begin st_q <= S_DONE; st_io_q <= S_DONE; end
                     end
                     voff_q <= '0;
                   end
@@ -2767,11 +2794,10 @@ module g6lc_apu_shmod
                       // compute: builtin decors are checked at S_DRC;
                       // interface vars stay voff 0
                       voff_q <= '0;
-                      if (vrb_has_bi &&
+                      if (vrb_has_bi_q &&
                           !(vrb_bi >= 7'd24 && vrb_bi <= 7'd29)) begin
                         fl_code_q <= APU_SH_FAULT_VAR;
-                        fl_opc_q <= opc_q; fl_word_q <= at_q;
-                        fail_q <= 1'b1; st_q <= S_DONE;
+                        fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
                       end
                     end else begin
                       // graphics interface variable — aperture record
@@ -2781,33 +2807,14 @@ module g6lc_apu_shmod
                                    ops_q[2][3:0]})
                         // Vertex/TCS/TES/GS Input
                         {1'b0, APU_SH_SC_INPUT}: begin
-                          if (vrb_has_bi) begin
-                            if (vrb_bi != APU_SH_BI_VERTEXINDEX &&
-                                vrb_bi != APU_SH_BI_INSTANCEINDEX &&
-                                vrb_bi != APU_SH_BI_PRIMITIVEID &&
-                                vrb_bi != APU_SH_BI_INVOCATIONID &&
-                                vrb_bi != APU_SH_BI_PATCHVERTICES &&
-                                vrb_bi != APU_SH_BI_TESSCOORD &&
-                                vrb_bi != APU_SH_BI_TESSLEVELOUTER &&
-                                vrb_bi != APU_SH_BI_TESSLEVELINNER &&
-                                vrb_bi != APU_SH_BI_POSITION &&
-                                vrb_bi != APU_SH_BI_POINTSIZE &&
-                                vrb_bi != APU_SH_BI_CLIPDIST &&
-                                vrb_bi != APU_SH_BI_CULLDIST &&
-                                vrb_bi != APU_SH_BI_LAYER &&
-                                vrb_bi != APU_SH_BI_VIEWPORTINDEX &&
-                                vrb_bi != APU_SH_BI_BASEVERTEX &&
-                                vrb_bi != APU_SH_BI_BASEINSTANCE &&
-                                vrb_bi != APU_SH_BI_DRAWINDEX &&
-                                vrb_bi != APU_SH_BI_VIEWINDEX) begin
+                          if (vrb_has_bi_q) begin
+                            if (!vrb_vin_bi_ok_q) begin
                               fl_code_q <= APU_SH_FAULT_VAR;
-                              fl_opc_q <= opc_q; fl_word_q <= at_q;
-                              fail_q <= 1'b1; st_q <= S_DONE;
+                              fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
                             end
-                          end else if (!vrb_has_loc || vrb_loc > 7) begin
+                          end else if (vrb_loc_bad_q) begin
                             fl_code_q <= APU_SH_FAULT_VAR;
-                            fl_opc_q <= opc_q; fl_word_q <= at_q;
-                            fail_q <= 1'b1; st_q <= S_DONE;
+                            fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
                           end else begin
                             voff_q <= 16'(vrb_loc << 4);
                             vfl_q  <= APU_SH_VF_REC;
@@ -2816,31 +2823,28 @@ module g6lc_apu_shmod
                         end
                         // Vertex/TCS/TES/GS Output: Position/Layer/ViewportIndex/TessLevel
                         {1'b0, APU_SH_SC_OUTPUT}: begin
-                          if (vrb_has_bi) begin
-                            if (vrb_bi == APU_SH_BI_POSITION ||
-                                vrb_bi == APU_SH_BI_LAYER ||
-                                vrb_bi == APU_SH_BI_VIEWPORTINDEX ||
-                                vrb_bi == APU_SH_BI_TESSLEVELOUTER ||
-                                vrb_bi == APU_SH_BI_TESSLEVELINNER)
-                              vfl_q <= APU_SH_VF_REC;
-                            else if (vrb_bi == APU_SH_BI_POINTSIZE) begin
-                              // largePoints: gl_PointSize -> VS-out record
-                              // slot 9 (byte APU_SH_VARY_PTSZ)
-                              voff_q <= 16'(APU_SH_VARY_PTSZ);
-                              vfl_q  <= APU_SH_VF_REC;
-                            end else if (vrb_bi == APU_SH_BI_CLIPDIST ||
-                                         vrb_bi == APU_SH_BI_CULLDIST)
-                              vfl_q <= APU_SH_VF_DROP;
-                            else begin
-                              fl_code_q <= APU_SH_FAULT_VAR;
-                              fl_opc_q <= opc_q; fl_word_q <= at_q;
-                              fail_q <= 1'b1; st_q <= S_DONE;
-                            end
-                          end else if (vrb_has_loc) begin
+                          if (vrb_has_bi_q) begin
+                            unique case (vrb_bi)
+                              7'(APU_SH_BI_POSITION),
+                              7'(APU_SH_BI_LAYER),
+                              7'(APU_SH_BI_VIEWPORTINDEX),
+                              7'(APU_SH_BI_TESSLEVELOUTER),
+                              7'(APU_SH_BI_TESSLEVELINNER): vfl_q <= APU_SH_VF_REC;
+                              7'(APU_SH_BI_POINTSIZE): begin
+                                voff_q <= 16'(APU_SH_VARY_PTSZ);
+                                vfl_q  <= APU_SH_VF_REC;
+                              end
+                              7'(APU_SH_BI_CLIPDIST),
+                              7'(APU_SH_BI_CULLDIST): vfl_q <= APU_SH_VF_DROP;
+                              default: begin
+                                fl_code_q <= APU_SH_FAULT_VAR;
+                                fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
+                              end
+                            endcase
+                          end else if (de_has_loc_k) begin
                             if (vrb_loc > 7) begin
                               fl_code_q <= APU_SH_FAULT_VAR;
-                              fl_opc_q <= opc_q; fl_word_q <= at_q;
-                              fail_q <= 1'b1; st_q <= S_DONE;
+                              fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
                             end else begin
                               voff_q <= 16'((vrb_loc + 1) << 4);
                               vfl_q  <= APU_SH_VF_REC;
@@ -2856,50 +2860,47 @@ module g6lc_apu_shmod
                             ptsz_base_v_q <= 1'b1;
                           end else begin
                             fl_code_q <= APU_SH_FAULT_VAR;
-                            fl_opc_q <= opc_q; fl_word_q <= at_q;
-                            fail_q <= 1'b1; st_q <= S_DONE;
+                            fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
                           end
                         end
                         // Fragment Input: FragCoord -> slot 0; FrontFacing/Helper/
                         // Layer/ViewportIndex/PrimitiveId/Sample* keep f_bi;
                         // BaryCoord/BaryCoordNP -> the +144/+156 payload
                         {1'b1, APU_SH_SC_INPUT}: begin
-                          if (vrb_has_bi) begin
-                            if (vrb_bi == APU_SH_BI_FRAGCOORD)
-                              vfl_q <= APU_SH_VF_REC;
-                            else if (vrb_bi == APU_SH_BI_BARYCOORD) begin
-                              voff_q <= 16'(APU_SH_FSIN_BARY);
-                              vfl_q  <= APU_SH_VF_REC;
-                              fs_bary_q <= 1'b1;
-                            end else if (vrb_bi == APU_SH_BI_BARYCOORDNP) begin
-                              voff_q <= 16'(APU_SH_FSIN_BARYNP);
-                              vfl_q  <= APU_SH_VF_REC;
-                              fs_bary_q <= 1'b1;
-                            end else if (vrb_bi == APU_SH_BI_POINTCOORD) begin
-                              // largePoints: gl_PointCoord vec2 -> FS-in
-                              // record +168; entry.fs_pcoord tells the
-                              // rasterizer to emit {s,t} for point
-                              // fragments.
-                              voff_q <= 16'(APU_SH_FSIN_POINTCOORD);
-                              vfl_q  <= APU_SH_VF_REC;
-                              fs_pcoord_q <= 1'b1;
-                            end else if (vrb_bi != APU_SH_BI_FRONTFACING &&
-                                     vrb_bi != APU_SH_BI_HELPER &&
-                                     vrb_bi != APU_SH_BI_PRIMITIVEID &&
-                                     vrb_bi != APU_SH_BI_LAYER &&
-                                     vrb_bi != APU_SH_BI_VIEWPORTINDEX &&
-                                     vrb_bi != APU_SH_BI_SAMPLEID &&
-                                     vrb_bi != APU_SH_BI_SAMPLEPOS &&
-                                     vrb_bi != APU_SH_BI_SAMPLEMASK &&
-                                     vrb_bi != APU_SH_BI_VIEWINDEX) begin
-                              fl_code_q <= APU_SH_FAULT_VAR;
-                              fl_opc_q <= opc_q; fl_word_q <= at_q;
-                              fail_q <= 1'b1; st_q <= S_DONE;
-                            end
-                          end else if (!vrb_has_loc || vrb_loc > 7) begin
+                          if (vrb_has_bi_q) begin
+                            unique case (vrb_bi)
+                              7'(APU_SH_BI_FRAGCOORD): begin
+                                vfl_q <= APU_SH_VF_REC; fs_coord_q <= 1'b1;
+                              end
+                              7'(APU_SH_BI_BARYCOORD): begin
+                                voff_q <= 16'(APU_SH_FSIN_BARY);
+                                vfl_q  <= APU_SH_VF_REC; fs_bary_q <= 1'b1;
+                              end
+                              7'(APU_SH_BI_BARYCOORDNP): begin
+                                voff_q <= 16'(APU_SH_FSIN_BARYNP);
+                                vfl_q  <= APU_SH_VF_REC; fs_bary_q <= 1'b1;
+                              end
+                              7'(APU_SH_BI_POINTCOORD): begin
+                                voff_q <= 16'(APU_SH_FSIN_POINTCOORD);
+                                vfl_q  <= APU_SH_VF_REC; fs_pcoord_q <= 1'b1;
+                              end
+                              7'(APU_SH_BI_FRONTFACING),
+                              7'(APU_SH_BI_HELPER),
+                              7'(APU_SH_BI_PRIMITIVEID),
+                              7'(APU_SH_BI_LAYER),
+                              7'(APU_SH_BI_VIEWPORTINDEX),
+                              7'(APU_SH_BI_SAMPLEID),
+                              7'(APU_SH_BI_SAMPLEPOS),
+                              7'(APU_SH_BI_SAMPLEMASK),
+                              7'(APU_SH_BI_VIEWINDEX): ;
+                              default: begin
+                                fl_code_q <= APU_SH_FAULT_VAR;
+                                fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
+                              end
+                            endcase
+                          end else if (vrb_loc_bad_q) begin
                             fl_code_q <= APU_SH_FAULT_VAR;
-                            fl_opc_q <= opc_q; fl_word_q <= at_q;
-                            fail_q <= 1'b1; st_q <= S_DONE;
+                            fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
                           end else begin
                             voff_q <= 16'((vrb_loc + 1) << 4);
                             vfl_q  <= APU_SH_VF_REC;
@@ -2909,7 +2910,7 @@ module g6lc_apu_shmod
                         // Fragment Output: Location l -> 16*l; FragDepth -> slot 8 w0;
                         // SampleMask -> slot 8 w2
                         default: begin
-                          if (vrb_has_bi) begin
+                          if (vrb_has_bi_q) begin
                             if (vrb_bi == APU_SH_BI_FRAGDEPTH) begin
                               voff_q <= 16'(APU_SH_FSOUT_BI * 16);
                               vfl_q  <= APU_SH_VF_REC;
@@ -2920,13 +2921,11 @@ module g6lc_apu_shmod
                               fs_late_q   <= 1'b1;
                             end else begin
                               fl_code_q <= APU_SH_FAULT_VAR;
-                              fl_opc_q <= opc_q; fl_word_q <= at_q;
-                              fail_q <= 1'b1; st_q <= S_DONE;
+                              fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
                             end
-                          end else if (!vrb_has_loc || vrb_loc > 7) begin
+                          end else if (vrb_loc_bad_q) begin
                             fl_code_q <= APU_SH_FAULT_VAR;
-                            fl_opc_q <= opc_q; fl_word_q <= at_q;
-                            fail_q <= 1'b1; st_q <= S_DONE;
+                            fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
                           end else begin
                             voff_q <= 16'(vrb_loc << 4);
                             vfl_q  <= APU_SH_VF_REC;
@@ -2938,12 +2937,11 @@ module g6lc_apu_shmod
                   end
                   default: begin
                     voff_q <= '0;
-                    if (vrb_has_bi &&
+                    if (vrb_has_bi_q &&
                         (em_q != APU_SH_EM_GLCOMPUTE ||
                          !(vrb_bi >= 7'd24 && vrb_bi <= 7'd29))) begin
-                      fl_code_q <= APU_SH_FAULT_VAR; fl_opc_q <= opc_q;
-                      fl_word_q <= at_q; fail_q <= 1'b1;
-                      st_q <= S_DONE;
+                      fl_code_q <= APU_SH_FAULT_VAR; fail_q <= 1'b1;
+                      begin st_q <= S_DONE; st_io_q <= S_DONE; end
                     end
                   end
                 endcase
@@ -2953,26 +2951,24 @@ module g6lc_apu_shmod
                 // constant instruction here; an unwritten/stale row
                 // only matters for ill-formed modules.
                 if (wc_q == 5 && |co_rdata) begin
-                  fl_code_q <= APU_SH_FAULT_VAR; fl_opc_q <= opc_q;
-                  fl_word_q <= at_q; fail_q <= 1'b1; st_q <= S_DONE;
+                  fl_code_q <= APU_SH_FAULT_VAR; fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
                 end
                 // descriptor array: detour through ph_q=4 to verify the
                 // element kind before the ph_q=3 variable write
                 ph_q <= (ops_q[2][3:0] == APU_SH_SC_UNIFORMCONST &&
-                         (ty_kind == APU_SH_TK_ARRAY ||
-                          ty_kind == APU_SH_TK_RARRAY))
+                         (ty_kind_k == APU_SH_TK_ARRAY ||
+                          ty_kind_k == APU_SH_TK_RARRAY))
                         ? 8'd4 : 8'd3;
               end
               4: begin
                 // §12.3 descriptor array element row (ty_rdata): the
                 // base kind must be image/sampler/sampled-image — a
                 // nested or non-image element faults truthfully
-                if (ty_kind != APU_SH_TK_IMG &&
-                    ty_kind != APU_SH_TK_SAMP &&
-                    ty_kind != APU_SH_TK_SIMG) begin
+                if (ty_kind_k != APU_SH_TK_IMG &&
+                    ty_kind_k != APU_SH_TK_SAMP &&
+                    ty_kind_k != APU_SH_TK_SIMG) begin
                   fl_code_q <= APU_SH_FAULT_STORAGE;
-                  fl_opc_q <= opc_q; fl_word_q <= at_q;
-                  fail_q <= 1'b1; st_q <= S_DONE;
+                  fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
                 end else begin
                   ph_q <= 3;
                 end
@@ -2980,7 +2976,7 @@ module g6lc_apu_shmod
               default: begin
                 n_regs_q <= n_regs_q + 1;
                 n_init_q <= n_init_q + 1;
-                at_q <= at_q + wc_q; st_q <= S_IW;
+                at_q <= at_q + wc_q; begin st_q <= S_IW; st_io_q <= S_IW; end
               end
             endcase
           end
@@ -2989,105 +2985,204 @@ module g6lc_apu_shmod
           // results reserve one regmap slot per column, struct results
           // ceil(size/16) rows (G3a-i generalized the row count to
           // cover call/parameter struct values)
-          S_RES: begin
-            if (ph_q == 0) begin
-              ph_q <= 1;
-            end else if (opc_q == 16'd57 &&
-                         ty_kind == APU_SH_TK_VOID) begin
-              // void OpFunctionCall — no result register
-              at_q <= at_q + wc_q; st_q <= S_IW;
-            end else if (!is_par_q && !agg_ok(opc_q) &&
-                         (ty_kind == APU_SH_TK_STRUCT ||
-                          ty_kind == APU_SH_TK_ARRAY)) begin
-              fl_code_q <= APU_SH_FAULT_TYPE; fl_opc_q <= opc_q;
-              fl_word_q <= at_q;
-              fail_q <= 1'b1; st_q <= S_DONE;
-            end else if (n_regs_q + res_rows() > 16'(ShaderRegs)) begin
-              fl_code_q <= is_par_q ? APU_SH_FAULT_FUNC
-                                    : APU_SH_FAULT_REGS;
-              fl_word_q <= at_q;
-              fail_q <= 1'b1; st_q <= S_DONE;
+          S_VRB2: begin
+            vrb_has_bi_q  <= de_has_bi_k;
+            vrb_loc_bad_q <= !de_has_loc_k || (de_loc_k > 32'd7);
+            unique case (de_rda[de_rdt_k_q][22:16])
+              7'(APU_SH_BI_VERTEXINDEX),
+              7'(APU_SH_BI_INSTANCEINDEX),
+              7'(APU_SH_BI_PRIMITIVEID),
+              7'(APU_SH_BI_INVOCATIONID),
+              7'(APU_SH_BI_PATCHVERTICES),
+              7'(APU_SH_BI_TESSCOORD),
+              7'(APU_SH_BI_TESSLEVELOUTER),
+              7'(APU_SH_BI_TESSLEVELINNER),
+              7'(APU_SH_BI_POSITION),
+              7'(APU_SH_BI_POINTSIZE),
+              7'(APU_SH_BI_CLIPDIST),
+              7'(APU_SH_BI_CULLDIST),
+              7'(APU_SH_BI_LAYER),
+              7'(APU_SH_BI_VIEWPORTINDEX),
+              7'(APU_SH_BI_BASEVERTEX),
+              7'(APU_SH_BI_BASEINSTANCE),
+              7'(APU_SH_BI_DRAWINDEX),
+              7'(APU_SH_BI_VIEWINDEX): vrb_vin_bi_ok_q <= 1'b1;
+              default:                 vrb_vin_bi_ok_q <= 1'b0;
+            endcase
+            ph_q <= 8'd2;
+            begin st_q <= S_VRB; st_io_q <= S_VRB; end
+          end
+
+          S_M16_WG: begin
+            if (d_ops_ovf_q) begin
+              fl_code_q <= APU_SH_FAULT_LOCALSIZE;
+              fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
             end else begin
-              dw_rm_q <= 1'b1; dw_rm_id_q <= ops_q[1][9:0];
-              dw_rm_w_q <= {2'b00, 4'h0, ops_q[0][9:0], n_regs_q};
-              if (is_par_q) begin
-                // param-table row: {value rows, first RF index} — the
-                // wave copies the call args into these registers
-                dw_pt_q <= 1'b1;
-                dw_pt_id_q <= fn_pb_q + PTW'(fn_par_q);
-                // {row count, RF index}. The index is RI bits so a
-                // parameter past row 255 still names its own slot.
-                dw_pt_w_q <= {4'(res_rows()),
-                              $clog2(ShaderRegs)'(n_regs_q)};
-                fn_par_q <= fn_par_q + 5'd1;
-                is_par_q <= 1'b0;
-              end
-              n_regs_q <= n_regs_q + res_rows();
-              if (opc_q == 245) begin
-                dw_ph_q <= 1'b1; dw_ph_id_q <= ops_q[1][9:0];
-                dw_ph_w_q <= phi_pack();
-              end
-              at_q <= at_q + wc_q; st_q <= S_IW;
+              lx_q <= ops_q[2][8:0]; ly_q <= ops_q[3][8:0];
+              lz_q <= ops_q[4][8:0];
+              at_q <= at_q + wc_q; begin st_q <= S_IW; st_io_q <= S_IW; end
             end
           end
-          // lgpt: resolve an OpAccessChain member-index const.  ph_q==0
-          // issues the co read (port mux); ph_q==1 sees co_rdata[31:0]
-          // (scalar int literal).  A match with the PointSize member
-          // ordinal means this chain's result-id is a PointSize pointer.
-          // Always falls through to S_RES so the result still allocates.
+
+          S_TYC_K: begin
+            if (ty_k_none_q) begin
+              fl_code_q <= APU_SH_FAULT_FWDREF;
+              fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
+            end else begin
+              ph_q <= 8'd2;
+              begin st_q <= S_TYC; st_io_q <= S_TYC; end
+            end
+          end
+
+          S_WGS0: begin
+            wgs_bad_final_q <= wgs_ov_q && (wgs_ovf_q || (wgs_xyz_q_w > 18'd256));
+            begin st_q <= S_WGS; st_io_q <= S_WGS; end
+          end
+
+          S_WGS: begin
+            if (wgs_bad_final_q) begin
+              fl_code_q <= APU_SH_FAULT_LOCALSIZE;
+              fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
+            end else begin
+              if (wgs_ov_q) begin
+                lx_q <= crow_w_q[0][8:0];
+                ly_q <= crow_w_q[1][8:0];
+                lz_q <= crow_w_q[2][8:0];
+              end
+              at_q <= at_q + wc_q; begin st_q <= S_IW; st_io_q <= S_IW; end
+            end
+          end
+
+          S_CCAT: begin
+            cn_q <= cn_q + 5'd1;
+            if (ccat_k_q + 5'd1 >= cn_i_q) begin
+              if (cidx_q + 5'd1 >= cmax_q) begin
+                cph_q <= 3'd3;
+              end else begin
+                cidx_q <= cidx_q + 5'd1;
+                cph_q  <= 3'd0;
+              end
+              begin st_q <= S_CON; st_io_q <= S_CON; end
+            end else begin
+              ccat_k_q <= ccat_k_q + 5'd1;
+            end
+          end
+
+          S_RES: begin
+            if (ph_q == 0) begin
+              ph_q <= 8'd1;
+            end else begin
+              res_rows_q    <= res_rows_w;
+              res_void_q    <= (opc_q == 16'd57) && (ty_kind_k == APU_SH_TK_VOID);
+              res_bad_agg_q <= !is_par_q && !opc_agg_w &&
+                               (ty_kind_k == APU_SH_TK_STRUCT || ty_kind_k == APU_SH_TK_ARRAY);
+              res_ovf_q     <= ((n_regs_q + res_rows_w) > 16'(ShaderRegs));
+              begin st_q <= S_RES_GO; st_io_q <= S_RES_GO; end
+            end
+          end
+
+          S_RES_GO: begin
+            unique casez ({res_void_q, res_bad_agg_q, res_ovf_q})
+              3'b1zz: begin
+                at_q <= at_q + wc_q; begin st_q <= S_IW; st_io_q <= S_IW; end
+              end
+              3'b01z: begin
+                fl_code_q <= APU_SH_FAULT_TYPE;
+                fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
+              end
+              3'b001: begin
+                fl_code_q <= is_par_q ? APU_SH_FAULT_FUNC : APU_SH_FAULT_REGS;
+                fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end
+              end
+              default: begin
+                dw_rm_q    <= 1'b1;
+                dw_rm_id_q <= ops_q[1][9:0];
+                dw_rm_w_q  <= {2'b00, 4'h0, ops_q[0][9:0], n_regs_q};
+                if (is_par_q) begin
+                  dw_pt_q    <= 1'b1;
+                  dw_pt_id_q <= fn_pb_q + PTW'(fn_par_q);
+                  dw_pt_w_q  <= {res_rows_q[3:0], $clog2(ShaderRegs)'(n_regs_q)};
+                  fn_par_q   <= fn_par_q + 5'd1;
+                  is_par_q   <= 1'b0;
+                end
+                n_regs_q <= n_regs_q + res_rows_q;
+                if (opc_q == 16'd245) begin
+                  dw_ph_q    <= 1'b1;
+                  dw_ph_id_q <= ops_q[1][9:0];
+                  dw_ph_w_q  <= phi_pack_w;
+                end
+                at_q <= at_q + wc_q; begin st_q <= S_IW; st_io_q <= S_IW; end
+              end
+            endcase
+          end
+
           S_PTS: begin
             if (ph_q == 0) begin
               ph_q <= 1;
             end else begin
-              if (co_rdata[31:0] == 32'(ptsz_midx_q) &&
-                  ptsz_np_q < 4'(PTSN)) begin
+              if (co_rdata[31:0] == 32'(ptsz_midx_q) && ptsz_np_q < 4'(PTSN)) begin
                 ptsz_ptr_q[ptsz_np_q] <= ptsi_res_q;
                 ptsz_np_q <= ptsz_np_q + 1;
               end
-              ph_q <= '0; st_q <= S_RES;
+              ph_q <= '0; begin st_q <= S_RES; st_io_q <= S_RES; end
             end
           end
+
           S_BRP: begin
-            br_n_q <= br_n_q + 8'd1;
+            dw_br_q     <= 1'b1;
+            dw_br_idx_q <= br_n_q[6:0];
+            dw_br_at_q  <= at_q;
+            unique case (opc_q)
+              16'd246: dw_br_tg_q <= ops_q[1][9:0];
+              16'd250: dw_br_tg_q <= ops_q[2][9:0];
+              default: dw_br_tg_q <= ops_q[3 + {br_k_q[3:0], 1'b0}][9:0];
+            endcase
+            br_n_q      <= br_n_q + 8'd1;
             if (br_k_q + 5'd1 >= br_kn_q) begin
               if (br_adv_at_q) at_q <= at_q + wc_q;
-              st_q <= br_ret_q;
+              begin st_q <= br_ret_q; st_io_q <= br_ret_q; end
             end else begin
               br_k_q <= br_k_q + 5'd1;
             end
           end
+
+          S_MDF0: begin
+            unique casez ({mdf_bad0_q, mdf_bad1_q, mdf_bad2_q})
+              3'b1zz: begin fl_code_q <= APU_SH_FAULT_FWDREF; fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end end
+              3'b01z: begin fl_code_q <= APU_SH_FAULT_WORDS;  fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end end
+              3'b001: begin fl_code_q <= APU_SH_FAULT_DECOR;  fail_q <= 1'b1; begin st_q <= S_DONE; st_io_q <= S_DONE; end end
+              default: begin st_q <= S_MDF; st_io_q <= S_MDF; end
+            endcase
+          end
+
           S_MDF: begin
             if (moff_end_q > sz_q) sz_q <= moff_end_q;
             ph_q <= ph_q + 8'd1;
-            st_q <= S_TYC;
+            begin st_q <= S_TYC; st_io_q <= S_TYC; end
           end
-          // ---- queued branch-target + call-target existence check ----
-          // (targets may be backward edges to a loop continue block, so
-          // only the label-existence bit is verified; a call target is
-          // verified by a nonzero function-table row — undefined calls
-          // fault APU_SH_FAULT_FUNC)
+
           S_BRC: begin
-            if (ph_q != 0) begin
-              if (ph_q - 1 < 8'(br_n_q)) begin
-                if (!bk_rdata[15]) begin
-                  fl_code_q <= APU_SH_FAULT_BRANCH; fl_opc_q <= 249;
-                  fl_word_q <= br_at_q[ph_q - 1];
-                  fail_q <= 1'b1; st_q <= S_DONE;
-                end
-              end else begin
-                if (fu_rdata[15:0] == 16'h0) begin
-                  fl_code_q <= APU_SH_FAULT_FUNC; fl_opc_q <= 57;
-                  fl_word_q <= cl_at_q[ph_q - 1 - 8'(br_n_q)];
-                  fail_q <= 1'b1; st_q <= S_DONE;
-                end
-              end
-            end
-            if (st_q != S_DONE) begin
-              if (ph_q == 8'(br_n_q) + 8'(cl_n_q)) st_q <= S_ENT;
-              else ph_q <= ph_q + 1;
+            brc_is_br_q <= (ph_q < 8'(br_n_q));
+            brc_at_q    <= (ph_q < 8'(br_n_q)) ? brc_br_at_q : brc_cl_at_q;
+            brc_br_at_q <= br_at_q[7'(ph_q + 8'd1)];
+            brc_cl_at_q <= cl_at_q[brc_cl_idx_q];
+            fl_opc_q    <= brc_is_br_q ? 16'd249 : 16'd57;
+            fl_word_q   <= brc_at_q;
+            if ((ph_q + 8'd1) >= 8'(br_n_q))
+              brc_cl_idx_q <= brc_cl_idx_q + 7'd1;
+            if (ph_q != 0 &&
+                ((brc_is_br_q && !bk_rdata[15]) ||
+                 (!brc_is_br_q && fu_rdata[15:0] == 16'h0))) begin
+              fl_code_q <= brc_is_br_q ? APU_SH_FAULT_BRANCH : APU_SH_FAULT_FUNC;
+              fail_q    <= 1'b1;
+              begin st_q <= S_DONE; st_io_q <= S_DONE; end
+            end else if (ph_q == 8'(br_n_q) + 8'(cl_n_q)) begin
+              begin st_q <= S_ENT; st_io_q <= S_ENT; end
+            end else begin
+              ph_q <= ph_q + 1;
             end
           end
-          S_ENT: st_q <= S_DONE;
+          S_ENT: begin st_q <= S_DONE; st_io_q <= S_DONE; end
           S_DONE: begin
             busy_q <= 1'b0;
             done_o <= 1'b1;
@@ -3108,6 +3203,8 @@ module g6lc_apu_shmod
             done_pl_o.entry.fs_late <= fs_late_q;
             done_pl_o.entry.fs_fdepth <= fs_fdepth_q;
             done_pl_o.entry.fs_ordered <= il_q == IlDone;
+            // A declaration is enough to retain slot zero, even if unused.
+            done_pl_o.entry.fs_skip_coord <= !fail_q && em_q == APU_SH_EM_FRAGMENT && !fs_coord_q;
             done_pl_o.entry.fs_bary <= fs_bary_q;
             // largePoints PointCoord: the FS declared the PointCoord
             // builtin — the rasterizer emits the {s,t} vec2 at FS-in
@@ -3123,9 +3220,9 @@ module g6lc_apu_shmod
             done_pl_o.entry.vs_ptsz <= vs_ptsz_q;
             done_pl_o.n_regs <= n_regs_q;
             done_pl_o.n_vars <= n_init_q;
-            st_q <= S_IDLE;
+            begin st_q <= S_IDLE; st_io_q <= S_IDLE; end
           end
-          default: st_q <= S_IDLE;
+          default: begin st_q <= S_IDLE; st_io_q <= S_IDLE; end
         endcase
       end
     end

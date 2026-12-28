@@ -226,21 +226,14 @@ module g6lc_apu_vgctl
                     (|chain_desc_i[1]) | (|chain_desc_i[2]) |
                     (|chain_desc_i[3]);
   end else begin : gen_on
-    typedef enum logic [5:0] {
+    typedef enum logic [6:0] {
       StIdle, StRdDesc, StRdFire, StRdCap, StHdr, StBody,
-      StDispatch, StOtReq, StOtCpl, StBindReq, StBindCpl,
+      StDispatch, StOtReq, StOtCpl, StMapBlobChk, StBindReq, StBindCpl,
       StMemReq, StMemCpl, StMemChk, StAuxReq, StAuxCpl, StAuxHiReq, StAuxHiCpl,
       StPgReq, StPgCpl, StXsFire, StXsWait,
-      StMapAllocAt, StMapBind, StMapMemReq, StMapMemCpl,
+      StMapAllocAt, StMapBind, StMapMemReq, StMapMemCpl, StMapMemDec,
       StMapAuxReq, StMapAuxCpl, StUnmapPriv, StUnmapFree,
-      // §12.3 C alias probe: after the memory resolves on the
-      // backed-UNMAP_BLOB path, walk ctx 0 then the request ctx for
-      // another live mapped blob sharing the memory's {gen,slot};
-      // a hit keeps the shared extent (this blob alone rebinds to 0),
-      // a double MISS resumes the owner-hold free path
       StAliasScan, StAliasScanC,
-      // §12.3 3d-d: DEVBACKED relocation — drain, squatter eviction
-      // scan, word mover, base publish, flag clear
       StMapDrain, StMapScan, StMapScanC,
       StMapEvMvP, StMapEvMv, StMapEvFree, StMapEvPub, StMapEvPubC,
       StMapMvP, StMapMv, StMapMvF, StMapDevAux, StMapDevAuxC, StMapMvFail,
@@ -276,7 +269,15 @@ module g6lc_apu_vgctl
     logic         blob_mem_q;
     // MAP_BLOB relocation state: the guest kernel dictates the SHM
     // offset, so a map onto a different extent frees/reallocates pages
-    logic [63:0]  map_size_q;
+    logic [63:0]  map_size_q, map_bind_q, map_aux_q, blob_aln_q, map_ovl_end_q;
+    logic [23:0]  surf_px_q;
+    logic [31:0]  rq6_q, rq7_q, rq8_q, rq9_q, rq10_q, rq11_q, rq12_q, rq13_q, rq14_q;
+    logic [31:0]  resp_w0_q, resp_wnxt_q, used_nowr_q, rq8_rem_q, map_boff32_q;
+    logic         is_565_q, bad_2d_q, bad_3d_q, oldb_unb_q;
+    logic         cap_vn_q, cap_vg_q, rq6_z_q, rq6_1_q, ctx_ok_q;
+    logic         blob_bad_q, blob_id_nz_q, sub_bad_q, rq8_oob_q;
+    logic         ot_err_rid_q, rq89_eq_oldb_q, map_bhi_ok_q, map_bnz_q;
+    logic         wr_dinfo_q, wr_edid_q, wr_cvn_q, wr_cvg_q, map_cas_q;
     logic         map_memb_q;    // memory-backed blob (aux[0])
     logic [31:0]  map_memh_q;    // {gen,slot} of the DEVICE_MEMORY
     // §12.3 C alias probe walk state (backed UNMAP_BLOB)
@@ -348,33 +349,58 @@ module g6lc_apu_vgctl
     logic [8:0] stage_goal;
     assign stage_goal = (need_q == 9'd0) ? 9'(REQW) : need_q;
 
-    assign chain_ready_o = state_q == StIdle && rst_ni;
-    assign busy_o = state_q != StIdle;
-    // §12.3 3d-d: submission hold spans the entire DEVBACKED
-    // relocation (drain + evictions + move + publish); every exit —
-    // success or refusal — lands in StWrPrep, which clears it
-    assign hold_o = map_hold_q;
-    assign done_o = state_q == StDone;
-    assign used_len_o = used_q;
-    assign fence_done_o = state_q == StFence;
-    assign fence_id_o = rfence_q;
-    assign fence_ring_o = 8'(rring_q);
+    // H-PT6 + H-RL7: constant bit-tables collapse 35+ state_q== comparators into 1-LUT bit reads!
+    localparam logic [127:0] MASK_IDLE   = (128'd1 << StIdle);
+    localparam logic [127:0] MASK_DONE   = (128'd1 << StDone);
+    localparam logic [127:0] MASK_FENCE  = (128'd1 << StFence);
+    localparam logic [127:0] MASK_MEM_RQ = (128'd1 << StRdFire) | (128'd1 << StWrFire) |
+                                           (128'd1 << StMvRd)   | (128'd1 << StMvWr);
+    localparam logic [127:0] MASK_MEM_WE = (128'd1 << StWrFire) | (128'd1 << StMvWr);
+    localparam logic [127:0] MASK_MEM_DM = (128'd1 << StMvRd)   | (128'd1 << StMvWr);
+    localparam logic [127:0] MASK_OT_REQ = (128'd1 << StOtReq)     | (128'd1 << StBindReq)   |
+                                           (128'd1 << StMemReq)    | (128'd1 << StAuxReq)    |
+                                           (128'd1 << StAuxHiReq)  | (128'd1 << StMapMemReq) |
+                                           (128'd1 << StMapAuxReq) | (128'd1 << StMapScan)   |
+                                           (128'd1 << StMapEvPub)  | (128'd1 << StMapDevAux) |
+                                           (128'd1 << StAliasScan);
+    localparam logic [127:0] MASK_OT_CPL = (128'd1 << StOtCpl)      | (128'd1 << StBindCpl)    |
+                                           (128'd1 << StMemCpl)     | (128'd1 << StAuxCpl)     |
+                                           (128'd1 << StAuxHiCpl)   | (128'd1 << StMapMemCpl)  |
+                                           (128'd1 << StMapAuxCpl)  | (128'd1 << StMapScanC)   |
+                                           (128'd1 << StMapEvPubC)  | (128'd1 << StMapDevAuxC) |
+                                           (128'd1 << StAliasScanC);
 
-    // ---- guest mem port (handshake) ----------------------------------------
-    // 32-bit accesses at 4-byte-aligned guest addresses; the AXI beat
-    // is 8 bytes, so wdata/wstrb/rdata are positioned by addr[2].
-    // the word mover rides this port in the aperture domain (dom=1):
-    // mv_*_q/mv_i_q are already aperture-relative byte offsets, so no
-    // SHM base is added — the requester-facing contract stays byte
-    // granularity on both domains
-    // Registered guest/aperture mem outputs (H-RL1: 0-FO4 wire to mem_addr_o/mem_wdata_o!)
+    wire [31:0] edid_rom_w [32];
+    for (genvar ge = 0; ge < 32; ge++) begin : g_edid_rom
+      assign edid_rom_w[ge] = apu_vg_edid_word_mode(ge, DispWidth, DispHeight);
+    end
+    wire [31:0] vcap_rom_w [APU_VG_VIRGL_CAPSET_WORDS];
+    for (genvar gc = 0; gc < APU_VG_VIRGL_CAPSET_WORDS; gc++) begin : g_vcap_rom
+      assign vcap_rom_w[gc] = apu_vg_virgl_capset_word(gc);
+    end
+
+    assign chain_ready_o = MASK_IDLE[state_q] && rst_ni;
+    assign busy_o        = ~MASK_IDLE[state_q];
+    assign hold_o        = map_hold_q;
+    assign done_o        = MASK_DONE[state_q];
+    assign used_len_o    = used_q;
+    assign fence_done_o  = MASK_FENCE[state_q];
+    assign fence_id_o    = rfence_q;
+    assign fence_ring_o  = 8'(rring_q);
+
     logic [63:0] mem_addr_q;
     logic [63:0] mem_wdata_q;
     logic [7:0]  mem_wstrb_q;
 
+    wire [31:0] computed_rd_used_w = (rtype_q == APU_VG_SUBMIT_3D)
+                                   ? (32'd32 + payload_b_q)
+                                   : ((need_q == 9'd0) || trunc_q || (read_len_q < {21'h0, need_q, 2'b00}))
+                                     ? read_len_q : {21'h0, need_q, 2'b00};
+    wire [31:0] computed_used_w    = computed_rd_used_w + {21'h0, resp_n_q, 2'b00};
+    wire [8:0] req_words_w = req_words(req_ram[0]);
     // Low-FO4 shared 12x12 shift-add display surface pixel count (0 Mul!)
-    wire [11:0] surf_w_w = (req_ram[0] == APU_VG_RESOURCE_CREATE_3D) ? req_ram[10][11:0] : req_ram[8][11:0];
-    wire [11:0] surf_h_w = (req_ram[0] == APU_VG_RESOURCE_CREATE_3D) ? req_ram[11][11:0] : req_ram[9][11:0];
+    wire [11:0] surf_w_w = (rtype_q == APU_VG_RESOURCE_CREATE_3D) ? rq10_q[11:0] : rq8_q[11:0];
+    wire [11:0] surf_h_w = (rtype_q == APU_VG_RESOURCE_CREATE_3D) ? rq11_q[11:0] : rq9_q[11:0];
     wire [23:0] surf_p0_w = (surf_h_w[0] ? {12'h0, surf_w_w}       : 24'h0) +
                             (surf_h_w[1] ? {11'h0, surf_w_w, 1'b0} : 24'h0) +
                             (surf_h_w[2] ? {10'h0, surf_w_w, 2'b0} : 24'h0) +
@@ -389,60 +415,39 @@ module g6lc_apu_vgctl
                             (surf_h_w[11]? {1'h0,  surf_w_w, 11'b0}: 24'h0);
     wire [23:0] surf_px_w = (surf_p0_w + surf_p1_w) + surf_p2_w;
 
-    assign mem_req_o   = state_q == StRdFire || state_q == StWrFire ||
-                         state_q == StMvRd || state_q == StMvWr;
-    assign mem_we_o    = state_q == StWrFire || state_q == StMvWr;
-    assign mem_dom_o   = state_q == StMvRd || state_q == StMvWr;
+    assign mem_req_o   = MASK_MEM_RQ[state_q];
+    assign mem_we_o    = MASK_MEM_WE[state_q];
+    assign mem_dom_o   = MASK_MEM_DM[state_q];
     assign mem_addr_o  = mem_addr_q;
     assign mem_wdata_o = mem_wdata_q;
     assign mem_wstrb_o = mem_wstrb_q;
     assign mem_fault_o = mem_fault_q;
-    // bit2 of the issued read address, for the rdata half-select
     logic rd_hi;
     assign rd_hi = desc_q[rd_d_q[1:0]].addr[2] ^ rd_off_q[2];
 
     // ---- ObjTab port -------------------------------------------------------
     logic ot_fire;
-    assign ot_fire = state_q == StOtReq || state_q == StBindReq ||
-                     state_q == StMemReq || state_q == StAuxReq ||
-                     state_q == StAuxHiReq ||
-                     state_q == StMapMemReq || state_q == StMapAuxReq ||
-                     state_q == StMapScan  || state_q == StMapEvPub ||
-                     state_q == StMapDevAux ||
-                     state_q == StAliasScan;
+    assign ot_fire        = MASK_OT_REQ[state_q];
     assign ot_req_valid_o = ot_fire;
-    assign ot_cpl_ready_o = state_q == StOtCpl || state_q == StBindCpl ||
-                            state_q == StMemCpl || state_q == StAuxCpl ||
-                            state_q == StAuxHiCpl ||
-                            state_q == StMapMemCpl ||
-                            state_q == StMapAuxCpl ||
-                            state_q == StMapScanC ||
-                            state_q == StMapEvPubC ||
-                            state_q == StMapDevAuxC ||
-                            state_q == StAliasScanC;
+    assign ot_cpl_ready_o = MASK_OT_CPL[state_q];
     always_comb begin
       ot_req_o = apu_objtab_req_t'('0);
       unique case (state_q)
         StMemReq: ot_req_o = '{op: APU_OBJTAB_OP_LOOKUP,
-            // blob_id = the VkDeviceMemory client object id; tag it
-            // into the client-id namespace (APU_VN_ID_TAG, bit 33),
-            // disjoint from the resource-id namespace below
-            id: APU_VN_ID_TAG | {req_ram[11], req_ram[10]},
+            id: APU_VN_ID_TAG | {rq11_q, rq10_q},
             kind: 6'(APU_VN_KIND_VK_DEVICE_MEMORY), default: '0};
         StAuxReq: ot_req_o = '{op: APU_OBJTAB_OP_SETAUX,
-            id: APU_VG_ID_TAG | {32'h0, req_ram[6]},
+            id: APU_VG_ID_TAG | {32'h0, rq6_q},
             kind: 6'(APU_VN_KIND_APU_BLOB_SHMEM),
-            // CREATE_BLOB: aux[0]=memory-backed, aux[31:8]=mem client id low 24b;
-            // CREATE_2D/3D: aux[31:24]=fmt, aux[23:12]=height, aux[11:0]=width
             mask: (rtype_q == APU_VG_RESOURCE_CREATE_2D ||
                    rtype_q == APU_VG_RESOURCE_CREATE_3D)
                   ? 32'hFF_FF_FF_FF : 32'hFF_FF_FF_01,
             value: (rtype_q == APU_VG_RESOURCE_CREATE_2D ||
                     rtype_q == APU_VG_RESOURCE_CREATE_3D)
-                   ? disp_aux_q : {req_ram[10][23:0], 8'h1},
+                   ? disp_aux_q : {rq10_q[23:0], 8'h1},
             default: '0};
         StAuxHiReq: ot_req_o = '{op: APU_OBJTAB_OP_SETAUXHI,
-            id: APU_VG_ID_TAG | {32'h0, req_ram[6]},
+            id: APU_VG_ID_TAG | {32'h0, rq6_q},
             kind: 6'(APU_VN_KIND_APU_BLOB_SHMEM),
             // aux[63:32] = {gen,slot} of the backing VkDeviceMemory
             mask: 32'hFF_FF_FF_FF, value: map_memh_q, default: '0};
@@ -453,15 +458,7 @@ module g6lc_apu_vgctl
             id: {32'h0, map_memh_q},
             kind: 6'(APU_VN_KIND_VK_DEVICE_MEMORY), default: '0};
         StMapAuxReq: begin
-          if (!map_unmap_q && !map_dev_q && map_unb_q) begin
-            // §12.3 3d-d: plain path on an UNBACKED memory — publish
-            // the kernel offset atomically.  A ring-queue bind can
-            // land between our LOOKUP and this write; if its DEVBACKED
-            // publish won, the CAS reports CONFLICT and the map
-            // restarts as a relocation (StMapAuxCpl).  A backed base
-            // (type-0 private extent or a kernel remap) goes through
-            // the unconditional publish — the bind-side CAS only ever
-            // fires on UNBACKED, so it cannot lose a race here
+          if (map_cas_q) begin
             ot_req_o = '{op: APU_OBJTAB_OP_SETAUXHI_CAS,
                 id: {32'h0, map_memh_q},
                 kind: 6'(APU_VN_KIND_VK_DEVICE_MEMORY),
@@ -469,22 +466,16 @@ module g6lc_apu_vgctl
                 mask: 32'h0, value: auxv_q, default: '0};
           end else begin
             ot_req_o = '{op: APU_OBJTAB_OP_SETAUXHI,
-                id: {32'h0, map_memh_q},             // {gen,slot} handle
-                // ObjTab enforces kind on every non-ALLOC op — required
+                id: {32'h0, map_memh_q},
                 kind: 6'(APU_VN_KIND_VK_DEVICE_MEMORY),
-                // map path: the kernel's offset; unmap path: the
-                // UNBACKED sentinel a re-mappable lazy memory rests at
                 mask: 32'hFF_FF_FF_FF, value: auxv_q, default: '0};
           end
         end
         StMapScan: ot_req_o = '{op: APU_OBJTAB_OP_SCAN_OVL,
-            // §12.3 3d-d: first live DEVBACKED DEVICE_MEMORY ≠ M whose
-            // extent overlaps the kernel's [K, K+S) — id[15:0] is the
-            // excluded slot, {offset,size} is the probe window
             id: {48'h0, map_memh_q[15:0]},
             kind: 6'(APU_VN_KIND_VK_DEVICE_MEMORY),
-            offset: 64'({req_ram[9], req_ram[8]}),
-            size: 64'({req_ram[9], req_ram[8]}) + map_size_q,
+            offset: 64'({rq9_q, rq8_q}),
+            size: map_ovl_end_q,
             default: '0};
         StMapEvPub: ot_req_o = '{op: APU_OBJTAB_OP_SETAUXHI,
             id: {32'h0, ovl_h_q},
@@ -518,30 +509,28 @@ module g6lc_apu_vgctl
             APU_VG_CREATE_BLOB,
             APU_VG_RESOURCE_CREATE_2D,
             APU_VG_RESOURCE_CREATE_3D: ot_req_o = '{op: APU_OBJTAB_OP_ALLOC,
-                id: APU_VG_ID_TAG | {32'h0, req_ram[6]},
+                id: APU_VG_ID_TAG | {32'h0, rq6_q},
                 kind: 6'(APU_VN_KIND_APU_BLOB_SHMEM),
-                // blobs and 2D/3D display surfaces are device-global
-                // resources living in context 0 until UNREF retires them
                 ctx: 8'h0, default: '0};
             APU_VG_UNREF: ot_req_o = '{op: APU_OBJTAB_OP_RETIRE,
-                id: APU_VG_ID_TAG | {32'h0, req_ram[6]},
+                id: APU_VG_ID_TAG | {32'h0, rq6_q},
                 kind: 6'(APU_VN_KIND_APU_BLOB_SHMEM), default: '0};
             APU_VG_SET_SCANOUT,
             APU_VG_SET_SCANOUT_BLOB: ot_req_o = '{op: APU_OBJTAB_OP_LOOKUP,
-                id: APU_VG_ID_TAG | {32'h0, req_ram[11]},
+                id: APU_VG_ID_TAG | {32'h0, rq11_q},
                 kind: 6'(APU_VN_KIND_APU_BLOB_SHMEM), default: '0};
             APU_VG_RESOURCE_FLUSH: ot_req_o = '{op: APU_OBJTAB_OP_LOOKUP,
-                id: APU_VG_ID_TAG | {32'h0, req_ram[10]},
+                id: APU_VG_ID_TAG | {32'h0, rq10_q},
                 kind: 6'(APU_VN_KIND_APU_BLOB_SHMEM), default: '0};
             APU_VG_TRANSFER_2D: ot_req_o = '{op: APU_OBJTAB_OP_LOOKUP,
-                id: APU_VG_ID_TAG | {32'h0, req_ram[12]},
+                id: APU_VG_ID_TAG | {32'h0, rq12_q},
                 kind: 6'(APU_VN_KIND_APU_BLOB_SHMEM), default: '0};
             APU_VG_TRANSFER_FROM_3D,
             APU_VG_TRANSFER_TO_3D: ot_req_o = '{op: APU_OBJTAB_OP_LOOKUP,
-                id: APU_VG_ID_TAG | {32'h0, req_ram[14]},
+                id: APU_VG_ID_TAG | {32'h0, rq14_q},
                 kind: 6'(APU_VN_KIND_APU_BLOB_SHMEM), default: '0};
             default: ot_req_o = '{op: APU_OBJTAB_OP_LOOKUP,
-                id: APU_VG_ID_TAG | {32'h0, req_ram[6]},
+                id: APU_VG_ID_TAG | {32'h0, rq6_q},
                 kind: 6'(APU_VN_KIND_APU_BLOB_SHMEM), default: '0};
           endcase
         end
@@ -553,16 +542,23 @@ module g6lc_apu_vgctl
       endcase
     end
 
+    localparam logic [127:0] MASK_PG_RQ  = (128'd1 << StPgReq);
+    localparam logic [127:0] MASK_PG_CP  = (128'd1 << StPgCpl);
+    localparam logic [127:0] MASK_OP_RQ  = (128'd1 << StReapOpReq);
+    localparam logic [127:0] MASK_OP_CP  = (128'd1 << StReapOpCpl);
+    localparam logic [127:0] MASK_CR_RQ  = (128'd1 << StReapCrReq);
+    localparam logic [127:0] MASK_CR_CP  = (128'd1 << StReapCrCpl);
+    localparam logic [127:0] MASK_SM_RQ  = (128'd1 << StReapSmReq);
     // ---- page-allocator port ----------------------------------------------
-    assign pg_req_valid_o = state_q == StPgReq;
-    assign pg_cpl_ready_o = state_q == StPgCpl;
+    assign pg_req_valid_o = MASK_PG_RQ[state_q];
+    assign pg_cpl_ready_o = MASK_PG_CP[state_q];
     assign pg_req_o = '{op: pg_op_q, base: pg_base_q,
                        excl_hi: pg_exclh_q,
                        bytes: pg_bytes_q};
 
     // ---- ObjPay / ShaderCore-slot reap ports ------------------------------
-    assign op_req_valid_o = state_q == StReapOpReq;
-    assign op_cpl_ready_o = state_q == StReapOpCpl;
+    assign op_req_valid_o = MASK_OP_RQ[state_q];
+    assign op_cpl_ready_o = MASK_OP_CP[state_q];
     // aux[63:32] = {base>>6[15:0], words[15:0]} — vnfront parks the
     // ObjPay extent's chunk index; the FREE port takes the word
     // address back, so the packed base unparks with <<6.  G3b-ii: a
@@ -587,11 +583,11 @@ module g6lc_apu_vgctl
     // §5a G3b-iii: cmdrec RESET on the tombstoned buffer's descriptor —
     // walks and frees both 1024-word chunk chains and evicts any
     // CbOpen-cached descriptor copy before the block free
-    assign cr_req_valid_o = state_q == StReapCrReq;
-    assign cr_cpl_ready_o = state_q == StReapCrCpl;
+    assign cr_req_valid_o = MASK_CR_RQ[state_q];
+    assign cr_cpl_ready_o = MASK_CR_CP[state_q];
     assign cr_req_o = '{op: APU_CMDREC_OP_RESET,
                        cbd: reap_cbd_q, default: '0};
-    assign sm_req_o    = state_q == StReapSmReq;
+    assign sm_req_o    = MASK_SM_RQ[state_q];
     // G3b-ii: a swept module's residency line is invalidated by its
     // {gen,slot} handle — the entry is already tombstoned, so no
     // ObjTab walk is needed for the tag
@@ -600,18 +596,20 @@ module g6lc_apu_vgctl
                           default: '0};
 
     // H-PT1: cold display/scanout plane isolated from the 84-LHS control FSM!
-    wire sc_is_blob_w = (rtype_q == APU_VG_SET_SCANOUT_BLOB);
-    wire sc_clr_fire_w = (state_q == StDispatch) &&
+    localparam logic [127:0] MASK_DISP_ST  = (128'd1 << StDispatch);
+    localparam logic [127:0] MASK_OTCPL_ST = (128'd1 << StOtCpl);
+    wire sc_is_blob_w  = (rtype_q == APU_VG_SET_SCANOUT_BLOB);
+    wire sc_clr_fire_w = MASK_DISP_ST[state_q] &&
                          ((rtype_q == APU_VG_SET_SCANOUT) || sc_is_blob_w) &&
-                         (NumScanouts != 0) && (req_ram[10] == 32'd0) &&
-                         (req_ram[11] == 32'd0);
-    wire sc_set_fire_w = (state_q == StOtCpl) && ot_cpl_valid_i &&
+                         (NumScanouts != 0) && (rq10_q == 32'd0) &&
+                         (rq11_q == 32'd0);
+    wire sc_set_fire_w = MASK_OTCPL_ST[state_q] && ot_cpl_valid_i &&
                          ((rtype_q == APU_VG_SET_SCANOUT) || sc_is_blob_w) &&
                          (ot_cpl_i.status == APU_OBJTAB_OK);
-    wire sc_fls_fire_w = (state_q == StOtCpl) && ot_cpl_valid_i &&
+    wire sc_fls_fire_w = MASK_OTCPL_ST[state_q] && ot_cpl_valid_i &&
                          (rtype_q == APU_VG_RESOURCE_FLUSH) &&
                          (ot_cpl_i.status == APU_OBJTAB_OK) &&
-                         scanout_q.enabled && (scanout_q.res_id == req_ram[10]);
+                         scanout_q.enabled && (scanout_q.res_id == rq10_q);
     logic        sc_base_add_q;
     logic [31:0] sc_blob_off_q;
     always_ff @(posedge clk_i or negedge rst_ni) begin
@@ -628,25 +626,59 @@ module g6lc_apu_vgctl
           scanout_q.res_id  <= 32'd0;
         end else if (sc_set_fire_w) begin
           scanout_q.enabled   <= 1'b1;
-          scanout_q.res_id    <= req_ram[11];
+          scanout_q.res_id    <= rq11_q;
           scanout_q.base_addr <= ot_cpl_i.entry.bind_offset;
           sc_base_add_q       <= sc_is_blob_w;
           sc_blob_off_q       <= req_ram[20];
-          scanout_q.rect_x    <= req_ram[6][15:0];
-          scanout_q.rect_y    <= req_ram[7][15:0];
-          scanout_q.width     <= sc_is_blob_w ? req_ram[12][15:0] : req_ram[8][15:0];
-          scanout_q.height    <= sc_is_blob_w ? req_ram[13][15:0] : req_ram[9][15:0];
-          scanout_q.format    <= sc_is_blob_w ? req_ram[14][7:0]  : ot_cpl_i.entry.aux[31:24];
+          scanout_q.rect_x    <= rq6_q[15:0];
+          scanout_q.rect_y    <= rq7_q[15:0];
+          scanout_q.width     <= sc_is_blob_w ? rq12_q[15:0] : rq8_q[15:0];
+          scanout_q.height    <= sc_is_blob_w ? rq13_q[15:0] : rq9_q[15:0];
+          scanout_q.format    <= sc_is_blob_w ? rq14_q[7:0]  : ot_cpl_i.entry.aux[31:24];
           scanout_q.stride    <= sc_is_blob_w ? req_ram[16]
                                               : ((ot_cpl_i.entry.aux[31:24] == APU_VG_FMT_R5G6B5_UNORM)
-                                                 ? {15'h0, req_ram[8][15:0], 1'b0}
-                                                 : {14'h0, req_ram[8][15:0], 2'b0});
+                                                 ? {15'h0, rq8_q[15:0], 1'b0}
+                                                 : {14'h0, rq8_q[15:0], 2'b0});
         end else if (sc_base_add_q) begin
           // StWrPrep runs >= 2 cycles after StOtCpl before guest reply completes!
           scanout_q.base_addr <= scanout_q.base_addr + {32'h0, sc_blob_off_q};
         end else if (sc_fls_fire_w) begin
           scanout_q.flush_seq <= scanout_q.flush_seq + 16'd1;
           scanout_flush_q     <= 1'b1;
+        end
+      end
+    end
+
+    // H-PT1: isolate bulk constant payload words resp_ram[10..RESPW-1] from main FSM!
+    // Replicate 1-bit strobes per 16-word group so fanout stays <= 5 FO4!
+    logic [6:0] wr_dinfo_gq, wr_edid_gq, wr_cvn_gq, wr_cvg_gq;
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) begin
+        wr_dinfo_gq <= '0; wr_edid_gq <= '0; wr_cvn_gq <= '0; wr_cvg_gq <= '0;
+      end else begin
+        wr_dinfo_gq <= {7{wr_dinfo_q}};
+        wr_edid_gq  <= {7{wr_edid_q}};
+        wr_cvn_gq   <= {7{wr_cvn_q}};
+        wr_cvg_gq   <= {7{wr_cvg_q}};
+      end
+    end
+    for (genvar gr = 10; gr < RESPW; gr++) begin : g_resp_hi
+      localparam int unsigned GI = (gr - 10) / 16;
+      wire [31:0] dinfo_w = (gr == 10 && NumScanouts != 0) ? 32'd1 : 32'd0;
+      wire [31:0] edid_w  = (gr < 40) ? edid_rom_w[gr - 8] : 32'd0;
+      wire [31:0] cvn_w   = ((gr - 6) < APU_VN_CAPSET_WORDS)    ? APU_VN_CAPSET[gr - 6] : 32'h0;
+      wire [31:0] cvg_w   = ((gr - 6) < APU_VG_VIRGL_CAPSET_WORDS) ? vcap_rom_w[gr - 6] : 32'h0;
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni) begin
+          resp_ram[gr] <= '0;
+        end else begin
+          unique case ({wr_dinfo_gq[GI], wr_edid_gq[GI], wr_cvn_gq[GI], wr_cvg_gq[GI]})
+            4'b1000: if (gr < 102) resp_ram[gr] <= dinfo_w;
+            4'b0100: if (gr < 40)  resp_ram[gr] <= edid_w;
+            4'b0010: if ((gr - 6) < APU_VN_CAPSET_WORDS)       resp_ram[gr] <= cvn_w;
+            4'b0001: if ((gr - 6) < APU_VG_VIRGL_CAPSET_WORDS) resp_ram[gr] <= cvg_w;
+            default: ;
+          endcase
         end
       end
     end
@@ -666,7 +698,19 @@ module g6lc_apu_vgctl
         rfence_q <= '0; trunc_q <= 1'b0; payload_b_q <= '0;
         disp_rid_q <= '0; disp_aux_q <= '0;
         blob_addr_q <= '0; blob_size_q <= '0; blob_mem_q <= 1'b0;
-        map_size_q <= '0; map_memb_q <= 1'b0;
+        map_size_q <= '0; map_bind_q <= '0; map_aux_q <= '0; blob_aln_q <= '0;
+        map_ovl_end_q <= '0; map_cas_q <= 1'b0;
+        surf_px_q <= '0; map_memb_q <= 1'b0;
+        rq6_q <= '0; rq7_q <= '0; rq8_q <= '0; rq9_q <= '0; rq10_q <= '0;
+        rq11_q <= '0; rq12_q <= '0; rq13_q <= '0; rq14_q <= '0;
+        resp_w0_q <= '0; resp_wnxt_q <= '0; used_nowr_q <= '0;
+        rq8_rem_q <= '0; map_boff32_q <= '0;
+        is_565_q <= 1'b0; bad_2d_q <= 1'b0; bad_3d_q <= 1'b0; oldb_unb_q <= 1'b0;
+        cap_vn_q <= 1'b0; cap_vg_q <= 1'b0; rq6_z_q <= 1'b0; rq6_1_q <= 1'b0;
+        ctx_ok_q <= 1'b0; blob_bad_q <= 1'b0; blob_id_nz_q <= 1'b0;
+        sub_bad_q <= 1'b0; rq8_oob_q <= 1'b0; ot_err_rid_q <= 1'b0;
+        rq89_eq_oldb_q <= 1'b0; map_bhi_ok_q <= 1'b0; map_bnz_q <= 1'b0;
+        wr_dinfo_q <= 1'b0; wr_edid_q <= 1'b0; wr_cvn_q <= 1'b0; wr_cvg_q <= 1'b0;
         map_memh_q <= '0;
         alias_ctx_q <= '0; alias_next_q <= 1'b0;
         unmap_self_q <= '0;
@@ -688,11 +732,14 @@ module g6lc_apu_vgctl
         reap_inval_q <= 1'b0; reap_ppipe_q <= 1'b0;
         reap_opsel_q <= '0;  reap_cbd_q <= '0;
         ctx_kill_valid_o <= 1'b0; ctx_kill_id_o <= '0;
-        // Whole-array reset avoids delayed writes inside large loops.
         for (int i = 0; i < REQW; i++) req_ram[i] = '0;
-        resp_ram <= '{default: '0};
+        for (int i = 0; i < 10; i++)   resp_ram[i] <= '0;
       end else begin
         ctx_kill_valid_o <= 1'b0;
+        wr_dinfo_q       <= 1'b0;
+        wr_edid_q        <= 1'b0;
+        wr_cvn_q         <= 1'b0;
+        wr_cvg_q         <= 1'b0;
         if (map_hold_q) reloc_cyc_q <= reloc_cyc_q + 1;
         unique case (state_q)
           // ----------------------------------------------------------
@@ -714,13 +761,11 @@ module g6lc_apu_vgctl
 
           // ---- stage request words across all READ descriptors --------
           StRdDesc: begin
-            if (4'(rd_d_q) >= 4'(ndesc_q) ||
-                stage_q >= stage_goal ||
-                stage_q >= 9'(REQW)) begin
+            if (4'(rd_d_q) >= 4'(ndesc_q) || (|stage_q[8:6])) begin
               state_q <= StHdr;
             end else if (desc_q[rd_d_q[1:0]].write) begin
               rd_d_q <= rd_d_q + 2'd1;   // skip WRITE descriptors
-            end else if (rd_rem == 32'd0) begin
+            end else if (rd_off_q == desc_q[rd_d_q[1:0]].len) begin
               rd_d_q <= rd_d_q + 2'd1;
               rd_off_q <= '0;
             end else begin
@@ -750,31 +795,65 @@ module g6lc_apu_vgctl
           // ---- header parse --------------------------------------------
           StHdr: begin
             if (stage_q < 9'd6) begin
-              // truncated before even the header: nothing to answer
               trunc_q <= 1'b1;
               rtype_q <= '0;
               state_q <= StDispatch;
             end else begin
-              rtype_q <= req_ram[0];
+              rtype_q  <= req_ram[0];
               rflags_q <= req_ram[1];
               rfence_q <= {req_ram[3], req_ram[2]};
-              rctx_q <= req_ram[4];
-              rring_q <= req_ram[5];
-              need_q <= req_words(req_ram[0]);
-              state_q <= StBody;
+              rctx_q   <= req_ram[4];
+              rring_q  <= req_ram[5];
+              rq6_q    <= req_ram[6];
+              rq7_q    <= req_ram[7];
+              rq8_q    <= req_ram[8];
+              rq9_q    <= req_ram[9];
+              rq10_q   <= req_ram[10];
+              rq11_q   <= req_ram[11];
+              rq12_q   <= req_ram[12];
+              rq13_q   <= req_ram[13];
+              rq14_q   <= req_ram[14];
+              need_q   <= req_words_w;
+              state_q  <= StBody;
             end
           end
           StBody: begin
-            // all needed request words are staged; mark truncation
-            if (stage_q < req_words(req_ram[0])) trunc_q <= 1'b1;
-            state_q <= StDispatch;
+            if (stage_q < need_q) trunc_q <= 1'b1;
+            surf_px_q    <= surf_px_w;
+            is_565_q     <= (rq7_q[7:0] == APU_VG_FMT_R5G6B5_UNORM);
+            bad_2d_q     <= (rq6_q == 32'h0) || (rq8_q == 32'h0) || (rq9_q == 32'h0);
+            bad_3d_q     <= (rq6_q == 32'h0) || (rq10_q == 32'h0) || (rq11_q == 32'h0);
+            rq6_z_q      <= (rq6_q == 32'd0);
+            rq6_1_q      <= (NumCapsets >= 2) && (rq6_q == 32'd1);
+            cap_vn_q     <= (rq6_q == APU_VG_CAPSET_VENUS);
+            cap_vg_q     <= (NumCapsets >= 2) && (rq6_q == APU_VG_CAPSET_VIRGL);
+            ctx_ok_q     <= ((rq7_q & APU_VG_CTX_INIT_MASK) == APU_VG_CAPSET_VENUS) ||
+                            (NumCapsets >= 2 &&
+                             (((rq7_q & APU_VG_CTX_INIT_MASK) == APU_VG_CAPSET_VIRGL) ||
+                              ((rq7_q & APU_VG_CTX_INIT_MASK) == 32'd0)));
+            blob_bad_q   <= (rq7_q != APU_VG_BLOB_HOST3D) ||
+                            ((rq8_q & APU_VG_BLOB_MAPPABLE) == 32'h0) ||
+                            ({rq13_q, rq12_q} == 64'h0);
+            blob_id_nz_q <= ({rq11_q, rq10_q} != 64'h0);
+            sub_bad_q    <= ({1'b0, rq6_q} + 33'd32 > {1'b0, read_len_q});
+            rq8_oob_q    <= (rq9_q != 32'h0) || (rq8_q > 32'(APU_VG_GUEST_BYTES));
+            rq8_rem_q    <= 32'(APU_VG_GUEST_BYTES) - rq8_q;
+            ot_err_rid_q <= (rtype_q == APU_VG_MAP_BLOB) ||
+                            (rtype_q == APU_VG_CTX_ATTACH) ||
+                            (rtype_q == APU_VG_CTX_DETACH);
+            if (!trunc_q && !(stage_q < need_q)) begin
+              wr_dinfo_q <= (rtype_q == APU_VG_GET_DISPLAY_INFO);
+              wr_edid_q  <= (rtype_q == APU_VG_GET_EDID) && (NumScanouts != 0) && (rq6_q == 32'd0);
+              wr_cvn_q   <= (rtype_q == APU_VG_GET_CAPSET) && (rq6_q == APU_VG_CAPSET_VENUS);
+              wr_cvg_q   <= (rtype_q == APU_VG_GET_CAPSET) && (NumCapsets >= 2) && (rq6_q == APU_VG_CAPSET_VIRGL);
+            end
+            state_q      <= StDispatch;
           end
 
           // ---- dispatch --------------------------------------------------
           StDispatch: begin
-            disp_rid_q      <= req_ram[6];
-            // response header always staged first
-            resp_ram[0] <= APU_VG_RESP_NODATA;   // overwritten per arm
+            disp_rid_q  <= rq6_q;
+            resp_ram[0] <= APU_VG_RESP_NODATA;
             resp_ram[1] <= (rflags_q & APU_VG_FLAG_FENCE) != 0
                            ? APU_VG_FLAG_FENCE : 32'h0;
             resp_ram[2] <= rfence_q[31:0];
@@ -789,75 +868,39 @@ module g6lc_apu_vgctl
               unique case (rtype_q)
                 APU_VG_GET_DISPLAY_INFO: begin
                   resp_ram[0] <= APU_VG_RESP_DISPLAY_INFO;
-                  // Six words per mode. Clear unused modes without mixing
-                  // blocking and nonblocking writes to the response array.
-                  resp_ram[12:101] <= '{default: '0};
                   if (NumScanouts != 0) begin
-                    resp_ram[6]  <= 32'd0;   // pmodes[0].r.x
-                    resp_ram[7]  <= 32'd0;   // pmodes[0].r.y
-                    resp_ram[8]  <= 32'(DispWidth);  // pmodes[0].r.width
-                    resp_ram[9]  <= 32'(DispHeight); // pmodes[0].r.height
-                    resp_ram[10] <= 32'd1;   // pmodes[0].enabled
-                    resp_ram[11] <= 32'd0;   // pmodes[0].flags
+                    resp_ram[6] <= 32'd0;
+                    resp_ram[7] <= 32'd0;
+                    resp_ram[8] <= 32'(DispWidth);
+                    resp_ram[9] <= 32'(DispHeight);
                   end else begin
-                    resp_ram[6:11] <= '{default: '0};
+                    resp_ram[6:9] <= '{default: '0};
                   end
                   resp_n_q <= 9'd102;
                   state_q  <= StWrPrep;
                 end
                 APU_VG_GET_EDID: begin
-                  if (NumScanouts != 0 && req_ram[6] == 32'd0) begin
+                  if (NumScanouts != 0 && rq6_z_q) begin
                     resp_ram[0] <= APU_VG_RESP_EDID;
-                    resp_ram[6] <= 32'd128; // size
-                    resp_ram[7] <= 32'd0;   // padding
-                    resp_ram[ 8] <= apu_vg_edid_word_mode( 0, DispWidth, DispHeight);
-                    resp_ram[ 9] <= apu_vg_edid_word_mode( 1, DispWidth, DispHeight);
-                    resp_ram[10] <= apu_vg_edid_word_mode( 2, DispWidth, DispHeight);
-                    resp_ram[11] <= apu_vg_edid_word_mode( 3, DispWidth, DispHeight);
-                    resp_ram[12] <= apu_vg_edid_word_mode( 4, DispWidth, DispHeight);
-                    resp_ram[13] <= apu_vg_edid_word_mode( 5, DispWidth, DispHeight);
-                    resp_ram[14] <= apu_vg_edid_word_mode( 6, DispWidth, DispHeight);
-                    resp_ram[15] <= apu_vg_edid_word_mode( 7, DispWidth, DispHeight);
-                    resp_ram[16] <= apu_vg_edid_word_mode( 8, DispWidth, DispHeight);
-                    resp_ram[17] <= apu_vg_edid_word_mode( 9, DispWidth, DispHeight);
-                    resp_ram[18] <= apu_vg_edid_word_mode(10, DispWidth, DispHeight);
-                    resp_ram[19] <= apu_vg_edid_word_mode(11, DispWidth, DispHeight);
-                    resp_ram[20] <= apu_vg_edid_word_mode(12, DispWidth, DispHeight);
-                    resp_ram[21] <= apu_vg_edid_word_mode(13, DispWidth, DispHeight);
-                    resp_ram[22] <= apu_vg_edid_word_mode(14, DispWidth, DispHeight);
-                    resp_ram[23] <= apu_vg_edid_word_mode(15, DispWidth, DispHeight);
-                    resp_ram[24] <= apu_vg_edid_word_mode(16, DispWidth, DispHeight);
-                    resp_ram[25] <= apu_vg_edid_word_mode(17, DispWidth, DispHeight);
-                    resp_ram[26] <= apu_vg_edid_word_mode(18, DispWidth, DispHeight);
-                    resp_ram[27] <= apu_vg_edid_word_mode(19, DispWidth, DispHeight);
-                    resp_ram[28] <= apu_vg_edid_word_mode(20, DispWidth, DispHeight);
-                    resp_ram[29] <= apu_vg_edid_word_mode(21, DispWidth, DispHeight);
-                    resp_ram[30] <= apu_vg_edid_word_mode(22, DispWidth, DispHeight);
-                    resp_ram[31] <= apu_vg_edid_word_mode(23, DispWidth, DispHeight);
-                    resp_ram[32] <= apu_vg_edid_word_mode(24, DispWidth, DispHeight);
-                    resp_ram[33] <= apu_vg_edid_word_mode(25, DispWidth, DispHeight);
-                    resp_ram[34] <= apu_vg_edid_word_mode(26, DispWidth, DispHeight);
-                    resp_ram[35] <= apu_vg_edid_word_mode(27, DispWidth, DispHeight);
-                    resp_ram[36] <= apu_vg_edid_word_mode(28, DispWidth, DispHeight);
-                    resp_ram[37] <= apu_vg_edid_word_mode(29, DispWidth, DispHeight);
-                    resp_ram[38] <= apu_vg_edid_word_mode(30, DispWidth, DispHeight);
-                    resp_ram[39] <= apu_vg_edid_word_mode(31, DispWidth, DispHeight);
-                    resp_n_q <= 9'd40;
+                    resp_ram[6] <= 32'd128;
+                    resp_ram[7] <= 32'd0;
+                    resp_ram[8] <= edid_rom_w[0];
+                    resp_ram[9] <= edid_rom_w[1];
+                    resp_n_q    <= 9'd40;
                   end else begin
                     resp_ram[0] <= APU_VG_ERR_PARAM;
                   end
                   state_q <= StWrPrep;
                 end
                 APU_VG_GET_CAPSET_INFO: begin
-                  if (req_ram[6] == 32'd0) begin
+                  if (rq6_z_q) begin
                     resp_ram[0] <= APU_VG_RESP_CAPSET_INFO;
                     resp_ram[6] <= APU_VG_CAPSET_VENUS;
-                    resp_ram[7] <= 32'd1;   // capset_max_version
-                    resp_ram[8] <= 32'(APU_VN_CAPSET_WORDS * 4); // max_size
+                    resp_ram[7] <= 32'd1;
+                    resp_ram[8] <= 32'(APU_VN_CAPSET_WORDS * 4);
                     resp_ram[9] <= 32'd0;
                     resp_n_q <= 9'd10;
-                  end else if (req_ram[6] == 32'd1 && NumCapsets >= 2) begin
-                    // GLES / virgl capset separated from Vulkan/Venus
+                  end else if (rq6_1_q) begin
                     resp_ram[0] <= APU_VG_RESP_CAPSET_INFO;
                     resp_ram[6] <= APU_VG_CAPSET_VIRGL;
                     resp_ram[7] <= 32'd1;
@@ -870,67 +913,69 @@ module g6lc_apu_vgctl
                   state_q <= StWrPrep;
                 end
                 APU_VG_GET_CAPSET: begin
-                  if (req_ram[6] == APU_VG_CAPSET_VENUS) begin
-                    resp_ram[0] <= APU_VG_RESP_CAPSET;
-                    for (int i = 0; i < APU_VN_CAPSET_WORDS; i++)
-                      resp_ram[6 + i] <= APU_VN_CAPSET[i];
-                    resp_n_q <= 9'(6 + APU_VN_CAPSET_WORDS);
-                  end else if (req_ram[6] == APU_VG_CAPSET_VIRGL && NumCapsets >= 2) begin
-                    resp_ram[0] <= APU_VG_RESP_CAPSET;
-                    for (int i = 0; i < APU_VG_VIRGL_CAPSET_WORDS; i++)
-                      resp_ram[6 + i] <= apu_vg_virgl_capset_word(i);
-                    resp_n_q <= 9'(6 + APU_VG_VIRGL_CAPSET_WORDS);
-                  end else begin
-                    resp_ram[0] <= APU_VG_ERR_PARAM;
-                  end
+                  unique case ({cap_vn_q, cap_vg_q})
+                    2'b10: begin
+                      resp_ram[0] <= APU_VG_RESP_CAPSET;
+                      resp_ram[6] <= APU_VN_CAPSET[0];
+                      resp_ram[7] <= APU_VN_CAPSET[1];
+                      resp_ram[8] <= APU_VN_CAPSET[2];
+                      resp_ram[9] <= APU_VN_CAPSET[3];
+                      resp_n_q    <= 9'(6 + APU_VN_CAPSET_WORDS);
+                    end
+                    2'b01: begin
+                      resp_ram[0] <= APU_VG_RESP_CAPSET;
+                      resp_ram[6] <= vcap_rom_w[0];
+                      resp_ram[7] <= vcap_rom_w[1];
+                      resp_ram[8] <= vcap_rom_w[2];
+                      resp_ram[9] <= vcap_rom_w[3];
+                      resp_n_q    <= 9'(6 + APU_VG_VIRGL_CAPSET_WORDS);
+                    end
+                    default: resp_ram[0] <= APU_VG_ERR_PARAM;
+                  endcase
                   state_q <= StWrPrep;
                 end
                 APU_VG_CTX_CREATE: begin
-                  if ((req_ram[7] & APU_VG_CTX_INIT_MASK) == APU_VG_CAPSET_VENUS ||
-                      (NumCapsets >= 2 &&
-                       ((req_ram[7] & APU_VG_CTX_INIT_MASK) == APU_VG_CAPSET_VIRGL ||
-                        (req_ram[7] & APU_VG_CTX_INIT_MASK) == 32'd0))) begin
-                    state_q <= StOtReq;   // ALLOC the context entry (Venus or Virgl/GLES)
+                  if (ctx_ok_q) begin
+                    state_q <= StOtReq;
                   end else begin
                     resp_ram[0] <= APU_VG_ERR_PARAM;
                     state_q <= StWrPrep;
                   end
                 end
                 APU_VG_RESOURCE_CREATE_2D: begin
-                  if (req_ram[6] == 32'h0 || req_ram[8] == 32'h0 || req_ram[9] == 32'h0) begin
+                  if (bad_2d_q) begin
                     resp_ram[0] <= APU_VG_ERR_PARAM;
                     state_q <= StWrPrep;
                   end else begin
-                    blob_mem_q  <= 1'b0;
-                    blob_addr_q <= '0;
-                    blob_size_q <= (req_ram[7][7:0] == APU_VG_FMT_R5G6B5_UNORM)
-                                   ? {39'h0, surf_px_w, 1'b0}
-                                   : {38'h0, surf_px_w, 2'b0};
-                    disp_aux_q  <= {req_ram[7][7:0], req_ram[9][11:0], req_ram[8][11:0]};
-                    state_q     <= StOtReq;
+                    blob_mem_q        <= 1'b0;
+                    blob_addr_q       <= '0;
+                    blob_size_q[63:32]<= '0;
+                    blob_size_q[31:0] <= is_565_q ? {7'h0, surf_px_q, 1'b0}
+                                                  : {6'h0, surf_px_q, 2'b0};
+                    disp_aux_q        <= {rq7_q[7:0], rq9_q[11:0], rq8_q[11:0]};
+                    state_q           <= StOtReq;
                   end
                 end
                 APU_VG_RESOURCE_CREATE_3D: begin
-                  if (req_ram[6] == 32'h0 || req_ram[10] == 32'h0 || req_ram[11] == 32'h0) begin
+                  if (bad_3d_q) begin
                     resp_ram[0] <= APU_VG_ERR_PARAM;
                     state_q <= StWrPrep;
                   end else begin
-                    blob_mem_q  <= 1'b0;
-                    blob_addr_q <= '0;
-                    blob_size_q <= {38'h0, surf_px_w, 2'b0};
-                    disp_aux_q  <= {req_ram[8][7:0], req_ram[11][11:0], req_ram[10][11:0]};
-                    state_q     <= StOtReq;
+                    blob_mem_q        <= 1'b0;
+                    blob_addr_q       <= '0;
+                    blob_size_q[63:32]<= '0;
+                    blob_size_q[31:0] <= {6'h0, surf_px_q, 2'b0};
+                    disp_aux_q        <= {rq8_q[7:0], rq11_q[11:0], rq10_q[11:0]};
+                    state_q           <= StOtReq;
                   end
                 end
                 APU_VG_ATTACH_BACKING: begin
-                  // Store first backing page/extent address on the 2D/3D resource
-                  // for zero-copy unified-DRAM scanout and windowing transfers
-                  if (req_ram[7] == 32'h0) begin
+                  if (rq7_q == 32'h0) begin
                     resp_ram[0] <= APU_VG_ERR_PARAM;
                     state_q <= StWrPrep;
                   end else begin
-                    blob_addr_q <= {req_ram[9], req_ram[8]};
-                    blob_size_q <= {32'h0, req_ram[10]};
+                    blob_addr_q <= {rq9_q, rq8_q};
+                    blob_size_q <= {32'h0, rq10_q};
                     state_q     <= StBindReq;
                   end
                 end
@@ -940,13 +985,13 @@ module g6lc_apu_vgctl
                   state_q     <= StBindReq;
                 end
                 APU_VG_SET_SCANOUT, APU_VG_SET_SCANOUT_BLOB: begin
-                  if (NumScanouts == 0 || req_ram[10] != 32'd0) begin
+                  if (NumScanouts == 0 || rq10_q != 32'd0) begin
                     resp_ram[0] <= APU_VG_ERR_PARAM;
                     state_q <= StWrPrep;
-                  end else if (req_ram[11] == 32'd0) begin
+                  end else if (rq11_q == 32'd0) begin
                     state_q           <= StWrPrep;
                   end else begin
-                    state_q <= StOtReq; // LOOKUP resource req_ram[11]
+                    state_q <= StOtReq;
                   end
                 end
                 APU_VG_RESOURCE_UUID,
@@ -954,60 +999,40 @@ module g6lc_apu_vgctl
                 APU_VG_TRANSFER_2D,
                 APU_VG_TRANSFER_FROM_3D,
                 APU_VG_TRANSFER_TO_3D: begin
-                  state_q <= StOtReq; // LOOKUP resource
+                  state_q <= StOtReq;
                 end
                 APU_VG_CTX_DESTROY: begin
-                  // deterministic ring retirement: notify vnpump the
-                  // context is dead so its rings stop publishing
                   ctx_kill_valid_o <= 1'b1;
                   ctx_kill_id_o    <= 8'(rctx_q);
-                  state_q          <= StOtReq;   // RESET_CTX
+                  state_q          <= StOtReq;
                 end
                 APU_VG_CTX_ATTACH, APU_VG_CTX_DETACH: begin
-                  state_q <= StOtReq;     // LOOKUP the resource
+                  state_q <= StOtReq;
                 end
                 APU_VG_CREATE_BLOB: begin
-                  if (req_ram[7] != APU_VG_BLOB_HOST3D ||
-                      (req_ram[8] & APU_VG_BLOB_MAPPABLE) == 32'h0 ||
-                      {req_ram[13], req_ram[12]} == 64'h0) begin
+                  if (blob_bad_q) begin
                     resp_ram[0] <= APU_VG_ERR_PARAM;
                     state_q <= StWrPrep;
-                  end else if ({req_ram[11], req_ram[10]} != 64'h0) begin
-                    // blob_id != 0: resolve the VkDeviceMemory of that
-                    // driver id; the resource maps onto its aperture
-                    // extent (LOOKUP -> ALLOC -> SETBIND -> aux[0]).
+                  end else if (blob_id_nz_q) begin
                     blob_mem_q <= 1'b1;
                     state_q    <= StMemReq;
                   end else begin
-                    // §12.3 F5: blob-owned backing is LAZY — every
-                    // MAPPABLE blob is moved into the guest window by
-                    // MAP_BLOB immediately, so an extent taken at
-                    // create would only sit in the private arena until
-                    // freed again (and Mesa's 8 MiB cs pool does not
-                    // fit an 8 MiB private arena at all).  An unmapped
-                    // blob is bind_offset 0 — the same sentinel the
-                    // unmap path already tests.
                     blob_mem_q  <= 1'b0;
                     blob_addr_q <= '0;
-                    blob_size_q <= {req_ram[13], req_ram[12]};
+                    blob_size_q <= {rq13_q, rq12_q};
                     state_q     <= StOtReq;
                   end
                 end
                 APU_VG_MAP_BLOB, APU_VG_UNMAP_BLOB, APU_VG_UNREF: begin
-                  state_q <= StOtReq;     // LOOKUP / RETIRE
+                  state_q <= StOtReq;
                 end
                 APU_VG_SUBMIT_3D: begin
-                  if (req_ram[6] == 32'd0) begin
-                    // empty execbuffer: a sync-only batch (Mesa signals
-                    // fences/syncobjs through size-0 SUBMIT_3D); nothing
-                    // to execute, answer OK_NODATA and let the fence fire
+                  if (rq6_z_q) begin
                     state_q <= StWrPrep;
-                  end else if (64'(req_ram[6]) >
-                               64'(read_len_q) - 64'd32) begin
+                  end else if (sub_bad_q) begin
                     resp_ram[0] <= APU_VG_ERR_UNSPEC;
                     state_q <= StWrPrep;
                   end else begin
-                    // payload begins 32 bytes into the READ space
                     state_q <= StXsFire;
                   end
                 end
@@ -1023,41 +1048,37 @@ module g6lc_apu_vgctl
           StPgReq: if (pg_req_ready_i) state_q <= StPgCpl;
           StPgCpl: begin
             if (pg_cpl_valid_i) begin
-              if (pg_op_q == APU_VGPAGES_OP_ALLOC ||
-                  pg_op_q == APU_VGPAGES_OP_ALLOC_PRIV) begin
-                if (pg_cpl_i.status == APU_VGPAGES_OK) begin
-                  // window-relative byte offset -> SHM window address
-                  blob_addr_q <= APU_VG_SHM_BASE +
-                                 64'(pg_cpl_i.base);
-                  auxv_q      <= pg_cpl_i.base;
-                  state_q <= pg_ret_q;
-                end else begin
-                  resp_ram[0] <= APU_VG_ERR_PARAM;  // aperture exhausted
-                  state_q <= StWrPrep;
+              unique case (pg_op_q)
+                APU_VGPAGES_OP_ALLOC, APU_VGPAGES_OP_ALLOC_PRIV: begin
+                  if (pg_cpl_i.status == APU_VGPAGES_OK) begin
+                    blob_addr_q[63:32] <= APU_VG_SHM_BASE[63:32];
+                    blob_addr_q[31:0]  <= pg_cpl_i.base;
+                    auxv_q             <= pg_cpl_i.base;
+                    state_q            <= pg_ret_q;
+                  end else begin
+                    resp_ram[0] <= APU_VG_ERR_PARAM;
+                    state_q     <= StWrPrep;
+                  end
                 end
-              end else if (pg_op_q == APU_VGPAGES_OP_ALLOC_AT) begin
-                if (pg_cpl_i.status == APU_VGPAGES_OK)
-                  state_q <= pg_ret_q;
-                else begin
-                  // the kernel's offset collides with a live allocation
-                  // or lies outside the window: honest refusal
-                  resp_ram[0] <= APU_VG_ERR_UNSPEC;
-                  state_q <= StWrPrep;
+                APU_VGPAGES_OP_ALLOC_AT: begin
+                  if (pg_cpl_i.status == APU_VGPAGES_OK)
+                    state_q <= pg_ret_q;
+                  else begin
+                    resp_ram[0] <= APU_VG_ERR_UNSPEC;
+                    state_q     <= StWrPrep;
+                  end
                 end
-              end else if (pg_op_q == APU_VGPAGES_OP_ALLOC_HI) begin
-                if (pg_cpl_i.status == APU_VGPAGES_OK) begin
-                  // squatter's new high-window extent (§12.3 3d-d)
-                  ovl_newb_q <= pg_cpl_i.base;
-                  state_q    <= pg_ret_q;
-                end else begin
-                  // no room to evict: the map fails, M and X unchanged
-                  // (the hold drops in StWrPrep)
-                  resp_ram[0] <= APU_VG_ERR_OUT_OF_MEMORY;
-                  state_q <= StWrPrep;
+                APU_VGPAGES_OP_ALLOC_HI: begin
+                  if (pg_cpl_i.status == APU_VGPAGES_OK) begin
+                    ovl_newb_q <= pg_cpl_i.base;
+                    state_q    <= pg_ret_q;
+                  end else begin
+                    resp_ram[0] <= APU_VG_ERR_OUT_OF_MEMORY;
+                    state_q     <= StWrPrep;
+                  end
                 end
-              end else begin
-                state_q <= pg_ret_q;                // FREE result ignored
-              end
+                default: state_q <= pg_ret_q;
+              endcase
             end
           end
 
@@ -1067,7 +1088,7 @@ module g6lc_apu_vgctl
           // its contents follow it to the kernel's offset.
           StMapAllocAt: begin
             pg_op_q    <= APU_VGPAGES_OP_ALLOC_AT;
-            pg_base_q  <= req_ram[8];
+            pg_base_q  <= rq8_q;
             pg_bytes_q <= map_size_q[31:0];
             pg_ret_q   <= map_dev_q ? StMapMvP : StMapBind;
             state_q    <= StPgReq;
@@ -1079,38 +1100,39 @@ module g6lc_apu_vgctl
           // retained-unmap owner-hold shares the drain: a backed
           // UNMAP_BLOB frees its extent only after quiescence and
           // skips the squatter scan/word-move (no relocation target).
-          StMapDrain: if (drain_idle_i)
-            state_q <= map_unmap_q ? StUnmapFree : StMapScan;
+          StMapDrain: begin
+            map_ovl_end_q <= {rq9_q, rq8_q} + map_size_q;
+            if (drain_idle_i)
+              state_q <= map_unmap_q ? StUnmapFree : StMapScan;
+          end
           // squatter sweep: first DEVBACKED DEVICE_MEMORY ≠ M whose
           // extent overlaps the kernel's [K, K+S)
           StMapScan:  if (ot_req_ready_i) state_q <= StMapScanC;
           StMapScanC: begin
             if (ot_cpl_valid_i) begin
-              if (ot_cpl_i.status == APU_OBJTAB_MISS) begin
-                // no squatter left: reserve the kernel's extent for M
-                state_q <= StMapAllocAt;
-              end else if (ot_cpl_i.status != APU_OBJTAB_OK) begin
-                resp_ram[0] <= APU_VG_ERR_UNSPEC;
-                state_q     <= StWrPrep;
-              end else if (|ot_cpl_i.entry.size[63:32]) begin
-                // a squatter too large to re-place honestly (cannot
-                // happen for ALLOC_HI extents — truthful refusal)
-                resp_ram[0] <= APU_VG_ERR_OUT_OF_MEMORY;
-                state_q     <= StWrPrep;
-              end else begin
-                // evict X: ALLOC_HI(size_X, excl=[K,K+S)) keeps its
-                // new extent out of the kernel's range
-                ovl_h_q    <= ot_cpl_i.handle;
-                ovl_base_q <= ot_cpl_i.entry.aux[63:32];
-                ovl_size_q <= ot_cpl_i.entry.size;
-                pg_op_q    <= APU_VGPAGES_OP_ALLOC_HI;
-                pg_base_q  <= req_ram[8];                  // excl_lo
-                pg_exclh_q <= 32'(64'({req_ram[9], req_ram[8]}) +
-                                  map_size_q);             // excl_hi
-                pg_bytes_q <= ot_cpl_i.entry.size[31:0];
-                pg_ret_q   <= StMapEvMvP;
-                state_q    <= StPgReq;
-              end
+              unique case (ot_cpl_i.status)
+                APU_OBJTAB_MISS: state_q <= StMapAllocAt;
+                APU_OBJTAB_OK: begin
+                  if (~(|ot_cpl_i.entry.size[63:32])) begin
+                    ovl_h_q    <= ot_cpl_i.handle;
+                    ovl_base_q <= ot_cpl_i.entry.aux[63:32];
+                    ovl_size_q <= ot_cpl_i.entry.size;
+                    pg_op_q    <= APU_VGPAGES_OP_ALLOC_HI;
+                    pg_base_q  <= rq8_q;
+                    pg_exclh_q <= rq8_q + map_size_q[31:0];
+                    pg_bytes_q <= ot_cpl_i.entry.size[31:0];
+                    pg_ret_q   <= StMapEvMvP;
+                    state_q    <= StPgReq;
+                  end else begin
+                    resp_ram[0] <= APU_VG_ERR_OUT_OF_MEMORY;
+                    state_q     <= StWrPrep;
+                  end
+                end
+                default: begin
+                  resp_ram[0] <= APU_VG_ERR_UNSPEC;
+                  state_q     <= StWrPrep;
+                end
+              endcase
             end
           end
           // 2-stage evicted extent mover init (42.00 -> 24.65 FO4!)
@@ -1142,10 +1164,10 @@ module g6lc_apu_vgctl
           // kernel extent reserved: move M's contents B -> K
           StMapMvP: begin
             mv_src_q   <= map_oldb_q;
-            mv_dst_q   <= req_ram[8];
+            mv_dst_q   <= rq8_q;
             mv_len_q   <= map_size_q[31:0];
-            mv_rev_q   <= (req_ram[8] > map_oldb_q);
-            mv_i_q     <= (req_ram[8] > map_oldb_q) ? (map_size_q[31:0] - 32'd8) : '0;
+            mv_rev_q   <= (rq8_q > map_oldb_q);
+            mv_i_q     <= (rq8_q > map_oldb_q) ? (map_size_q[31:0] - 32'd8) : '0;
             mv_ret_q   <= StMapMvF;
             state_q    <= StMapMv;
           end
@@ -1197,27 +1219,19 @@ module g6lc_apu_vgctl
                                    : mv_i_q + 32'd8 >= mv_len_q) begin
                 state_q <= mv_ret_q;
               end else begin
-                mv_i_q     <= mv_rev_q ? mv_i_q - 32'd8 : mv_i_q + 32'd8;
-                mem_addr_q <= 64'(mv_src_q) + 64'(mv_rev_q ? (mv_i_q - 32'd8) : (mv_i_q + 32'd8));
-                state_q    <= StMvRd;
+                automatic logic [31:0] mv_nxt_w = mv_rev_q ? (mv_i_q - 32'd8) : (mv_i_q + 32'd8);
+                mv_i_q            <= mv_nxt_w;
+                mem_addr_q[63:32] <= 32'h0;
+                mem_addr_q[31:0]  <= mv_src_q + mv_nxt_w;
+                state_q           <= StMvRd;
               end
             end
           end
-          // memory-backed: the VkDeviceMemory owns the extent; look it
-          // up (rid recorded in the blob's aux[31:8] at create) so its
-          // pages and page base move with the blob
           StMapMemReq: if (ot_req_ready_i) state_q <= StMapMemCpl;
           StMapMemCpl: begin
             if (ot_cpl_valid_i) begin
               if (ot_cpl_i.status != APU_OBJTAB_OK) begin
                 if (map_unmap_q) begin
-                  // §6c teardown order: the kernel unmaps the GEM
-                  // resources after CTX_DESTROY, so the backing
-                  // VkDeviceMemory is already tombstoned and the sweep
-                  // (or an earlier vkFreeMemory retire) has reclaimed
-                  // its extent.  The mapping is therefore already
-                  // gone — rebind the blob lazy and answer OK; a
-                  // MAP_BLOB on a dead memory still refuses.
                   state_q <= StBindReq;
                 end else begin
                   resp_ram[0] <= APU_VG_ERR_RID;
@@ -1225,79 +1239,37 @@ module g6lc_apu_vgctl
                 end
               end else begin
                 map_memh_q <= ot_cpl_i.handle;
-                map_unb_q  <= ot_cpl_i.entry.aux[63:32] ==
-                              APU_MEM_UNBACKED;
-                if (!map_unmap_q &&
-                    (ot_cpl_i.entry.aux & APU_MEM_DEVBACKED) != 64'h0 &&
-                    ot_cpl_i.entry.aux[63:32] != APU_MEM_UNBACKED) begin
-                  // §12.3 3d-d: the memory sits on a device-chosen
-                  // extent — hold new submissions, drain the engines,
-                  // then evict squatters and word-move it to the
-                  // kernel's offset
-// pragma translate_off
-`ifdef G6LC_APU_DBG_LOST
-                  $display("[DBG] reloc start memh=%08x oldb=%08x K=%08x sz=%x t=%0t",
-                           map_memh_q, ot_cpl_i.entry.aux[63:32],
-                           auxv_q, map_size_q[31:0], $time);
-`endif
-// pragma translate_on
-                  map_hold_q <= 1'b1;
-                  map_dev_q  <= 1'b1;
-                  map_oldb_q <= ot_cpl_i.entry.aux[63:32];
-                  state_q    <= StMapDrain;
-                end else if (map_unmap_q &&
-                             ot_cpl_i.entry.aux[63:32] != APU_MEM_UNBACKED)
-                begin
-                  // §12.3 C alias probe BEFORE the owner-hold: the
-                  // memory's extent is shared by every live blob
-                  // whose aux[63:32] names it — unmapping one alias
-                  // must keep the extent alive while another mapped
-                  // alias remains (vn_memory_blobs parity), and only
-                  // the last mapped alias resumes the retained-unmap
-                  // hold/drain/free/UNBACKED path.  map_oldb_q keeps
-                  // the memory base for that resume.
-                  map_oldb_q  <= ot_cpl_i.entry.aux[63:32];
-                  alias_ctx_q <= 8'h0;
-                  alias_next_q <= 8'(rctx_q) != 8'h0;
-                  state_q     <= StAliasScan;
-                end else if (!map_unmap_q &&
-                             ot_cpl_i.entry.aux[63:32] != APU_MEM_UNBACKED)
-                begin
-                  // §12.3 C map-side alias probe: vn_memory_blobs.map
-                  // requires every mapped alias of one owner to share
-                  // the same guest base — probe for surviving aliases
-                  // BEFORE freeing/re-basing the extent.  map_oldb_q
-                  // keeps the published base for the same-base compare
-                  // and the no-alias relocate resume.
-                  map_oldb_q  <= ot_cpl_i.entry.aux[63:32];
-                  alias_ctx_q <= 8'h0;
-                  alias_next_q <= 8'(rctx_q) != 8'h0;
-                  state_q     <= StAliasScan;
-                end else begin
-                  pg_op_q    <= APU_VGPAGES_OP_FREE;
-                  pg_base_q  <= ot_cpl_i.entry.aux[63:32];
-                  pg_bytes_q <= map_size_q[31:0];
-                  // §12.3 C: UNMAP_BLOB drops the memory back to the
-                  // unbacked sentinel (lazy type-1 has no private
-                  // extent to return to); MAP_BLOB goes to ALLOC_AT.
-                  // A FREE of the unbacked sentinel is BOUNDS and is
-                  // ignored, so a first map needs no special case.
-                  pg_ret_q   <= map_unmap_q ? StUnmapPriv
-                                            : StMapAllocAt;
-                  state_q    <= StPgReq;
-                end
+                map_aux_q  <= ot_cpl_i.entry.aux;
+                map_oldb_q <= ot_cpl_i.entry.aux[63:32];
+                map_unb_q  <= (ot_cpl_i.entry.aux[63:32] == APU_MEM_UNBACKED);
+                state_q    <= StMapMemDec;
               end
             end
           end
-          // pages placed: rebind the blob at the kernel's offset
+          StMapMemDec: begin
+            if (!map_unmap_q && (map_aux_q[0]) && !map_unb_q) begin
+              map_hold_q <= 1'b1;
+              map_dev_q  <= 1'b1;
+              state_q    <= StMapDrain;
+            end else if (!map_unb_q) begin
+              alias_ctx_q  <= 8'h0;
+              alias_next_q <= (8'(rctx_q) != 8'h0);
+              state_q      <= StAliasScan;
+            end else begin
+              pg_op_q    <= APU_VGPAGES_OP_FREE;
+              pg_base_q  <= map_oldb_q;
+              pg_bytes_q <= map_size_q[31:0];
+              pg_ret_q   <= map_unmap_q ? StUnmapPriv : StMapAllocAt;
+              state_q    <= StPgReq;
+            end
+          end
           StMapBind: begin
-            blob_addr_q <= APU_VG_SHM_BASE +
-                           64'({req_ram[9], req_ram[8]});
-            auxv_q      <= req_ram[8];
+            blob_addr_q <= APU_VG_SHM_BASE + {32'h0, rq8_q};
+            auxv_q      <= rq8_q;
             blob_size_q <= map_size_q;
             resp_ram[0] <= APU_VG_RESP_MAP_INFO;
             resp_ram[6] <= APU_VG_MAP_WC;
-            resp_ram[7] <= req_ram[8];
+            resp_ram[7] <= rq8_q;
             resp_n_q    <= 9'd8;
             state_q     <= StBindReq;
           end
@@ -1457,32 +1429,44 @@ module g6lc_apu_vgctl
           //                   retained-unmap owner-hold; MAP: no
           //                   surviving aliases, owner.relocate — free
           //                   the old extent and ALLOC_AT the request
-          StAliasScan:  if (ot_req_ready_i) state_q <= StAliasScanC;
+          StAliasScan: begin
+            rq89_eq_oldb_q <= (rq9_q == 32'h0) && (rq8_q == map_oldb_q);
+            if (ot_req_ready_i) state_q <= StAliasScanC;
+          end
           StAliasScanC: if (ot_cpl_valid_i) begin
-            if (ot_cpl_i.status == APU_OBJTAB_OK) begin
-              if (map_unmap_q) begin
-                state_q <= StBindReq;
-              end else if (64'({req_ram[9], req_ram[8]}) ==
-                           64'(map_oldb_q)) begin
-                state_q <= StMapBind;
-              end else begin
-                resp_ram[0] <= APU_VG_ERR_PARAM;
-                state_q     <= StWrPrep;
+            unique case ({ot_cpl_i.status == APU_OBJTAB_OK, map_unmap_q})
+              2'b11: state_q <= StBindReq;
+              2'b10: begin
+                if (rq89_eq_oldb_q) state_q <= StMapBind;
+                else begin
+                  resp_ram[0] <= APU_VG_ERR_PARAM;
+                  state_q     <= StWrPrep;
+                end
               end
-            end else if (alias_next_q) begin
-              alias_ctx_q  <= 8'(rctx_q);
-              alias_next_q <= 1'b0;
-              state_q      <= StAliasScan;
-            end else if (map_unmap_q) begin
-              map_hold_q <= 1'b1;
-              state_q    <= StMapDrain;
-            end else begin
-              pg_op_q    <= APU_VGPAGES_OP_FREE;
-              pg_base_q  <= map_oldb_q;
-              pg_bytes_q <= map_size_q[31:0];
-              pg_ret_q   <= StMapAllocAt;
-              state_q    <= StPgReq;
-            end
+              2'b01: begin
+                if (alias_next_q) begin
+                  alias_ctx_q  <= 8'(rctx_q);
+                  alias_next_q <= 1'b0;
+                  state_q      <= StAliasScan;
+                end else begin
+                  map_hold_q <= 1'b1;
+                  state_q    <= StMapDrain;
+                end
+              end
+              default: begin
+                if (alias_next_q) begin
+                  alias_ctx_q  <= 8'(rctx_q);
+                  alias_next_q <= 1'b0;
+                  state_q      <= StAliasScan;
+                end else begin
+                  pg_op_q    <= APU_VGPAGES_OP_FREE;
+                  pg_base_q  <= map_oldb_q;
+                  pg_bytes_q <= map_size_q[31:0];
+                  pg_ret_q   <= StMapAllocAt;
+                  state_q    <= StPgReq;
+                end
+              end
+            endcase
           end
 
           // ---- blob_id != 0: 2-stage memory-object resolve (42.10 -> 24.65 FO4!) ----
@@ -1494,18 +1478,19 @@ module g6lc_apu_vgctl
                 state_q <= StWrPrep;
               end else begin
                 blob_size_q <= ot_cpl_i.entry.size;
-                blob_addr_q <= (ot_cpl_i.entry.aux[63:32] == APU_MEM_UNBACKED)
-                             ? 64'h0
-                             : (APU_VG_SHM_BASE + {32'h0, ot_cpl_i.entry.aux[63:32]});
+                blob_aln_q  <= (ot_cpl_i.entry.size + 64'(APU_VG_PAGE_BYTES - 1)) &
+                               ~64'(APU_VG_PAGE_BYTES - 1);
+                map_oldb_q  <= ot_cpl_i.entry.aux[63:32];
+                oldb_unb_q  <= (ot_cpl_i.entry.aux[63:32] == APU_MEM_UNBACKED);
                 map_memh_q  <= ot_cpl_i.handle;
                 state_q     <= StMemChk;
               end
             end
           end
           StMemChk: begin
-            if ({req_ram[13], req_ram[12]} >
-                ((blob_size_q + 64'(APU_VG_PAGE_BYTES - 1)) &
-                 ~64'(APU_VG_PAGE_BYTES - 1))) begin
+            blob_addr_q[63:32] <= oldb_unb_q ? 32'h0 : APU_VG_SHM_BASE[63:32];
+            blob_addr_q[31:0]  <= oldb_unb_q ? 32'h0 : map_oldb_q;
+            if ({rq13_q, rq12_q} > blob_aln_q) begin
               resp_ram[0] <= APU_VG_ERR_PARAM; // blob larger than mem
               state_q     <= StWrPrep;
             end else begin
@@ -1542,59 +1527,19 @@ module g6lc_apu_vgctl
                 APU_VG_MAP_BLOB,
                 APU_VG_CTX_ATTACH, APU_VG_CTX_DETACH: begin
                   if (ot_cpl_i.status != APU_OBJTAB_OK) begin
-                    resp_ram[0] <= (rtype_q == APU_VG_MAP_BLOB ||
-                                    rtype_q == APU_VG_CTX_ATTACH ||
-                                    rtype_q == APU_VG_CTX_DETACH)
-                                   ? APU_VG_ERR_RID : APU_VG_ERR_CID;
+                    resp_ram[0] <= ot_err_rid_q ? APU_VG_ERR_RID : APU_VG_ERR_CID;
                     state_q <= StWrPrep;
                   end else if (rtype_q == APU_VG_MAP_BLOB) begin
-                    // The guest kernel owns the SHM layout: the request
-                    // offset is the window offset it will mmap.  Bind the
-                    // blob exactly there (relocating when our create-time
-                    // extent differs), else the guest's writes land where
-                    // the engines never look.
-                    if (req_ram[9] != 32'h0 ||
-                        64'({req_ram[9], req_ram[8]}) +
-                            ot_cpl_i.entry.size > APU_VG_GUEST_BYTES) begin
-                      resp_ram[0] <= APU_VG_ERR_PARAM;
-                      state_q     <= StWrPrep;
-                    end else if ({req_ram[9], req_ram[8]} ==
-                                 ot_cpl_i.entry.bind_offset -
-                                 APU_VG_SHM_BASE) begin
-                      resp_ram[0] <= APU_VG_RESP_MAP_INFO;
-                      resp_ram[6] <= APU_VG_MAP_WC;
-                      resp_ram[7] <= req_ram[8];
-                      resp_n_q    <= 9'd8;
-                      state_q     <= StWrPrep;
-                    end else begin
-                      map_size_q  <= ot_cpl_i.entry.size;
-                      map_memb_q  <= ot_cpl_i.entry.aux[0];
-                      // {gen,slot} of the backing memory recorded at
-                      // create (aux[63:32])
-                      map_memh_q  <= ot_cpl_i.entry.aux[63:32];
-                      map_unmap_q <= 1'b0;
-                      // §12.3 C: this blob's own {gen,slot} — the
-                      // alias probe must not count it as "another"
-                      // mapped alias of the shared extent
-                      unmap_self_q <= ot_cpl_i.handle;
-                      if (ot_cpl_i.entry.aux[0]) begin
-                        // memory-backed: the pages belong to the
-                        // VkDeviceMemory; resolve it, then probe
-                        // surviving aliases before any re-base
-                        state_q <= StMapMemReq;
-                      end else begin
-                        // blob-owned: bind_offset==0 means the lazy
-                        // create never allocated — go straight to
-                        // ALLOC_AT; else free the extent it holds
-                        pg_op_q    <= APU_VGPAGES_OP_FREE;
-                        pg_base_q  <= 32'(ot_cpl_i.entry.bind_offset -
-                                          APU_VG_SHM_BASE);
-                        pg_bytes_q <= ot_cpl_i.entry.size[31:0];
-                        pg_ret_q   <= StMapAllocAt;
-                        state_q    <= (ot_cpl_i.entry.bind_offset !=
-                                       64'h0) ? StPgReq : StMapAllocAt;
-                      end
-                    end
+                    map_size_q   <= ot_cpl_i.entry.size;
+                    map_bind_q   <= ot_cpl_i.entry.bind_offset;
+                    map_boff32_q <= ot_cpl_i.entry.bind_offset[31:0] - APU_VG_SHM_BASE[31:0];
+                    map_bhi_ok_q <= (ot_cpl_i.entry.bind_offset[63:32] == APU_VG_SHM_BASE[63:32]);
+                    map_bnz_q    <= (ot_cpl_i.entry.bind_offset != 64'h0);
+                    map_memb_q   <= ot_cpl_i.entry.aux[0];
+                    map_memh_q   <= ot_cpl_i.entry.aux[63:32];
+                    map_unmap_q  <= 1'b0;
+                    unmap_self_q <= ot_cpl_i.handle;
+                    state_q      <= StMapBlobChk;
                   end else begin
                     state_q <= StWrPrep;
                   end
@@ -1656,7 +1601,7 @@ module g6lc_apu_vgctl
                     resp_ram[6] <= 32'h4736_4C43; // "G6LC"
                     resp_ram[7] <= 32'h4056_4750; // version 4 UUID marker + "VGP"
                     resp_ram[8] <= {16'h8000 | rctx_q[15:0], 16'h0001};
-                    resp_ram[9] <= req_ram[6];    // resource_id
+                    resp_ram[9] <= rq6_q;
                     resp_n_q    <= 9'd10;
                   end
                   state_q <= StWrPrep;
@@ -1712,6 +1657,26 @@ module g6lc_apu_vgctl
               endcase
             end
           end
+          StMapBlobChk: begin
+            if (rq8_oob_q || (|map_size_q[63:32]) || (map_size_q[31:0] > rq8_rem_q)) begin
+              resp_ram[0] <= APU_VG_ERR_PARAM;
+              state_q     <= StWrPrep;
+            end else if (map_bhi_ok_q && (rq8_q == map_boff32_q)) begin
+              resp_ram[0] <= APU_VG_RESP_MAP_INFO;
+              resp_ram[6] <= APU_VG_MAP_WC;
+              resp_ram[7] <= rq8_q;
+              resp_n_q    <= 9'd8;
+              state_q     <= StWrPrep;
+            end else if (map_memb_q) begin
+              state_q <= StMapMemReq;
+            end else begin
+              pg_op_q    <= APU_VGPAGES_OP_FREE;
+              pg_base_q  <= map_boff32_q;
+              pg_bytes_q <= map_size_q[31:0];
+              pg_ret_q   <= StMapAllocAt;
+              state_q    <= map_bnz_q ? StPgReq : StMapAllocAt;
+            end
+          end
           StBindReq: if (ot_req_ready_i) state_q <= StBindCpl;
           StBindCpl: begin
             if (ot_cpl_valid_i) begin
@@ -1723,8 +1688,8 @@ module g6lc_apu_vgctl
                            rtype_q == APU_VG_RESOURCE_CREATE_3D) begin
                 state_q <= StAuxReq;   // record aux metadata (memory-backed or 2D/3D dims+fmt)
               end else if (rtype_q == APU_VG_MAP_BLOB && map_memb_q) begin
-                // move the VkDeviceMemory page base to the new offset
-                state_q <= StMapAuxReq;
+                map_cas_q <= !map_unmap_q && !map_dev_q && map_unb_q;
+                state_q   <= StMapAuxReq;
               end else begin
                 state_q <= StWrPrep;
               end
@@ -1734,7 +1699,7 @@ module g6lc_apu_vgctl
           // ---- SUBMIT_3D pump handoff -------------------------------------
           StXsFire: begin
             if (xs_ready_i) begin
-              payload_b_q <= req_ram[6];
+              payload_b_q <= rq6_q;
               state_q <= StXsWait;
             end
           end
@@ -1761,50 +1726,50 @@ module g6lc_apu_vgctl
 // pragma translate_on
             // §12.3 3d-d: relocation over (success or refusal) —
             // release the submission hold
-            map_hold_q <= 1'b0;
-            // locate the first WRITE descriptor
-            wr_d_q <= '0; wr_w_q <= '0;
+            map_hold_q  <= 1'b0;
+            wr_d_q      <= '0;
+            wr_w_q      <= '0;
+            resp_w0_q   <= resp_ram[0];
             if (desc_q[2'd0].write) begin
               resp_addr_q <= desc_q[2'd0].addr;
               resp_left_q <= desc_q[2'd0].len;
             end else begin
               resp_addr_q <= '0; resp_left_q <= '0;
             end
-            used_q <= 32'(compute_used());
-            state_q <= StWrFind;
+            used_q      <= computed_used_w;
+            used_nowr_q <= computed_used_w - 32'({resp_n_q, 2'b00});
+            state_q     <= StWrFind;
           end
           StWrFind: begin
             if (4'(wr_d_q) >= 4'(ndesc_q) ||
                 desc_q[wr_d_q[1:0]].write) begin
               if (4'(wr_d_q) < 4'(ndesc_q)) begin
-                resp_addr_q <= desc_q[wr_d_q[1:0]].addr;
-                mem_addr_q  <= desc_q[wr_d_q[1:0]].addr;
-                mem_wdata_q <= desc_q[wr_d_q[1:0]].addr[2]
-                               ? {resp_ram[RespIdxBits'(wr_w_q)], 32'h0}
-                               : {32'h0, resp_ram[RespIdxBits'(wr_w_q)]};
-                mem_wstrb_q <= desc_q[wr_d_q[1:0]].addr[2] ? 8'hF0 : 8'h0F;
-                resp_left_q <= desc_q[wr_d_q[1:0]].len;
-                state_q <= StWrFire;
+                resp_addr_q       <= desc_q[wr_d_q[1:0]].addr;
+                mem_addr_q        <= desc_q[wr_d_q[1:0]].addr;
+                mem_wdata_q[63:32]<= desc_q[wr_d_q[1:0]].addr[2] ? resp_w0_q : 32'h0;
+                mem_wdata_q[31:0] <= desc_q[wr_d_q[1:0]].addr[2] ? 32'h0     : resp_w0_q;
+                mem_wstrb_q       <= desc_q[wr_d_q[1:0]].addr[2] ? 8'hF0 : 8'h0F;
+                resp_left_q       <= desc_q[wr_d_q[1:0]].len;
+                state_q           <= StWrFire;
               end else begin
-                // no write desc: the response is never emitted, so the
-                // truthful used length carries only the consumed bytes
-                used_q <= used_q - 32'({resp_n_q, 2'b00});
-                state_q <= StDone;       // no write desc: no response
+                used_q  <= used_nowr_q;
+                state_q <= StDone;
               end
             end else begin
               wr_d_q <= wr_d_q + 2'd1;
             end
           end
-          StWrFire: if (mem_ready_i) state_q <= StWrCap;
+          StWrFire: begin
+            resp_wnxt_q <= resp_ram[RespIdxBits'(wr_w_q + 9'd1)];
+            if (mem_ready_i) state_q <= StWrCap;
+          end
           StWrCap: begin
             if (mem_rvalid_i) begin
               if (mem_err_i) begin
-                mem_fault_q <= 1'b1;   // sticky
-                // the faulted word never reached the buffer: only
-                // words actually written count toward used length
+                mem_fault_q <= 1'b1;
                 used_q <= used_q - 32'd4;
               end
-              wr_w_q <= wr_w_q + 9'd1;
+              wr_w_q      <= wr_w_q + 9'd1;
               resp_addr_q <= resp_addr_q + 64'd4;
               mem_addr_q  <= resp_addr_q + 64'd4;
               mem_wstrb_q <= !(resp_addr_q[2]) ? 8'hF0 : 8'h0F;
@@ -1812,9 +1777,8 @@ module g6lc_apu_vgctl
               if (wr_w_q + 9'd1 >= resp_n_q || resp_left_q <= 32'd4)
                 state_q <= StDone;
               else begin
-                mem_wdata_q <= !resp_addr_q[2]
-                               ? {resp_ram[RespIdxBits'(wr_w_q + 9'd1)], 32'h0}
-                               : {32'h0, resp_ram[RespIdxBits'(wr_w_q + 9'd1)]};
+                mem_wdata_q[63:32] <= !resp_addr_q[2] ? resp_wnxt_q : 32'h0;
+                mem_wdata_q[31:0]  <= !resp_addr_q[2] ? 32'h0       : resp_wnxt_q;
                 state_q <= StWrFire;
               end
             end
@@ -1855,12 +1819,13 @@ module g6lc_apu_vgctl
     logic unused;
     assign unused = testmode_i | ot_req_ready_i | (|ot_cpl_i) |
                     (|op_cpl_i) | (|cr_cpl_i) | (|sm_cpl_pl_i);
+    localparam logic [127:0] MASK_XS_FIRE = (128'd1 << StXsFire);
     assign xs_ndesc_o = ndesc_q;
-    assign xs_off_o = 32'd32;
-    assign xs_bytes_o = req_ram[6];
-    assign xs_ctx_o = 8'(rctx_q);
-    assign xs_valid_o = state_q == StXsFire;
-    assign xs_desc_o = desc_q;
+    assign xs_off_o   = 32'd32;
+    assign xs_bytes_o = rq6_q;
+    assign xs_ctx_o   = 8'(rctx_q);
+    assign xs_valid_o = MASK_XS_FIRE[state_q];
+    assign xs_desc_o  = desc_q;
   end
 endmodule
 

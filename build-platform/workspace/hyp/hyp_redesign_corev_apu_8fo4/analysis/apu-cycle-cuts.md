@@ -7,6 +7,9 @@ scan cycles are **summed engine occupancy**, not wall time. The width-64
 draw references are 4,272 opaque, 13,005 depth, 10,811 blend and 131,054
 batch/fault cycles. Compare only identical knobs, workload and QSTAT.
 
+See [Intrinsic scaling after cuts Q/R/S](apu-intrinsic-scaling.md) for the
+fixed-port and fixed-pipe controls, AXI counterexamples and next experiments.
+
 ## Producer, consumers and memory
 
 * `InterpPipeEn` schedules viewport coordinates on the existing FMA and

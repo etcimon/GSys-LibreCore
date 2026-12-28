@@ -194,6 +194,8 @@ module tb_g6lc_apu_rast;
   apu_vgpages_req_t   pgreq;
   apu_vgpages_cpl_t   pgcpl;
   logic               rbusy;
+  logic [31:0]        scratch_base;
+  logic               scratch_valid;
 
   logic [95:0] rstat;
   logic [127:0] qstat;
@@ -247,7 +249,7 @@ module tb_g6lc_apu_rast;
     .busy_o(rbusy),
     .stat_o(rstat),
     .qry_stat_o(qstat),
-    .scratch_base_o(), .scratch_valid_o());
+    .scratch_base_o(scratch_base), .scratch_valid_o(scratch_valid));
 
   tb_apu_mp_mem #(.N(MemPorts), .GMW(16), .APW(APW),
                   .PWB(PWB), .PPW(PPW)) i_mem (
@@ -307,6 +309,8 @@ module tb_g6lc_apu_rast;
   int unsigned iw_qfull[NE_TB], iw_bank_hold[NE_TB], iw_reused[NE_TB];
   int unsigned iw_grant[NE_TB], iw_wait[NE_TB], iw_zw_wait[NE_TB], iw_vw_wait[NE_TB], iw_pass[NE_TB];
   int unsigned iw_issue[NE_TB], iw_block[NE_TB], iw_resp[NE_TB];
+  int unsigned iw_look[NE_TB];
+  int unsigned iw_inline[NE_TB];
   // ---- summed FP0 class counters across all raster pipes ---------------
   // The cluster fans one g6lc_apu_rast out per 16-row strip; each pipe's
   // gen_cls partitions ITS OWN busy cycles.  The final report sums every
@@ -324,6 +328,8 @@ module tb_g6lc_apu_rast;
         iw_qfull[p] <= 0; iw_bank_hold[p] <= 0; iw_reused[p] <= 0;
         iw_grant[p] <= 0; iw_wait[p] <= 0; iw_zw_wait[p] <= 0; iw_vw_wait[p] <= 0; iw_pass[p] <= 0;
         iw_issue[p] <= 0; iw_block[p] <= 0; iw_resp[p] <= 0;
+        iw_look[p] <= 0;
+        iw_inline[p] <= 0;
       end else begin
         if (dut.gen_on.g_pipe[p].i_rast.gen_on.interp_edges) edge_cycles[p] <= edge_cycles[p]+1;
         if (dut.gen_on.g_pipe[p].i_rast.gen_on.interp_vary) vary_cycles[p] <= vary_cycles[p]+1;
@@ -345,6 +351,8 @@ module tb_g6lc_apu_rast;
           else if (!dut.gen_on.g_pipe[p].i_rast.rop_mp_req_ready_i) iw_block[p] <= iw_block[p]+1;
           else iw_issue[p] <= iw_issue[p]+1;
         end
+        if (dut.gen_on.g_pipe[p].i_rast.gen_on.interp_look) iw_look[p] <= iw_look[p]+1;
+        if (dut.gen_on.g_pipe[p].i_rast.gen_on.depth_inline_w) iw_inline[p] <= iw_inline[p]+1;
       end
     end
     for (genvar k = 0; k < 11; k++) begin : g_clsk
@@ -368,6 +376,7 @@ module tb_g6lc_apu_rast;
     $display("INTERP_ARB id=%0d drain_grant=%0d wc_wait=%0d zw_full=%0d vw_full=%0d passed=%0d", p, iw_grant[p], iw_wait[p], iw_zw_wait[p], iw_vw_wait[p], iw_pass[p]);
     assert (iw_wait[p] == iw_issue[p]+iw_block[p]+iw_resp[p]) else $fatal(1,"combiner wait accounting");
     $display("INTERP_WC id=%0d issue=%0d blocked=%0d response=%0d",p,iw_issue[p],iw_block[p],iw_resp[p]);
+    $display("INTERP_LOOK id=%0d edges=%0d inline_z=%0d",p,iw_look[p],iw_inline[p]);
   endtask
 
   // ---- vgpages stub: ALLOC_PRIV answers with distinct carve bases ------
@@ -384,6 +393,10 @@ module tb_g6lc_apu_rast;
       pgcv <= 1'b0; pgcpl <= '0; alloc_rr <= '0;
     end else begin
       if (pgv && pgr) begin
+        checks++;
+        if (pgreq.bytes != 32'(APU_RAST_SCRATCH_BYTES) &&
+            pgreq.bytes != 32'(APU_RAST_SCRATCH_BYTES + VtxCacheEntries*168))
+          fail($sformatf("pg alloc bytes=%0d", pgreq.bytes));
         pgcv  <= 1'b1;
         pgcpl <= '{status: APU_VGPAGES_OK,
                   base: PG_BASE + alloc_rr * SCRB};
@@ -461,6 +474,9 @@ module tb_g6lc_apu_rast;
   int          fs_batches = 0;
   int          ordered_records = 0;
   bit          check_order = 0;
+  // +scale_constant: record-free FS control — fs_in_mask=0 and a constant
+  // opaque-red loc0 write, isolating FS-in record traffic from colour.
+  bit          scale_constant;
   logic [1:0]  fs_frontm  = '0;
   logic [31:0] fbsnap [1024];     // case-14 baseline framebuffer
   int          nb_a = 0, nb_b = 0; // case-14 per-draw batch counts
@@ -576,9 +592,15 @@ module tb_g6lc_apu_rast;
                     i_mem.apm[apix((ib + f*APU_SH_FSIN_STRIDE + 16) >> 2)] != f2s((prim+1)/32.0))
                   $fatal(1, "ordered fragment mismatch prim=%0d lane=%0d", prim, f%4);
               end
-              for (int c = 0; c < 4; c++)
-                i_mem.apm[apix((ob + f*APU_SH_ATTR_STRIDE + 4*c) >> 2)] =
-                  i_mem.apm[apix((ib + f*APU_SH_FSIN_STRIDE + 16 + 4*c) >> 2)];
+              if (scale_constant) begin
+                for (int c = 0; c < 4; c++)
+                  i_mem.apm[apix((ob + f*APU_SH_ATTR_STRIDE + 4*c) >> 2)] =
+                      (c == 0 || c == 3) ? 32'h3f800000 : 32'h0;
+              end else begin
+                for (int c = 0; c < 4; c++)
+                  i_mem.apm[apix((ob + f*APU_SH_ATTR_STRIDE + 4*c) >> 2)] =
+                    i_mem.apm[apix((ib + f*APU_SH_FSIN_STRIDE + 16 + 4*c) >> 2)];
+              end
               // MRT loc1 (case 47): constant marker colour, written
               // unconditionally — dead when ca_valid bit1 is clear.  Cyan
               // {r,g,b,a}={0,1,1,1} stays distinct from the interpolated
@@ -820,6 +842,21 @@ module tb_g6lc_apu_rast;
     assign vsin_base = dut.gen_on.g_pipe[FEP].i_rast.gen_on.vsi_q;
   end else begin : g_vsinb_no
     assign vsin_base = PG_BASE;
+  end
+  int vs_inv, vtx_writes, vtx_reads;
+  wire [63:0] cache_start = {32'b0,scratch_base} + 64'h20000;
+  always @(posedge clk) begin
+    if(w_v && w_r) begin
+      vs_inv <= 0; vtx_writes <= 0; vtx_reads <= 0;
+    end else begin
+      if(shv && shr && shc==APU_SH_WORK_VS) vs_inv <= vs_inv+int'(shim[0]);
+      // The sole geometry producer uses the ordinary port zero.
+      if(scratch_valid && mpv[0] && mpr[0] && mpreq[0].dom &&
+         mpreq[0].addr>=cache_start && mpreq[0].addr<cache_start+168*VtxCacheEntries) begin
+        if(mpreq[0].we) vtx_writes <= vtx_writes+1;
+        else vtx_reads <= vtx_reads+1;
+      end
+    end
   end
   function automatic logic [31:0] vsin(input int off);
     return i_mem.apm[apw_i(vsin_base + 32'(off))];
@@ -1293,17 +1330,41 @@ module tb_g6lc_apu_rast;
   // x[5], so it cannot distinguish four from eight active owners.
   bit scale_clear;
   int clear_beats, scale_width, scale_depth, scale_blend, scale_batches, scale_fault;
+  bit scale_skip_coord;
   int mp_blocked[NE_TB], prim_blocked[NE_TB], barrier_wait[NE_TB];
   int queued_hits[NE_TB], cast_ahead[NE_TB], drain_pixels[NE_TB], overlap[NE_TB];
   int dpipe_hits[NE_TB], rcache_hits[NE_TB];
+  int unsigned fsi_beats[NE_TB], fsi_frags[NE_TB];
   // Draw-only occupancy, distinct from the serial FSM wait classes.
   bit measure_draw;
   int accepted_beats[MemPorts];
+  int unsigned wr_left[MemPorts], wr_runs[MemPorts], wr_bytes[MemPorts], wr_splits[MemPorts];
+  logic [63:0] wr_next[MemPorts];
   for (genvar m = 0; m < MemPorts; m++) begin : g_port_usage
     always_ff @(posedge clk or negedge rst_n) begin
       if (!rst_n) accepted_beats[m] <= 0;
       else if (measure_draw && memv[m] && memr[m])
         accepted_beats[m] <= accepted_beats[m] + 1;
+    end
+    // Count accepted NR1 write beats, not cycles with valid held high.
+    // A split is consecutive bursts on this port contiguous at a line edge.
+    always_ff @(posedge clk or negedge rst_n) begin
+      if (!rst_n) begin
+        wr_left[m] <= 0; wr_runs[m] <= 0; wr_bytes[m] <= 0; wr_splits[m] <= 0;
+        wr_next[m] <= 0;
+      end else if (measure_draw && m >= MpPorts && memv[m] && memr[m]) begin
+        if (!memreq[m].we) $fatal(1,"read on ROP write port");
+        wr_bytes[m] <= wr_bytes[m] + $countones(memreq[m].wstrb);
+        if (wr_left[m] == 0) begin
+          int unsigned len;
+          len = memreq[m].beats < 2 ? 1 : int'(memreq[m].beats);
+          if (wr_runs[m] != 0 && memreq[m].addr == wr_next[m] && memreq[m].addr[5:0] == 0)
+            wr_splits[m] <= wr_splits[m] + 1;
+          wr_next[m] <= memreq[m].addr + 64'(len)*8;
+          wr_left[m] <= len - 1;
+          wr_runs[m] <= wr_runs[m] + 1;
+        end else wr_left[m] <= wr_left[m] - 1;
+      end
     end
   end
   int fs_pending[NE_TB], drain_active[NE_TB], mp_stall[NE_TB];
@@ -1337,6 +1398,8 @@ module tb_g6lc_apu_rast;
         overlap[p] <= 0;
         dpipe_hits[p] <= 0;
         rcache_hits[p] <= 0;
+        fsi_beats[p] <= 0;
+        fsi_frags[p] <= 0;
         mp_blocked[p] <= 0;
         prim_blocked[p] <= 0;
         barrier_wait[p] <= 0;
@@ -1353,6 +1416,9 @@ module tb_g6lc_apu_rast;
         if (dut.gen_on.g_pipe[p].i_rast.gen_on.rcache_a_take_w ||
             dut.gen_on.g_pipe[p].i_rast.gen_on.rcache_b_consume_w)
           rcache_hits[p] <= rcache_hits[p] + 1;
+        if (dut.gen_on.g_pipe[p].i_rast.gen_on.wq_pop &&
+            dut.gen_on.g_pipe[p].i_rast.gen_on.wq_fsi_q[0]) fsi_beats[p] <= fsi_beats[p] + 1;
+        if (dut.gen_on.g_pipe[p].i_rast.gen_on.frag_done_fire_w) fsi_frags[p] <= fsi_frags[p] + 1;
         if (dut.gen_on.mpv[p] && !dut.gen_on.mpr[p]) mp_blocked[p] <= mp_blocked[p] + 1;
         if (dut.gen_on.fepv[p] && !dut.gen_on.fepr[p]) prim_blocked[p] <= prim_blocked[p] + 1;
         if (dut.gen_on.febd[p] && !dut.gen_on.feabd[p]) barrier_wait[p] <= barrier_wait[p] + 1;
@@ -1365,6 +1431,8 @@ module tb_g6lc_apu_rast;
     int bytes, active, pitch, dpipe_tot, hiz_rej_d;
     longint start_cycle, clear_cycles;
     if (!(width inside {32,64,128})) $fatal(1, "scale_width must be 32, 64 or 128");
+    if (scale_constant && (scale_depth != 0 || scale_blend != 0 || scale_batches != 0))
+      $fatal(1,"constant FS requires opaque scale");
     bytes = width * 32 * 4;
     // attachment row pitch = align(width*4,64); already 64-aligned for the
     // 32/64/128 widths so it reduces to width*4, but keep the general form.
@@ -1410,6 +1478,7 @@ module tb_g6lc_apu_rast;
       hiz0 = int'(dut.gen_on.g_pipe[0].i_rast.gen_on.perf_hiz_rej_q);
       // shared depth-test descriptor for both draws
       job = mk_draw();
+      job.fs_skip_coord = scale_skip_coord;
       job.ca[0].w = 16'(width);
       job.ca[0].size = bytes;
       job.ca[0].layer_bytes = bytes;
@@ -1465,6 +1534,7 @@ module tb_g6lc_apu_rast;
       // 1) red (1,0,0,0.5) over black (0,0,0,1) -> (0.5, 0, 0, 0.75)
       // 2) green (0,1,0,0.5) over (0.5,0,0,0.75) -> (0.25, 0.5, 0, 0.875)
       job = mk_draw();
+      job.fs_skip_coord = scale_skip_coord;
       job.ca[0].w = 16'(width);
       job.ca[0].size = bytes;
       job.ca[0].layer_bytes = bytes;
@@ -1520,6 +1590,7 @@ module tb_g6lc_apu_rast;
       put_vert(148, 32'h40400000, 32'hbf800000, 32'h3f800000, 0, 0, 32'h3f800000);
       put_vert(149, 32'hbf800000, 32'h40400000, 32'h3f800000, 0, 0, 32'h3f800000);
       job = mk_draw();
+      job.fs_skip_coord = scale_skip_coord;
       job.ca[0].w = 16'(width);
       job.ca[0].size = bytes;
       job.ca[0].layer_bytes = bytes;
@@ -1571,6 +1642,8 @@ module tb_g6lc_apu_rast;
       put_vert(1, 32'h40400000, 32'hbf800000, 32'h3f800000, 0, 0, 32'h3f800000);
       put_vert(2, 32'hbf800000, 32'h40400000, 32'h3f800000, 0, 0, 32'h3f800000);
       job = mk_draw();
+      job.fs_skip_coord = scale_skip_coord;
+      if (scale_constant) job.fs_in_mask = '0;
       job.ca[0].w = 16'(width);
       job.ca[0].size = bytes;
       job.ca[0].layer_bytes = bytes;
@@ -1583,6 +1656,30 @@ module tb_g6lc_apu_rast;
         $fatal(1, "draw code=%0d coverage=%0d expected=%0d", w_dpl.code, qstat[95:64], bytes/4);
       for (int i = 0; i < bytes/4; i++)
         if (i_mem.apm[apw_i(FB + 4*i)] !== 32'hff0000ff) $fatal(1, "draw pixel %0d", i);
+    end
+    begin
+      int beats = 0;
+      int frags = 0;
+      int words = scale_constant ? 0 : 2;
+      if (!(scale_skip_coord && QuadPipeEn && InterpPipeEn && InterpFmaLanes >= 4)) words += 2;
+      for (int p = 0; p < NE_TB; p++) begin
+        beats += fsi_beats[p];
+        frags += fsi_frags[p];
+      end
+      $display("FSI skip_coord=%0d fragments=%0d beats=%0d",scale_skip_coord,frags,beats);
+      // beats/frag = varying vec4 (2, or 0 for the record-free constant FS)
+      // + FragCoord (2, or 0 when skipped). A fault may interrupt a record.
+      if (scale_fault == 0 && (frags == 0 || beats != frags * words))
+        $fatal(1,"unexpected FS input traffic");
+    end
+    if (RopWcEn) begin
+      int unsigned runs = 0, nbeats = 0, used = 0, splits = 0;
+      for (int m = MpPorts; m < MemPorts; m++) begin
+        if (wr_left[m] != 0) $fatal(1,"unfinished ROP write burst");
+        runs += wr_runs[m]; nbeats += accepted_beats[m];
+        used += wr_bytes[m]; splits += wr_splits[m];
+      end
+      $display("ROP_TRAFFIC runs=%0d beats=%0d bytes=%0d line_pairs=%0d",runs,nbeats,used,splits);
     end
     measure_draw = 0;
     for (int m = 0; m < MemPorts; m++) begin
@@ -1645,6 +1742,8 @@ module tb_g6lc_apu_rast;
       if (!$value$plusargs("scale_blend=%d", scale_blend)) scale_blend = 0;
       if (!$value$plusargs("scale_batches=%d", scale_batches)) scale_batches = 0;
       if (!$value$plusargs("scale_fault=%d", scale_fault)) scale_fault = 0;
+      scale_skip_coord = $test$plusargs("scale_skip_coord");
+      scale_constant = $test$plusargs("scale_constant");
       run_scale(scale_width);
       $finish;
     end
@@ -4058,9 +4157,19 @@ module tb_g6lc_apu_rast;
     d.ib_base = 32'h20000; d.ib_size = 32'd132;
     d.first_index = 0; d.vertex_offset = 0;
     d.vertex_count = 66; d.instance_count = 1;
+    if(!scratch_valid || scratch_base!==vsin_base) $fatal(1,"wrong exported producer scratch");
+    if(VtxCacheEntries>=3) for(int k=0;k<3;k++) begin
+      apwr(scratch_base+32'h20000+k*168,2*k+1);
+      apwr(scratch_base+32'h20000+k*168+4,32'({dut.gen_on.g_pipe[FEP].i_rast.gen_on.vt_gen+31'd1,1'b0}));
+    end
     do_work(d, 32'(APU_VN_TYPE_VK_CMD_DRAW_INDEXED_EXT));
     if (w_dpl.code != APU_SH_DONE_OK)
       fail($sformatf("case44 code=%0d", w_dpl.code));
+    if(VtxCacheEntries>=3 && (vs_inv!=63 || vtx_writes!=63*21 || vtx_reads!=3*21))
+      $fatal(1,"case44 reuse vs=%0d write=%0d read=%0d",vs_inv,vtx_writes,vtx_reads);
+    if(VtxCacheEntries==0 && (vs_inv!=66 || vtx_writes!=0 || vtx_reads!=0))
+      $fatal(1,"case44 bypass");
+    $display("VERTEX entries=%0d vs=%0d writes=%0d reads=%0d",VtxCacheEntries,vs_inv,vtx_writes,vtx_reads);
     // interior of the triangle (x+y small) -> opaque red
     for (int i = 0; i < 2; i++) begin
       automatic int px = (i == 0) ? 8 : 10;
@@ -4112,6 +4221,7 @@ module tb_g6lc_apu_rast;
     do_work(d, 32'(APU_VN_TYPE_VK_CMD_DRAW_INDEXED_EXT));
     if (w_dpl.code != APU_SH_DONE_OK)
       fail($sformatf("case45 d1 code=%0d", w_dpl.code));
+    if(vs_inv!=3) $fatal(1,"case45 stale hit");
     // overwrite vb with T2 blue bottom-right triangle {TR,BR,BL}
     put_vert(0, 32'h3F400000, 32'hBF400000,   // TR pos, blue
                 32'h00000000, 32'h00000000, 32'h3F800000, 32'h3F800000);
@@ -4128,6 +4238,7 @@ module tb_g6lc_apu_rast;
     do_work(d, 32'(APU_VN_TYPE_VK_CMD_DRAW_INDEXED_EXT));
     if (w_dpl.code != APU_SH_DONE_OK)
       fail($sformatf("case45 d2 code=%0d", w_dpl.code));
+    if(vs_inv!=3) $fatal(1,"case45 stale hit");
     checks++;
     got = fbpx(24, 24);                      // bottom-right interior
     if (px_bad(got, 32'hFFFF0000, 8))        // opaque blue

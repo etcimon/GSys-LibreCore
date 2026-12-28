@@ -5334,6 +5334,11 @@ package g6lc_apu_cfg_pkg;
   function automatic int unsigned apu_eff_max_waves(input apu_cfg_t cfg);
     return (cfg.MaxWaves == 0) ? 32 : cfg.MaxWaves;
   endfunction
+  // Small standalone shader geometries cannot expose the Vulkan 1.4 profile.
+  function automatic bit apu_venus_geometry_legal(input int unsigned lanes, waves);
+    return (lanes == 8 && (waves == 32 || waves == 64)) ||
+           (lanes == 4 && waves == 64);
+  endfunction
   function automatic int unsigned apu_eff_clear_burst(input apu_cfg_t cfg);
     return (cfg.ClearBurstBeats == 0) ? 1 : cfg.ClearBurstBeats;
   endfunction
@@ -5645,6 +5650,7 @@ package g6lc_apu_cfg_pkg;
     logic [63:0] total_harts;
     if (!apu_cfg_legal(cfg)) return 1'b0;
     if (!cfg.Enable) return 1'b1;
+    if (cfg.VenusEn && !apu_venus_geometry_legal(apu_eff_shader_lanes(cfg), apu_eff_max_waves(cfg))) return 1'b0;
     total_harts = 64'(core_cfg.NrCores) * 64'(core_cfg.NrHarts);
     if (cfg.FirmwareHart != APU_FW_HART_UNASSIGNED) begin
       if (core_cfg.NrCores < 2 || core_cfg.NrHarts != 1) return 1'b0;

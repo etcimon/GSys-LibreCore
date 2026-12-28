@@ -1,5 +1,7 @@
 // Copyright 2026 Etienne Cimon
 // SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-GSys-Commercial
+// Modified by: Etienne Cimon (parameterized SIMT indexing and whole-workgroup admission).
+// Timing: constant lane stride; full-width entry capacity compare replaces wave-count saturation. No added stage, RAM or reset domain.
 //
 // ShaderCore wave engine (g6lc_apu_shwave) — §7a/§7c of
 // architecture/uncore/apu-vulkan-engine.md.  Executes the committed
@@ -368,6 +370,9 @@ module g6lc_apu_shwave
                     (|tu_fill_addr_i) | MatHelperEn;
   end else begin : gen_on
     localparam int unsigned LAN  = ShaderLanes;
+    localparam int unsigned LANW = $clog2(LAN);
+    localparam int unsigned ResidentInvocations = LAN * MaxWaves;
+    localparam logic [7:0] SubgroupMask = 8'({LAN{1'b1}});
     localparam int unsigned VEC  = ShaderVec;
     localparam int unsigned RL   = (MaxWaves > 1) ? $clog2(MaxWaves) : 1;
     localparam int unsigned RI   = $clog2(ShaderRegs);
@@ -475,7 +480,7 @@ module g6lc_apu_shwave
     wire [3:0]           rc_l_oaux;
 
     // ---- states --------------------------------------------------------------
-    typedef enum logic [7:0] {
+    typedef enum logic [8:0] {
       W_IDLE, W_ENT0, W_ENT1, W_IW0, W_IW1,
       W_F0, W_F1, W_LD0, W_LD1,
       W_TY0, W_TY1, W_OT0, W_OT1,
@@ -581,7 +586,7 @@ module g6lc_apu_shwave
       // scalar-64 ALU (g6lc_apu_alu64): lane-serial issue/collect pair —
       // W_A640 presents valid_i for the active lane, W_A641 collects
       W_A640, W_A641,
-      W_LSPC, W_LSBI, W_LSR0, W_LSR, W_AWE1B, W_AWE2, W_ATS1C, W_TXWP, W_CHX2, W_BF0, W_BF1, W_DOT0, W_FCV0, W_SGR, W_SGRF
+      W_LSPC, W_LSBI, W_LSR0, W_LSR, W_AWE1B, W_AWE2, W_ATS1C, W_TXWP, W_CHX1, W_CHX1B, W_CHX1C, W_CHX2, W_BF0, W_BF0B, W_BF1, W_DOT0, W_DOT0B, W_DOT0C, W_DOT0D, W_DOT1, W_FCV0, W_FCV0B, W_FCV0C, W_FCV0D, W_FCV1, W_IALU0, W_IALU1, W_IALU, W_TUP0, W_TUP0B, W_TUP0C, W_TXA1A, W_TXA1B, W_DS0B, W_SCHED2, W_SGR, W_SGRF
     } st_e;
     st_e st_q, ret_q;
 
@@ -833,6 +838,9 @@ module g6lc_apu_shwave
     // wave coordinate + base
     logic [15:0]  wbx_q, wby_q, wbz_q;
     logic [RL-1:0] wave_q;
+    // One origin for record addresses, helpers and both builtin-ID paths.
+    // A constant shift is wiring for the legal four/eight lane geometries.
+    wire [31:0] wave_base_w = 32'(wave_q) << LANW;
     logic [7:0]   nwaves_q;
     logic [31:0]  tot_q;              // local invocations lx*ly*lz
     // §7c per-wave control state (indexed by wave_q when running)
@@ -890,8 +898,8 @@ module g6lc_apu_shwave
     // the 64-bit mask covers records 0..63 only; at LAN=8 that is waves
     // 0..7 — waves past that (reachable now that MaxWaves=32 admits
     // 256-invocation workgroups) must read as non-helpers, not X
-    assign hlp_w = (32'(wave_q) * LAN < 64)
-                   ? ghelp_q[RL'(wave_q)*LAN +: LAN] : {LAN{1'b0}};
+    assign hlp_w = (wave_base_w < 64)
+                   ? ghelp_q[wave_base_w[5:0] +: LAN] : {LAN{1'b0}};
     // OpFunctionCall cursor state
     logic [31:0]  frow_q;              // latched func table row
     logic [3:0]   fpk_q;               // param cursor
@@ -1227,8 +1235,8 @@ module g6lc_apu_shwave
     // end-to-end.)
     logic [3:0] wbm_res;
     always_comb
-      wbm_res = (rsz_q > 16'(ncomp_q) * 16'd4) ? 4'(rsz_q >> 2)
-                                                  : 4'(ncomp_q);
+      wbm_res = (rsz_q[15:2] > {9'h0, ncomp_q}) ? 4'(rsz_q >> 2)
+                                                : 4'(ncomp_q);
     wire  [15:0]  ph_rem = rlw_q - {ph_row_q, 2'b00};
     wire  [3:0]   ph_nc  = !f_isagg(rkind_q) ? wbm_res
                          : (ph_rem >= 16'd4) ? 4'd4 : ph_rem[3:0];
@@ -1249,14 +1257,14 @@ module g6lc_apu_shwave
       always_comb begin
         s_lsu = st_q inside {W_LS0, W_LS1, W_LS2, W_LSC, W_LSA, W_LSPC, W_LSBI, W_LSR, W_SSB,
                              W_SSB1, W_DS0, W_DS1, W_DS2, W_DS3, W_DS4,
-                             W_DS5, W_DS6, W_DS7, W_DS8, W_DS9, W_DSA,
+                             W_DS5, W_DS6, W_DS7, W_DS8, W_DS9, W_DSA, W_DS0B,
                              W_DR1, W_DR2, W_MLF,
                              W_SMR0, W_SMR1, W_AG0, W_AG1, W_AGE0, W_AGE1,
                              W_AGM0, W_AGM1, W_AGN, W_AGL, W_AGS0, W_AGS1,
                              W_AGF, W_AGR, W_ATR, W_ATC, W_ATW, W_ATS0,
                              W_ATS1, W_ATS0H, W_ATSW0, W_ATSW1};
         s_fpu = st_q inside {W_FU0, W_FU1, W_DQ0, W_DQ1, W_CVT0, W_CVT1,
-                             W_NC0, W_NC1, W_IDIV, W_A640, W_A641, W_FCV0};
+                             W_NC0, W_NC1, W_IDIV, W_A640, W_A641, W_FCV0, W_FCV0B, W_FCV0C, W_FCV0D, W_FCV1, W_IALU0, W_IALU1, W_IALU};
         s_tex = st_q inside {W_TX0, W_TX1, W_TX2, W_TX3, W_TX4, W_TXM,
                              W_TXL0, W_TXL1, W_TXL2, W_TXL3, W_TXL4,
                              W_TXL5, W_TXL6, W_TXL7, W_TXL8, W_TXL9,
@@ -1266,9 +1274,9 @@ module g6lc_apu_shwave
                              W_TXJ0, W_TXJ1, W_TXS0, W_TXS1, W_TXS2,
                              W_TXG0, W_TXG1, W_TXQ0, W_TXQ1,
                              W_TXB, W_TXT0, W_TXP, W_TXT1, W_TXT2,
-                             W_TXF0, W_TXF1, W_TUQ, W_TUP, W_TUW, W_TUF0, W_TUF1,
+                             W_TXF0, W_TXF1, W_TUQ, W_TUP0, W_TUP0B, W_TUP0C, W_TUP, W_TUW, W_TUF0, W_TUF1,
                              W_TXD,
-                             W_TXA, W_TXA2, W_TXA3, W_TXA4, W_TXR0,
+                             W_TXA, W_TXA1A, W_TXA1B, W_TXA2, W_TXA3, W_TXA4, W_TXR0,
                              W_TXR1, W_TXN, W_TXE0, W_TXE1, W_TXE2,
                              W_TXWP, W_TXW0, W_TXW1, W_TXQ};
       end
@@ -1519,31 +1527,52 @@ module g6lc_apu_shwave
     // zero serial 16-iter loop -> drops 2,235 FO4 down to <= 8 FO4!)
     // A119 parallel Rank-0 / Rank-1 post-next wave picker (proven across all
     // 1,048,576 (elig, wave_q) pairs; eliminates serial f_pick_nq(f_pick_nq(wv)) = 42.8 -> <25 FO4!)
-    function automatic int f_pick2_nq(input logic [RL-1:0] wv);
-      logic [MaxWaves-1:0] elig, hi_v, hi_2, el_2;
-      logic                h1, h2, e1, e2;
-      logic [RL-1:0]       hi0, hi1, lo0, lo1;
-      for (int w = 0; w < MaxWaves; w++) begin
-        elig[w] = (w < 32'(nwaves_q)) && !wfin_q[w] && !wbar_q[w];
-        hi_v[w] = elig[w] && (w > int'(wv));
-      end
-      // Clear lowest set bit x & (x - 1) to expose the 2nd lowest bit in parallel!
-      hi_2 = hi_v & (hi_v - {{(MaxWaves-1){1'b0}}, 1'b1});
-      el_2 = elig & (elig - {{(MaxWaves-1){1'b0}}, 1'b1});
-      h1 = |hi_v; h2 = |hi_2;
-      e1 = |elig; e2 = |el_2;
-      hi0 = '0; hi1 = '0; lo0 = '0; lo1 = '0;
+    logic [MaxWaves-1:0] nw_mask_q, p2_elig_q, p2_el2_q, p2_hiv_q, p2_hi2_q;
+    int                  p2_pick_q;
+    logic [15:0]         p2_pc_q;
+    wire  [MaxWaves-1:0] p2_elig_w = nw_mask_q & ~wfin_q & ~wbar_q;
+    logic [MaxWaves-1:0] p2_hiv_w;
+    always_comb begin
+      for (int w = 0; w < MaxWaves; w++)
+        p2_hiv_w[w] = p2_elig_w[w] && (RL'(w) > wave_q);
+    end
+    function automatic int f_pick2_comb();
+      logic          h1, h2, e1, e2;
+      logic [RL-1:0] hi1, lo0, lo1;
+      h1  = |p2_hiv_q;  h2 = |p2_hi2_q;
+      e1  = |p2_elig_q; e2 = |p2_el2_q;
+      hi1 = '0; lo0 = '0; lo1 = '0;
       for (int w = MaxWaves - 1; w >= 0; w--) begin
-        if (hi_v[w]) hi0 = RL'(w);
-        if (hi_2[w]) hi1 = RL'(w);
-        if (elig[w]) lo0 = RL'(w);
-        if (el_2[w]) lo1 = RL'(w);
+        if (p2_hi2_q[w])  hi1 = RL'(w);
+        if (p2_elig_q[w]) lo0 = RL'(w);
+        if (p2_el2_q[w])  lo1 = RL'(w);
       end
       if (!e1)     return -1;
       else if (h2) return int'(hi1);
       else if (h1) return int'(lo0);
       else if (e2) return int'(lo1);
       else         return int'(lo0);
+    endfunction
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) begin
+        nw_mask_q <= '0;
+        p2_elig_q <= '0; p2_el2_q <= '0; p2_hiv_q <= '0; p2_hi2_q <= '0;
+        p2_pick_q <= -1; p2_pc_q <= '0;
+      end else begin
+        for (int w = 0; w < MaxWaves; w++)
+          nw_mask_q[w] <= (w < 32'(nwaves_q));
+        p2_elig_q <= p2_elig_w;
+        p2_el2_q  <= p2_elig_w & (p2_elig_w - {{(MaxWaves-1){1'b0}}, 1'b1});
+        p2_hiv_q  <= p2_hiv_w;
+        p2_hi2_q  <= p2_hiv_w  & (p2_hiv_w  - {{(MaxWaves-1){1'b0}}, 1'b1});
+        p2_pick_q <= f_pick2_comb();
+        p2_pc_q   <= pc_q[RL'(f_pick2_comb())];
+      end
+    end
+    function automatic int f_pick2_nq(input logic [RL-1:0] wv);
+      logic unused_wv;
+      unused_wv = ^wv;
+      return p2_pick_q;
     endfunction
 
     function automatic int f_pick_nq(input logic [RL-1:0] wv);
@@ -1552,10 +1581,9 @@ module g6lc_apu_shwave
       logic [RL-1:0]       sel_hi, sel_lo;
       any_hi = 1'b0; any_lo = 1'b0;
       sel_hi = '0;   sel_lo = '0;
-      for (int w = 0; w < MaxWaves; w++) begin
-        elig[w] = (w < 32'(nwaves_q)) && !wfin_q[w] && !wbar_q[w];
-        hi_v[w] = elig[w] && (w > int'(wv));
-      end
+      elig   = nw_mask_q & ~wfin_q & ~wbar_q;
+      for (int w = 0; w < MaxWaves; w++)
+        hi_v[w] = elig[w] && (RL'(w) > wv);
       for (int w = MaxWaves - 1; w >= 0; w--) begin
         if (hi_v[w]) begin sel_hi = RL'(w); any_hi = 1'b1; end
         if (elig[w]) begin sel_lo = RL'(w); any_lo = 1'b1; end
@@ -1574,19 +1602,19 @@ module g6lc_apu_shwave
     // live state (W_PRE's default writes no register).
     function automatic logic f_pre_bypass(input logic [15:0] opc);
       case (opc)
-        12, 62, 63, 65, 66, 68, 80, 81, 82,
+        12, 61, 62, 63, 65, 66, 68, 80, 81, 82,
         91, 92, 93, 94,
         109, 110, 111, 112,
         113, 114, 115,
         142, 148,
-        156, 157,
+        154, 155, 156, 157,
         169,
         170, 171, 172, 173, 174, 175, 176, 177, 178, 179,
         180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191,
         228,
-        336, 342,
+        333, 336, 338, 342,
         349, 350, 351, 352, 353, 354, 355, 356, 357, 358, 359, 360, 361, 362, 363, 364,
-        16'd4431:
+        16'd4431, 16'd5110, 16'd5111:
           return 1'b0;
         default:
           return 1'b1;
@@ -1813,10 +1841,35 @@ module g6lc_apu_shwave
       p7 = (ch[14] ? {2'h0,  w, 14'b0} : 33'h0) + (ch[15] ? {1'h0,  w, 15'b0} : 33'h0);
       return ((p0 + p1) + (p2 + p3)) + ((p4 + p5) + (p6 + p7));
     endfunction
-    wire [32:0] txa_prod_w [4];
-    for (genvar tc = 0; tc < 4; tc++) begin : g_txa_prod
-      assign txa_prod_w[tc] = f_mul17x16_sa(tx_gw_q[tx_gi_q[2:0]], tx_ch_q[tc]);
-    end
+    // 2-stage 17x8 shift-add helpers (< 16 FO4 per stage!)
+    function automatic logic [24:0] f_mul17x8_sa(input logic [16:0] w, input logic [7:0] c8);
+      logic [24:0] p0, p1, p2, p3;
+      p0 = (c8[0] ? {8'h0, w}       : 25'h0) + (c8[1] ? {7'h0, w, 1'b0} : 25'h0);
+      p1 = (c8[2] ? {6'h0, w, 2'b0} : 25'h0) + (c8[3] ? {5'h0, w, 3'b0} : 25'h0);
+      p2 = (c8[4] ? {4'h0, w, 4'b0} : 25'h0) + (c8[5] ? {3'h0, w, 5'b0} : 25'h0);
+      p3 = (c8[6] ? {2'h0, w, 6'b0} : 25'h0) + (c8[7] ? {1'h0, w, 7'b0} : 25'h0);
+      return (p0 + p1) + (p2 + p3);
+    endfunction
+    function automatic logic [31:0] f_mul8_32_sa(input logic [31:0] a, input logic [7:0] b);
+      logic [31:0] p0, p1, p2, p3;
+      p0 = (b[0] ? a               : 32'h0) + (b[1] ? {a[30:0], 1'b0} : 32'h0);
+      p1 = (b[2] ? {a[29:0], 2'b0} : 32'h0) + (b[3] ? {a[28:0], 3'b0} : 32'h0);
+      p2 = (b[4] ? {a[27:0], 4'b0} : 32'h0) + (b[5] ? {a[26:0], 5'b0} : 32'h0);
+      p3 = (b[6] ? {a[25:0], 6'b0} : 32'h0) + (b[7] ? {a[24:0], 7'b0} : 32'h0);
+      return (p0 + p1) + (p2 + p3);
+    endfunction
+    function automatic logic [31:0] f_mul2_32_sa(input logic [31:0] a, input logic [1:0] b);
+      return (b[0] ? a : 32'h0) + (b[1] ? {a[30:0], 1'b0} : 32'h0);
+    endfunction
+    function automatic logic [31:0] f_mul4_32_sa(input logic [31:0] a, input logic [3:0] b);
+      logic [31:0] p0, p1;
+      p0 = (b[0] ? a               : 32'h0) + (b[1] ? {a[30:0], 1'b0} : 32'h0);
+      p1 = (b[2] ? {a[29:0], 2'b0} : 32'h0) + (b[3] ? {a[28:0], 3'b0} : 32'h0);
+      return p0 + p1;
+    endfunction
+    logic [24:0] txa_lo_q   [4];
+    logic [24:0] txa_hi_q   [4];
+    logic [32:0] txa_prod_q [4];
 
     // Low-FO4 8-bit shift-add multiply: a * b[7:0] (0 Mul!)
     // 9-bit multiplicand: workgroup local size reaches 256
@@ -1908,9 +1961,9 @@ module g6lc_apu_shwave
         ls_wb_in_q   <= '0; ls_wb_out_q  <= '0; ls_wb_g_q   <= '0;
         ls_bsz_in_q  <= '0; ls_bsz_out_q <= '0; ls_bsz_g_q  <= '0;
       end else begin
-        ls_wb_in_q   <= f_mul_rstr({21'h0, wave_q, 3'b0}, 1'b1, (gfx_q == APU_SH_GFX_FS));
-        ls_wb_out_q  <= f_mul_ostr({21'h0, wave_q, 3'b0});
-        ls_wb_g_q    <= f_mul_gstr({21'h0, wave_q, 3'b0});
+        ls_wb_in_q   <= f_mul_rstr(wave_base_w, 1'b1, (gfx_q == APU_SH_GFX_FS));
+        ls_wb_out_q  <= f_mul_ostr(wave_base_w);
+        ls_wb_g_q    <= f_mul_gstr(wave_base_w);
         ls_bsz_in_q  <= f_mul_rstr(gcnt_q, 1'b1, (gfx_q == APU_SH_GFX_FS));
         ls_bsz_out_q <= f_mul_ostr(gcnt_q);
         ls_bsz_g_q   <= f_mul_gstr(gcnt_q);
@@ -1924,29 +1977,59 @@ module g6lc_apu_shwave
     logic [31:0] bi_gbase_x_q, bi_gbase_y_q, bi_gbase_z_q;
     logic [7:0]  ls_bi_id_q;
     logic [31:0] ls_lix_q, ls_liy_q, ls_liz_q;
+    logic [31:0] bi_gbx_p_q [5], bi_gby_p_q [5], bi_gbz_p_q [5];
+    logic [31:0] bi_gbx_q0_q, bi_gbx_q1_q, bi_gbx_q2_q, bi_gbx_s01_q, bi_gbx_s2_q;
+    logic [31:0] bi_gby_q0_q, bi_gby_q1_q, bi_gby_q2_q, bi_gby_s01_q, bi_gby_s2_q;
+    logic [31:0] bi_gbz_q0_q, bi_gbz_q1_q, bi_gbz_q2_q, bi_gbz_s01_q, bi_gbz_s2_q;
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
-        bi_p2_q      <= 1'b0;
-        bi_lx_sh_q   <= '0; bi_ly_sh_q   <= '0;
-        bi_lx_m1_q   <= '0; bi_ly_m1_q   <= '0;
-        bi_wg_x_q    <= '0; bi_wg_y_q    <= '0; bi_wg_z_q    <= '0;
+        bi_p2_q <= 1'b0; bi_lx_sh_q <= '0; bi_ly_sh_q <= '0;
+        bi_lx_m1_q <= '0; bi_ly_m1_q <= '0;
+        bi_wg_x_q <= '0; bi_wg_y_q <= '0; bi_wg_z_q <= '0;
+        for (int i = 0; i < 5; i++) begin
+          bi_gbx_p_q[i] <= '0; bi_gby_p_q[i] <= '0; bi_gbz_p_q[i] <= '0;
+        end
+        bi_gbx_q0_q <= '0; bi_gbx_q1_q <= '0; bi_gbx_q2_q <= '0; bi_gbx_s01_q <= '0; bi_gbx_s2_q <= '0;
+        bi_gby_q0_q <= '0; bi_gby_q1_q <= '0; bi_gby_q2_q <= '0; bi_gby_s01_q <= '0; bi_gby_s2_q <= '0;
+        bi_gbz_q0_q <= '0; bi_gbz_q1_q <= '0; bi_gbz_q2_q <= '0; bi_gbz_s01_q <= '0; bi_gbz_s2_q <= '0;
         bi_gbase_x_q <= '0; bi_gbase_y_q <= '0; bi_gbase_z_q <= '0;
       end else begin
-        bi_p2_q      <= bi_p2_w;
-        bi_lx_sh_q   <= bi_lx_sh_w;
-        bi_ly_sh_q   <= bi_ly_sh_w;
-        bi_lx_m1_q   <= lx_q - 9'd1;
-        bi_ly_m1_q   <= ly_q - 9'd1;
-        bi_wg_x_q    <= {1'b0, wgx_q} + {1'b0, wbx_q};
-        bi_wg_y_q    <= {1'b0, wgy_q} + {1'b0, wby_q};
-        bi_wg_z_q    <= {1'b0, wgz_q} + {1'b0, wbz_q};
-        bi_gbase_x_q <= f_mul9_32({15'h0, bi_wg_x_q}, lx_q);
-        bi_gbase_y_q <= f_mul9_32({15'h0, bi_wg_y_q}, ly_q);
-        bi_gbase_z_q <= f_mul9_32({15'h0, bi_wg_z_q}, lz_q);
+        bi_p2_q       <= bi_p2_w;
+        bi_lx_sh_q    <= bi_lx_sh_w;
+        bi_ly_sh_q    <= bi_ly_sh_w;
+        bi_lx_m1_q    <= lx_q - 9'd1;
+        bi_ly_m1_q    <= ly_q - 9'd1;
+        bi_wg_x_q     <= {1'b0, wgx_q} + {1'b0, wbx_q};
+        bi_wg_y_q     <= {1'b0, wgy_q} + {1'b0, wby_q};
+        bi_wg_z_q     <= {1'b0, wgz_q} + {1'b0, wbz_q};
+        bi_gbx_p_q[0] <= f_mul2_32_sa({15'h0, bi_wg_x_q},       lx_q[1:0]);
+        bi_gbx_p_q[1] <= f_mul2_32_sa({13'h0, bi_wg_x_q, 2'h0}, lx_q[3:2]);
+        bi_gbx_p_q[2] <= f_mul2_32_sa({11'h0, bi_wg_x_q, 4'h0}, lx_q[5:4]);
+        bi_gbx_p_q[3] <= f_mul2_32_sa({ 9'h0, bi_wg_x_q, 6'h0}, lx_q[7:6]);
+        bi_gbx_p_q[4] <= lx_q[8] ? {7'h0, bi_wg_x_q, 8'h0} : 32'h0;
+        bi_gby_p_q[0] <= f_mul2_32_sa({15'h0, bi_wg_y_q},       ly_q[1:0]);
+        bi_gby_p_q[1] <= f_mul2_32_sa({13'h0, bi_wg_y_q, 2'h0}, ly_q[3:2]);
+        bi_gby_p_q[2] <= f_mul2_32_sa({11'h0, bi_wg_y_q, 4'h0}, ly_q[5:4]);
+        bi_gby_p_q[3] <= f_mul2_32_sa({ 9'h0, bi_wg_y_q, 6'h0}, ly_q[7:6]);
+        bi_gby_p_q[4] <= ly_q[8] ? {7'h0, bi_wg_y_q, 8'h0} : 32'h0;
+        bi_gbz_p_q[0] <= f_mul2_32_sa({15'h0, bi_wg_z_q},       lz_q[1:0]);
+        bi_gbz_p_q[1] <= f_mul2_32_sa({13'h0, bi_wg_z_q, 2'h0}, lz_q[3:2]);
+        bi_gbz_p_q[2] <= f_mul2_32_sa({11'h0, bi_wg_z_q, 4'h0}, lz_q[5:4]);
+        bi_gbz_p_q[3] <= f_mul2_32_sa({ 9'h0, bi_wg_z_q, 6'h0}, lz_q[7:6]);
+        bi_gbz_p_q[4] <= lz_q[8] ? {7'h0, bi_wg_z_q, 8'h0} : 32'h0;
+        bi_gbx_q0_q   <= bi_gbx_p_q[0] + bi_gbx_p_q[1]; bi_gbx_q1_q <= bi_gbx_p_q[2] + bi_gbx_p_q[3]; bi_gbx_q2_q <= bi_gbx_p_q[4];
+        bi_gby_q0_q   <= bi_gby_p_q[0] + bi_gby_p_q[1]; bi_gby_q1_q <= bi_gby_p_q[2] + bi_gby_p_q[3]; bi_gby_q2_q <= bi_gby_p_q[4];
+        bi_gbz_q0_q   <= bi_gbz_p_q[0] + bi_gbz_p_q[1]; bi_gbz_q1_q <= bi_gbz_p_q[2] + bi_gbz_p_q[3]; bi_gbz_q2_q <= bi_gbz_p_q[4];
+        bi_gbx_s01_q  <= bi_gbx_q0_q + bi_gbx_q1_q; bi_gbx_s2_q <= bi_gbx_q2_q;
+        bi_gby_s01_q  <= bi_gby_q0_q + bi_gby_q1_q; bi_gby_s2_q <= bi_gby_q2_q;
+        bi_gbz_s01_q  <= bi_gbz_q0_q + bi_gbz_q1_q; bi_gbz_s2_q <= bi_gbz_q2_q;
+        bi_gbase_x_q  <= bi_gbx_s01_q + bi_gbx_s2_q;
+        bi_gbase_y_q  <= bi_gby_s01_q + bi_gby_s2_q;
+        bi_gbase_z_q  <= bi_gbz_s01_q + bi_gbz_s2_q;
       end
     end
 
-    wire [31:0] bi_inv_cur_w = {21'h0, wave_q, 3'b0} + {28'h0, ls_lane_q};
+    wire [31:0] bi_inv_cur_w = wave_base_w + {28'h0, ls_lane_q};
     wire [31:0] bi_q0_cur_w  = bi_inv_cur_w >> bi_lx_sh_q;
     wire [31:0] bi_lix_cur_w = bi_p2_q ? (bi_inv_cur_w & {23'h0, bi_lx_m1_q}) : {21'h0, bid_lix_q};
     wire [31:0] bi_liy_cur_w = bi_p2_q ? (bi_q0_cur_w  & {23'h0, bi_ly_m1_q}) : {21'h0, bid_liy_q};
@@ -1971,7 +2054,7 @@ module g6lc_apu_shwave
         input logic [7:0] bi, input logic [3:0] l, input logic [2:0] c);
       logic [31:0] inv;
       begin
-        inv = {21'h0, wave_q, 3'b0} + {28'h0, l};
+        inv = wave_base_w + {28'h0, l};
         unique case (bi)
           APU_SH_BI_GID: unique case (c)
             0: f_bi = bi_gbase_x_q + ls_lix_q;
@@ -2002,8 +2085,8 @@ module g6lc_apu_shwave
           APU_SH_BI_SUBGROUPID:    f_bi = (c == 0) ? 32'(wave_q) : 0;
           APU_SH_BI_SUBGROUPLID:   f_bi = (c == 0) ? 32'(l) : 0;
           APU_SH_BI_SGEQMASK:      f_bi = (c == 0) ? {24'h0, f_sg_mask_lut(2'd0, l[2:0])} : 0;
-          APU_SH_BI_SGGEMASK:      f_bi = (c == 0) ? {24'h0, f_sg_mask_lut(2'd1, l[2:0])} : 0;
-          APU_SH_BI_SGGTMASK:      f_bi = (c == 0) ? {24'h0, f_sg_mask_lut(2'd2, l[2:0])} : 0;
+          APU_SH_BI_SGGEMASK:      f_bi = (c == 0) ? {24'h0, SubgroupMask & f_sg_mask_lut(2'd1, l[2:0])} : 0;
+          APU_SH_BI_SGGTMASK:      f_bi = (c == 0) ? {24'h0, SubgroupMask & f_sg_mask_lut(2'd2, l[2:0])} : 0;
           APU_SH_BI_SGLEMASK:      f_bi = (c == 0) ? {24'h0, f_sg_mask_lut(2'd3, l[2:0])} : 0;
           APU_SH_BI_SGLTMASK:      f_bi = (c == 0) ? {24'h0, (l[2:0] == 3'd0) ? 8'h00 : f_sg_mask_lut(2'd3, l[2:0] - 3'd1)} : 0;
           APU_SH_BI_BASEVERTEX:    f_bi = (c == 0) ? base_vtx_q : 0;
@@ -3069,7 +3152,7 @@ module g6lc_apu_shwave
                                    ^ {jneg_q, 31'h0};
                 fma_ops[l][c][1] = f_src(jb_q, 4'(l), 3'(c), jcb_q);
                 fma_ops[l][c][2] = f_src(jc_q, 4'(l), 3'(c), jcc_q);
-                fma_iv[l][c] = (st_q == W_FU0) && (act_w[l]) &&
+                fma_iv[l][c] = (st_q == W_FU0) && (act_fpu_q[l]) &&
                                !fu_got_q[l][c] &&
                                (jdot_q ? (c == 0) : 1'b1) &&
                                (!tx_1lane_q ||
@@ -3077,33 +3160,33 @@ module g6lc_apu_shwave
               end
             end
         end
-        2'd1: begin                              // divsqrt, comp tc
+        2'd1: begin
           dq_op = xop_q[0] ? fpnew_pkg::SQRT : fpnew_pkg::DIV;
           for (int l = 0; l < LAN; l++) begin
             dq_ops[l][0] = f_src(ja_q, 4'(l), tc_q, jca_q);
             dq_ops[l][1] = f_src(jb_q, 4'(l), tc_q, jcb_q);
-            dq_iv[l] = (st_q == W_DQ0) && (act_w[l]) && !dq_got_q[l] &&
+            dq_iv[l] = (st_q == W_DQ0) && (act_fpu_q[l]) && !dq_got_q[l] &&
                        (!tx_1lane_q || 4'(l) == {1'b0, ls_lane_q[2:0]});
           end
         end
-        2'd2: begin                              // cast, comp tc
+        2'd2: begin
           cv_op = xop_q[0] ? fpnew_pkg::I2F : fpnew_pkg::F2I;
           cv_rnd = fpnew_pkg::roundmode_e'(xop_q[3:1]);
           cv_mod = xop_q[4];
           for (int l = 0; l < LAN; l++) begin
             cv_ops[l] = f_src(ja_q, 4'(l), tc_q, jca_q);
-            cv_iv[l] = (st_q == W_CVT0) && (act_w[l]) && !cv_got_q[l] &&
+            cv_iv[l] = (st_q == W_CVT0) && (act_fpu_q[l]) && !cv_got_q[l] &&
                        (!tx_1lane_q || 4'(l) == {1'b0, ls_lane_q[2:0]});
           end
         end
-        default: begin                           // noncomp, comp tc
+        default: begin
           nc_op = xop_q[0] ? fpnew_pkg::MINMAX : fpnew_pkg::CMP;
           nc_rnd = fpnew_pkg::roundmode_e'(xop_q[3:1]);
           nc_mod = xop_q[4];
           for (int l = 0; l < LAN; l++) begin
             nc_ops[l][0] = f_src(ja_q, 4'(l), tc_q, jca_q);
             nc_ops[l][1] = f_src(jb_q, 4'(l), tc_q, jcb_q);
-            nc_iv[l] = (st_q == W_NC0) && (act_w[l]) && !nc_got_q[l] &&
+            nc_iv[l] = (st_q == W_NC0) && (act_fpu_q[l]) && !nc_got_q[l] &&
                        (!tx_1lane_q || 4'(l) == {1'b0, ls_lane_q[2:0]});
           end
         end
@@ -3366,8 +3449,9 @@ module g6lc_apu_shwave
     // TP3a-3b: while la_rc_req is high (a disjoint-state lookahead read
     // window), the single rc port fetches N+1's row at la_base_q instead of
     // the live wave's pc; otherwise it serves the live W_F0/W_RW1 path.
+    logic [15:0]      pc_cur_q;
     assign rc_idx     = la_rc_req ? la_rc_idx
-                                 : RCIWA'(pc_q[wave_q] & 32'(RowCacheEntries - 1));
+                                 : RCIWA'(pc_cur_q & 16'(RowCacheEntries - 1));
     assign rc_f1_fault = (prog_data_i[31:16] == 0) ||
                          (prog_data_i[31:16] > 16'(OPB) + 1) ||
                          (32'(pc_q[wave_q]) + prog_data_i[31:16] >
@@ -3505,19 +3589,30 @@ module g6lc_apu_shwave
     // the last W_F1; the FIRST push is the instruction word (la_base+0), so
     // its [31:16]/[15:0] give wc/opc; la_full_w = captured >= wc words.
     logic [6:0]       la_ncap_q;
-    logic [15:0]      la_wc_l, la_opc_l;
+    logic [15:0]      la_wc_l, la_wc_obs_l, la_opc_l;
+    logic [15:0]      la_addr_q, la_addr_p1_q;
+    logic [LA_SPAN-1:0] la_idx_p1_q;
+    logic             la_can2_q, la_can1_q;
+    logic [6:0]       la_ncap_g_q    [8];
+    logic [6:0]       la_ncap_m1_g_q [8];
+    logic             la_ncap_z_q;
+    logic             la_cst_ok_q, ld1_cst_v_q;
+    logic [9:0]       la_cst_oid_q, phv_id_q, ld1_cst_oid_q;
     logic             la_full_p_q;         // la_full_w delayed (edge detect)
     logic [15:0]      la_fc_q;             // complete-instruction captures
     logic [15:0]      la_mxwc_q;           // deepest valid wc seen
     wire              la_full_w;
-    assign la_ok   = (st_q != W_F0) && (st_q != W_F1) &&
-                     (st_q != W_LD0) && (st_q != W_LD1);
+    logic [15:0]      pa_ld_q;
+    logic [LAN-1:0]   act_alu_q, act_mem_q, act_fpu_q, act_sgr_q;
+    logic [LAN-1:0]   bf_go_q, fcv_go_q, dot_go_q, ialu_go_q;
+    logic [2:0]       act_ctz_q;
+    logic             act_nz_q;
+    assign la_ok    = (st_q != W_F0) && (st_q != W_F1) &&
+                      (st_q != W_LD0) && (st_q != W_LD1);
     assign la_fe_ok = (st_q == W_LD0) || (st_q == W_LD1);
-    assign la_addr = la_base_q + {10'h0, la_idx_q};
-    // wc is bounded by OPB+1 (the live path faults above that); guard the
-    // comparison so a garbage instr word can't fake a "complete" capture.
-    assign la_full_w = (la_wc_l >= 16'd1) && (la_wc_l <= 16'(OPB) + 16'd1) &&
-                       (16'(la_ncap_q) >= la_wc_l);
+    assign la_addr  = la_addr_q;
+    assign la_full_w = (la_wc_obs_l >= 16'd1) && (la_wc_obs_l <= 16'(OPB) + 16'd1) &&
+                       (16'(la_ncap_q) >= la_wc_obs_l);
 
     // ---- TP3a-3b shadow decode (row-cache-hit lookahead, observational) --
     // Decode N+1's row-cache row into a *_l shadow set while N executes, so
@@ -3708,10 +3803,7 @@ module g6lc_apu_shwave
     wire la_cst_win   = (st_q == W_WB) || (st_q == W_WB2) ||
                         (st_q == W_NEXT) || (st_q == W_F0) ||
                         (st_q == W_F1);
-    wire [2:0] la_cst_ik = (la_cst_k < 3'd3) ? la_cst_k : 3'd0;
-    wire la_cst_issue = la_l_vld && la_cst_win && (la_cst_k < 3'd3) &&
-                        (la_cst_k < 3'(nva_l)) &&
-                        (otag_l[la_cst_ik] == APU_SH_RT_CONST);
+    wire la_cst_issue = la_cst_ok_q && la_cst_win;
 
     // ---- 3d cutover-ready detector (OBSERVATIONAL) -------------------------
     // Measures how often a front-end-skipping cutover COULD fire at W_F0:
@@ -3817,7 +3909,7 @@ module g6lc_apu_shwave
     // wave's pending pc — identical to la_base_q's W_F1 formula.
     wire [15:0] wb_npc_w =
         ((pick_nq >= 0) && !wb_same_w) ? pc_q[pick_nq[RL-1:0]]
-                                      : (pc_q[wave_q] + wc_q);
+                                       : (pc_cur_q + wc_q);
     // Same-wave RAW: N's ENTIRE write set must be the single W_WB row —
     // la_wn_q/la_wd* describe N's commits BEFORE this W_WB edge, so
     // la_wn_q==0 means wreg_q is the only dest; la_wn_q==1&&la_wd0_q==
@@ -3851,55 +3943,52 @@ module g6lc_apu_shwave
     wire [15:0]  phv_c  = (pi_q < ph_npi[2:0]) ? phr_q[32*pi_q + 32 +: 16]
                                                : phr_q[47:32];
     wire [15:0]  php_c  = phr_q[32*pi_q + 48 +: 16];
+    always_comb pa_w = (st_q == W_LD0 || st_q == W_LD1) ? pa_ld_q : pc_cur_q;
     always_comb begin
-      pa_w = pc_q[wave_q];
-      if (st_q == W_LD0) pa_w = pc_q[wave_q] + {10'h0, vk_q} + 1;
-      // operand words stream one per cycle: while word vk is captured
-      // in W_LD1 the read of word vk+1 is already issued
-      if (st_q == W_LD1) pa_w = pc_q[wave_q] + {10'h0, vk_q} + 2;
-      ty_w = '0; rm_w = '0; mb_w = '0; fn_w = '0; pt_w = '0;
+      ty_w = '0;
       unique case (st_q)
         W_TY0:  ty_w = ops_q[0][9:0];
         W_OT0:  ty_w = oty_id_q;
-        W_FN0:  begin                            // callee row + result rm
-          fn_w = ops_q[2][9:0];
-          rm_w = ops_q[1][9:0];
-        end
-        W_FN2:  begin                            // param row + arg rm
-          pt_w = 10'(frow_q[27:16] + 12'(fpk_q));
-          rm_w = (3 + 32'(fpk_q) < OPB) ? ops_q[3 + fpk_q][9:0] : '0;
-        end
-        W_FR0:  rm_w = ops_q[0][9:0];            // return value id
         W_CC0:  ty_w = vty_q[vk_q[1:0]];
         W_CM0:  ty_w = vty_q[vk_q[1:0]];
         W_MS0:  ty_w = vty_q[0];
         W_MS1:  ty_w = vty_q[1];
-        // operands done: the result id lookup is issued here, so the
-        // engine goes straight to W_RW1
-        W_RMI:  rm_w = (vk_q >= 6'(nva_q)) ? ops_q[1][9:0]
-                                           : f_opid10(opc_q, vk_q, ops_q);
-        // the next operand's regmap read is issued while this one's
-        // value is captured, so the loop skips W_RMI after operand 0
+        W_CHT0: ty_w = cty_q;
+        W_CHE0: ty_w = cty2_q;
+        W_AL0:  ty_w = vty_q[0];
+        W_AL2:  ty_w = al_ty_q;
+        W_AL6:  ty_w = al_ty2_q;
+        W_AG0:  ty_w = ag_ct_q;
+        W_AGE0: ty_w = agf_a_q[ag_top][9:0];
+        W_AW0:  ty_w = aw_ty_q;
+        W_AWE0: ty_w = aw_ty_q;
+        W_AK2:  ty_w = ak_ty_q;
+        default: ;
+      endcase
+    end
+    always_comb begin
+      rm_w = '0;
+      unique case (st_q)
+        W_FN0:  rm_w = ops_q[1][9:0];
+        W_FN2:  rm_w = (3 + 32'(fpk_q) < OPB) ? ops_q[3 + fpk_q][9:0] : '0;
+        W_FR0:  rm_w = ops_q[0][9:0];
+        W_RMI:  rm_w = (vk_q >= 6'(nva_q)) ? ops_q[1][9:0] : f_opid10(opc_q, vk_q, ops_q);
         W_CV1, W_RV1: rm_w = f_opid10(opc_q, vk_q + 16'd1, ops_q);
         W_IR0:  rm_w = res_id_q;
         W_RW0:  rm_w = ops_q[1][9:0];
         W_PH0:  rm_w = ops_q[1][9:0];
         W_PH1:  rm_w = phv_c[9:0];
-        W_CHT0: ty_w = cty_q;
-        W_CHM0: mb_w = cmb_q;
-        W_CHE0: ty_w = cty2_q;
-        W_AL0:  ty_w = vty_q[0];
-        W_AL2:  ty_w = al_ty_q;
-        W_AL4:  mb_w = cmb_q;
-        W_AL6:  ty_w = al_ty2_q;
-        W_AG0:  ty_w = ag_ct_q;
-        W_AGE0: ty_w = agf_a_q[ag_top][9:0];
-        W_AGM0: mb_w = 10'(agf_a_q[ag_top] + agf_i_q[ag_top]);
-        W_AW0:  ty_w = aw_ty_q;
-        W_AWE0: ty_w = aw_ty_q;
-        W_AWM0: mb_w = cmb_q;
         W_AK0:  rm_w = ops_q[ak_k_q[4:0] + 5'd2][9:0];
-        W_AK2:  ty_w = ak_ty_q;
+        default: ;
+      endcase
+    end
+    always_comb begin
+      mb_w = '0; fn_w = '0; pt_w = '0;
+      unique case (st_q)
+        W_FN0:  fn_w = ops_q[2][9:0];
+        W_FN2:  pt_w = 10'(frow_q[27:16] + 12'(fpk_q));
+        W_CHM0, W_AL4, W_AWM0: mb_w = cmb_q;
+        W_AGM0: mb_w = 10'(agf_a_q[ag_top] + agf_i_q[ag_top]);
         default: ;
       endcase
     end
@@ -3917,13 +4006,15 @@ module g6lc_apu_shwave
     // words at 1/cycle while port 0 streams N's operands.  Outside both
     // windows it holds la_addr (stale but never captured — la_fe_v_q and
     // la_v_q are both 0 there).
-    assign prog_addr2_o = la_addr + {15'h0, la_ok};
-    assign type_id_o   = ty_w;
-    assign const_id_o  = la_cst_issue ? oid_l[la_cst_ik]
-                       : (st_q == W_PH2) ? phv_c[9:0]
-                       : (rc_is_v && otag_q[rc_ik] == APU_SH_RT_CONST)
-                         ? oid_q[rc_ik]
-                       : res_id_q;
+    wire ld0_cst_v_w = fast_q && (st_q == W_LD0) && (nva_q != 3'd0) && (otag_q[0] == APU_SH_RT_CONST);
+    wire ld1_cst_v_w = (st_q == W_LD1) && ld1_cst_v_q;
+    assign prog_addr2_o = la_fe_ok ? la_addr_q : la_addr_p1_q;
+    assign type_id_o    = ty_w;
+    assign const_id_o   = la_cst_issue    ? la_cst_oid_q
+                        : (st_q == W_PH2) ? phv_id_q
+                        : ld0_cst_v_w     ? oid_q[0]
+                        : ld1_cst_v_w     ? ld1_cst_oid_q
+                        : res_id_q;
     assign memb_id_o   = mb_w;
     assign rm_id_o     = rm_w;
     assign func_id_o   = fn_w;
@@ -3992,55 +4083,7 @@ module g6lc_apu_shwave
         107: // OpImageQuerySamples (MSAA sample count)
           for (int l = 0; l < LAN; l++) for (int c = 0; c < VEC; c++)
             int_alu[l][c] = (c == 0) ? 32'd1 : 32'd0;
-        113: begin // OpUConvert: exact unsigned width conversion (8/16/32/64)
-          logic ot1, ot2, ot_le4, rsz1, rsz2, rsz8;
-          ot1    = (ot_sz_q == 16'd1);
-          ot2    = (ot_sz_q == 16'd2);
-          ot_le4 = (ot_sz_q <= 16'd4);
-          rsz1   = (rsz_q == 16'd1);
-          rsz2   = (rsz_q == 16'd2);
-          rsz8   = (rsz_q == 16'd8);
-          for (int l = 0; l < LAN; l++) begin
-            if (rsz8 && ot_le4) begin
-              int_alu[l][0] = ot1 ? {24'h0, va_q[0][l][0][7:0]}
-                            : ot2 ? {16'h0, va_q[0][l][0][15:0]}
-                            : va_q[0][l][0];
-              int_alu[l][1] = 32'h0;
-            end else begin
-              for (int c = 0; c < VEC; c++) begin
-                int_alu[l][c] = (rsz1 || ot1) ? {24'h0, va_q[0][l][c][7:0]}
-                              : (rsz2 || ot2) ? {16'h0, va_q[0][l][c][15:0]}
-                              : va_q[0][l][c];
-              end
-            end
-          end
-        end
-        114: begin // OpSConvert: exact signed width conversion (8/16/32/64)
-          logic ot1, ot2, ot_le4, rsz1, rsz2, rsz8;
-          ot1    = (ot_sz_q == 16'd1);
-          ot2    = (ot_sz_q == 16'd2);
-          ot_le4 = (ot_sz_q <= 16'd4);
-          rsz1   = (rsz_q == 16'd1);
-          rsz2   = (rsz_q == 16'd2);
-          rsz8   = (rsz_q == 16'd8);
-          for (int l = 0; l < LAN; l++) begin
-            if (rsz8 && ot_le4) begin
-              int_alu[l][0] = ot1 ? {{24{va_q[0][l][0][7]}},  va_q[0][l][0][7:0]}
-                            : ot2 ? {{16{va_q[0][l][0][15]}}, va_q[0][l][0][15:0]}
-                            : va_q[0][l][0];
-              int_alu[l][1] = ot1 ? {32{va_q[0][l][0][7]}}
-                            : ot2 ? {32{va_q[0][l][0][15]}}
-                            : {32{va_q[0][l][0][31]}};
-            end else begin
-              for (int c = 0; c < VEC; c++) begin
-                int_alu[l][c] = (rsz1 || ot1) ? {{24{va_q[0][l][c][7]}},  va_q[0][l][c][7:0]}
-                              : (rsz2 || ot2) ? {{16{va_q[0][l][c][15]}}, va_q[0][l][c][15:0]}
-                              : va_q[0][l][c];
-              end
-            end
-          end
-        end
-        // OpFConvert(115) & OpQuantizeToF16(116) execute via 2-stage W_FCV0 -> W_WB!
+        // 113,114,115,116 execute via 2-stage W_IALU / W_FCV0 -> W_WB!
         117,120,124,16'd5631:
           for (int l = 0; l < LAN; l++) for (int c = 0; c < VEC; c++)
             int_alu[l][c] = va_q[0][l][c];
@@ -4054,51 +4097,26 @@ module g6lc_apu_shwave
                                     (va_q[0][l][1] != va_q[1][l][1])};
         // OpSDot/UDot/SUDot/*AccSat (4450..4455) execute via 2-stage W_DOT0 -> W_WB!
         // Vulkan 1.1-1.4 Subgroup + Clustered + RotateKHR (8-lane wave, H-PT6 O(log2 8) trees!)
-        16'd333: begin // OpGroupNonUniformElect
-          logic [2:0] el;
-          el = f_ctz8(act_w);
-          for (int l = 0; l < LAN; l++)
-            int_alu[l][0] = {31'h0, (|act_w) && (3'(l) == el)};
-        end
+        // 333,336,338,342,4431,5110,5111 execute via W_IALU0 -> W_IALU -> W_WB!
         16'd334: begin // OpGroupNonUniformAll
           logic [LAN-1:0] l_ok;
-          for (int l = 0; l < LAN; l++) l_ok[l] = !act_w[l] || (|va_q[0][l][0]);
+          for (int l = 0; l < LAN; l++) l_ok[l] = !act_alu_q[l] || (|va_q[0][l][0]);
           for (int l = 0; l < LAN; l++) int_alu[l][0] = {31'h0, &l_ok};
         end
         16'd335: begin // OpGroupNonUniformAny
           logic [LAN-1:0] l_nz;
-          for (int l = 0; l < LAN; l++) l_nz[l] = act_w[l] && (|va_q[0][l][0]);
+          for (int l = 0; l < LAN; l++) l_nz[l] = act_alu_q[l] && (|va_q[0][l][0]);
           for (int l = 0; l < LAN; l++) int_alu[l][0] = {31'h0, |l_nz};
-        end
-        16'd336: begin // OpGroupNonUniformAllEqual (parallel 16-bit chunked equality!)
-          logic [2:0]     ref_l;
-          logic [LAN-1:0] eq_l;
-          ref_l = f_ctz8(act_w);
-          for (int l = 0; l < LAN; l++) begin
-            logic [VEC-1:0] eq_c;
-            for (int c = 0; c < VEC; c++) begin
-              eq_c[c] = (c >= ot_comps_q) ||
-                        ((va_q[0][l][c][15:0]  == va_q[0][ref_l][c][15:0]) &&
-                         (va_q[0][l][c][31:16] == va_q[0][ref_l][c][31:16]));
-            end
-            eq_l[l] = !act_w[l] || (&eq_c);
-          end
-          for (int l = 0; l < LAN; l++) int_alu[l][0] = {31'h0, &eq_l};
         end
         16'd337: begin // OpGroupNonUniformBroadcast
           logic [2:0] src; src = va_q[1][0][0][2:0];
           for (int l = 0; l < LAN; l++) for (int c = 0; c < VEC; c++)
             int_alu[l][c] = va_q[0][src][c];
         end
-        16'd338: begin // OpGroupNonUniformBroadcastFirst
-          logic [2:0] src;
-          src = (|act_w) ? f_ctz8(act_w) : 3'd0;
-          for (int l = 0; l < LAN; l++) for (int c = 0; c < VEC; c++)
-            int_alu[l][c] = va_q[0][src][c];
-        end
         16'd339: begin // OpGroupNonUniformBallot
           logic [7:0] bm8;
-          for (int l = 0; l < LAN; l++) bm8[l] = act_w[l] && (|va_q[0][l][0]);
+          bm8 = '0;
+          for (int l = 0; l < LAN; l++) bm8[l] = act_alu_q[l] && (|va_q[0][l][0]);
           for (int l = 0; l < LAN; l++) begin
             int_alu[l][0] = {24'h0, bm8}; int_alu[l][1] = 32'h0;
             int_alu[l][2] = 32'h0;        int_alu[l][3] = 32'h0;
@@ -4108,19 +4126,10 @@ module g6lc_apu_shwave
           int_alu[l][0] = {31'h0, va_q[0][l][0][l]};
         16'd341: for (int l = 0; l < LAN; l++)
           int_alu[l][0] = {31'h0, va_q[0][l][va_q[1][l][0][6:5]][va_q[1][l][0][4:0]]};
-        16'd342: for (int l = 0; l < LAN; l++) begin
-          // Flat mask select + 4-LUT popcount (eliminates 54.08 FO4 chain!)
-          logic [7:0] m8, bv;
-          m8 = (ops_q[3] == 32'd1) ? 8'(8'hff >> (7 - l))
-             : (ops_q[3] == 32'd2) ? 8'(8'hff >> (8 - l))
-                                   : 8'hff;
-          bv = va_q[0][l][0][7:0] & m8;
-          int_alu[l][0] = {28'h0, f_pop8(bv)};
-        end
         16'd343: for (int l = 0; l < LAN; l++)
-          int_alu[l][0] = (|va_q[0][l][0][7:0]) ? {29'h0, f_ctz8(va_q[0][l][0][7:0])} : 32'h0;
+          int_alu[l][0] = (|(va_q[0][l][0][7:0] & SubgroupMask)) ? {29'h0, f_ctz8(va_q[0][l][0][7:0] & SubgroupMask)} : 32'h0;
         16'd344: for (int l = 0; l < LAN; l++)
-          int_alu[l][0] = (|va_q[0][l][0][7:0]) ? {29'h0, f_msb8(va_q[0][l][0][7:0])} : 32'h0;
+          int_alu[l][0] = (|(va_q[0][l][0][7:0] & SubgroupMask)) ? {29'h0, f_msb8(va_q[0][l][0][7:0] & SubgroupMask)} : 32'h0;
         16'd345: for (int l = 0; l < LAN; l++) for (int c = 0; c < VEC; c++)
           int_alu[l][c] = va_q[0][va_q[1][l][0][2:0]][c];
         16'd346: for (int l = 0; l < LAN; l++) for (int c = 0; c < VEC; c++)
@@ -4131,31 +4140,13 @@ module g6lc_apu_shwave
         16'd348: for (int l = 0; l < LAN; l++) for (int c = 0; c < VEC; c++)
           int_alu[l][c] = va_q[0][(l + int'(va_q[1][l][0][2:0]) < LAN)
                                   ? 3'(l + int'(va_q[1][l][0][2:0])) : 3'(l)][c];
-        16'd4431: begin
-          logic [2:0] mask, src;
-          mask = (wc_q == 7) ? va_q[2][0][0][2:0] - 3'd1 : 3'd7;
-          for (int l = 0; l < LAN; l++) begin
-            // Preserve the cluster base and wrap only the local lane bits.
-            src = (3'(l) & ~mask) | ((3'(l) + va_q[1][l][0][2:0]) & mask);
-            for (int c = 0; c < VEC; c++) int_alu[l][c] = va_q[0][src][c];
-          end
-        end
         16'd365: for (int l = 0; l < LAN; l++) for (int c = 0; c < VEC; c++)
-          // OpGroupNonUniformQuadBroadcast: select lane {l[2], id[1:0]} within 2x2 quad
           int_alu[l][c] = va_q[0][{l[2], va_q[1][l][0][1:0]}][c];
         16'd366: for (int l = 0; l < LAN; l++) for (int c = 0; c < VEC; c++) begin
-          // OpGroupNonUniformQuadSwap: dir 0=horiz(^1), 1=vert(^2), 2=diag(^3)
           logic [1:0] qoff;
           qoff = (va_q[1][l][0][1:0] == 2'd0) ? (l[1:0] ^ 2'd1) :
                  (va_q[1][l][0][1:0] == 2'd1) ? (l[1:0] ^ 2'd2) : (l[1:0] ^ 2'd3);
           int_alu[l][c] = va_q[0][{l[2], qoff}][c];
-        end
-        16'd5110,16'd5111: for (int q = 0; q < LAN; q += 4) begin
-          logic [3:0] votes;
-          for (int i = 0; i < 4; i++) votes[i] = |va_q[0][q+i][0];
-          for (int i = 0; i < 4; i++)
-            int_alu[q+i][0] = {31'h0, (opc_q == 5110) ? &(votes | ~act_w[q+:4])
-                                                      : |(votes & act_w[q+:4])};
         end
         // Subgroup scan/reduce (349..364) executes via per-lane W_SGR -> W_SGRF -> W_WB!
         // SPIR-V numbering (grammar): 172/173 u>/s>, 174/175 u>=/s>=,
@@ -4202,10 +4193,7 @@ module g6lc_apu_shwave
                                 (|va_q[0][l][c]) & (|va_q[1][l][c])};
         168: for (int l = 0; l < LAN; l++) for (int c = 0; c < VEC; c++)
                int_alu[l][c] = {31'h0, ~(|va_q[0][l][c])};
-        169: for (int l = 0; l < LAN; l++) for (int c = 0; c < VEC; c++)
-               int_alu[l][c] =
-                 (|va_q[0][l][(ot_comps_q > 1) ? c[1:0] : 2'd0])
-                 ? va_q[1][l][c] : va_q[2][l][c];
+        // 169 executes via W_IALU0 -> W_IALU -> W_WB!
         // ---- G3a-i scalar/vector misc --------------------------------
         1,83,400: for (int l = 0; l < LAN; l++) for (int c = 0; c < VEC; c++)
                  int_alu[l][c] = (opc_q == 1) ? 32'h0 : va_q[0][l][c];
@@ -4246,67 +4234,7 @@ module g6lc_apu_shwave
             int_alu[l][2*p]     = pr[31:0];
             int_alu[l][2*p + 1] = pr[63:32];
           end
-        154:   for (int l = 0; l < LAN; l++) begin   // OpAny (comp0)
-                 int_alu[l][0] = {31'h0,
-                   (|va_q[0][l][0]) | (ot_comps_q > 1 && |va_q[0][l][1]) |
-                   (ot_comps_q > 2 && |va_q[0][l][2]) |
-                   (ot_comps_q > 3 && |va_q[0][l][3])};
-               end
-        155:   for (int l = 0; l < LAN; l++) begin   // OpAll (comp0)
-                 int_alu[l][0] = {31'h0,
-                   (|va_q[0][l][0]) & (ot_comps_q < 2 || |va_q[0][l][1]) &
-                   (ot_comps_q < 3 || |va_q[0][l][2]) &
-                   (ot_comps_q < 4 || |va_q[0][l][3])};
-               end
-        // OpIsNan/OpIsInf: operand-width aware — f64 comps are {lo,hi}
-        // word pairs (comp r -> va[2r],va[2r+1]), f16 comps sit in
-        // va[c][15:0], f32 comps are whole words.  ot_sz_q is the total
-        // operand byte size so 8*comps / 2*comps identify f64/f16.
-        156: begin
-          for (int l = 0; l < LAN; l++) begin
-            if (ot_sz_q[15:3] == {10'h0, ot_comps_q}) begin
-              for (int r = 0; r < VEC; r++) begin
-                if (4'(r) < {1'b0, ot_comps_q} && 2*r + 1 < VEC)
-                  int_alu[l][r] = {31'h0,
-                    va_q[0][l][2*r+1][30:20] == 11'h7FF &&
-                    ({va_q[0][l][2*r+1][19:0], va_q[0][l][2*r]} != 52'h0)};
-              end
-            end else if (ot_sz_q[15:1] == {12'h0, ot_comps_q}) begin
-              for (int c = 0; c < VEC; c++)
-                int_alu[l][c] = {31'h0,
-                  va_q[0][l][c][14:10] == 5'h1F &&
-                  va_q[0][l][c][9:0] != 10'h0};
-            end else begin
-              for (int c = 0; c < VEC; c++)
-                int_alu[l][c] = {31'h0, f_nan(va_q[0][l][c])};
-            end
-          end
-        end
-        157: begin
-          for (int l = 0; l < LAN; l++) begin
-            if (ot_sz_q[15:3] == {10'h0, ot_comps_q}) begin
-              for (int r = 0; r < VEC; r++) begin
-                if (4'(r) < {1'b0, ot_comps_q} && 2*r + 1 < VEC)
-                  int_alu[l][r] = {31'h0,
-                    va_q[0][l][2*r+1][30:20] == 11'h7FF &&
-                    va_q[0][l][2*r+1][19:0] == 20'h0 &&
-                    va_q[0][l][2*r] == 32'h0};
-              end
-            end else if (ot_sz_q[15:1] == {12'h0, ot_comps_q}) begin
-              for (int c = 0; c < VEC; c++)
-                int_alu[l][c] = {31'h0,
-                  va_q[0][l][c][14:10] == 5'h1F &&
-                  va_q[0][l][c][9:0] == 10'h0};
-            end else begin
-              for (int c = 0; c < VEC; c++)
-                int_alu[l][c] = {31'h0,
-                  va_q[0][l][c][30:23] == 8'hFF &&
-                  va_q[0][l][c][22:0] == 0};
-            end
-          end
-        end
-        // OpBitFieldInsert(201) / OpBitFieldSExtract(202) / OpBitFieldUExtract(203)
-        // execute via the 2-stage W_BF0 -> W_WB path (removed from comb int_alu).
+        // 154,155,156,157,201,202,203 execute via W_IALU0 / W_BF0 -> W_WB!
         204:   for (int l = 0; l < LAN; l++) for (int c = 0; c < VEC; c++)
                  for (int b = 0; b < 32; b++)           // BitReverse
                    int_alu[l][c][b] = va_q[0][l][c][31 - b];
@@ -4355,29 +4283,184 @@ module g6lc_apu_shwave
                                    ? va_q[2][l][c] : va_q[0][l][c]);
           48: for (int l = 0; l < LAN; l++) for (int c = 0; c < VEC; c++)
                 int_alu[l][c] = t0_q[l][c] ? 32'h0 : 32'h3F80_0000;
-                                                       // step: 0 if x<edge
-          // FindILsb / FindUMsb / FindSMsb (per comp, H-PT6 O(log2 32) trees)
-          73: for (int l = 0; l < LAN; l++) for (int c = 0; c < VEC; c++)
-                int_alu[l][c] = (va_q[0][l][c] == 32'h0) ? 32'hFFFF_FFFF
-                                                         : {27'h0, f_ctz32(va_q[0][l][c])};
-          75: for (int l = 0; l < LAN; l++) for (int c = 0; c < VEC; c++)
-                int_alu[l][c] = (va_q[0][l][c] == 32'h0) ? 32'hFFFF_FFFF
-                                                         : {27'h0, f_msb32(va_q[0][l][c])};
-          74: for (int l = 0; l < LAN; l++) for (int c = 0; c < VEC; c++)
-              begin
-                logic [31:0] x, v;
-                x = va_q[0][l][c];
-                v = x[31] ? ~x : x;
-                int_alu[l][c] = (v == 32'h0) ? 32'hFFFF_FFFF
-                                             : {27'h0, f_msb32(v)};
-              end
+          // 73,74,75 execute via W_IALU0 -> W_IALU -> W_WB!
           default: ;
         endcase
         default: ;
       endcase
     end
 
-    // G3a-i: second-row results for the two-word struct ops and the
+    // Per-lane 1-bit go_q driven IALU pipeline (0 st_q fanout, < 15 FO4!)
+    vt_t ialu_res_q;
+    logic [31:0] ialu_msb_v_q   [LAN][VEC];
+    logic [7:0]  ialu_pop_bv_q  [LAN];
+    logic [2:0]  ialu_rot_src_q [LAN];
+    logic [31:0] ialu_ref_q     [VEC];
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) begin
+        for (int c = 0; c < VEC; c++) ialu_ref_q[c] <= '0;
+      end else begin
+        for (int c = 0; c < VEC; c++) ialu_ref_q[c] <= va_q[0][act_ctz_q][c];
+      end
+    end
+    for (genvar gil = 0; gil < LAN; gil++) begin : g_ialu_pipe
+      logic        eq336_q, go1_q;
+      logic [1:0]  fcls_fmt_q;
+      logic        fcls_nan64_q [2], fcls_inf64_q [2];
+      logic        fcls_nan32_q [VEC], fcls_inf32_q [VEC], fcls_nan16_q [VEC], fcls_inf16_q [VEC];
+      wire [7:0] m8_w = (ops_q[3] == 32'd1) ? 8'(8'hff >> (7 - gil))
+                      : (ops_q[3] == 32'd2) ? 8'(8'hff >> (8 - gil))
+                                            : 8'hff;
+      wire [2:0] rmask_w = (wc_q == 16'd7) ? (va_q[2][0][0][2:0] - 3'd1) : 3'(LAN - 1);
+      wire [VEC-1:0] eqc_w;
+      for (genvar gc = 0; gc < VEC; gc++) begin : g_eqc
+        assign eqc_w[gc] = (gc >= ot_comps_q) ||
+                           ((va_q[0][gil][gc][15:0]  == ialu_ref_q[gc][15:0]) &&
+                            (va_q[0][gil][gc][31:16] == ialu_ref_q[gc][31:16]));
+      end
+      localparam int QBASE = (gil / 4) * 4;
+      wire [3:0] qvotes_w = {|va_q[0][QBASE+3][0], |va_q[0][QBASE+2][0],
+                             |va_q[0][QBASE+1][0], |va_q[0][QBASE+0][0]};
+      // Unconditional Stage 0 (zero ialu_go_q enable fanout -> saves -14.5 FO4!)
+      logic is_smsb_q;
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni) begin
+          for (int c = 0; c < VEC; c++) begin
+            ialu_msb_v_q[gil][c] <= '0;
+            fcls_nan32_q[c] <= 1'b0; fcls_inf32_q[c] <= 1'b0;
+            fcls_nan16_q[c] <= 1'b0; fcls_inf16_q[c] <= 1'b0;
+          end
+          fcls_nan64_q[0] <= 1'b0; fcls_nan64_q[1] <= 1'b0;
+          fcls_inf64_q[0] <= 1'b0; fcls_inf64_q[1] <= 1'b0;
+          fcls_fmt_q <= '0; is_smsb_q <= 1'b0;
+          ialu_pop_bv_q[gil]  <= '0;
+          ialu_rot_src_q[gil] <= '0;
+          eq336_q             <= 1'b0;
+          go1_q               <= 1'b0;
+        end else begin
+          go1_q     <= ialu_go_q[gil];
+          is_smsb_q <= (xnum_q == 7'd74);
+          for (int c = 0; c < VEC; c++) begin
+            ialu_msb_v_q[gil][c] <= (is_smsb_q && va_q[0][gil][c][31]) ? ~va_q[0][gil][c] : va_q[0][gil][c];
+            fcls_nan32_q[c] <= f_nan(va_q[0][gil][c]);
+            fcls_inf32_q[c] <= (va_q[0][gil][c][30:23] == 8'hFF) && (va_q[0][gil][c][22:0] == 23'h0);
+            fcls_nan16_q[c] <= (va_q[0][gil][c][14:10] == 5'h1F) && (va_q[0][gil][c][9:0] != 10'h0);
+            fcls_inf16_q[c] <= (va_q[0][gil][c][14:10] == 5'h1F) && (va_q[0][gil][c][9:0] == 10'h0);
+          end
+          for (int r = 0; r < 2; r++) begin
+            fcls_nan64_q[r] <= (va_q[0][gil][2*r+1][30:20] == 11'h7FF) &&
+                               ((|va_q[0][gil][2*r+1][19:0]) || (|va_q[0][gil][2*r]));
+            fcls_inf64_q[r] <= (va_q[0][gil][2*r+1][30:20] == 11'h7FF) &&
+                               (va_q[0][gil][2*r+1][19:0] == 20'h0) && (va_q[0][gil][2*r] == 32'h0);
+          end
+          fcls_fmt_q          <= (ot_sz_q[15:3] == {10'h0, ot_comps_q}) ? 2'd2
+                               : (ot_sz_q[15:1] == {12'h0, ot_comps_q}) ? 2'd1 : 2'd0;
+          ialu_pop_bv_q[gil]  <= va_q[0][gil][0][7:0] & m8_w & SubgroupMask;
+          ialu_rot_src_q[gil] <= (3'(gil) & ~rmask_w) | ((3'(gil) + va_q[1][gil][0][2:0]) & rmask_w);
+          eq336_q             <= !act_alu_q[gil] || (&eqc_w);
+        end
+      end
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni) begin
+          for (int c = 0; c < VEC; c++) ialu_res_q[gil][c] <= '0;
+        end else if (go1_q) begin
+          unique case (opc_q)
+            16'd113: begin
+              if ((rsz_q == 16'd8) && (ot_sz_q <= 16'd4)) begin
+                ialu_res_q[gil][0] <= (ot_sz_q == 16'd1) ? {24'h0, va_q[0][gil][0][7:0]}
+                                    : (ot_sz_q == 16'd2) ? {16'h0, va_q[0][gil][0][15:0]}
+                                                         : va_q[0][gil][0];
+                ialu_res_q[gil][1] <= 32'h0;
+                ialu_res_q[gil][2] <= 32'h0;
+                ialu_res_q[gil][3] <= 32'h0;
+              end else begin
+                for (int c = 0; c < VEC; c++)
+                  ialu_res_q[gil][c] <= ((rsz_q == 16'd1) || (ot_sz_q == 16'd1)) ? {24'h0, va_q[0][gil][c][7:0]}
+                                      : ((rsz_q == 16'd2) || (ot_sz_q == 16'd2)) ? {16'h0, va_q[0][gil][c][15:0]}
+                                                                                 : va_q[0][gil][c];
+              end
+            end
+            16'd114: begin
+              if ((rsz_q == 16'd8) && (ot_sz_q <= 16'd4)) begin
+                ialu_res_q[gil][0] <= (ot_sz_q == 16'd1) ? {{24{va_q[0][gil][0][7]}},  va_q[0][gil][0][7:0]}
+                                    : (ot_sz_q == 16'd2) ? {{16{va_q[0][gil][0][15]}}, va_q[0][gil][0][15:0]}
+                                                         : va_q[0][gil][0];
+                ialu_res_q[gil][1] <= (ot_sz_q == 16'd1) ? {32{va_q[0][gil][0][7]}}
+                                    : (ot_sz_q == 16'd2) ? {32{va_q[0][gil][0][15]}}
+                                                         : {32{va_q[0][gil][0][31]}};
+                ialu_res_q[gil][2] <= 32'h0;
+                ialu_res_q[gil][3] <= 32'h0;
+              end else begin
+                for (int c = 0; c < VEC; c++)
+                  ialu_res_q[gil][c] <= ((rsz_q == 16'd1) || (ot_sz_q == 16'd1)) ? {{24{va_q[0][gil][c][7]}},  va_q[0][gil][c][7:0]}
+                                      : ((rsz_q == 16'd2) || (ot_sz_q == 16'd2)) ? {{16{va_q[0][gil][c][15]}}, va_q[0][gil][c][15:0]}
+                                                                                 : va_q[0][gil][c];
+              end
+            end
+            16'd154: begin
+              ialu_res_q[gil]    <= '0;
+              ialu_res_q[gil][0] <= {31'h0,
+                (|va_q[0][gil][0]) | (ot_comps_q > 3'd1 && (|va_q[0][gil][1])) |
+                (ot_comps_q > 3'd2 && (|va_q[0][gil][2])) |
+                (ot_comps_q > 3'd3 && (|va_q[0][gil][3]))};
+            end
+            16'd155: begin
+              ialu_res_q[gil]    <= '0;
+              ialu_res_q[gil][0] <= {31'h0,
+                (|va_q[0][gil][0]) & (ot_comps_q < 3'd2 || (|va_q[0][gil][1])) &
+                (ot_comps_q < 3'd3 || (|va_q[0][gil][2])) &
+                (ot_comps_q < 3'd4 || (|va_q[0][gil][3]))};
+            end
+            16'd156: begin
+              unique case (fcls_fmt_q)
+                2'd2: begin
+                  ialu_res_q[gil][0] <= (ot_comps_q > 3'd0) ? {31'h0, fcls_nan64_q[0]} : 32'h0;
+                  ialu_res_q[gil][1] <= (ot_comps_q > 3'd1) ? {31'h0, fcls_nan64_q[1]} : 32'h0;
+                  ialu_res_q[gil][2] <= 32'h0;
+                  ialu_res_q[gil][3] <= 32'h0;
+                end
+                2'd1: for (int c = 0; c < VEC; c++) ialu_res_q[gil][c] <= {31'h0, fcls_nan16_q[c]};
+                default: for (int c = 0; c < VEC; c++) ialu_res_q[gil][c] <= {31'h0, fcls_nan32_q[c]};
+              endcase
+            end
+            16'd157: begin
+              unique case (fcls_fmt_q)
+                2'd2: begin
+                  ialu_res_q[gil][0] <= (ot_comps_q > 3'd0) ? {31'h0, fcls_inf64_q[0]} : 32'h0;
+                  ialu_res_q[gil][1] <= (ot_comps_q > 3'd1) ? {31'h0, fcls_inf64_q[1]} : 32'h0;
+                  ialu_res_q[gil][2] <= 32'h0;
+                  ialu_res_q[gil][3] <= 32'h0;
+                end
+                2'd1: for (int c = 0; c < VEC; c++) ialu_res_q[gil][c] <= {31'h0, fcls_inf16_q[c]};
+                default: for (int c = 0; c < VEC; c++) ialu_res_q[gil][c] <= {31'h0, fcls_inf32_q[c]};
+              endcase
+            end
+            16'd169: begin
+              for (int c = 0; c < VEC; c++)
+                ialu_res_q[gil][c] <= (|va_q[0][gil][(ot_comps_q > 3'd1) ? c[1:0] : 2'd0])
+                                      ? va_q[1][gil][c] : va_q[2][gil][c];
+            end
+            16'd333: begin
+              ialu_res_q[gil]    <= '0;
+              ialu_res_q[gil][0] <= {31'h0, act_nz_q && (3'(gil) == act_ctz_q)};
+            end
+            16'd338: begin
+              for (int c = 0; c < VEC; c++) ialu_res_q[gil][c] <= ialu_ref_q[c];
+            end
+            16'd5110, 16'd5111: begin
+              ialu_res_q[gil]    <= '0;
+              ialu_res_q[gil][0] <= {31'h0, (opc_q == 16'd5110) ? &(qvotes_w | ~act_alu_q[QBASE +: 4])
+                                                                : |(qvotes_w &  act_alu_q[QBASE +: 4])};
+            end
+            default: ialu_res_q[gil] <= '0;
+          endcase
+        end
+      end
+    end
+    wire [LAN-1:0] eq336_all_w;
+    for (genvar geq = 0; geq < LAN; geq++) begin : g_eq336_w
+      assign eq336_all_w[geq] = g_ialu_pipe[geq].eq336_q;
+    end
     // integer extended results (OpIAddCarry carry, OpISubBorrow borrow,
     // OpUMulExtended hi, OpSMulExtended hi).
     always_comb begin
@@ -4601,12 +4684,22 @@ module g6lc_apu_shwave
     // — an OpLoad right after an OpStore would take the store branch and
     // drop the high word of a 64-bit result.  opc_q is stable through the
     // whole instruction, so it is correct in every ls_mw consumer.
-    assign ls_mw = ((opc_q == 16'd61 || opc_q == 16'd62) &&
-                    (ncomp_q == 5'd1))
-                 ? ((opc_q == 16'd62)
-                    ? ((ot_sz_q > 16'd4) ? 5'(ot_sz_q >> 2) : 5'd1)
-                    : ((rsz_q  > 16'd4) ? 5'(rsz_q  >> 2) : 5'd1))
-                 : ncomp_q;
+    logic        ls_is_61_62_q, ls_is_62_q;
+    logic [4:0]  ls_mw_rsz_q;
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) begin
+        ls_is_61_62_q <= 1'b0;
+        ls_is_62_q    <= 1'b0;
+        ls_mw_rsz_q   <= 5'd1;
+      end else begin
+        ls_is_61_62_q <= (opc_q == 16'd61 || opc_q == 16'd62) && (ncomp_q == 5'd1);
+        ls_is_62_q    <= (opc_q == 16'd62);
+        ls_mw_rsz_q   <= ((|rsz_q[15:3]) || (rsz_q[2] && (|rsz_q[1:0]))) ? 5'(rsz_q >> 2) : 5'd1;
+      end
+    end
+    assign ls_mw = !ls_is_61_62_q ? ncomp_q
+                 : !ls_is_62_q    ? ls_mw_rsz_q
+                 : ((|ot_sz_q[15:3]) ? 5'(ot_sz_q >> 2) : 5'd1);
     // TP2 narrow storage: per-component element byte width for the plain
     // LSU access.  tsz is the accessed type's packed byte size (rsz_q for
     // a load result, ot_sz_q for a stored value) and tnc its component
@@ -4893,29 +4986,21 @@ module g6lc_apu_shwave
               if (act_w[l] && 4'(c) < ph_nc)
                 rf_be[l*16 + c*4 +: 4] = 4'hF;
         end
-        W_SL0: begin                       // select: object 1 row
-          if (otag_q[1] != APU_SH_RT_CONST) begin
-            rf_req = 1'b1;
-            rf_addr = {wave_q, oidx_q[1] + RI'(ph_row_q)};
-          end
+        W_SL0: begin
+          rf_addr = {wave_q, oidx_q[1] + RI'(ph_row_q)};
+          if (otag_q[1] != APU_SH_RT_CONST) rf_req = 1'b1;
         end
-        W_SL1: begin                       // select: object 2 row
-          if (otag_q[2] != APU_SH_RT_CONST) begin
-            rf_req = 1'b1;
-            rf_addr = {wave_q, oidx_q[2] + RI'(ph_row_q)};
-          end
+        W_SL1: begin
+          rf_addr = {wave_q, oidx_q[2] + RI'(ph_row_q)};
+          if (otag_q[2] != APU_SH_RT_CONST) rf_req = 1'b1;
         end
-        W_MRD0: begin                      // matrix operand column
-          if (otag_q[mrds_q] != APU_SH_RT_CONST) begin
-            rf_req = 1'b1;
-            rf_addr = {wave_q, mrd_q};
-          end
+        W_MRD0: begin
+          rf_addr = {wave_q, mrd_q};
+          if (otag_q[mrds_q] != APU_SH_RT_CONST) rf_req = 1'b1;
         end
-        W_XC0: begin                       // matrix extract column read
-          if (otag_q[0] != APU_SH_RT_CONST) begin
-            rf_req = 1'b1;
-            rf_addr = {wave_q, oidx_q[0] + RI'(ops_q[3][1:0])};
-          end
+        W_XC0: begin
+          rf_addr = {wave_q, oidx_q[0] + RI'(ops_q[3][1:0])};
+          if (otag_q[0] != APU_SH_RT_CONST) rf_req = 1'b1;
         end
         W_MWB: begin                       // matrix result column
           rf_req = 1'b1; rf_we = 1'b1;
@@ -4942,11 +5027,9 @@ module g6lc_apu_shwave
             for (int c = 0; c < VEC; c++)
               if (act_w[l] && c < ccp_q) rf_be[l*16 + c*4 +: 4] = 4'hF;
         end
-        W_CM5: begin                       // construct: operand col read
-          if (otag_q[vk_q[1:0]] != APU_SH_RT_CONST) begin
-            rf_req = 1'b1;
-            rf_addr = {wave_q, oidx_q[vk_q[1:0]] + RI'(cmj_q)};
-          end
+        W_CM5: begin
+          rf_addr = {wave_q, oidx_q[vk_q[1:0]] + RI'(cmj_q)};
+          if (otag_q[vk_q[1:0]] != APU_SH_RT_CONST) rf_req = 1'b1;
         end
         W_SMR0: begin                      // store: matrix column fetch
           rf_req = 1'b1;
@@ -4974,17 +5057,13 @@ module g6lc_apu_shwave
               if (act_w[l] && c < ag_k_q)
                 rf_be[l*16 + c*4 +: 4] = 4'hF;
         end
-        W_AC0: begin                       // aggregate copy: source row
-          if (otag_q[ac_s_q] != APU_SH_RT_CONST) begin
-            rf_req = 1'b1;
-            rf_addr = {wave_q, oidx_q[ac_s_q] + RI'(ag_row_q)};
-          end
+        W_AC0: begin
+          rf_addr = {wave_q, oidx_q[ac_s_q] + RI'(ag_row_q)};
+          if (otag_q[ac_s_q] != APU_SH_RT_CONST) rf_req = 1'b1;
         end
-        W_MV0: begin                       // mover: source row
-          if (!mv_sc_q) begin
-            rf_req = 1'b1;
-            rf_addr = {wave_q, mv_sb_q + RI'(mv_sr_q)};
-          end
+        W_MV0: begin
+          rf_addr = {wave_q, mv_sb_q + RI'(mv_sr_q)};
+          if (!mv_sc_q) rf_req = 1'b1;
         end
         W_MV2: begin                       // mover: one word out
           rf_req = 1'b1; rf_we = 1'b1;
@@ -5025,11 +5104,9 @@ module g6lc_apu_shwave
           for (int l = 0; l < LAN; l++)
             if (act_w[l]) rf_be[l*16 +: 4] = 4'hF;
         end
-        W_FN4: begin                       // call: arg row source read
-          if (fatag_q != APU_SH_RT_CONST) begin
-            rf_req = 1'b1;
-            rf_addr = {wave_q, faidx_q + RI'(fkr_q)};
-          end
+        W_FN4: begin
+          rf_addr = {wave_q, faidx_q + RI'(fkr_q)};
+          if (fatag_q != APU_SH_RT_CONST) rf_req = 1'b1;
         end
         W_FN5: begin                       // call: param row write
           rf_req = 1'b1; rf_we = 1'b1;
@@ -5041,12 +5118,9 @@ module g6lc_apu_shwave
           for (int l = 0; l < LAN; l++)
             if (act_w[l]) rf_be[l*16 +: 16] = '1;
         end
-        W_FR1: begin                       // return-value row source read
-          if (((fkr_q == 0) ? rm_tag : fatag_q) != APU_SH_RT_CONST) begin
-            rf_req = 1'b1;
-            rf_addr = {wave_q, RI'(fkr_q) +
-                       (fkr_q == 0 ? rm_idx[RI-1:0] : faidx_q)};
-          end
+        W_FR1: begin
+          rf_addr = {wave_q, (fkr_q == 0) ? rm_idx[RI-1:0] : (faidx_q + RI'(fkr_q))};
+          if (((fkr_q == 0) ? rm_tag : fatag_q) != APU_SH_RT_CONST) rf_req = 1'b1;
         end
         W_FRC: begin                       // return-value row write
           rf_req = 1'b1; rf_we = 1'b1;
@@ -5131,11 +5205,9 @@ module g6lc_apu_shwave
             sc_wdata = at_new64_q[63:32]; sc_be = 4'hF;
           end
         end
-        W_DM0: begin                       // DM: operand column stage
-          if (!dmph_q && otag_q[0] != APU_SH_RT_CONST) begin
-            rf_req = 1'b1;
-            rf_addr = {wave_q, oidx_q[0] + RI'(dmcol_q)};
-          end
+        W_DM0: begin
+          rf_addr = {wave_q, oidx_q[0] + RI'(dmcol_q)};
+          if (!dmph_q && otag_q[0] != APU_SH_RT_CONST) rf_req = 1'b1;
         end
         W_DMF: begin                       // DM: flush result column
           rf_req = 1'b1; rf_we = 1'b1;
@@ -5303,7 +5375,7 @@ module g6lc_apu_shwave
     // slot-8 discard flag for demoted, helpers are never drawn)
     assign mem_we_o    = (((st_q == W_LS1) || ls_iss_w) && ls_mem &&
                           ls_store_q && ls_bok_q &&
-                          act_w[ls_lane_q[2:0]] &&
+                          act_mem_q[ls_lane_q[2:0]] &&
                           (!(dead_q[wave_q][ls_lane_q[2:0]] ||
                              hlp_w[ls_lane_q[2:0]]) || ls_rec_q)) ||
                          (st_q == W_ATW) || f8_mem || txw_mem;
@@ -5407,7 +5479,6 @@ module g6lc_apu_shwave
 
     // Low-FO4 shift-add local-size product + power-of-two >> $clog2(LAN)
     // (eliminates 4x 32x32 '*' and '/ LAN' dividers in W_ENT1!)
-    localparam int unsigned LANW = $clog2(LAN);
     // entry local-size bytes store value-1 (256 fits); decode +1 here
     // too — the combinational product must see true values in W_ENT1.
     wire [8:0]  ent_lx_w = {1'b0, entry_data_i[39:32]} + 9'd1;
@@ -5436,8 +5507,10 @@ module g6lc_apu_shwave
         (ent_lz_w[6] ? {1'h0, ent_xy_w, 6'b0} : 24'h0) +
         (ent_lz_w[7] ? {ent_xy_w, 7'b0}       : 24'h0);
     wire [31:0] ent_tot_w = (gfx_q != APU_SH_GFX_NONE) ? gcnt_q : {8'h0, ent_xyz_w};
-    wire [31:0] ent_nw_raw_w = (ent_tot_w + 32'(LAN - 1)) >> LANW;
-    wire [7:0]  ent_nwaves_w = (ent_nw_raw_w > 32'(MaxWaves)) ? 8'(MaxWaves) : ent_nw_raw_w[7:0];
+    // Check the full count before rounding/narrowing (large graphics
+    // counts can wrap). The ordered path below only needs one quad.
+    wire ent_fits_w = ent_tot_w != 0 && ent_tot_w <= ResidentInvocations;
+    wire [7:0] ent_nwaves_w = 8'((ent_tot_w + 32'(LAN - 1)) >> LANW);
 
     // ---- low-FO4 hoisted combinational helpers (zero blocking locals in always_ff, zero loop carry) ----
     logic [31:0] pk_fold_w [LAN];
@@ -5513,21 +5586,32 @@ module g6lc_apu_shwave
     wire [APU_PUSHDESC_N-1:0] pdsc_m_w;
     wire [APU_PUSHDESC_N-1:0] pdsc_win_w;
     wire [255:0]              pdsc_term_w [APU_PUSHDESC_N];
+    logic [APU_PUSHDESC_N-1:0] pdsc_v_q, pdsc_m_q;
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) begin
+        pdsc_v_q <= '0;
+        pdsc_m_q <= '0;
+      end else begin
+        for (int i = 0; i < APU_PUSHDESC_N; i++)
+          pdsc_v_q[i] <= (i < int'(pdsc_n_q));
+        pdsc_m_q <= pdsc_m_w;
+      end
+    end
     for (genvar gpd = 0; gpd < APU_PUSHDESC_N; gpd++) begin : g_pdsc_m
-      assign pdsc_m_w[gpd] = (gpd < int'(pdsc_n_q)) &&
+      assign pdsc_m_w[gpd] = pdsc_v_q[gpd] &&
                              (pdsc_q[gpd].dstset == dsc_set_q[2:0]) &&
                              (pdsc_q[gpd].binding == dsc_bd_q) &&
                              (pdsc_q[gpd].el == dsc_idx_q);
       if (gpd == APU_PUSHDESC_N - 1) begin : g_top
-        assign pdsc_win_w[gpd] = pdsc_m_w[gpd];
+        assign pdsc_win_w[gpd] = pdsc_m_q[gpd];
       end else begin : g_sub
-        assign pdsc_win_w[gpd] = pdsc_m_w[gpd] && ~(|pdsc_m_w[APU_PUSHDESC_N-1 : gpd+1]);
+        assign pdsc_win_w[gpd] = pdsc_m_q[gpd] && ~(|pdsc_m_q[APU_PUSHDESC_N-1 : gpd+1]);
       end
       assign pdsc_term_w[gpd] = pdsc_win_w[gpd]
                               ? {pdsc_q[gpd].eb, pdsc_q[gpd].mid, pdsc_q[gpd].es, pdsc_q[gpd].mh}
                               : 256'h0;
     end
-    wire         pdsc_hit_w = |pdsc_m_w;
+    wire         pdsc_hit_w = |pdsc_m_q;
     logic [255:0] pdsc_rec_w;
     always_comb begin
       logic [255:0] g0, g1, g2, g3;
@@ -5710,6 +5794,9 @@ module g6lc_apu_shwave
     logic [4:0]  bf_rsh_q  [LAN];
     logic [1:0]  bf_mode_q [LAN];
     for (genvar gbl = 0; gbl < LAN; gbl++) begin : g_bf_pipe
+      logic [4:0]  bf_msh_q, bf_lsh_q, bf_rsh202_q;
+      logic [1:0]  bf_sh_sel_q;
+      logic        bf_go1_q;
       wire [5:0]  end6_w  = {1'b0, va_q[1][gbl][0][4:0]} + {1'b0, va_q[2][gbl][0][4:0]};
       wire [4:0]  lsh5_w  = 5'(6'd32 - end6_w);
       wire [4:0]  rsh5_w  = 5'(6'd32 - {1'b0, va_q[2][gbl][0][4:0]});
@@ -5720,66 +5807,111 @@ module g6lc_apu_shwave
                             ((va_q[2][gbl][0] >= 32'd32) || (end6_w > 6'd32)) ? 2'd2 : 2'd3;
       always_ff @(posedge clk_i or negedge rst_ni) begin
         if (!rst_ni) begin
-          bf_bmsk_q[gbl] <= '0;
-          bf_msk_q[gbl]  <= '0;
-          bf_rsh_q[gbl]  <= '0;
-          bf_mode_q[gbl] <= '0;
-          for (int c = 0; c < VEC; c++) bf_sh_q[gbl][c] <= '0;
-        end else if (st_q == W_EX && (opc_q == 16'd201 || opc_q == 16'd202 || opc_q == 16'd203)) begin
-          unique case (opc_q[1:0])
-            2'd1: begin // 201: BitFieldInsert
-              bf_mode_q[gbl] <= (va_q[3][gbl][0] == 32'd0 || va_q[2][gbl][0] >= 32'd32) ? 2'd0 : 2'd2;
-              bf_bmsk_q[gbl] <= m201_w;
-              bf_rsh_q[gbl]  <= '0;
-              for (int c = 0; c < VEC; c++) bf_sh_q[gbl][c] <= va_q[1][gbl][c] << va_q[2][gbl][0][4:0];
-            end
-            2'd3: begin // 203: BitFieldUExtract
-              bf_mode_q[gbl] <= (va_q[2][gbl][0] == 32'd0 || va_q[1][gbl][0] >= 32'd32) ? 2'd0 : 2'd2;
-              bf_bmsk_q[gbl] <= m203_w;
-              bf_rsh_q[gbl]  <= '0;
-              for (int c = 0; c < VEC; c++) bf_sh_q[gbl][c] <= va_q[0][gbl][c] >> va_q[1][gbl][0][4:0];
-            end
-            default: begin // 202: BitFieldSExtract
-              bf_mode_q[gbl] <= md202_w;
-              bf_bmsk_q[gbl] <= 32'hFFFF_FFFF;
-              bf_rsh_q[gbl]  <= rsh5_w;
-              for (int c = 0; c < VEC; c++) begin
-                bf_sh_q[gbl][c] <= (md202_w == 2'd1) ? {32{va_q[0][gbl][c][31]}} :
-                                   (md202_w == 2'd2) ? (va_q[0][gbl][c] >> va_q[1][gbl][0][4:0]) :
-                                                       (va_q[0][gbl][c] << lsh5_w);
+          bf_bmsk_q[gbl] <= '0; bf_rsh_q[gbl] <= '0; bf_mode_q[gbl] <= '0;
+          bf_msh_q <= '0; bf_lsh_q <= '0; bf_rsh202_q <= '0; bf_sh_sel_q <= '0; bf_go1_q <= 1'b0;
+        end else begin
+          bf_go1_q <= bf_go_q[gbl];
+          if (bf_go_q[gbl]) begin
+            bf_msh_q    <= (opc_q == 16'd201) ? va_q[2][gbl][0][4:0] : 5'd0;
+            bf_lsh_q    <= (opc_q == 16'd201) ? va_q[2][gbl][0][4:0] : lsh5_w;
+            bf_rsh202_q <= va_q[1][gbl][0][4:0];
+            unique case (opc_q[1:0])
+              2'd1: begin
+                bf_mode_q[gbl] <= (va_q[3][gbl][0] == 32'd0 || va_q[2][gbl][0] >= 32'd32) ? 2'd0 : 2'd2;
+                bf_bmsk_q[gbl] <= m201_w;
+                bf_rsh_q[gbl]  <= '0;
+                bf_sh_sel_q    <= 2'd0;
               end
-            end
-          endcase
-        end else if (st_q == W_BF0) begin
-          bf_msk_q[gbl] <= (opc_q == 16'd201) ? (bf_bmsk_q[gbl] << va_q[2][gbl][0][4:0]) : bf_bmsk_q[gbl];
+              2'd3: begin
+                bf_mode_q[gbl] <= (va_q[2][gbl][0] == 32'd0 || va_q[1][gbl][0] >= 32'd32) ? 2'd0 : 2'd2;
+                bf_bmsk_q[gbl] <= m203_w;
+                bf_rsh_q[gbl]  <= '0;
+                bf_sh_sel_q    <= 2'd2;
+              end
+              default: begin
+                bf_mode_q[gbl] <= md202_w;
+                bf_bmsk_q[gbl] <= 32'hFFFF_FFFF;
+                bf_rsh_q[gbl]  <= rsh5_w;
+                bf_sh_sel_q    <= (md202_w == 2'd1) ? 2'd1 : (md202_w == 2'd2) ? 2'd2 : 2'd3;
+              end
+            endcase
+          end
+        end
+      end
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni) begin
+          bf_msk_q[gbl] <= '0;
+          for (int c = 0; c < VEC; c++) bf_sh_q[gbl][c] <= '0;
+        end else if (bf_go1_q) begin
+          bf_msk_q[gbl] <= bf_bmsk_q[gbl] << bf_msh_q;
+          for (int c = 0; c < VEC; c++) begin
+            unique case (bf_sh_sel_q)
+              2'd0:    bf_sh_q[gbl][c] <= va_q[1][gbl][c] << bf_lsh_q;
+              2'd1:    bf_sh_q[gbl][c] <= {32{va_q[0][gbl][c][31]}};
+              2'd2:    bf_sh_q[gbl][c] <= va_q[0][gbl][c] >> bf_rsh202_q;
+              default: bf_sh_q[gbl][c] <= va_q[0][gbl][c] << bf_lsh_q;
+            endcase
+          end
         end
       end
     end
 
-    // 2-stage Integer Dot Product (4450..4455): Stage 0 sums pairs pr0+pr1 & pr2+pr3!
+    // Per-lane go_q driven Integer Dot Product (4450..4455): 1 adder per stage (< 14 FO4!)
     logic signed [18:0] dot_s01_s_q [LAN], dot_s23_s_q [LAN];
     logic        [18:0] dot_s01_u_q [LAN], dot_s23_u_q [LAN];
     wire  [31:0]        dot_res_w   [LAN];
     for (genvar gdt = 0; gdt < LAN; gdt++) begin : g_dot_pipe
       wire [31:0] a_w = va_q[0][gdt][0];
       wire [31:0] b_w = va_q[1][gdt][0];
-      wire signed [17:0] pr_w [4];
+      logic signed [17:0] pr_q [4];
+      logic               dot_go1_q, dot_go2_q, dot_go3_q;
       for (genvar gk = 0; gk < 4; gk++) begin : g_dk
-        wire signed [8:0] aa_w = (opc_q == 16'd4451 || opc_q == 16'd4454)
-                               ? {1'b0, a_w[gk*8 +: 8]} : {a_w[gk*8+7], a_w[gk*8 +: 8]};
-        wire signed [8:0] bb_w = (opc_q == 16'd4450 || opc_q == 16'd4453)
-                               ? {b_w[gk*8+7], b_w[gk*8 +: 8]} : {1'b0, b_w[gk*8 +: 8]};
-        assign pr_w[gk] = f_dot_mul9(aa_w, bb_w);
+        wire signed [8:0]  aa_w = (opc_q == 16'd4451 || opc_q == 16'd4454)
+                                ? {1'b0, a_w[gk*8 +: 8]} : {a_w[gk*8+7], a_w[gk*8 +: 8]};
+        wire signed [8:0]  bb_w = (opc_q == 16'd4450 || opc_q == 16'd4453)
+                                ? {b_w[gk*8+7], b_w[gk*8 +: 8]} : {1'b0, b_w[gk*8 +: 8]};
+        wire signed [17:0] ax_w = {{9{aa_w[8]}}, aa_w};
+        logic signed [17:0] p01_q, p23_q, p45_q, p67_q, p8_q, pab_q, pcd_q;
+        always_ff @(posedge clk_i or negedge rst_ni) begin
+          if (!rst_ni) begin
+            p01_q <= '0; p23_q <= '0; p45_q <= '0; p67_q <= '0; p8_q <= '0;
+          end else if (dot_go_q[gdt]) begin
+            p01_q <= (bb_w[0] ? ax_w              : 18'sd0) + (bb_w[1] ? {ax_w[16:0], 1'b0} : 18'sd0);
+            p23_q <= (bb_w[2] ? {ax_w[15:0], 2'b0}: 18'sd0) + (bb_w[3] ? {ax_w[14:0], 3'b0} : 18'sd0);
+            p45_q <= (bb_w[4] ? {ax_w[13:0], 4'b0}: 18'sd0) + (bb_w[5] ? {ax_w[12:0], 5'b0} : 18'sd0);
+            p67_q <= (bb_w[6] ? {ax_w[11:0], 6'b0}: 18'sd0) + (bb_w[7] ? {ax_w[10:0], 7'b0} : 18'sd0);
+            p8_q  <= (bb_w[8] ? {ax_w[9:0],  8'b0}: 18'sd0);
+          end
+        end
+        always_ff @(posedge clk_i or negedge rst_ni) begin
+          if (!rst_ni) begin
+            pab_q <= '0; pcd_q <= '0; pr_q[gk] <= '0;
+          end else begin
+            if (dot_go1_q) begin
+              pab_q <= p01_q + p23_q;
+              pcd_q <= (p45_q + p67_q);
+            end
+            if (dot_go2_q) begin
+              pr_q[gk] <= (pab_q + pcd_q) - p8_q;
+            end
+          end
+        end
       end
       always_ff @(posedge clk_i or negedge rst_ni) begin
         if (!rst_ni) begin
+          dot_go1_q <= 1'b0; dot_go2_q <= 1'b0; dot_go3_q <= 1'b0;
           dot_s01_s_q[gdt] <= '0; dot_s23_s_q[gdt] <= '0;
           dot_s01_u_q[gdt] <= '0; dot_s23_u_q[gdt] <= '0;
-        end else if (st_q == W_EX && (opc_q >= 16'd4450 && opc_q <= 16'd4455)) begin
-          dot_s01_s_q[gdt] <= 19'($signed(pr_w[0])) + 19'($signed(pr_w[1]));
-          dot_s23_s_q[gdt] <= 19'($signed(pr_w[2])) + 19'($signed(pr_w[3]));
-          dot_s01_u_q[gdt] <= {1'b0, pr_w[0]} + {1'b0, pr_w[1]};
-          dot_s23_u_q[gdt] <= {1'b0, pr_w[2]} + {1'b0, pr_w[3]};
+        end else begin
+          dot_go1_q <= dot_go_q[gdt];
+          dot_go2_q <= dot_go1_q;
+          dot_go3_q <= dot_go2_q;
+          if (dot_go3_q) begin
+            dot_s01_s_q[gdt] <= 19'(pr_q[0]) + 19'(pr_q[1]);
+            dot_s23_s_q[gdt] <= 19'(pr_q[2]) + 19'(pr_q[3]);
+            dot_s01_u_q[gdt] <= {1'b0, 18'(pr_q[0])} + {1'b0, 18'(pr_q[1])};
+            dot_s23_u_q[gdt] <= {1'b0, 18'(pr_q[2])} + {1'b0, 18'(pr_q[3])};
+          end
         end
       end
       wire signed [19:0] sum4_s_w = 20'(dot_s01_s_q[gdt]) + 20'(dot_s23_s_q[gdt]);
@@ -5796,30 +5928,99 @@ module g6lc_apu_shwave
             : {{12{sum4_s_w[19]}}, sum4_s_w};
     end
 
-    // 2-stage OpFConvert(115) & OpQuantizeToF16(116): Stage 0 converts source to f32!
+    // Per-lane go_q driven OpFConvert(115) & OpQuantizeToF16(116): separate Stage 0/1/2 always_ff (< 14 FO4!)
     logic [31:0] fcv_mid_q [LAN][VEC];
     wire         fcv_dst_h_w = (rsz_q == 16'd2) || ((ncomp_q > 4'd1) && ((rsz_q >> 1) == {12'h0, ncomp_q}));
     wire         fcv_src_h_w = (ot_sz_q == 16'd2) || ((ot_comps_q > 3'd1) && ((ot_sz_q >> 1) == {13'h0, ot_comps_q}));
     for (genvar gfl = 0; gfl < LAN; gfl++) begin : g_fcv_pipe
+      logic               d_sgn_q, d_inf_q, d_zero_q, d_nan_q, d_st_n_q, d_sub_st_q, fcv_use_w_q;
+      logic               fcv_go1_q, fcv_go2_q, fcv_go3_q;
+      logic [1:0]         d_cls_q, fcv_sel_q;
+      logic signed [12:0] d_ue_q;
+      logic [51:0]        d_m_q;
+      logic [23:0]        d_sub_hi_q;
+      logic [31:0]        d_nrm_r_q, d_f64_r_q;
+      logic [31:0]        f16_w_q  [VEC];
+      logic [15:0]        f16_q_q  [VEC];
+      wire [63:0]         d_in_w   = {va_q[0][gfl][1], va_q[0][gfl][0]};
+      wire [53:0]         sub_sh_w = {1'b1, d_m_q, 1'b0} >> 5'(1 - d_ue_q);
+      wire                inc_s_w  = d_sub_hi_q[0] && (d_sub_st_q || d_sub_hi_q[1]);
+      wire [24:0]         fm_s_w   = {2'b0, d_sub_hi_q[23:1]} + {24'h0, inc_s_w};
+      wire [31:0]         sub_r_w  = fm_s_w[23] ? {d_sgn_q, 8'h01, 23'h0} : {d_sgn_q, 8'h00, fm_s_w[22:0]};
+      wire                inc_n_w  = d_m_q[28] && (d_m_q[27] || d_st_n_q || d_m_q[29]);
+      wire [24:0]         fm_n_w   = {2'b0, d_m_q[51:29]} + {24'h0, inc_n_w};
+      wire [7:0]          fe_n_w   = d_ue_q[7:0] + {7'h0, fm_n_w[23]};
+      wire [31:0]         nrm_r_w  = (fe_n_w == 8'hFF) ? {d_sgn_q, 8'hFF, 23'h0} : {d_sgn_q, fe_n_w, fm_n_w[22:0]};
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni) begin
+          d_sgn_q <= 1'b0; d_inf_q <= 1'b0; d_zero_q <= 1'b0; d_nan_q <= 1'b0; d_st_n_q <= 1'b0;
+          fcv_go1_q <= 1'b0; fcv_go2_q <= 1'b0; fcv_go3_q <= 1'b0;
+          d_ue_q <= '0; d_m_q <= '0;
+          for (int c = 0; c < VEC; c++) begin f16_w_q[c] <= '0; f16_q_q[c] <= '0; end
+        end else begin
+          fcv_go1_q <= fcv_go_q[gfl];
+          fcv_go2_q <= fcv_go1_q;
+          fcv_go3_q <= fcv_go2_q;
+          d_sgn_q   <= d_in_w[63];
+          d_inf_q   <= (d_in_w[62:52] == 11'h7FF);
+          d_zero_q  <= (d_in_w[62:52] == 11'h000);
+          d_nan_q   <= (d_in_w[51:0] != 52'h0);
+          d_ue_q    <= $signed({2'b0, d_in_w[62:52]}) - 13'sd896;
+          d_m_q     <= d_in_w[51:0];
+          d_st_n_q  <= |d_in_w[26:0];
+          for (int c = 0; c < VEC; c++) begin
+            f16_w_q[c] <= f_f16_f32(va_q[0][gfl][c][15:0]);
+            f16_q_q[c] <= f_f32_f16(va_q[0][gfl][c]);
+          end
+        end
+      end
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni) begin
+          d_sub_hi_q <= '0; d_sub_st_q <= 1'b0; d_cls_q <= '0; d_nrm_r_q <= '0;
+          fcv_sel_q  <= '0; fcv_use_w_q <= 1'b0; d_f64_r_q <= '0;
+        end else begin
+          if (fcv_go1_q) begin
+            d_sub_hi_q  <= sub_sh_w[52:29];
+            d_sub_st_q  <= |sub_sh_w[28:0];
+            d_nrm_r_q   <= nrm_r_w;
+            fcv_use_w_q <= fcv_src_h_w && !fcv_dst_h_w;
+            fcv_sel_q   <= (opc_q == 16'd116)                                    ? 2'd0
+                         : ((rsz_q == 16'd4 || rsz_q == 16'd2) && ot_sz_q == 16'd8) ? 2'd1
+                         : (rsz_q == 16'd8 && ot_sz_q == 16'd2)                  ? 2'd2 : 2'd3;
+            d_cls_q     <= d_inf_q                          ? 2'd0
+                         : (d_zero_q || (d_ue_q < -13'sd24))? 2'd1
+                         : (d_ue_q >= 13'sd255)             ? 2'd0
+                         : (d_ue_q <= 13'sd0)               ? 2'd2 : 2'd3;
+          end
+          if (fcv_go2_q) begin
+            unique case (d_cls_q)
+              2'd0:    d_f64_r_q <= {d_sgn_q, 8'hFF, (d_inf_q && d_nan_q) ? {1'b1, d_m_q[50:29]} : 23'h0};
+              2'd1:    d_f64_r_q <= {d_sgn_q, 31'h0};
+              2'd2:    d_f64_r_q <= sub_r_w;
+              default: d_f64_r_q <= d_nrm_r_q;
+            endcase
+          end
+        end
+      end
       always_ff @(posedge clk_i or negedge rst_ni) begin
         if (!rst_ni) begin
           for (int c = 0; c < VEC; c++) fcv_mid_q[gfl][c] <= '0;
-        end else if (st_q == W_EX && (opc_q == 16'd115 || opc_q == 16'd116)) begin
-          if (opc_q == 16'd116) begin
-            for (int c = 0; c < VEC; c++) fcv_mid_q[gfl][c] <= {16'h0, f_f32_f16(va_q[0][gfl][c])};
-          end else if ((rsz_q == 16'd4 || rsz_q == 16'd2) && ot_sz_q == 16'd8) begin
-            fcv_mid_q[gfl][0] <= f_f64_f32({va_q[0][gfl][1], va_q[0][gfl][0]});
-            for (int c = 1; c < VEC; c++) fcv_mid_q[gfl][c] <= '0;
-          end else if (rsz_q == 16'd8 && ot_sz_q == 16'd2) begin
-            fcv_mid_q[gfl][0] <= f_f16_f32(va_q[0][gfl][0][15:0]);
-            for (int c = 1; c < VEC; c++) fcv_mid_q[gfl][c] <= '0;
-          end else begin
-            for (int c = 0; c < VEC; c++) begin
-              fcv_mid_q[gfl][c] <= (fcv_src_h_w && !fcv_dst_h_w)
-                                 ? f_f16_f32(va_q[0][gfl][c][15:0])
-                                 : va_q[0][gfl][c];
+        end else if (fcv_go3_q) begin
+          unique case (fcv_sel_q)
+            2'd0: for (int c = 0; c < VEC; c++) fcv_mid_q[gfl][c] <= {16'h0, f16_q_q[c]};
+            2'd1: begin
+              fcv_mid_q[gfl][0] <= d_f64_r_q;
+              for (int c = 1; c < VEC; c++) fcv_mid_q[gfl][c] <= '0;
             end
-          end
+            2'd2: begin
+              fcv_mid_q[gfl][0] <= f16_w_q[0];
+              for (int c = 1; c < VEC; c++) fcv_mid_q[gfl][c] <= '0;
+            end
+            default: begin
+              for (int c = 0; c < VEC; c++)
+                fcv_mid_q[gfl][c] <= fcv_use_w_q ? f16_w_q[c] : va_q[0][gfl][c];
+            end
+          endcase
         end
       end
     end
@@ -5855,7 +6056,7 @@ module g6lc_apu_shwave
           default: comb_w = {31'h0, (|base_acc_w) ^ (|v_w)};
         endcase
       end
-      assign sgr_nxt_w[gsc] = act_w[sgr_l_q] ? comb_w : base_acc_w;
+      assign sgr_nxt_w[gsc] = act_sgr_q[sgr_l_q] ? comb_w : base_acc_w;
     end
 
     // Pre-slice matrix constant column during idle W_MRD0 cycle via constant-arm
@@ -5893,23 +6094,41 @@ module g6lc_apu_shwave
         end
       end
     end
+    logic [31:0] chx_p_q    [LAN][8];
+    logic [31:0] chx_n0_q   [LAN];
+    logic [31:0] chx_n1_q   [LAN];
+    logic [31:0] chx_n2_q   [LAN];
+    logic [31:0] chx_n3_q   [LAN];
+    logic [31:0] chx_lo_q   [LAN];
+    logic [31:0] chx_hi_q   [LAN];
     logic [31:0] chx_prod_q [LAN];
-    wire  [31:0] chx_prod_w [LAN];
+    wire  [31:0] chx_p_w    [LAN][8];
     for (genvar gcx = 0; gcx < LAN; gcx++) begin : g_chx_prod
-      assign chx_prod_w[gcx] = f_mul16_32_sa(vix_q[gcx][0], al_st_q);
+      assign chx_p_w[gcx][0] = f_mul2_32_sa(vix_q[gcx][0],                al_st_q[1:0]);
+      assign chx_p_w[gcx][1] = f_mul2_32_sa({vix_q[gcx][0][29:0],  2'h0}, al_st_q[3:2]);
+      assign chx_p_w[gcx][2] = f_mul2_32_sa({vix_q[gcx][0][27:0],  4'h0}, al_st_q[5:4]);
+      assign chx_p_w[gcx][3] = f_mul2_32_sa({vix_q[gcx][0][25:0],  6'h0}, al_st_q[7:6]);
+      assign chx_p_w[gcx][4] = f_mul2_32_sa({vix_q[gcx][0][23:0],  8'h0}, al_st_q[9:8]);
+      assign chx_p_w[gcx][5] = f_mul2_32_sa({vix_q[gcx][0][21:0], 10'h0}, al_st_q[11:10]);
+      assign chx_p_w[gcx][6] = f_mul2_32_sa({vix_q[gcx][0][19:0], 12'h0}, al_st_q[13:12]);
+      assign chx_p_w[gcx][7] = f_mul2_32_sa({vix_q[gcx][0][17:0], 14'h0}, al_st_q[15:14]);
     end
-    // Stage 1 (W_TXT0 -> W_TUP) latches per-lane row products & base+u_bytes
-    // using registered tx_base0_q/tx_base1_q/tx_end_mbpp_q; Stage 2 (W_TUP)
-    // performs one 32-bit add + bound compare and launches W_TUQ.
     logic [31:0] tx_base0_q, tx_base1_q, tx_end_mbpp_q;
+    logic [31:0] tu_pp_q    [4][8];
+    logic [31:0] tu_pn0_q   [4];
+    logic [31:0] tu_pn1_q   [4];
+    logic [31:0] tu_pn2_q   [4];
+    logic [31:0] tu_pn3_q   [4];
+    logic [31:0] tu_plo_q   [4];
+    logic [31:0] tu_phi_q   [4];
     logic [31:0] tu_prod_q  [4];
     logic [31:0] tu_ubase_q [4];
-    wire  [31:0] tu_prod_w  [4];
+    wire  [31:0] tu_pp_w    [4][8];
     wire  [31:0] tu_ubase_w [4];
-    logic [31:0] tu_qta     [4];    // per-lane texel byte address
-    logic [1:0]  tu_qtxi    [4];    // per-lane in-block X / raw word index
-    logic [1:0]  tu_qtyi    [4];    // per-lane in-block Y
-    logic [3:0]  tu_qmask_w;        // per-lane fast-path qualify -> lane_mask
+    logic [31:0] tu_qta     [4];
+    logic [1:0]  tu_qtxi    [4];
+    logic [1:0]  tu_qtyi    [4];
+    logic [3:0]  tu_qmask_w;
     for (genvar gq = 0; gq < 4; gq++) begin : g_tu_qprep
       wire [2:0]  gi_w    = {tx_gi_q[2], gq[1:0]};
       wire [31:0] bm_w    = (tx_gm_q[gi_w] == 5'd1) ? tx_base1_q : tx_base0_q;
@@ -5920,7 +6139,14 @@ module g6lc_apu_shwave
                               ? ((tx_bpp_q == 5'd8) ? {13'h0, u_eff_w, 3'b000}
                                                     : {12'h0, u_eff_w, 4'b0000})
                               : {14'h0, u_eff_w, 2'b00};
-      assign tu_prod_w[gq]  = f_mul16_32_sa(pit_w, v_eff_w);
+      assign tu_pp_w[gq][0] = f_mul2_32_sa(pit_w,                v_eff_w[1:0]);
+      assign tu_pp_w[gq][1] = f_mul2_32_sa({pit_w[29:0],  2'h0}, v_eff_w[3:2]);
+      assign tu_pp_w[gq][2] = f_mul2_32_sa({pit_w[27:0],  4'h0}, v_eff_w[5:4]);
+      assign tu_pp_w[gq][3] = f_mul2_32_sa({pit_w[25:0],  6'h0}, v_eff_w[7:6]);
+      assign tu_pp_w[gq][4] = f_mul2_32_sa({pit_w[23:0],  8'h0}, v_eff_w[9:8]);
+      assign tu_pp_w[gq][5] = f_mul2_32_sa({pit_w[21:0], 10'h0}, v_eff_w[11:10]);
+      assign tu_pp_w[gq][6] = f_mul2_32_sa({pit_w[19:0], 12'h0}, v_eff_w[13:12]);
+      assign tu_pp_w[gq][7] = f_mul2_32_sa({pit_w[17:0], 14'h0}, v_eff_w[15:14]);
       assign tu_ubase_w[gq] = bm_w + ub_w;
       wire [31:0] ta_w      = tu_prod_q[gq] + tu_ubase_q[gq];
       assign tu_qta[gq]     = ta_w;
@@ -5945,30 +6171,90 @@ module g6lc_apu_shwave
       act_any_live_w   = 1'b0;
       act_first_live_w = '0;
       for (int w = MaxWaves - 1; w >= 0; w--) begin
-        if ((w < 32'(nwaves_q)) && !wfin_q[w]) begin
+        if (nw_mask_q[w] && !wfin_q[w]) begin
           act_any_live_w   = 1'b1;
           act_first_live_w = RL'(w);
         end
       end
     end
-    wire act_sched_w = (st_q == W_SCHED) || ((st_q == W_NEXT) && !(insns_q + 1 > ShaderBudget));
-    wire act_wbfus_w = WavePipeEn && (pick_nq >= 0) && !(insns_q + 1 > ShaderBudget) &&
+    logic                pick_pos_q, pick_diff_q, any_live_q;
+    logic [15:0]         pick_pc_q, first_pc_q;
+    logic [LAN-1:0]      pick_act_q, first_act_q;
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) begin
+        pick_pos_q  <= 1'b0; pick_diff_q <= 1'b0; any_live_q <= 1'b0;
+        pick_pc_q   <= '0;   first_pc_q  <= '0;
+        pick_act_q  <= '0;   first_act_q <= '0;
+      end else begin
+        pick_pos_q  <= (pick_nq >= 0);
+        pick_diff_q <= (pick_nq >= 0) && (pick_nq != int'(wave_q));
+        any_live_q  <= act_any_live_w;
+        pick_pc_q   <= pc_q[RL'(pick_nq)];
+        first_pc_q  <= pc_q[act_first_live_w];
+        pick_act_q  <= cmask_q[RL'(pick_nq)];
+        first_act_q <= cmask_q[act_first_live_w];
+      end
+    end
+    wire bgt_ok_w    = (insns_q < ShaderBudget);
+    wire act_sched_w = (st_q == W_SCHED2) || ((st_q == W_NEXT) && bgt_ok_w);
+    wire act_wbfus_w = WavePipeEn && pick_pos_q && bgt_ok_w &&
                        ((st_q == W_WB2) || ((st_q == W_WB) && !wb2_q));
     wire [LAN-1:0] act_cf_ret_w = cfln_q[wave_q][csp_q[wave_q] - 5'd1] & ~dead_q[wave_q];
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
-        act_cur_q <= '0;
-      end else if (act_sched_w) begin
-        if (pick_nq >= 0)         act_cur_q <= cmask_q[RL'(pick_nq)];
-        else if (act_any_live_w)  act_cur_q <= cmask_q[act_first_live_w];
-      end else if (act_wbfus_w) begin
-        act_cur_q <= cmask_q[RL'(pick_nq)];
-      end else if ((st_q == W_CF0) && cf_done_w && !cf_flt) begin
-        act_cur_q <= cf_ret ? act_cf_ret_w : cf_nact;
-      end else if ((st_q == W_SCLR) && !(ls_off_q < {16'h0, eslab_q})) begin
-        act_cur_q <= cmask_q[0];
+        pc_cur_q <= '0;
+      end else if (st_q == W_SCHED2) begin
+        if (pick_pos_q)       pc_cur_q <= pick_pc_q;
+        else if (any_live_q)  pc_cur_q <= first_pc_q;
+      end else if (((st_q == W_NEXT) && bgt_ok_w) || act_wbfus_w) begin
+        pc_cur_q <= pick_diff_q ? pick_pc_q : (pc_cur_q + wc_q);
       end
     end
+    wire [1:0] act_upd_sel_w = ((st_q == W_CF0) && cf_done_w && !cf_flt) ? 2'd0
+                             : (act_sched_w || act_wbfus_w)              ? 2'd1
+                             : (st_q == W_SCLR)                          ? 2'd2 : 2'd3;
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) begin
+        act_cur_q <= '0; act_alu_q <= '0; act_mem_q <= '0; act_fpu_q <= '0; act_sgr_q <= '0;
+        act_ctz_q <= '0; act_nz_q  <= 1'b0;
+      end else begin
+        act_ctz_q <= (|act_cur_q) ? f_ctz8(act_cur_q) : 3'd0;
+        act_nz_q  <= |act_cur_q;
+        unique case (act_upd_sel_w)
+          2'd0: begin
+            act_cur_q <= cf_ret ? act_cf_ret_w : cf_nact;
+            act_alu_q <= cf_ret ? act_cf_ret_w : cf_nact;
+            act_mem_q <= cf_ret ? act_cf_ret_w : cf_nact;
+            act_fpu_q <= cf_ret ? act_cf_ret_w : cf_nact;
+            act_sgr_q <= cf_ret ? act_cf_ret_w : cf_nact;
+          end
+          2'd1: begin
+            if (pick_pos_q) begin
+              act_cur_q <= pick_act_q; act_alu_q <= pick_act_q;
+              act_mem_q <= pick_act_q; act_fpu_q <= pick_act_q; act_sgr_q <= pick_act_q;
+            end else if (any_live_q) begin
+              act_cur_q <= first_act_q; act_alu_q <= first_act_q;
+              act_mem_q <= first_act_q; act_fpu_q <= first_act_q; act_sgr_q <= first_act_q;
+            end
+          end
+          2'd2: begin
+            act_cur_q <= cmask_q[0];
+            act_alu_q <= cmask_q[0];
+            act_mem_q <= cmask_q[0];
+            act_fpu_q <= cmask_q[0];
+            act_sgr_q <= cmask_q[0];
+          end
+          default: ;
+        endcase
+      end
+    end
+// pragma translate_off
+    assert property (@(posedge clk_i) disable iff (!rst_ni)
+      (st_q inside {W_F0, W_F1, W_LD0, W_LD1, W_RW1}) |->
+        (pc_cur_q === pc_q[wave_q]))
+      else $fatal(1, "pc_cur_q mismatch: st=%0d wave=%0d pc_cur=%x ref=%x",
+                  st_q, wave_q, pc_cur_q, pc_q[wave_q]);
+// pragma translate_on
 // pragma translate_off
     assert property (@(posedge clk_i) disable iff (!rst_ni)
       (st_q inside {W_F0, W_F1, W_PRE, W_EX, W_LS0, W_WB, W_WB2, W_CF0}) |->
@@ -6082,10 +6368,13 @@ module g6lc_apu_shwave
     for (genvar l = 0; l < LAN; l++) begin : g_vrob_b
       assign vrob_bits_w[l] = act_w[l] && ((ls_offv_q[l] >> 2) >= SCW || ls_offv_q[l] >= {16'h0, escratch_q});
     end
-    wire [1:0] vr_p0 = {1'b0, vrob_bits_w[0]} + {1'b0, vrob_bits_w[1]};
-    wire [1:0] vr_p1 = {1'b0, vrob_bits_w[2]} + {1'b0, vrob_bits_w[3]};
-    wire [1:0] vr_p2 = {1'b0, vrob_bits_w[4]} + {1'b0, vrob_bits_w[5]};
-    wire [1:0] vr_p3 = {1'b0, vrob_bits_w[6]} + {1'b0, vrob_bits_w[7]};
+    // The tree is fixed eight-wide; zero-extend so four-lane builds tie off
+    // the unused upper pairs instead of indexing past the vector.
+    wire [7:0] vrob_bits8_w = 8'(vrob_bits_w);
+    wire [1:0] vr_p0 = {1'b0, vrob_bits8_w[0]} + {1'b0, vrob_bits8_w[1]};
+    wire [1:0] vr_p1 = {1'b0, vrob_bits8_w[2]} + {1'b0, vrob_bits8_w[3]};
+    wire [1:0] vr_p2 = {1'b0, vrob_bits8_w[4]} + {1'b0, vrob_bits8_w[5]};
+    wire [1:0] vr_p3 = {1'b0, vrob_bits8_w[6]} + {1'b0, vrob_bits8_w[7]};
     wire [3:0] vrob_cnt_w = ({2'b0, vr_p0} + {2'b0, vr_p1}) + ({2'b0, vr_p2} + {2'b0, vr_p3});
 
     // Low-FO4 matrix column offset: dmcol_q[1:0] * ot_comps_q[2:0] (0 Mul!)
@@ -6201,7 +6490,20 @@ module g6lc_apu_shwave
         lx_q <= '0; ly_q <= '0; lz_q <= '0; ninit_q <= '0;
         wgx_q <= '0; wgy_q <= '0; wgz_q <= '0;
         wbx_q <= '0; wby_q <= '0; wbz_q <= '0;
-        wave_q <= '0; nwaves_q <= '0; tot_q <= '0;
+        wave_q <= '0; nwaves_q <= '0; tot_q <= '0; pa_ld_q <= '0; phv_id_q <= '0;
+        ld1_cst_v_q <= 1'b0; ld1_cst_oid_q <= '0;
+        bf_go_q <= '0; fcv_go_q <= '0; dot_go_q <= '0; ialu_go_q <= '0;
+        for (int c = 0; c < 4; c++) begin
+          txa_lo_q[c] <= '0; txa_hi_q[c] <= '0; txa_prod_q[c] <= '0;
+          for (int k = 0; k < 8; k++) tu_pp_q[c][k] <= '0;
+          tu_pn0_q[c] <= '0; tu_pn1_q[c] <= '0; tu_pn2_q[c] <= '0; tu_pn3_q[c] <= '0;
+          tu_plo_q[c] <= '0; tu_phi_q[c] <= '0;
+        end
+        for (int l = 0; l < LAN; l++) begin
+          for (int k = 0; k < 8; k++) chx_p_q[l][k] <= '0;
+          chx_n0_q[l] <= '0; chx_n1_q[l] <= '0; chx_n2_q[l] <= '0; chx_n3_q[l] <= '0;
+          chx_lo_q[l] <= '0; chx_hi_q[l] <= '0;
+        end
         pc_q    <= '{default: '0};
         cmask_q <= '{default: '0};
         clbl_q  <= '{default: '0};
@@ -6344,6 +6646,7 @@ module g6lc_apu_shwave
           pdsc_n_q <= pdsc_wr_i.idx + 6'd1;
         end
         done_o <= 1'b0;
+        bf_go_q <= '0; fcv_go_q <= '0; dot_go_q <= '0; ialu_go_q <= '0;
         if (mem_rvalid_i) drain_rsp_q <= 1'b0;
         // bounded waits: only the unit-wait states count cycles
         if (st_q == W_FU0 || st_q == W_FU1 || st_q == W_DQ0 ||
@@ -6409,6 +6712,7 @@ module g6lc_apu_shwave
             wbx_q <= disp_pl_i.gbx; wby_q <= disp_pl_i.gby;
             wbz_q <= disp_pl_i.gbz;
             wave_q <= '0; insns_q <= '0; robust_q <= '0;
+            tot_q <= '0; nwaves_q <= '0;
             done_code_q <= '0; wait_q <= '0;
             wsw_q <= '0; nbar_q <= '0; nmem_q <= '0;
             // C1 (cts empty_workgroup_*): a zero-dimension compute
@@ -6436,10 +6740,6 @@ module g6lc_apu_shwave
             escratch_q <= entry_data_i[79:64];
             eslab_q   <= entry_data_i[111:96];
             fslate_q  <= entry_data_i[123];
-            // Precomputed shift-add local-size product + power-of-two >> $clog2(LAN)
-            // (eliminates 4x chained 32x32 '*' and '/ LAN' dividers in W_ENT1!)
-            tot_q     <= ent_tot_w;
-            nwaves_q  <= ent_nwaves_w;
             wfin_q <= '0; wbar_q <= '0; wave_q <= '0;
             init_i_q <= '0;
             if (OrderedQuadsEn && (pixel_ordered_q || entry_data_i[121])) begin
@@ -6453,7 +6753,17 @@ module g6lc_apu_shwave
                 gcnt_q <= 32'd4; tot_q <= 32'd4; nwaves_q <= 8'd1;
                 st_q <= W_IW0;
               end
-            end else st_q <= W_IW0;
+            end else if (!ent_fits_w) begin
+              // A partial workgroup would break barriers and silently drop
+              // shader side effects. Reject before init or any memory issue.
+              done_code_q <= APU_SH_DONE_UNSUPPORTED;
+              fl_pc_q <= '0; fl_wave_q <= '0;
+              st_q <= W_DONE;
+            end else begin
+              tot_q <= ent_tot_w;
+              nwaves_q <= ent_nwaves_w;
+              st_q <= W_IW0;
+            end
           end
           // ------------------------------------------- wave reg init --
           // Per wave of the workgroup: walk the init rows (pointer regs),
@@ -6481,7 +6791,7 @@ module g6lc_apu_shwave
               // empty reconvergence stack, pc at the entry label.
               for (int l = 0; l < LAN; l++) begin
                 cmask_q[wave_q][l] <=
-                  (32'(wave_q) * LAN + l) < tot_q;
+                  (wave_base_w + l) < tot_q;
                 cprev_q[wave_q][l] <= '0;
                 ctgt_q[wave_q][l]  <= '0;
               end
@@ -6626,7 +6936,8 @@ module g6lc_apu_shwave
               fl_pc_q <= pc_q[wave_q]; fl_wave_q <= {8'h0, wave_q};
               st_q <= W_DONE;
             end else begin
-              vk_q <= '0;
+              vk_q    <= '0;
+              pa_ld_q <= pc_q[wave_q] + 16'd1;
               if (rc_hit_w) begin
                 // SP1 hit: restore every fact the long decode walk
                 // would leave; operand values stream in W_LD0/W_LD1.
@@ -6672,8 +6983,17 @@ module g6lc_apu_shwave
               end
             end
           end
-          W_LD0: st_q <= W_LD1;
+          W_LD0: begin
+            pa_ld_q       <= pa_ld_q + 16'd1;
+            ld1_cst_v_q   <= fast_q && (6'd1 < 6'(nva_q)) && (otag_q[1] == APU_SH_RT_CONST);
+            ld1_cst_oid_q <= oid_q[1];
+            st_q          <= W_LD1;
+          end
           W_LD1: begin
+            pa_ld_q          <= pa_ld_q + 16'd1;
+            ld1_cst_v_q      <= fast_q && ((vk_q + 6'd2) < 6'(nva_q)) &&
+                                (otag_q[((vk_q + 6'd2) < 6'd6) ? 3'(vk_q + 6'd2) : 3'd0] == APU_SH_RT_CONST);
+            ld1_cst_oid_q    <= oid_q[((vk_q + 6'd2) < 6'd6) ? 3'(vk_q + 6'd2) : 3'd0];
             ops_q[vk_q[4:0]] <= prog_data_i;
             if (rc_cap_v) begin
               // SP1: operand vk_q's value read was issued one stream
@@ -7016,17 +7336,16 @@ module g6lc_apu_shwave
                   st_q <= W_WB;
                 end
               end
-              // 2-stage OpFConvert(115) & OpQuantizeToF16(116)
               16'd115, 16'd116: begin
-                wbm_q <= 4'((4'b1 << wbm_res) - 1);
-                st_q  <= W_FCV0;
+                fcv_go_q <= '1;
+                wbm_q    <= 4'((4'b1 << wbm_res) - 1);
+                st_q     <= W_FCV0;
               end
-              // 2-stage Vulkan 1.3/1.4 Integer Dot Product
               16'd4450, 16'd4451, 16'd4452, 16'd4453, 16'd4454, 16'd4455: begin
-                wbm_q <= 4'((4'b1 << wbm_res) - 1);
-                st_q  <= W_DOT0;
+                dot_go_q <= '1;
+                wbm_q    <= 4'((4'b1 << wbm_res) - 1);
+                st_q     <= W_DOT0;
               end
-              // Per-lane sequential Subgroup Scan/Reduce (0 8x32x32 Mul chain!)
               16'd349,16'd351,16'd353,16'd354,16'd356,16'd357,
               16'd359,16'd360,16'd361,16'd362,16'd363,16'd364: begin
                 sgr_l_q <= '0;
@@ -7034,14 +7353,18 @@ module g6lc_apu_shwave
                 wbm_q <= 4'((4'b1 << wbm_res) - 1);
                 st_q  <= W_SGR;
               end
-              // combinational integer/bool/bitcast/select/subgroup/expect ops
-              107,113,114,117,120,124,126,127,128,130,132,164,165,166,167,168,169,170,171,
+              113,114,154,155,156,157,169,16'd333,16'd336,16'd338,16'd342,16'd4431,16'd5110,16'd5111: begin
+                ialu_go_q <= '1;
+                wbm_q     <= 4'((4'b1 << wbm_res) - 1);
+                st_q      <= W_IALU0;
+              end
+              107,117,120,124,126,127,128,130,132,164,165,166,167,168,170,171,
               172,173,174,175,176,177,178,179,194,195,196,197,198,199,200,
-              16'd333,16'd334,16'd335,16'd336,16'd337,16'd338,16'd339,16'd340,
-              16'd341,16'd342,16'd343,16'd344,16'd345,16'd346,16'd347,16'd348,
+              16'd334,16'd335,16'd337,16'd339,16'd340,
+              16'd341,16'd343,16'd344,16'd345,16'd346,16'd347,16'd348,
               16'd365,16'd366,
-              16'd401,16'd402,16'd4431,
-              16'd5110,16'd5111,16'd5631: begin
+              16'd401,16'd402,
+              16'd5631: begin
                 // scalar-64 int/bool ops (i64/u64 compares + arith +
                 // shifts + bitwise) take the shared g6lc_apu_alu64;
                 // everything else keeps the 32-bit int_alu path.
@@ -7452,13 +7775,14 @@ module g6lc_apu_shwave
                 end
               end
               // Any/All/IsNan/IsInf + BitReverse/BitCount — int_alu
-              154,155,156,157,204,205:
+              204,205:
                    begin wb_q <= int_alu;
                           wbm_q <= 4'((4'b1 << wbm_res) - 1);
                           st_q <= W_WB; end
               201,202,203: begin
-                wbm_q <= 4'((4'b1 << wbm_res) - 1);
-                st_q  <= W_BF0;
+                bf_go_q <= '1;
+                wbm_q   <= 4'((4'b1 << wbm_res) - 1);
+                st_q    <= W_BF0;
               end
               // {lo,hi} struct results pack flat-interleaved word
               // pairs (4/row): a 2-word scalar result needs comps 0-1
@@ -8111,9 +8435,10 @@ module g6lc_apu_shwave
                       st_q <= W_WB;
                     end
                   endcase
-                  // FindILsb / FindSMsb / FindUMsb (int, comb)
                   73, 74, 75: begin
-                    wb_q <= int_alu; st_q <= W_WB;
+                    ialu_go_q <= '1;
+                    wbm_q     <= 4'((4'b1 << wbm_res) - 1);
+                    st_q      <= W_IALU0;
                   end
                   // NMin / NMax: fpnew MINMAX is already NaN-
                   // suppressing (single NaN → the other operand; both
@@ -8644,7 +8969,28 @@ module g6lc_apu_shwave
           end
           W_CHX: begin
             for (int l = 0; l < LAN; l++)
-              chx_prod_q[l] <= chx_prod_w[l];
+              for (int k = 0; k < 8; k++) chx_p_q[l][k] <= chx_p_w[l][k];
+            st_q <= W_CHX1;
+          end
+          W_CHX1: begin
+            for (int l = 0; l < LAN; l++) begin
+              chx_n0_q[l] <= chx_p_q[l][0] + chx_p_q[l][1];
+              chx_n1_q[l] <= chx_p_q[l][2] + chx_p_q[l][3];
+              chx_n2_q[l] <= chx_p_q[l][4] + chx_p_q[l][5];
+              chx_n3_q[l] <= chx_p_q[l][6] + chx_p_q[l][7];
+            end
+            st_q <= W_CHX1B;
+          end
+          W_CHX1B: begin
+            for (int l = 0; l < LAN; l++) begin
+              chx_lo_q[l] <= chx_n0_q[l] + chx_n1_q[l];
+              chx_hi_q[l] <= chx_n2_q[l] + chx_n3_q[l];
+            end
+            st_q <= W_CHX1C;
+          end
+          W_CHX1C: begin
+            for (int l = 0; l < LAN; l++)
+              chx_prod_q[l] <= chx_lo_q[l] + chx_hi_q[l];
             st_q <= W_CHX2;
           end
           W_CHX2: begin
@@ -8855,7 +9201,7 @@ module g6lc_apu_shwave
                 if (lx_q == 9'd0) begin
                   bid_lix_q <= '0; bid_liy_q <= '0; bid_liz_q <= '0; bid_rdy_q <= 1'b1;
                 end else begin
-                  bid_q_q  <= 11'({wave_q, 3'b0} + {7'h0, ls_lane_q});
+                  bid_q_q  <= bi_inv_cur_w[10:0];
                   bid_r_q  <= '0;
                   bid_d_q  <= lx_q;
                   bid_i_q  <= 4'd0;
@@ -8957,9 +9303,8 @@ module g6lc_apu_shwave
               f_bi(ls_bi_id_q, ls_lane_q, ls_off_q[4:2]);
             ls_adv();
           end
-          W_BF0: begin
-            st_q <= W_BF1;
-          end
+          W_BF0:  st_q <= W_BF0B;
+          W_BF0B: st_q <= W_BF1;
           W_BF1: begin
             for (int l = 0; l < LAN; l++) for (int c = 0; c < VEC; c++) begin
               unique case (bf_mode_q[l])
@@ -8972,14 +9317,22 @@ module g6lc_apu_shwave
             end
             st_q <= W_WB;
           end
-          W_DOT0: begin
+          W_DOT0:  st_q <= W_DOT0B;
+          W_DOT0B: st_q <= W_DOT0C;
+          W_DOT0C: st_q <= W_DOT0D;
+          W_DOT0D: st_q <= W_DOT1;
+          W_DOT1: begin
             for (int l = 0; l < LAN; l++) begin
               wb_q[l][0] <= dot_res_w[l];
               wb_q[l][1] <= '0; wb_q[l][2] <= '0; wb_q[l][3] <= '0;
             end
             st_q <= W_WB;
           end
-          W_FCV0: begin
+          W_FCV0:  st_q <= W_FCV0B;
+          W_FCV0B: st_q <= W_FCV0C;
+          W_FCV0C: st_q <= W_FCV0D;
+          W_FCV0D: st_q <= W_FCV1;
+          W_FCV1: begin
             for (int l = 0; l < LAN; l++) begin
               if (opc_q == 16'd116) begin
                 for (int c = 0; c < VEC; c++)
@@ -9003,6 +9356,37 @@ module g6lc_apu_shwave
             end
             st_q <= W_WB;
           end
+          W_IALU0: st_q <= W_IALU1;
+          W_IALU1: st_q <= W_IALU;
+          W_IALU: begin
+            for (int l = 0; l < LAN; l++) begin
+              unique case (opc_q)
+                16'd336: begin
+                  wb_q[l][0] <= {31'h0, &eq336_all_w};
+                  wb_q[l][1] <= '0; wb_q[l][2] <= '0; wb_q[l][3] <= '0;
+                end
+                16'd342: begin
+                  wb_q[l][0] <= {28'h0, f_pop8(ialu_pop_bv_q[l])};
+                  wb_q[l][1] <= '0; wb_q[l][2] <= '0; wb_q[l][3] <= '0;
+                end
+                16'd4431: begin
+                  for (int c = 0; c < VEC; c++)
+                    wb_q[l][c] <= va_q[0][ialu_rot_src_q[l]][c];
+                end
+                16'd12: begin
+                  for (int c = 0; c < VEC; c++) begin
+                    wb_q[l][c] <= (ialu_msb_v_q[l][c] == 32'h0) ? 32'hFFFF_FFFF
+                                : (xnum_q == 7'd73) ? {27'h0, f_ctz32(ialu_msb_v_q[l][c])}
+                                                    : {27'h0, f_msb32(ialu_msb_v_q[l][c])};
+                  end
+                end
+                default: begin
+                  wb_q[l] <= ialu_res_q[l];
+                end
+              endcase
+            end
+            st_q <= W_WB;
+          end
           W_SGR: begin
             for (int c = 0; c < VEC; c++) begin
               if (ops_q[3][1:0] == 2'd2)
@@ -9013,7 +9397,7 @@ module g6lc_apu_shwave
               sgr_acc_q[c]             <= sgr_nxt_w[c];
               sgr_pref_q[sgr_l_q][c]   <= sgr_nxt_w[c];
             end
-            if (sgr_l_q == 3'd7) st_q <= W_SGRF;
+            if (sgr_l_q == 3'(LAN - 1)) st_q <= W_SGRF;
             else                 sgr_l_q <= sgr_l_q + 3'd1;
           end
           W_SGRF: begin
@@ -9033,7 +9417,8 @@ module g6lc_apu_shwave
           // with the row cache filled.  A hit fetches the record's
           // four 64-bit beats on a record-cache miss.  All exits write
           // ls_bind/ls_bsz/ls_bok and jump to dret_q.
-          W_DS0: begin
+          W_DS0: st_q <= W_DS0B;
+          W_DS0B: begin
             // {hit, row}.  The row is 57 bits once binding is 16
             // bits; an absent binding caches as a count==0 row.
             if (pdsc_hit_w) begin
@@ -9825,13 +10210,12 @@ module g6lc_apu_shwave
                 tu_isbc_q  <= txd_isbc_w;
                 tu_bcfmt_q <= tu_bcfmt_w;
                 if (tx_gi_q[1:0] == 2'd0) begin
-                  // Stage 1 of 2: latch per-lane row products & base+u_bytes
                   for (int g = 0; g < 4; g++) begin
-                    tu_prod_q[g]  <= tu_prod_w[g];
+                    for (int k = 0; k < 8; k++) tu_pp_q[g][k] <= tu_pp_w[g][k];
                     tu_ubase_q[g] <= tu_ubase_w[g];
                   end
                   tu_req_v_q <= 1'b0;
-                  st_q <= W_TUP;
+                  st_q <= W_TUP0;
                 end else begin
                   // continuation tap not covered by a quad: single lane0
                   tu_blk_q    <= {64'h0, 64'h0, 64'h0, tu_blk_w};
@@ -9845,7 +10229,27 @@ module g6lc_apu_shwave
                 st_q <= W_TXP;                 // probe with latched ta
             end
           end
-          // Stage 2 of 2: 1-adder ta + bound qualify -> launch W_TUQ
+          W_TUP0: begin
+            for (int g = 0; g < 4; g++) begin
+              tu_pn0_q[g] <= tu_pp_q[g][0] + tu_pp_q[g][1];
+              tu_pn1_q[g] <= tu_pp_q[g][2] + tu_pp_q[g][3];
+              tu_pn2_q[g] <= tu_pp_q[g][4] + tu_pp_q[g][5];
+              tu_pn3_q[g] <= tu_pp_q[g][6] + tu_pp_q[g][7];
+            end
+            st_q <= W_TUP0B;
+          end
+          W_TUP0B: begin
+            for (int g = 0; g < 4; g++) begin
+              tu_plo_q[g] <= tu_pn0_q[g] + tu_pn1_q[g];
+              tu_phi_q[g] <= tu_pn2_q[g] + tu_pn3_q[g];
+            end
+            st_q <= W_TUP0C;
+          end
+          W_TUP0C: begin
+            for (int g = 0; g < 4; g++)
+              tu_prod_q[g] <= tu_plo_q[g] + tu_phi_q[g];
+            st_q <= W_TUP;
+          end
           W_TUP: begin
             for (int g = 0; g < 4; g++) begin
               tu_blk_q[g] <= ({32'h0, tu_qta[g]} & ~64'hF);
@@ -10053,16 +10457,27 @@ module g6lc_apu_shwave
               jset(2, {1'b1, fpnew_pkg::RNE[2:0], 1'b1},
                    {2'd1, S_TX}, 7'h0, 7'h0, 1, 0, W_TXA2);
             end else begin
-              // fixed-point u16 path: acc_mip[c] += (wu*wv) * ch16 (0 33x33 Mul!)
               for (int c = 0; c < 4; c++) begin
-                if (tx_gm_q[tx_gi_q[2:0]] == 5'd1)
-                  tx_acc1_q[c] <= tx_acc1_q[c] + {7'h0, txa_prod_w[c]};
-                else
-                  tx_acc_q[c]  <= tx_acc_q[c]  + {7'h0, txa_prod_w[c]};
+                txa_lo_q[c] <= f_mul17x8_sa(tx_gw_q[tx_gi_q[2:0]], tx_ch_q[c][7:0]);
+                txa_hi_q[c] <= f_mul17x8_sa(tx_gw_q[tx_gi_q[2:0]], tx_ch_q[c][15:8]);
               end
-              tx_gi_q <= tx_gi_q + 4'd1;
-              st_q <= (tx_gi_q + 4'd1 >= tx_gn_q) ? W_TXR0 : W_TXT0;
+              st_q <= W_TXA1A;
             end
+          end
+          W_TXA1A: begin
+            for (int c = 0; c < 4; c++)
+              txa_prod_q[c] <= {8'h0, txa_lo_q[c]} + {txa_hi_q[c], 8'h0};
+            st_q <= W_TXA1B;
+          end
+          W_TXA1B: begin
+            for (int c = 0; c < 4; c++) begin
+              if (tx_gm_q[tx_gi_q[2:0]] == 5'd1)
+                tx_acc1_q[c] <= tx_acc1_q[c] + {7'h0, txa_prod_q[c]};
+              else
+                tx_acc_q[c]  <= tx_acc_q[c]  + {7'h0, txa_prod_q[c]};
+            end
+            tx_gi_q <= tx_gi_q + 4'd1;
+            st_q    <= (tx_gi_q + 4'd1 >= tx_gn_q) ? W_TXR0 : W_TXT0;
           end
           W_TXA2: begin                        // w_f = i2f(W) * 2^-24
             txfa_q[0] <= 32'h3380_0000;   // 2^-24 (gw<=2^16, mf<=2^8)
@@ -10918,7 +11333,7 @@ module g6lc_apu_shwave
               end else if (f8b_q == 5'd12) begin
                 f8b_q <= 5'd4;
                 f8d_q <= {31'h0, dead_q[wave_q][f8l_q]};
-              end else if (32'(wave_q) * LAN + {28'h0, f8l_q} + 1 >=
+              end else if (wave_base_w + {28'h0, f8l_q} + 1 >=
                            tot_q || f8l_q + 1 >= LAN) begin
                 // word1 done and no more lanes → the wave retires
                 wfin_q[wave_q] <= 1'b1;
@@ -11125,6 +11540,7 @@ module g6lc_apu_shwave
             st_q <= W_PH1;                       // result rm read issued
           end
           W_PH1: begin
+            phv_id_q <= phv_c[9:0];
             if (pi_q == 0 && ph_row_q == 0) wreg_q <= rm_idx[RI-1:0];
             if (pi_q >= ph_npi[2:0]) begin
               // no parent matched → the first pair's value is the
@@ -11287,7 +11703,7 @@ module g6lc_apu_shwave
             end else if (cf_fin) begin
               insns_q <= insns_q + 1;
               if (gfx_q == APU_SH_GFX_FS && fslate_q &&
-                  32'(wave_q) * LAN < tot_q) begin
+                  wave_base_w < tot_q) begin
                 // FS wave end: write the per-lane builtin-output slot
                 // (flags word1 / SampleMask word2 / word3=0; word0 is
                 // the shader's own FragDepth record store)
@@ -11568,7 +11984,8 @@ module g6lc_apu_shwave
           // runnable wave after wave_q wins; a wave parked at
           // OpControlBarrier is skipped until every live wave of the
           // workgroup has arrived (finished waves count as arrived).
-          W_SCHED: t_sched();               // SP2: pick lives in the task
+          W_SCHED:  st_q <= W_SCHED2;
+          W_SCHED2: t_sched();
           W_WG0: begin                           // workgroup start
             wfin_q <= '0; wbar_q <= '0;
             wave_q <= '0; init_i_q <= '0;
@@ -11647,12 +12064,28 @@ module g6lc_apu_shwave
     // old window at the edge; discard both returning and in-flight words.
     wire la_f0_commit = (st_q == W_F0) && la_fire;
     wire la_restart = (st_q == W_F1) || la_f0_commit || wb_la_fire_w;
+    wire [15:0] la_base_nxt_w = wb_la_fire_w
+        ? ((pick2_w < 0 || pick2_w == pick_nq) ? (wb_npc_w + la_wc_l)
+           : (pick2_w == int'(wave_q))         ? (pc_cur_q + wc_q)
+                                               : p2_pc_q)
+        : (((pick_nq >= 0) && (pick_nq != int'(wave_q)))
+           ? pc_q[pick_nq[RL-1:0]]
+           : (pc_cur_q + (la_f0_commit ? la_wc_l : prog_data_i[31:16])));
+    wire la_step_ok_w = (st_q != W_F0) && (st_q != W_F1) &&
+                        (st_q != W_LD0) && (st_q != W_LD1);
+    wire [1:0] la_step_sel_w = {la_restart, 1'b0} != 2'b00 ? 2'd0
+                             : (la_step_ok_w && la_can2_q) ? 2'd1
+                             : (la_fe_ok     && la_can1_q) ? 2'd2 : 2'd3;
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
-        la_base_q <= '0; la_idx_q <= '0; la_v_q <= 1'b0; la_fe_v_q <= 1'b0;
+        la_base_q <= '0; la_addr_q <= '0; la_addr_p1_q <= 16'd1;
+        la_idx_q  <= '0; la_idx_p1_q <= 6'd1; la_can2_q <= 1'b1; la_can1_q <= 1'b1;
+        la_v_q <= 1'b0; la_fe_v_q <= 1'b0;
         la_wp_q   <= '0; la_fill_q <= '0;
-        la_ncap_q <= '0; la_wc_l <= '0; la_opc_l <= '0;
-        la_full_p_q <= 1'b0; la_fc_q <= '0; la_mxwc_q <= '0;
+        la_ncap_q <= '0; la_ncap_z_q <= 1'b1;
+        for (int g = 0; g < 8; g++) begin la_ncap_g_q[g] <= '0; la_ncap_m1_g_q[g] <= 7'h7f; end
+        la_wc_l <= '0; la_wc_obs_l <= '0; la_opc_l <= '0;
+        la_cst_ok_q <= 1'b0; la_cst_oid_q <= '0;
         la_hc_q <= '0; la_agree_q <= '0; la_vc_q <= '0; la_dc_q <= '0;
         // TP3a-3b shadow decode reset
         la_d_q <= LA_D_IDLE; la_rc_v_q <= 1'b0;
@@ -11670,7 +12103,6 @@ module g6lc_apu_shwave
           oaux_l[k] <= '0; oid_l[k]  <= '0;
         end
         res_id_l <= '0; res_slot_l <= '0; ridx_l <= '0; raux_l <= '0;
-        for (int i = 0; i < OPB; i++) ops_l[i] <= '0;
         la_rf_k <= '0; la_rf_p <= '0; la_rf_pv <= 1'b0;
         for (int k = 0; k < 3; k++) va_l_v[k] <= 1'b0;
         for (int k = 0; k < 3; k++) va_l[k] <= '0;
@@ -11724,16 +12156,20 @@ module g6lc_apu_shwave
         la_cst_pv <= la_cst_issue;
         if (la_cst_issue) la_cst_p <= la_cst_k;
         if (!la_l_vld) begin
-          la_cst_k <= '0; la_cst_p <= '0;
-          // clear ocst_l_v per shadow window like va_l_v — otherwise a
-          // stale valid bit lets la_ops_rdy pass before THIS window's
-          // const read for slot k lands, committing the previous
-          // instruction's ocst_l[k].  Placed after the la_cst_pv capture
-          // so an in-flight capture this cycle still wins (conservative:
-          // a clobbered capture only loses readiness, never corrupts).
+          la_cst_k     <= '0;
+          la_cst_p     <= '0;
+          la_cst_ok_q  <= (!la_restart) && (la_d_q == LA_D_EVAL) && la_hit_w &&
+                          (rc_row_l.nva != 3'd0) && (rc_row_l.otag[1:0] == APU_SH_RT_CONST);
+          la_cst_oid_q <= rc_row_l.oid[9:0];
           for (int k = 0; k < 3; k++) ocst_l_v[k] <= 1'b0;
         end else if (la_cst_win && (la_cst_k < 3'd3)) begin
-          la_cst_k <= la_cst_k + 3'd1;
+          la_cst_k     <= la_cst_k + 3'd1;
+          la_cst_ok_q  <= !la_restart && ((la_cst_k + 3'd1) < 3'd3) &&
+                          ((la_cst_k + 3'd1) < nva_l) &&
+                          (otag_l[(la_cst_k < 3'd2) ? (la_cst_k + 3'd1) : 3'd0] == APU_SH_RT_CONST);
+          la_cst_oid_q <= oid_l[(la_cst_k < 3'd2) ? (la_cst_k + 3'd1) : 3'd0];
+        end else if (la_restart) begin
+          la_cst_ok_q <= 1'b0;
         end
         la_rc_v_q <= la_rc_req;
         // TP3a-3d same-wave RAW closure: capture the ACTUAL RF write
@@ -11771,57 +12207,44 @@ module g6lc_apu_shwave
             end
           end
         end
-        if (la_restart) begin
-          // WB can skip both fetch states. If pick2 returns to the retiring
-          // wave, its PC write is not visible yet; forward the advanced PC.
-          if (wb_la_fire_w) begin
-            if (pick2_w < 0 || pick2_w == pick_nq)
-              la_base_q <= wb_npc_w + la_wc_l;
-            else if (pick2_w == int'(wave_q))
-              la_base_q <= pc_q[wave_q] + wc_q;
-            else
-              la_base_q <= pc_q[pick2_w[RL-1:0]];
-          end else begin
-            la_base_q <= ((pick_nq >= 0) && (pick_nq != int'(wave_q)))
-                         ? pc_q[pick_nq[RL-1:0]]
-                         : pc_q[wave_q] + (la_f0_commit ? la_wc_l : prog_data_i[31:16]);
+        unique case (la_step_sel_w)
+          2'd0: begin
+            la_base_q    <= la_base_nxt_w;
+            la_addr_q    <= la_base_nxt_w;
+            la_addr_p1_q <= la_base_nxt_w + 16'd1;
+            la_idx_q     <= '0;
+            la_idx_p1_q  <= 6'd1;
+            la_can2_q    <= 1'b1;
+            la_can1_q    <= 1'b1;
+            la_ncap_q    <= '0; la_ncap_z_q <= 1'b1;
+            for (int g = 0; g < 8; g++) begin la_ncap_g_q[g] <= '0; la_ncap_m1_g_q[g] <= 7'h7f; end
+            la_wc_l <= '0; la_wc_obs_l <= '0; la_opc_l <= '0;
+            if (!wb_la_fire_w && la_l_vld && (la_base_q == pc_cur_q) &&
+                (la_agree_q != 16'hffff))
+              la_agree_q <= la_agree_q + 1'b1;
+            la_d_q     <= LA_D_REQ;
+            la_l_vld   <= 1'b0;
+            la_wn_q    <= 2'd0;
+            wb_fwd_v_q <= 1'b0;
           end
-          la_idx_q <= '0;
-          la_ncap_q <= '0; la_wc_l <= '0; la_opc_l <= '0;
-          // TP3a-3b: la_base_q now names N+1 — (re)arm the shadow decode
-          // for it and drop any stale *_l validity until the new eval.
-          // Agreement probe (pre-update values): if the lookahead target
-          // still equals the pc being decoded AND *_l held a valid decode,
-          // the shadow decode described THIS live instruction.
-          if (!wb_la_fire_w && la_l_vld && (la_base_q == pc_q[wave_q]) &&
-              (la_agree_q != 16'hffff))
-            la_agree_q <= la_agree_q + 1'b1;
-          la_d_q   <= LA_D_REQ;
-          la_l_vld <= 1'b0;
-          // per-instruction write-dest reset: the lookahead window for the
-          // NEXT instruction opens here, so la_wn_q/la_wd* must describe
-          // only the instruction about to execute (its writes latch during
-          // execute, consumed at the following W_F0 same-wave check).
-          la_wn_q  <= 2'd0;
-          wb_fwd_v_q <= 1'b0;
-        end else if (la_ok && (la_idx_q < ((1 << LA_SPAN) - 2))) begin
-          // TP3a-3e: step the fetch pair base by 2 words — prog_data_i
-          // (port 0) and prog_data2_i (port 1, la_addr+1) cover
-          // la_idx_q..la_idx_q+1 each la_ok cycle.  la_idx_q tops out at
-          // LA_SPAN-2 so port 1's la_addr+1 stays inside the LA_SPAN-word
-          // window; it saturates there (keeps re-reading the tail pair,
-          // harmless — ops_l writes are bounded by OPB).
-          la_idx_q <= la_idx_q + 6'd2;
-        end else if (la_fe_ok && (la_idx_q < ((1 << LA_SPAN) - 1))) begin
-          // TP3a-3f: during W_LD0/W_LD1 port 1 alone streams N+1's words at
-          // la_addr (prog_addr2_o = la_addr + la_ok = la_addr here), one per
-          // cycle.  la_idx_q steps by 1 so the front-end stream tiles
-          // seamlessly into the execute pair that follows (la_idx_q is the
-          // unified next-word offset; la_ncap_q tracks the same position on
-          // the capture side via la_fe_v_q/la_v_q).  Guard keeps la_idx_q
-          // < LA_SPAN so port 1's la_addr never leaves the window.
-          la_idx_q <= la_idx_q + 6'd1;
-        end
+          2'd1: begin
+            la_idx_q     <= la_idx_q + 6'd2;
+            la_idx_p1_q  <= la_idx_q + 6'd3;
+            la_can2_q    <= (la_idx_q < 6'((1 << LA_SPAN) - 4));
+            la_can1_q    <= (la_idx_q < 6'((1 << LA_SPAN) - 3));
+            la_addr_q    <= la_addr_q    + 16'd2;
+            la_addr_p1_q <= la_addr_p1_q + 16'd2;
+          end
+          2'd2: begin
+            la_idx_q     <= la_idx_q + 6'd1;
+            la_idx_p1_q  <= la_idx_q + 6'd2;
+            la_can2_q    <= (la_idx_q < 6'((1 << LA_SPAN) - 3));
+            la_can1_q    <= (la_idx_q < 6'((1 << LA_SPAN) - 2));
+            la_addr_q    <= la_addr_q    + 16'd1;
+            la_addr_p1_q <= la_addr_p1_q + 16'd1;
+          end
+          default: ;
+        endcase
         // TP3a-3b shadow decode: capture N+1's row+valid then eval hit.
         // Asymmetric capture — rc_vld_w is COMBINATIONAL rcv_q[rc_idx], so
         // it is only N+1's while la_rc_req holds rc_idx=la_base (REQ); the
@@ -11882,62 +12305,72 @@ module g6lc_apu_shwave
         if (la_restart) begin
           // Ignore the last response from the previous PC window.
         end else if (la_v_q) begin
-          // TP3a-3e: prog_data_i/prog_data2_i are the 2-word pair at
-          // la_addr = la_base+la_idx_q (la_idx_q steps by 2, so the pair
-          // covers la_idx_q..la_idx_q+1).  prog_data_i is push-ordinal
-          // la_ncap_q and prog_data2_i ordinal la_ncap_q+1; ordinal 0 is
-          // the instruction word and ordinal p>=1 is operand word
-          // ops_l[p-1] (= prog word la_base+p).  ops_l[k] is consumed only
-          // for k+1<la_wc_l, so capturing within OPB bounds unconditionally
-          // is safe — la_wc_l is not yet valid during the first pair's
-          // word B.  la_ncap_q counts words (+=2/pair) and saturates so a
-          // long execute window can never wrap it back to a small value.
           la_fifo[la_wp_q]        <= prog_data_i;
           la_fifo[la_wp_q + 6'd1] <= prog_data2_i;
-          la_wp_q   <= la_wp_q + 6'd2;
-          la_fill_q <= (la_fill_q > 16'hfffd) ? 16'hffff
-                                              : la_fill_q + 16'd2;
-          if (la_ncap_q == 7'd0) begin
-            la_wc_l  <= prog_data_i[31:16];
-            la_opc_l <= prog_data_i[15:0];
-          end else if ((la_ncap_q - 7'd1) < 7'(OPB)) begin
-            // word A: operand index la_ncap_q-1 (odd slots)
-            ops_l[la_ncap_q - 7'd1] <= prog_data_i;
+          la_wp_q     <= la_wp_q + 6'd2;
+          la_fill_q   <= (la_fill_q > 16'hfffd) ? 16'hffff : la_fill_q + 16'd2;
+          la_ncap_z_q <= 1'b0;
+          if (la_ncap_z_q) begin
+            la_wc_l     <= prog_data_i[31:16];
+            la_wc_obs_l <= prog_data_i[31:16];
+            la_opc_l    <= prog_data_i[15:0];
           end
-          // word B: operand index la_ncap_q (even slots); ordinal
-          // la_ncap_q+1 >= 1 always, so this is always an operand word.
-          if (la_ncap_q < 7'(OPB)) ops_l[la_ncap_q] <= prog_data2_i;
-          if (la_ncap_q <= 7'h7d) la_ncap_q <= la_ncap_q + 7'd2;
-          else                    la_ncap_q <= 7'h7f;
+          if (la_ncap_q <= 7'h7d) begin
+            la_ncap_q <= la_ncap_q + 7'd2;
+            for (int g = 0; g < 8; g++) begin
+              la_ncap_g_q[g]    <= la_ncap_q + 7'd2;
+              la_ncap_m1_g_q[g] <= la_ncap_q + 7'd1;
+            end
+          end else begin
+            la_ncap_q <= 7'h7f;
+            for (int g = 0; g < 8; g++) begin
+              la_ncap_g_q[g]    <= 7'h7f;
+              la_ncap_m1_g_q[g] <= 7'h7e;
+            end
+          end
         end else if (la_fe_v_q) begin
-          // TP3a-3f: front-end single-word capture.  During W_LD0/W_LD1
-          // prog_addr2_o = la_addr so prog_data2_i is N+1's word at ordinal
-          // la_ncap_q (la_idx_q advanced +1 on la_fe_ok, keeping la_ncap_q
-          // and la_idx_q on the same stream position).  It maps exactly
-          // like pair word A: ordinal 0 = instruction word, ordinal p>=1 =
-          // operand word ops_l[p-1].  la_v_q and la_fe_v_q are the delayed
-          // la_ok/la_fe_ok and are never both 1, so this never double-pushes.
           la_fifo[la_wp_q] <= prog_data2_i;
-          la_wp_q   <= la_wp_q + 6'd1;
-          la_fill_q <= (la_fill_q > 16'hfffe) ? 16'hffff
-                                              : la_fill_q + 16'd1;
-          if (la_ncap_q == 7'd0) begin
-            la_wc_l  <= prog_data2_i[31:16];
-            la_opc_l <= prog_data2_i[15:0];
-          end else if ((la_ncap_q - 7'd1) < 7'(OPB)) begin
-            ops_l[la_ncap_q - 7'd1] <= prog_data2_i;
+          la_wp_q     <= la_wp_q + 6'd1;
+          la_fill_q   <= (la_fill_q > 16'hfffe) ? 16'hffff : la_fill_q + 16'd1;
+          la_ncap_z_q <= 1'b0;
+          if (la_ncap_z_q) begin
+            la_wc_l     <= prog_data2_i[31:16];
+            la_wc_obs_l <= prog_data2_i[31:16];
+            la_opc_l    <= prog_data2_i[15:0];
           end
-          if (la_ncap_q != 7'h7f) la_ncap_q <= la_ncap_q + 7'd1;
+          if (la_ncap_q != 7'h7f) begin
+            la_ncap_q <= la_ncap_q + 7'd1;
+            for (int g = 0; g < 8; g++) begin
+              la_ncap_g_q[g]    <= la_ncap_q + 7'd1;
+              la_ncap_m1_g_q[g] <= la_ncap_q;
+            end
+          end
         end
-        // observational coverage: count each completed-instruction capture
-        // (rising edge of la_full_w) and track the deepest valid wc seen —
-        // proves multi-operand streams are actually being prefetched.
+      end
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) begin
+        la_full_p_q <= 1'b0; la_fc_q <= '0; la_mxwc_q <= '0;
+      end else begin
         la_full_p_q <= la_full_w;
         if (la_full_w && !la_full_p_q && la_fc_q != 16'hffff)
           la_fc_q <= la_fc_q + 1'b1;
-        if ((la_wc_l >= 16'd1) && (la_wc_l <= 16'(OPB) + 16'd1) &&
-            (la_wc_l > la_mxwc_q))
-          la_mxwc_q <= la_wc_l;
+        if ((la_wc_obs_l >= 16'd1) && (la_wc_obs_l <= 16'(OPB) + 16'd1) &&
+            (la_wc_obs_l > la_mxwc_q))
+          la_mxwc_q <= la_wc_obs_l;
+      end
+    end
+    for (genvar gol = 0; gol < OPB; gol++) begin : g_ops_l_slot
+      localparam int GGRP = gol / 8;
+      wire hit_p1_w = !la_restart && la_v_q && (la_ncap_m1_g_q[GGRP] == 7'(gol));
+      wire hit_p2_w = !la_restart && ((la_v_q && (la_ncap_g_q[GGRP] == 7'(gol))) ||
+                                      (la_fe_v_q && (la_ncap_m1_g_q[GGRP] == 7'(gol))));
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni) begin
+          ops_l[gol] <= '0;
+        end else if (hit_p1_w || hit_p2_w) begin
+          ops_l[gol] <= hit_p1_w ? prog_data_i : prog_data2_i;
+        end
       end
     end
 

@@ -298,16 +298,8 @@ module g6lc_apu_vgsys
       // ALLOC_PRIV carve base (vsi_q) and rec_en_i its valid strobe,
       // both driven by vgtop from rast once S_ALLOC_W latches them.
       .rec_base_i({32'h0, vg_scratch_base}), .rec_en_i(vg_scratch_valid),
-      // TP5 vertex cache: second tc_sram window parallel to the record
-      // carve.  The rasteriser's ALLOC_PRIV region now spans the 64 KiB
-      // record carve PLUS the vertex window appended at +64 KiB, so the
-      // vertex base is scratch_base + APU_REC_CARVE_BYTES — derived here
-      // from the same vg_scratch_base that feeds rec_base_i (no new
-      // up-plumb port).  vtx_en_i reuses the scratch valid strobe,
-      // qualified by VtxCacheEntries!=0; 0 entries = no cells + window
-      // never matches = bit-identical.
-      .vtx_base_i({32'h0, vg_scratch_base} +
-                  64'(g6lc_apu_pkg::APU_REC_CARVE_BYTES)),
+      // TP5 follows the whole scratch allocation, not the record SRAM prefix.
+      .vtx_base_i(apu_mp_vtx_base(vg_scratch_base)),
       .vtx_en_i(vg_scratch_valid && (VtxCacheEntries != 0)),
       .axi_req_o(mem_axi_req), .axi_rsp_i(mem_axi_rsp),
       .outstanding_o(mem_outst), .fault_cnt_o(fault_cnt_o),

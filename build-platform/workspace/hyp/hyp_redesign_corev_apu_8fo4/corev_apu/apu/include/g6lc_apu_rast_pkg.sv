@@ -71,6 +71,7 @@ package g6lc_apu_rast_pkg;
     logic              fs_late;              // FS writes FragDepth or may kill/demote -> late-Z in the ROP
     logic              fs_fdepth;            // FS declares FragDepth out -> slot8 word0 is the depth source
     logic              fs_ordered;           // pinned FS requires ordered, complete pixel quads
+    logic              fs_skip_coord;        // Pinned FS does not declare FragCoord; zero keeps slot 0.
     logic              no_fs;                // VS-only pipeline: no fragment stage (depth-only draw)
     logic              vs_sidefx;            // TP5: VS module may side-effect globally -> vertex reuse unsafe
     logic              vs_ptsz;              // lgpt: VS writes gl_PointSize -> VS-out record slot 9 is fresh
@@ -174,7 +175,7 @@ package g6lc_apu_rast_pkg;
   // scratch rings carved once from the private arena (vgpages ALLOC_PRIV), in this order, each 64 B aligned:
   //   vs_in  VS_BATCH*ATTR_STRIDE, vs_out VS_BATCH*VARY_STRIDE, fs_in FS_BATCH*VARY_STRIDE, fs_out FS_BATCH*ATTR_STRIDE,
   //   fs_bary FS_BATCH*32 (BaryCoordKHR/NoPerspKHR), fs_pervtx FS_BATCH*8*48 (PerVertexKHR), tess/gs rings
-  localparam int unsigned APU_RAST_SCRATCH_BYTES = 131072;
+  localparam int unsigned APU_RAST_SCRATCH_BYTES = g6lc_apu_mp_pkg::APU_MP_RAST_SCRATCH_BYTES;
 
   // Wave-10B: shared post-setup triangle descriptor broadcast Pipe0->peers.
   // Pipe 0 runs primitive assembly + clip + edge/area setup + the 1/area

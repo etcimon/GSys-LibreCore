@@ -1,5 +1,8 @@
 // Copyright 2026 Etienne Cimon
 // SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-GSys-Commercial
+// Modified by: Etienne Cimon (multi-channel drain-during-flush: committed
+//   AXI beats buffered in the skid now drain to their bound slice instead
+//   of being wiped, so a flush can no longer strand Storamic quiescence).
 //
 // Seam-3/3b multi-channel memory crossbar: MemChannels independent
 // g6lc_apu_apmem slices behind address-interleaved AXI channels.
@@ -167,11 +170,32 @@ module g6lc_apu_apmem_cluster
       for (int p = 0; p < N; p++) begin
         req_head[p] = sk_rd_q[p] ? sk_mem_q[1][p] : sk_mem_q[0][p];
         // a buffered-but-unforwarded skid beat is pending work, so the
-        // cluster is not idle until every skid drains (idle_o feeds the
-        // post-flush drain_q lock).
+        // cluster is not idle (idle_o) until every skid drains.  Note
+        // idle_o is NOT what holds drain_q — the drain lock waits on the
+        // per-slice &ch_idle only, so skid remnants are discarded on the
+        // final slice-idle edge rather than extending the drain.
         sk_pend[p]  = (sk_cnt_q[p] != 2'd0);
       end
     end
+
+    // ---- post-flush drain lock (declared before g_ch: the slices see
+    // `draining`, not raw flush_i) --------------------------------------
+    // flush_i drops selected-but-unissued requests, but a write burst
+    // whose AW is already on the wire is irrevocable — its remaining W
+    // beats must still reach a slice or Storamic quiescence is stranded.
+    // `draining` therefore stays high from flush_i until EVERY slice
+    // reports idle: the slices keep their flush semantics (drop fresh
+    // headers, accept only committed bw_acc/cbw_acc payload) while the
+    // skid forwards buffered beats to the bound ready channel.  Only on
+    // the final all-idle edge are unissued skid remnants discarded.
+    // Trade-off vs. the old instant skid wipe: flush now waits for the
+    // committed beats to drain instead of dropping them, in exchange for
+    // never losing an accepted AXI beat.  There is NO latency bound on
+    // this drain — under arbitrary AXI backpressure the slices can hold
+    // `draining` (and thus flush_i into every slice) high for an
+    // unbounded number of cycles until the committed work retires.
+    logic drain_q;
+    wire   draining = flush_i | drain_q;
 
     for (genvar c = 0; c < MemChannels; c++) begin : g_ch
       g6lc_apu_apmem #(.Enable(1'b1), .N(N),
@@ -180,7 +204,7 @@ module g6lc_apu_apmem_cluster
                        .MemOutstPerPort(MemOutstPerPort),
                        .SramEn((c == 0) ? 1'b1 : 1'b0)) i_ch (
         .clk_i(clk_i), .rst_ni(rst_ni), .testmode_i(testmode_i),
-        .flush_i(flush_i),
+        .flush_i(draining),
         .req_valid_i(ch_req_v[c]), .req_ready_o(ch_rdy[c]), .req_i(req_head),
         .rsp_valid_o(ch_rsp_v[c]), .rsp_o(ch_rsp[c]),
         .guest_base_i(guest_base_i), .guest_bytes_i(guest_bytes_i),
@@ -243,20 +267,13 @@ module g6lc_apu_apmem_cluster
     end
     assign fault_cnt_o = fcnt_out_q;
 
-    // ---- post-flush drain lock ----------------------------------------
-    // flush_i drops selected-but-unissued requests while committed AXI
-    // work drains — the per-port counters below are cleared on flush, so
-    // a still-draining committed transaction could otherwise see a new
-    // post-flush request bind the OTHER channel and collide on the
-    // aggregated rsp stream.  drain_q holds every port on its last-bound
-    // channel (carve requests wait — they must land on ch0) until ALL
-    // slices report idle, i.e. until no response can still be in flight.
-    // The SoC's RFlush protocol already holds flush until !mem_outst, so
-    // this only adds a bounded accept stall around the flush boundary.
-    logic drain_q;
+    // drain_q/draining are declared before g_ch (the slices' flush_i).
+    // Hold until every SLICE is idle (&ch_idle), deliberately excluding
+    // the skid: skid beats with unissued work are discarded on the final
+    // idle edge rather than extending the drain.
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) drain_q <= 1'b0;
-      else         drain_q <= flush_i | (drain_q & ~idle_o);
+      else         drain_q <= flush_i | (drain_q & ~(&ch_idle));
     end
 
     // ---- per-port channel binding + forwarding ----------------------
@@ -329,13 +346,17 @@ module g6lc_apu_apmem_cluster
       // the non-ch0 carve stall, so p_eff is don't-care there).
       wire [CHW-1:0] p_eff = p_idle ? p_chdes : (p_carve ? '0 : p_ch_q);
 
-      // drain override: while drain_q is set every non-carve request
-      // stays on the port's last-bound channel (ordering vs the
-      // still-draining committed work); carve requests are stalled —
-      // they must land on ch0 and ch0 may still carry the port's
-      // committed transaction, so they wait for the global drain.
-      wire        p_can_d = drain_q ? ~p_carve : p_can;
-      wire [CHW-1:0] p_eff_d = drain_q ? p_ch_q : p_eff;
+      // drain override: while draining every skid head is forwarded to
+      // the port's last-bound channel (ordering vs the still-draining
+      // committed work).  The bound slice — itself in flush — accepts
+      // only committed bw_acc/cbw_acc payload, so a fresh header pushed
+      // during the drain cannot be committed there; it is NOT re-selected
+      // to another channel — it sits in the skid until the all-idle edge
+      // discards it (sk_rdy also refuses new pushes unless the bound
+      // slice can take the beat).  A carve request is never mis-routed
+      // because a non-ch0 bound slice cannot accept it under flush.
+      wire        p_can_d = draining | p_can;
+      wire [CHW-1:0] p_eff_d = draining ? p_ch_q : p_eff;
 
       // forwarding: only the effective channel sees the skid head, and
       // only while the port may proceed on it.  sk_cnt_q!=0 is the
@@ -386,8 +407,20 @@ module g6lc_apu_apmem_cluster
       // condition: a single comb source off the registered sk_cnt_q so
       // enq never traverses the req_ready_o output port (an output
       // logic bit driven by continuous assign does not reliably feed
-      // back into this port's own sequential logic).
-      wire        sk_rdy  = (sk_cnt_q[p] < 2'd2);
+      // back into this port's own sequential logic).  Normal operation
+      // keeps sk_rdy purely registered (sk_cnt_q<2) — no combinational
+      // path from any slice's ch_rdy back to the requester.
+      // While draining, sk_rdy instead requires the skid EMPTY and the
+      // bound slice (p_ch_q) ready via tail_ready — a committed beat is
+      // never pushed into a skid that cannot drain it before the
+      // all-idle edge (which would discard it).  Unrolled OR over
+      // constant channel indices: no variable unpacked index into ch_rdy.
+      wire [MemChannels-1:0] tail_ready;
+      for (genvar c = 0; c < MemChannels; c++) begin : g_tail_ready
+        assign tail_ready[c] = (p_ch_q == CHW'(c)) && ch_rdy[c][p];
+      end
+      wire        sk_rdy  = draining ? ((sk_cnt_q[p] == 2'd0) && (|tail_ready))
+                                     : (sk_cnt_q[p] < 2'd2);
       assign req_ready_o[p] = sk_rdy;
       wire        p_wb     = p_we & (p_beats >= 4'd2);  // write burst
       wire        p_newtx  = p_acc & (!p_wb |  p_bln_oh_q[0]);
@@ -411,11 +444,12 @@ module g6lc_apu_apmem_cluster
           sk_cnt_q[p] <= 2'd0;
           sk_rd_q[p]  <= 1'b0;
           sk_wr_q[p]  <= 1'b0;
-        end else if (flush_i) begin
-          // flush drops every selected-but-unissued request buffered in
-          // the skid (committed AXI work drains under the flush exactly
-          // as before; p_ch_q survives for the drain binding).  rd/wr
-          // are reset together so the empty invariant rd==wr holds.
+        end else if (draining && (&ch_idle)) begin
+          // Drain complete: every slice is idle, so any skid beat still
+          // buffered was never committed — discard it (rd/wr reset
+          // together so the empty invariant rd==wr holds).  While
+          // draining with slices still busy the skid keeps its usual
+          // push/pop and forwards committed beats; it is NOT wiped here.
           sk_cnt_q[p] <= 2'd0;
           sk_rd_q[p]  <= 1'b0;
           sk_wr_q[p]  <= 1'b0;
@@ -455,23 +489,23 @@ module g6lc_apu_apmem_cluster
         endcase
       end
       always_ff @(posedge clk_i or negedge rst_ni) begin
-        if (!rst_ni)      p_inf_q <= '0;
-        else if (flush_i) p_inf_q <= '0;
+        if (!rst_ni)       p_inf_q <= '0;
+        else if (draining) p_inf_q <= '0;
         else if (p_newtx ^ (p_rsplst & (|p_inf_q)))
           p_inf_q <= p_newtx ? p_inf_p1_w : p_inf_m1_w;
       end
       for (genvar gbo = 0; gbo < 16; gbo++) begin : g_bln_oh
         wire nxt_sh = (gbo == 15) ? 1'b0 : p_bln_oh_q[gbo + 1];
         always_ff @(posedge clk_i or negedge rst_ni) begin
-          if (!rst_ni)                             p_bln_oh_q[gbo] <= (gbo == 0);
-          else if (flush_i || p_rsplst)            p_bln_oh_q[gbo] <= (gbo == 0);
+          if (!rst_ni)                       p_bln_oh_q[gbo] <= (gbo == 0);
+          else if (draining || p_rsplst)     p_bln_oh_q[gbo] <= (gbo == 0);
           else if (p_acc && p_wb && p_bln_oh_q[0]) p_bln_oh_q[gbo] <= p_bln_init_oh[gbo];
           else if (p_beat)                         p_bln_oh_q[gbo] <= nxt_sh;
         end
       end
       always_ff @(posedge clk_i or negedge rst_ni) begin
         if (!rst_ni)               p_ch_q <= '0;
-        else if (p_acc && p_idle)  p_ch_q <= p_eff_d;
+        else if (p_acc && p_idle && !draining) p_ch_q <= p_eff_d;
       end
 
     end

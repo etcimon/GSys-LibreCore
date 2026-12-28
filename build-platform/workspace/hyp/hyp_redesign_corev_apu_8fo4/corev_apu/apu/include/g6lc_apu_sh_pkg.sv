@@ -180,6 +180,19 @@ package g6lc_apu_sh_pkg;
   localparam int unsigned APU_SH_FSIN_BARY    = 144;  // BaryCoordKHR vec3
   localparam int unsigned APU_SH_FSIN_BARYNP  = 156;  // BaryCoordNoPerspKHR vec3
   localparam int unsigned APU_SH_FSIN_POINTCOORD = 168; // PointCoord vec2 {s,t}
+  // Counts are 32-bit Vulkan operands but the execution grid is 16-bit.
+  // Check before striping: no core may start a slice of an invalid grid.
+  function automatic logic apu_sh_grid_valid(input logic [255:0] imm, input logic has_base);
+    logic [2:0] valid;
+    for (int i = 0; i < 3; i++) begin
+      logic [31:0] first, count;
+      first = has_base ? imm[32*i +: 32] : 32'd0;
+      count = has_base ? imm[96 + 32*i +: 32] : imm[32*i +: 32];
+      valid[i] = !(|first[31:16]) && !(|count[31:16]) &&
+                 ({1'b0,first[15:0]} + {1'b0,count[15:0]} <= 17'd65535);
+    end
+    return &valid;
+  endfunction
   // graphics wave work (issued by the raster engine on the shcore work port; pseudo-ctypes outside the VN range)
   localparam logic [31:0] APU_SH_WORK_VS  = 32'hF000_0001;  // imm[0]=lane count, imm[1]=in_base, imm[2]=out_base, imm[3]=vbase, imm[4]=instance
   localparam logic [31:0] APU_SH_WORK_FS  = 32'hF000_0002;  // imm[0]=lane count, imm[1]=in_base, imm[2]=out_base
@@ -399,6 +412,7 @@ package g6lc_apu_sh_pkg;
     // Output (slot-8 word0 carries a shader-written FragDepth)
     logic        fs_fdepth;
     logic        fs_ordered;  // entry.word3[25]: requires complete raster quads
+    logic        fs_skip_coord; // Positive proof from FS scan: no FragCoord input (not an SRAM flag).
     // fragmentShaderBarycentric: entry.word3[24] — the FS module
     // declares BaryCoordKHR or BaryCoordNoPerspKHR → the rasterizer
     // emits the 24 B barycentric payload at FS-in record +144

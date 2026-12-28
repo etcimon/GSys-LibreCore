@@ -113,13 +113,13 @@ module g6lc_apu_vndec
 
     typedef enum logic [4:0] {
       StIdle, StHdrType, StHdrFlags, StOpF, StOp,
-      StW1, StW2Lo, StW2Hi, StW3, StBlobChk, StBPay,
-      StPnLo, StPnHi, StPnSt, StPnScan, StPnPop,
+      StW1, StW2Lo, StW2Hi, StW3, StArrChk, StBlobPrep, StBlobChk, StBPay,
+      StPnLo, StPnHi, StPnSt, StPnScanF, StPnScan, StPnPop,
       StArrSkipF, StArrSkip, StDone
     } state_e;
 
     state_e        state_q;
-    logic [15:0]   base_q, len_q, pos_q, mpc_q;
+    logic [15:0]   base_q, len_q, pos_q, pos_sh_q, mpc_q;
     apu_vn_op_t    rec_q;
     // unpacked record arrays live outside rec_q: Verilator cannot take a
     // variable index into an unpacked array field of an unpacked struct.
@@ -152,10 +152,22 @@ module g6lc_apu_vndec
     logic [31:0]   payw_q;
     logic [16:0]   bpay_rem_q;
     logic [33:0]   blob_wn_q;
-    logic          blob_ovf_q;
+    logic          blob_ovf_q, blob_meta_bad_q, blob_len_bad_q, blob_wn_nz_q;
+    logic [16:0]   blob_end_q;
+    logic          tmp_z_q, arr_rom_ok_q, tmp_arr_ok_q, chain_end_q, chain_hit_q;
+    logic          w1_const_ok_q, pn_push_en0_q, pn_push_en1_q, pn_sp_ovf_q;
+    logic          skip_mpc_bad_q, skip_is_arr_q, skip_is_end_q;
+    logic [15:0]   pn_top_body_q;
+    logic [31:0]   w1_const_q;
+    logic          pay_u32_q, pay_u64_q, pay_hnd_q, pay_ptr_q, pay_arr_q, hnd_allow0_q;
+    logic          skip_bad_q, loop_top_gt1_q, skip_d_one_q;
+    logic          blob_idx_ok_q;
+    logic [APU_VN_BLOBMETA_AW-1:0] blob_idx_q;
+    logic [15:0]   skip_pos_q;
+    logic [31:0]   arr_max_q;
 
     // H-RL4 registered ROM word (decouples 2000-entry APU_VN_DEC_ROM from cs_re_o & decode!)
-    logic [47:0]   rom_q;
+    logic [47:0]   rom_q, chain_w_q;
     logic [7:0]    rom_op, rom_a;
     logic [31:0]   rom_b;
     assign rom_op = rom_q[47:40];
@@ -163,8 +175,7 @@ module g6lc_apu_vndec
     assign rom_b  = rom_q[31:0];
 
     logic [47:0]   chain_w;
-    assign chain_w = 32'(scan_q) < APU_VN_CHAIN_WORDS
-                     ? APU_VN_CHAIN[scan_q[APU_VN_CHAIN_AW-1:0]] : 48'h0;
+    assign chain_w = chain_w_q;
 
     logic [15:0]   ent_mpc;
     // consumed in StHdrFlags: rdata there is the flags word, so the
@@ -175,9 +186,8 @@ module g6lc_apu_vndec
     // BLOB product: exact 8-bit shift-add tree pre-registered on StW2Lo->StW2Hi
     // (rom_b and tmp_q are both settled before StW2Hi's hi-word read issues!)
     logic [31:0]   blob_meta, blob_meta_q;
-    assign blob_meta = rom_b < APU_VN_BLOBMETA_WORDS
-                       ? APU_VN_BLOBMETA[rom_b[APU_VN_BLOBMETA_AW-1:0]] : 32'h0;
-    wire [7:0]  bm_e = blob_meta[7:0];
+    assign blob_meta = blob_idx_ok_q ? APU_VN_BLOBMETA[blob_idx_q] : 32'h0;
+    wire [7:0]  bm_e = blob_meta_q[7:0];
     wire [39:0] bm_lo0 = (bm_e[0] ? {8'h0, tmp_q}       : 40'h0) + (bm_e[1] ? {7'h0, tmp_q, 1'b0} : 40'h0);
     wire [39:0] bm_lo1 = (bm_e[2] ? {6'h0, tmp_q, 2'b0} : 40'h0) + (bm_e[3] ? {5'h0, tmp_q, 3'b0} : 40'h0);
     wire [39:0] bm_hi0 = (bm_e[4] ? {4'h0, tmp_q, 4'b0} : 40'h0) + (bm_e[5] ? {3'h0, tmp_q, 5'b0} : 40'h0);
@@ -188,9 +198,11 @@ module g6lc_apu_vndec
       if (!rst_ni) begin
         blob_meta_q <= '0;
         bm_sum_q    <= '0;
-      end else if (state_q == StW2Lo && cons_q && !rd_pend_q) begin
-        blob_meta_q <= blob_meta;
-        bm_sum_q    <= bm_sum;
+      end else begin
+        if (state_q == StOp)
+          blob_meta_q <= blob_meta;
+        if (state_q == StW2Lo && cons_q && !rd_pend_q)
+          bm_sum_q <= bm_sum;
       end
     end
     wire        bm_ovf = (|cs_rdata_i) && (|blob_meta_q[7:0]);
@@ -223,10 +235,7 @@ module g6lc_apu_vndec
         StW2Lo, StPnLo: want_rd = cons_q && pos_q < len_q; // hi word
         StPnHi:    want_rd = cons_q && pnz_q && pos_q < len_q;
         StBPay:    want_rd = bpay_rem_q > 17'd0;         // next data word
-        StPnScan:  want_rd = chain_w != 48'h0 &&
-                             chain_w[31:0] == pnext_st_q &&
-                             pos_q < len_q &&
-                             rec_q.chain_n < 4'd8;
+        StPnScan:  want_rd = chain_hit_q && pos_q < len_q && !rec_q.chain_n[3];
         default:   want_rd = 1'b0;
       endcase
     end
@@ -236,31 +245,22 @@ module g6lc_apu_vndec
     // One word per cycle, decode order; emitted only where the op cannot
     // fault after this point (a truncated u64 or a rejected HANDLE_ZERO
     // emits nothing, matching the golden sim).
+    wire cs_z_w  = ~(|cs_rdata_i[15:0]) & ~(|cs_rdata_i[31:16]);
+    wire u64_z_w = tmp_z_q & cs_z_w;
     logic handle_ok;
-    assign handle_ok = !rom_a[6] &&
-                       !({cs_rdata_i, tmp_q} == 64'h0 &&
-                          rom_a[2:0] != 3'(APU_VN_ROLE_NEW) &&
-                          rom_a[2:0] != 3'(APU_VN_ROLE_OPTIONAL));
-    // payload words emit on the response cycle (a faulted or
-    // out-of-window read emits nothing — the fault arm wins anyway)
+    assign handle_ok = !rom_a[6] && !(u64_z_w && !hnd_allow0_q);
     logic cs_good;
     assign cs_good = cs_rvalid_i && !cs_err_i;
-    // ARRAY keep stages the element count once the count itself is
-    // proven in-bounds (a faulted count stages nothing, matching the
-    // golden sim's pay append ordering)
     logic arr_cnt_ok;
-    assign arr_cnt_ok =
-        rom_b < APU_VN_ARRMETA_WORDS &&
-        {cs_rdata_i, tmp_q} <=
-            64'(APU_VN_ARRMETA[rom_b[APU_VN_ARRMETA_AW-1:0]]);
+    assign arr_cnt_ok = arr_rom_ok_q && cs_z_w && tmp_arr_ok_q;
     assign pay_valid_o =
-        (state_q == StW1 && keep_q && rom_op == O_U32 && cs_good) ||
-        (state_q == StW2Hi && keep_q && cs_good &&
-         (rom_op == O_U64 ||
-          (rom_op == O_HANDLE && handle_ok) ||
-          rom_op == O_PTR ||
-          (rom_op == O_ARRAY && arr_cnt_ok))) ||
-        state_q == StW3 ||
+        (state_q == StW1 && pay_u32_q && cs_good) ||
+        (state_q == StW2Hi && cs_good &&
+         (pay_u64_q ||
+          (pay_hnd_q && handle_ok) ||
+          pay_ptr_q ||
+          (pay_arr_q && arr_cnt_ok))) ||
+        (state_q == StW3) ||
         (state_q == StBPay && cs_good);
     assign pay_data_o =
         state_q == StW3 ? payw_q :
@@ -271,6 +271,71 @@ module g6lc_apu_vndec
 
     assign busy_o = state_q != StIdle;
     assign done_o = state_q == StDone;
+    wire [15:0] mpc_p1_w = mpc_q + 16'd1;
+    wire [15:0] pos_p1_w = pos_q + 16'd1;
+    wire [15:0] pos_m1_w = pos_sh_q - 16'd1;
+    wire [15:0] pos_m2_w = pos_sh_q - 16'd2;
+    // H-PT1: shadow pos_sh_q + blob_idx_q + isolated loop stack
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) begin
+        blob_idx_q    <= '0;
+        blob_idx_ok_q <= 1'b0;
+      end else if (state_q == StOpF) begin
+        automatic logic [47:0] rn_b = (32'(mpc_q) < APU_VN_DEC_ROM_WORDS)
+                                      ? APU_VN_DEC_ROM[mpc_q[APU_VN_DEC_MPC_AW-1:0]] : 48'h0;
+        blob_idx_q    <= rn_b[APU_VN_BLOBMETA_AW-1:0];
+        blob_idx_ok_q <= (~(|rn_b[31:APU_VN_BLOBMETA_AW])) &&
+                         (rn_b[APU_VN_BLOBMETA_AW-1:0] < APU_VN_BLOBMETA_AW'(APU_VN_BLOBMETA_WORDS));
+      end
+    end
+
+    // H-PT2: 2x8 grouped imm_q & cnt_q + loop_stk inside main FSM (keeps state_q launch low!)
+    for (genvar gc = 0; gc < 4; gc++) begin : g_cnt_row
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni) cnt_q[gc] <= '0;
+        else if (state_q == StIdle && start_i) cnt_q[gc] <= '0;
+        else if (state_q == StArrChk && (rom_a[1:0] == 2'(gc))) cnt_q[gc] <= tmp_q;
+      end
+    end
+    wire w1_imm_ok_w = (state_q == StW1) && cs_rvalid_i && !cs_err_i &&
+                       ((rom_op == O_U32 && rom_a[6:0] != 7'h7F) ||
+                        (rom_op == O_FLAGS && w1_const_ok_q && ((cs_rdata_i & ~w1_const_q) == 32'h0) && rom_a != 8'hFF) ||
+                        (rom_op == O_CHECK && w1_const_ok_q && (cs_rdata_i == w1_const_q) && rom_a != 8'hFF));
+    for (genvar gb = 0; gb < 2; gb++) begin : g_imm_blk
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni) begin
+          for (int k = 0; k < 8; k++) begin
+            imm_q[8*gb + k]  <= '0;
+            immv_q[8*gb + k] <= 1'b0;
+          end
+        end else if (state_q == StIdle && start_i) begin
+          for (int k = 0; k < 8; k++) begin
+            imm_q[8*gb + k]  <= '0;
+            immv_q[8*gb + k] <= 1'b0;
+          end
+        end else if (w1_imm_ok_w && (rom_a[3] == 1'(gb))) begin
+          imm_q[{1'(gb), rom_a[2:0]}]  <= cs_rdata_i;
+          immv_q[{1'(gb), rom_a[2:0]}] <= 1'b1;
+        end
+      end
+    end
+    // H-PT2 + H-PT1: row-local return stack driven by 2x1b pre-registered pn_push_en*_q
+    // (removes 32 readers from state_q -> cuts state_q launch from 12.95 to < 3.0 FO4!)
+    for (genvar gs = 0; gs < 32; gs++) begin : g_ret_stk
+      wire       pn_en_w  = (gs < 16) ? pn_push_en0_q : pn_push_en1_q;
+      wire [4:0] gs_off_w = 5'(gs) - ret_sp_q[4:0];
+      wire [4:0] gs_m1_w  = 5'(gs - 1) - ret_sp_q[4:0];
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni) begin
+          ret_stk_q[gs] <= '0;
+        end else if (pn_en_w) begin
+          if (gs_off_w == 5'd0)
+            ret_stk_q[gs] <= mpc_p1_w;
+          else if ({1'b0, gs_off_w} < {2'b0, body_n_q})
+            ret_stk_q[gs] <= body_q[gs_m1_w[2:0]];
+        end
+      end
+    end
     always_comb begin
       op_o = rec_q;
       op_o.qv   = qv_q;
@@ -291,22 +356,31 @@ module g6lc_apu_vndec
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q <= StIdle;
-        base_q <= '0; len_q <= '0; pos_q <= '0; mpc_q <= '0; rom_q <= '0;
+        base_q <= '0; len_q <= '0; pos_q <= '0; pos_sh_q <= '0; mpc_q <= '0; rom_q <= '0;
         rec_q <= '{fault: APU_VN_FAULT_NONE, default: '0}; tmp_q <= '0;
         q_q <= '{default: '0}; qkind_q <= '{default: '0};
-        qrole_q <= '{default: '0}; imm_q <= '{default: '0};
-        cnt_q <= '{default: '0}; blob_q <= '{default: '0};
+        qrole_q <= '{default: '0}; blob_q <= '{default: '0};
         chain_q <= '{default: '0};
-        qv_q <= '0; pres_q <= '0; immv_q <= '0;
-        loop_rem_q <= '{default: '0}; loop_mpc_q <= '{default: '0};
-        loop_sp_q <= '0;
-        ret_stk_q <= '{default: '0}; ret_sp_q <= '0;
+        qv_q <= '0; pres_q <= '0;
+        loop_rem_q <= '{default: '0}; loop_mpc_q <= '{default: '0}; loop_sp_q <= '0;
+        ret_sp_q <= '0;
         body_q <= '{default: '0}; body_n_q <= '0;
-        scan_q <= '0; pnext_st_q <= '0; skip_d_q <= '0;
+        scan_q <= '0; pnext_st_q <= '0; skip_d_q <= '0; skip_d_one_q <= 1'b0;
         keep_q <= 1'b0; payw_q <= '0; bpay_rem_q <= '0;
-        blob_wn_q <= '0; blob_ovf_q <= 1'b0;
+        blob_wn_q <= '0; blob_ovf_q <= 1'b0; blob_meta_bad_q <= 1'b0;
+        blob_len_bad_q <= 1'b0; blob_wn_nz_q <= 1'b0; blob_end_q <= '0;
+        tmp_z_q <= 1'b0; arr_rom_ok_q <= 1'b0; tmp_arr_ok_q <= 1'b0; arr_max_q <= '0; chain_w_q <= '0;
+        w1_const_ok_q <= 1'b0; w1_const_q <= '0;
+        pn_push_en0_q <= 1'b0; pn_push_en1_q <= 1'b0; pn_sp_ovf_q <= 1'b0; pn_top_body_q <= '0;
+        skip_mpc_bad_q <= 1'b0; skip_is_arr_q <= 1'b0; skip_is_end_q <= 1'b0;
+        chain_end_q <= 1'b0; chain_hit_q <= 1'b0;
+        pay_u32_q <= 1'b0; pay_u64_q <= 1'b0; pay_hnd_q <= 1'b0;
+        pay_ptr_q <= 1'b0; pay_arr_q <= 1'b0; hnd_allow0_q <= 1'b0;
+        skip_bad_q <= 1'b0; skip_pos_q <= '0; loop_top_gt1_q <= 1'b0;
         rd_pend_q <= 1'b0; cons_q <= 1'b0; pnz_q <= 1'b0;
       end else begin
+        pn_push_en0_q <= 1'b0;
+        pn_push_en1_q <= 1'b0;
         if (pay_valid_o)
           rec_q.pay_words <= rec_q.pay_words + 16'd1;
         // CS handshake bookkeeping: accept sets pend, rvalid clears it
@@ -318,13 +392,13 @@ module g6lc_apu_vndec
         StIdle: if (start_i) begin
           rec_q <= '{fault: APU_VN_FAULT_NONE, default: '0};
           q_q <= '{default: '0}; qkind_q <= '{default: '0};
-          qrole_q <= '{default: '0}; imm_q <= '{default: '0};
-          cnt_q <= '{default: '0}; blob_q <= '{default: '0};
+          qrole_q <= '{default: '0}; blob_q <= '{default: '0};
           chain_q <= '{default: '0};
-          qv_q <= '0; pres_q <= '0; immv_q <= '0;
-          pos_q <= '0;
-          tmp_q <= '0;
-          loop_sp_q <= '0; ret_sp_q <= '0; body_n_q <= '0;
+          qv_q <= '0; pres_q <= '0;
+          loop_rem_q <= '{default: '0}; loop_mpc_q <= '{default: '0}; loop_sp_q <= '0;
+          pos_q <= '0; pos_sh_q <= '0;
+          tmp_q <= '0; tmp_z_q <= 1'b1;
+          ret_sp_q <= '0; body_n_q <= '0;
           cons_q <= 1'b0; pnz_q <= 1'b0;
           if (cs_len_i < 16'd2) begin
             rec_q.fault      <= APU_VN_FAULT_BOUND;
@@ -344,9 +418,9 @@ module g6lc_apu_vndec
           if (cs_rvalid_i) begin
             if (cs_err_i) begin
               rec_q.fault      <= APU_VN_FAULT_BOUND;
-              rec_q.fault_word <= pos_q - 16'd1;
+              rec_q.fault_word <= pos_m1_w;
               rec_q.fault_val  <= 32'h0;
-              rec_q.words      <= pos_q - 16'd1;
+              rec_q.words      <= pos_m1_w;
               state_q          <= StDone;
             end else begin
               rec_q.cmd_type <= cs_rdata_i;
@@ -354,7 +428,7 @@ module g6lc_apu_vndec
             end
           end
           if (cs_re_o && cs_ready_i) begin
-            pos_q <= pos_q + 16'd1;
+            pos_q <= pos_p1_w; pos_sh_q <= pos_p1_w;
             if (cons_q) begin
               cons_q  <= 1'b0;
               state_q <= StHdrFlags;
@@ -365,9 +439,9 @@ module g6lc_apu_vndec
           if (cs_rvalid_i) begin
             if (cs_err_i) begin
               rec_q.fault      <= APU_VN_FAULT_BOUND;
-              rec_q.fault_word <= pos_q - 16'd1;
+              rec_q.fault_word <= pos_m1_w;
               rec_q.fault_val  <= 32'h0;
-              rec_q.words      <= pos_q - 16'd1;
+              rec_q.words      <= pos_m1_w;
               state_q          <= StDone;
             end else begin
               rec_q.cmd_flags <= cs_rdata_i;
@@ -386,9 +460,13 @@ module g6lc_apu_vndec
 
         // H-RL4 1-cycle registered ROM fetch (decouples APU_VN_DEC_ROM from cs_re_o & decode!)
         StOpF: begin
-          rom_q   <= (32'(mpc_q) < APU_VN_DEC_ROM_WORDS)
-                     ? APU_VN_DEC_ROM[mpc_q[APU_VN_DEC_MPC_AW-1:0]] : 48'h0;
-          state_q <= StOp;
+          automatic logic [47:0] rn = (32'(mpc_q) < APU_VN_DEC_ROM_WORDS)
+                                      ? APU_VN_DEC_ROM[mpc_q[APU_VN_DEC_MPC_AW-1:0]] : 48'h0;
+          rom_q          <= rn;
+          skip_bad_q     <= (|rn[31:16]) || (({1'b0, pos_q} + {1'b0, rn[15:0]}) > {1'b0, len_q});
+          skip_pos_q     <= pos_q + rn[15:0];
+          loop_top_gt1_q <= (loop_rem_q[loop_sp_q[0] ^ 1'b1] > 32'd1);
+          state_q        <= StOp;
         end
 
         // ------------------------------------------------ micro-op dispatch
@@ -399,55 +477,67 @@ module g6lc_apu_vndec
           keep_q <= rom_a[7] &&
                     rom_op inside {O_U32, O_U64, O_HANDLE, O_PTR, O_BLOB,
                                    O_ARRAY};
+          pay_u32_q    <= rom_a[7] && (rom_op == O_U32);
+          pay_u64_q    <= rom_a[7] && (rom_op == O_U64);
+          pay_hnd_q    <= rom_a[7] && (rom_op == O_HANDLE);
+          pay_ptr_q    <= rom_a[7] && (rom_op == O_PTR);
+          pay_arr_q    <= rom_a[7] && (rom_op == O_ARRAY);
+          hnd_allow0_q  <= (rom_a[2:0] == 3'(APU_VN_ROLE_NEW)) ||
+                           (rom_a[2:0] == 3'(APU_VN_ROLE_OPTIONAL));
+          w1_const_ok_q <= (~(|rom_b[31:APU_VN_CONST_AW])) &&
+                           (rom_b[APU_VN_CONST_AW-1:0] < APU_VN_CONST_AW'(APU_VN_CONST_WORDS));
+          w1_const_q    <= (~(|rom_b[31:APU_VN_CONST_AW]) &&
+                            (rom_b[APU_VN_CONST_AW-1:0] < APU_VN_CONST_AW'(APU_VN_CONST_WORDS)))
+                           ? APU_VN_CONST[rom_b[APU_VN_CONST_AW-1:0]] : 32'h0;
           if (mpc_q >= APU_VN_DEC_ROM_WORDS) begin
             rec_q.fault      <= APU_VN_FAULT_ROM;
-            rec_q.fault_word <= pos_q;
+            rec_q.fault_word <= pos_sh_q;
             rec_q.fault_val  <= 32'(mpc_q);
-            rec_q.words      <= pos_q;
+            rec_q.words      <= pos_sh_q;
             state_q          <= StDone;
           end else unique case (rom_op)
             O_U32, O_STYPE, O_FLAGS, O_CHECK: begin
               if (pos_q >= len_q) begin
                 rec_q.fault      <= APU_VN_FAULT_BOUND;
-                rec_q.fault_word <= pos_q;
-                rec_q.words      <= pos_q;
+                rec_q.fault_word <= pos_sh_q;
+                rec_q.words      <= pos_sh_q;
                 state_q          <= StDone;
               end else if (cs_re_o && cs_ready_i) begin
-                pos_q   <= pos_q + 16'd1;
+                pos_q   <= pos_p1_w; pos_sh_q <= pos_p1_w;
                 state_q <= StW1;
               end
             end
             O_U64, O_HANDLE, O_PTR, O_ARRAY, O_BLOB: begin
               if (pos_q >= len_q) begin
                 rec_q.fault      <= APU_VN_FAULT_BOUND;
-                rec_q.fault_word <= pos_q;
-                rec_q.words      <= pos_q;
+                rec_q.fault_word <= pos_sh_q;
+                rec_q.words      <= pos_sh_q;
                 state_q          <= StDone;
               end else if (cs_re_o && cs_ready_i) begin
-                pos_q   <= pos_q + 16'd1;
+                pos_q   <= pos_p1_w; pos_sh_q <= pos_p1_w;
                 state_q <= StW2Lo;
               end
             end
             O_PNEXT: begin
               if (pos_q >= len_q) begin
                 rec_q.fault      <= APU_VN_FAULT_BOUND;
-                rec_q.fault_word <= pos_q;
-                rec_q.words      <= pos_q;
+                rec_q.fault_word <= pos_sh_q;
+                rec_q.words      <= pos_sh_q;
                 state_q          <= StDone;
               end else if (cs_re_o && cs_ready_i) begin
                 body_n_q <= '0;
-                pos_q    <= pos_q + 16'd1;
+                pos_q    <= pos_p1_w; pos_sh_q <= pos_p1_w;
                 state_q  <= StPnLo;
               end
             end
             O_SKIPW: begin
-              if (32'(pos_q) + rom_b > 32'(len_q)) begin
+              if (skip_bad_q) begin
                 rec_q.fault      <= APU_VN_FAULT_BOUND;
-                rec_q.fault_word <= pos_q;
-                rec_q.words      <= pos_q;
+                rec_q.fault_word <= pos_sh_q;
+                rec_q.words      <= pos_sh_q;
                 state_q          <= StDone;
               end else begin
-                pos_q   <= pos_q + 16'(rom_b);
+                pos_q   <= skip_pos_q; pos_sh_q <= skip_pos_q;
                 mpc_q   <= mpc_q + 16'd1;
                 state_q <= StOpF;
               end
@@ -460,30 +550,29 @@ module g6lc_apu_vndec
             O_ENDARR: begin
               if (loop_sp_q == 2'd0) begin
                 rec_q.fault      <= APU_VN_FAULT_ROM;
-                rec_q.fault_word <= pos_q;
+                rec_q.fault_word <= pos_sh_q;
                 rec_q.fault_val  <= 32'(mpc_q);
-                rec_q.words      <= pos_q;
+                rec_q.words      <= pos_sh_q;
                 state_q          <= StDone;
-              end else if (loop_rem_q[loop_sp_q[0] ^ 1'b1] > 32'd1) begin
-                loop_rem_q[loop_sp_q[0] ^ 1'b1] <=
-                    loop_rem_q[loop_sp_q[0] ^ 1'b1] - 32'd1;
+              end else if (loop_top_gt1_q) begin
+                loop_rem_q[loop_sp_q[0] ^ 1'b1] <= loop_rem_q[loop_sp_q[0] ^ 1'b1] - 32'd1;
                 mpc_q   <= loop_mpc_q[loop_sp_q[0] ^ 1'b1];
                 state_q <= StOpF;
               end else begin
                 loop_sp_q <= loop_sp_q - 2'd1;
-                mpc_q     <= mpc_q + 16'd1;
+                mpc_q     <= mpc_p1_w;
                 state_q   <= StOpF;
               end
             end
             O_END: begin
               rec_q.reply_prog <= rom_a;
-              rec_q.words      <= pos_q;
+              rec_q.words      <= pos_sh_q;
               state_q          <= StDone;
             end
             O_RET: begin
               if (ret_sp_q == 6'd0) begin
                 // top-level RET: golden returns normally
-                rec_q.words <= pos_q;
+                rec_q.words <= pos_sh_q;
                 state_q     <= StDone;
               end else begin
                 ret_sp_q <= ret_sp_q - 6'd1;
@@ -493,9 +582,9 @@ module g6lc_apu_vndec
             end
             default: begin
               rec_q.fault      <= APU_VN_FAULT_ROM;
-              rec_q.fault_word <= pos_q;
+              rec_q.fault_word <= pos_sh_q;
               rec_q.fault_val  <= 32'(mpc_q);
-              rec_q.words      <= pos_q;
+              rec_q.words      <= pos_sh_q;
               state_q          <= StDone;
             end
           endcase
@@ -506,76 +595,65 @@ module g6lc_apu_vndec
           if (cs_rvalid_i) begin
             if (cs_err_i) begin
               rec_q.fault      <= APU_VN_FAULT_BOUND;
-              rec_q.fault_word <= pos_q - 16'd1;
+              rec_q.fault_word <= pos_m1_w;
               rec_q.fault_val  <= 32'h0;
-              rec_q.words      <= pos_q - 16'd1;
+              rec_q.words      <= pos_m1_w;
               state_q          <= StDone;
             end else begin
               state_q <= StOpF;
               mpc_q   <= mpc_q + 16'd1;
               unique case (rom_op)
-            O_U32: begin
-              if (rom_a[6:0] != 7'h7F) begin
-                imm_q[rom_a[3:0]]  <= cs_rdata_i;
-                immv_q[rom_a[3:0]] <= 1'b1;
-              end
-            end
+            O_U32: ;
             O_STYPE: begin
-              if (rom_b >= APU_VN_CONST_WORDS) begin
+              if (!w1_const_ok_q) begin
                 rec_q.fault      <= APU_VN_FAULT_ROM;
-                rec_q.fault_word <= pos_q;
+                rec_q.fault_word <= pos_sh_q;
                 rec_q.fault_val  <= 32'(mpc_q);
-                rec_q.words      <= pos_q;
+                rec_q.words      <= pos_sh_q;
                 state_q          <= StDone;
-              end else if (cs_rdata_i != APU_VN_CONST[rom_b[APU_VN_CONST_AW-1:0]]) begin
+              end else if (cs_rdata_i != w1_const_q) begin
                 rec_q.fault      <= APU_VN_FAULT_STYPE;
-                rec_q.fault_word <= pos_q - 16'd1;
+                rec_q.fault_word <= pos_m1_w;
                 rec_q.fault_val  <= cs_rdata_i;
-                rec_q.words      <= pos_q;
+                rec_q.words      <= pos_sh_q;
                 state_q          <= StDone;
               end
             end
             O_FLAGS: begin
-              if (rom_b >= APU_VN_CONST_WORDS) begin
+              if (!w1_const_ok_q) begin
                 rec_q.fault      <= APU_VN_FAULT_ROM;
-                rec_q.fault_word <= pos_q;
+                rec_q.fault_word <= pos_sh_q;
                 rec_q.fault_val  <= 32'(mpc_q);
-                rec_q.words      <= pos_q;
+                rec_q.words      <= pos_sh_q;
                 state_q          <= StDone;
-              end else if ((cs_rdata_i & ~APU_VN_CONST[rom_b[APU_VN_CONST_AW-1:0]]) != 32'h0) begin
+              end else if ((cs_rdata_i & ~w1_const_q) != 32'h0) begin
                 rec_q.fault      <= APU_VN_FAULT_FLAGS;
-                rec_q.fault_word <= pos_q - 16'd1;
+                rec_q.fault_word <= pos_m1_w;
                 rec_q.fault_val  <= cs_rdata_i;
-                rec_q.words      <= pos_q;
+                rec_q.words      <= pos_sh_q;
                 state_q          <= StDone;
-              end else if (rom_a != 8'hFF) begin
-                imm_q[rom_a[3:0]]  <= cs_rdata_i;
-                immv_q[rom_a[3:0]] <= 1'b1;
               end
             end
             O_CHECK: begin
-              if (rom_b >= APU_VN_CONST_WORDS) begin
+              if (!w1_const_ok_q) begin
                 rec_q.fault      <= APU_VN_FAULT_ROM;
-                rec_q.fault_word <= pos_q;
+                rec_q.fault_word <= pos_sh_q;
                 rec_q.fault_val  <= 32'(mpc_q);
-                rec_q.words      <= pos_q;
+                rec_q.words      <= pos_sh_q;
                 state_q          <= StDone;
-              end else if (cs_rdata_i != APU_VN_CONST[rom_b[APU_VN_CONST_AW-1:0]]) begin
+              end else if (cs_rdata_i != w1_const_q) begin
                 rec_q.fault      <= APU_VN_FAULT_STYPE;
-                rec_q.fault_word <= pos_q - 16'd1;
+                rec_q.fault_word <= pos_m1_w;
                 rec_q.fault_val  <= cs_rdata_i;
-                rec_q.words      <= pos_q;
+                rec_q.words      <= pos_sh_q;
                 state_q          <= StDone;
-              end else if (rom_a != 8'hFF) begin
-                imm_q[rom_a[3:0]]  <= cs_rdata_i;
-                immv_q[rom_a[3:0]] <= 1'b1;
               end
             end
             default: begin
               rec_q.fault      <= APU_VN_FAULT_ROM;
-              rec_q.fault_word <= pos_q;
+              rec_q.fault_word <= pos_sh_q;
               rec_q.fault_val  <= 32'(mpc_q);
-              rec_q.words      <= pos_q;
+              rec_q.words      <= pos_sh_q;
               state_q          <= StDone;
             end
               endcase
@@ -589,22 +667,30 @@ module g6lc_apu_vndec
           if (cs_rvalid_i) begin
             if (cs_err_i) begin
               rec_q.fault      <= APU_VN_FAULT_BOUND;
-              rec_q.fault_word <= pos_q - 16'd1;
+              rec_q.fault_word <= pos_m1_w;
               rec_q.fault_val  <= 32'h0;
-              rec_q.words      <= pos_q - 16'd1;
+              rec_q.words      <= pos_m1_w;
               state_q          <= StDone;
             end else begin
-              tmp_q  <= cs_rdata_i;
-              cons_q <= 1'b1;
+              automatic logic [31:0] amax_w = (~(|rom_b[31:APU_VN_ARRMETA_AW]) &&
+                  (rom_b[APU_VN_ARRMETA_AW-1:0] < APU_VN_ARRMETA_AW'(APU_VN_ARRMETA_WORDS)))
+                  ? APU_VN_ARRMETA[rom_b[APU_VN_ARRMETA_AW-1:0]] : 32'h0;
+              tmp_q        <= cs_rdata_i;
+              tmp_z_q      <= cs_z_w;
+              arr_rom_ok_q <= (~(|rom_b[31:APU_VN_ARRMETA_AW])) &&
+                              (rom_b[APU_VN_ARRMETA_AW-1:0] < APU_VN_ARRMETA_AW'(APU_VN_ARRMETA_WORDS));
+              arr_max_q    <= amax_w;
+              tmp_arr_ok_q <= (cs_rdata_i <= amax_w);
+              cons_q       <= 1'b1;
             end
           end else if (cons_q && !rd_pend_q) begin
             if (pos_q >= len_q) begin
               rec_q.fault      <= APU_VN_FAULT_BOUND;
-              rec_q.fault_word <= pos_q;
-              rec_q.words      <= pos_q;
+              rec_q.fault_word <= pos_sh_q;
+              rec_q.words      <= pos_sh_q;
               state_q          <= StDone;
             end else if (cs_re_o && cs_ready_i) begin
-              pos_q   <= pos_q + 16'd1;
+              pos_q   <= pos_p1_w; pos_sh_q <= pos_p1_w;
               cons_q  <= 1'b0;
               state_q <= StW2Hi;
             end
@@ -614,9 +700,9 @@ module g6lc_apu_vndec
           if (cs_rvalid_i) begin
             if (cs_err_i) begin
               rec_q.fault      <= APU_VN_FAULT_BOUND;
-              rec_q.fault_word <= pos_q - 16'd1;
+              rec_q.fault_word <= pos_m1_w;
               rec_q.fault_val  <= 32'h0;
-              rec_q.words      <= pos_q - 16'd1;
+              rec_q.words      <= pos_m1_w;
               state_q          <= StDone;
             end else begin
               state_q <= StOpF;
@@ -637,17 +723,17 @@ module g6lc_apu_vndec
               if (rom_a[6]) begin
                 // slot field wider than q[] can express: malformed ROM
                 rec_q.fault      <= APU_VN_FAULT_ROM;
-                rec_q.fault_word <= pos_q;
+                rec_q.fault_word <= pos_sh_q;
                 rec_q.fault_val  <= 32'(mpc_q);
-                rec_q.words      <= pos_q;
+                rec_q.words      <= pos_sh_q;
                 state_q          <= StDone;
-              end else if ({cs_rdata_i, tmp_q} == 64'h0 &&
+              end else if (u64_z_w &&
                   rom_a[2:0] != 3'(APU_VN_ROLE_NEW) &&
                   rom_a[2:0] != 3'(APU_VN_ROLE_OPTIONAL)) begin
                 rec_q.fault      <= APU_VN_FAULT_HANDLE_ZERO;
-                rec_q.fault_word <= pos_q - 16'd2;
+                rec_q.fault_word <= pos_m2_w;
                 rec_q.fault_val  <= 32'h0;
-                rec_q.words      <= pos_q;
+                rec_q.words      <= pos_sh_q;
                 state_q          <= StDone;
               end else begin
                 // KEEP emits the lo id word this cycle, the hi in StW3
@@ -663,62 +749,47 @@ module g6lc_apu_vndec
             end
             O_PTR: begin
               if (rom_a[6:0] != 7'h7F)
-                pres_q[rom_a[2:0]] <= |{cs_rdata_i, tmp_q};
-              if ({cs_rdata_i, tmp_q} == 64'h0)
+                pres_q[rom_a[2:0]] <= ~u64_z_w;
+              if (u64_z_w)
                 mpc_q <= mpc_q + 16'd1 + 16'(rom_b);
             end
             O_ARRAY: begin
-              if (rom_b >= APU_VN_ARRMETA_WORDS) begin
+              mpc_q <= mpc_q;
+              if (!arr_rom_ok_q) begin
                 rec_q.fault      <= APU_VN_FAULT_ROM;
-                rec_q.fault_word <= pos_q;
+                rec_q.fault_word <= pos_sh_q;
                 rec_q.fault_val  <= 32'(mpc_q);
-                rec_q.words      <= pos_q;
+                rec_q.words      <= pos_sh_q;
                 state_q          <= StDone;
-              end else if ({cs_rdata_i, tmp_q} >
-                           64'(APU_VN_ARRMETA[rom_b[APU_VN_ARRMETA_AW-1:0]])) begin
+              end else if (!cs_z_w || !tmp_arr_ok_q) begin
                 rec_q.fault      <= APU_VN_FAULT_BOUND;
-                rec_q.fault_word <= pos_q - 16'd2;
+                rec_q.fault_word <= pos_m2_w;
                 rec_q.fault_val  <= tmp_q;
-                rec_q.words      <= pos_q;
+                rec_q.words      <= pos_sh_q;
                 state_q          <= StDone;
               end else begin
-                cnt_q[rom_a[1:0]] <= tmp_q;
-                if ({cs_rdata_i, tmp_q} == 64'h0) begin
-                  skip_d_q <= 16'd1;
-                  state_q  <= StArrSkipF;
-                end else if (loop_sp_q == 2'd2) begin
-                  rec_q.fault      <= APU_VN_FAULT_LOOP;
-                  rec_q.fault_word <= pos_q - 16'd2;
-                  rec_q.fault_val  <= tmp_q;
-                  rec_q.words      <= pos_q;
-                  state_q          <= StDone;
-                end else begin
-                  loop_rem_q[loop_sp_q[0]] <= tmp_q;
-                  loop_mpc_q[loop_sp_q[0]] <= mpc_q + 16'd1;
-                  loop_sp_q             <= loop_sp_q + 2'd1;
-                end
+                state_q <= StArrChk;
               end
             end
             O_BLOB: begin
-              // 2-stage O_BLOB bounds check (38.65 -> 25.15 FO4!):
-              // Stage 0 checks ROM range + latches blob_wn_q; Stage 1 checks bounds!
-              if (rom_b >= APU_VN_BLOBMETA_WORDS) begin
+              if ((|rom_b[31:APU_VN_BLOBMETA_AW]) ||
+                  (rom_b[APU_VN_BLOBMETA_AW-1:0] >= APU_VN_BLOBMETA_AW'(APU_VN_BLOBMETA_WORDS))) begin
                 rec_q.fault      <= APU_VN_FAULT_ROM;
-                rec_q.fault_word <= pos_q;
+                rec_q.fault_word <= pos_sh_q;
                 rec_q.fault_val  <= 32'(mpc_q);
-                rec_q.words      <= pos_q;
+                rec_q.words      <= pos_sh_q;
                 state_q          <= StDone;
               end else begin
                 blob_wn_q  <= blob_wn;
                 blob_ovf_q <= (|blob_prod[71:34]);
-                state_q    <= StBlobChk;
+                state_q    <= StBlobPrep;
               end
             end
             default: begin
               rec_q.fault      <= APU_VN_FAULT_ROM;
-              rec_q.fault_word <= pos_q;
+              rec_q.fault_word <= pos_sh_q;
               rec_q.fault_val  <= 32'(mpc_q);
-              rec_q.words      <= pos_q;
+              rec_q.words      <= pos_sh_q;
               state_q          <= StDone;
             end
               endcase
@@ -727,30 +798,55 @@ module g6lc_apu_vndec
         end
 
         // ------------------------------------------------ payload walk
-        // hi word of a kept 2-word op (payw_q latched in StW2Hi)
-        StW3:    state_q <= StOpF;
-        StBlobChk: begin
-          if (blob_ovf_q || (blob_wn_q > 34'(blob_meta_q[31:8]))) begin
-            rec_q.fault      <= APU_VN_FAULT_BOUND;
-            rec_q.fault_word <= pos_q - 16'd2;
+        StW3: state_q <= StOpF;
+        StArrChk: begin
+          mpc_q <= mpc_p1_w;
+          if (tmp_z_q) begin
+            skip_d_q     <= 16'd1;
+            skip_d_one_q <= 1'b1;
+            state_q      <= StArrSkipF;
+          end else if (loop_sp_q[1]) begin
+            rec_q.fault      <= APU_VN_FAULT_LOOP;
+            rec_q.fault_word <= pos_m2_w;
             rec_q.fault_val  <= tmp_q;
-            rec_q.words      <= pos_q;
+            rec_q.words      <= pos_sh_q;
             state_q          <= StDone;
-          end else if ((|blob_wn_q[33:16]) ||
-                       ({1'b0, pos_q} + {1'b0, blob_wn_q[15:0]} > {1'b0, len_q})) begin
+          end else begin
+            loop_rem_q[loop_sp_q[0]] <= tmp_q;
+            loop_mpc_q[loop_sp_q[0]] <= mpc_p1_w;
+            loop_sp_q                <= loop_sp_q + 2'd1;
+            state_q                  <= StOpF;
+          end
+        end
+        StBlobPrep: begin
+          automatic logic [16:0] bend_w = {1'b0, pos_q} + {1'b0, blob_wn_q[15:0]};
+          blob_meta_bad_q <= blob_ovf_q || (blob_wn_q > {10'h0, blob_meta_q[31:8]});
+          blob_len_bad_q  <= (|blob_wn_q[33:16]) || (bend_w > {1'b0, len_q});
+          blob_wn_nz_q    <= (|blob_wn_q[15:0]);
+          blob_end_q      <= bend_w;
+          state_q         <= StBlobChk;
+        end
+        StBlobChk: begin
+          if (blob_meta_bad_q) begin
             rec_q.fault      <= APU_VN_FAULT_BOUND;
-            rec_q.fault_word <= pos_q;
+            rec_q.fault_word <= pos_m2_w;
             rec_q.fault_val  <= tmp_q;
-            rec_q.words      <= pos_q;
+            rec_q.words      <= pos_sh_q;
+            state_q          <= StDone;
+          end else if (blob_len_bad_q) begin
+            rec_q.fault      <= APU_VN_FAULT_BOUND;
+            rec_q.fault_word <= pos_sh_q;
+            rec_q.fault_val  <= tmp_q;
+            rec_q.words      <= pos_sh_q;
             state_q          <= StDone;
           end else begin
             blob_q[rom_a[0]].off   <= pos_q;
-            blob_q[rom_a[0]].words <= (blob_wn_q > 34'h1FFFF) ? 17'h1FFFF : blob_wn_q[16:0];
-            if (keep_q && (blob_wn_q != 34'h0)) begin
-              bpay_rem_q <= blob_wn_q[16:0];
+            blob_q[rom_a[0]].words <= {1'b0, blob_wn_q[15:0]};
+            if (keep_q && blob_wn_nz_q) begin
+              bpay_rem_q <= {1'b0, blob_wn_q[15:0]};
               state_q    <= StBPay;
             end else begin
-              if (!keep_q) pos_q <= pos_q + blob_wn_q[15:0];
+              if (!keep_q) begin pos_q <= blob_end_q[15:0]; pos_sh_q <= blob_end_q[15:0]; end
               state_q <= StOpF;
             end
           end
@@ -759,13 +855,13 @@ module g6lc_apu_vndec
         // on rvalid; the last consume returns to StOp
         StBPay: begin
           if (cs_re_o && cs_ready_i)
-            pos_q <= pos_q + 16'd1;
+            pos_q <= pos_p1_w; pos_sh_q <= pos_p1_w;
           if (cs_rvalid_i) begin
             if (cs_err_i) begin
               rec_q.fault      <= APU_VN_FAULT_BOUND;
-              rec_q.fault_word <= pos_q - 16'd1;
+              rec_q.fault_word <= pos_m1_w;
               rec_q.fault_val  <= 32'h0;
-              rec_q.words      <= pos_q - 16'd1;
+              rec_q.words      <= pos_m1_w;
               state_q          <= StDone;
             end else if (bpay_rem_q <= 17'd1) begin
               bpay_rem_q <= '0;
@@ -782,9 +878,9 @@ module g6lc_apu_vndec
           if (cs_rvalid_i) begin
             if (cs_err_i) begin
               rec_q.fault      <= APU_VN_FAULT_BOUND;
-              rec_q.fault_word <= pos_q - 16'd1;
+              rec_q.fault_word <= pos_m1_w;
               rec_q.fault_val  <= 32'h0;
-              rec_q.words      <= pos_q - 16'd1;
+              rec_q.words      <= pos_m1_w;
               state_q          <= StDone;
             end else begin
               tmp_q  <= cs_rdata_i;
@@ -793,11 +889,11 @@ module g6lc_apu_vndec
           end else if (cons_q && !rd_pend_q) begin
             if (pos_q >= len_q) begin
               rec_q.fault      <= APU_VN_FAULT_BOUND;
-              rec_q.fault_word <= pos_q;
-              rec_q.words      <= pos_q;
+              rec_q.fault_word <= pos_sh_q;
+              rec_q.words      <= pos_sh_q;
               state_q          <= StDone;
             end else if (cs_re_o && cs_ready_i) begin
-              pos_q   <= pos_q + 16'd1;
+              pos_q   <= pos_p1_w; pos_sh_q <= pos_p1_w;
               cons_q  <= 1'b0;
               pnz_q   <= 1'b0;
               state_q <= StPnHi;
@@ -810,9 +906,9 @@ module g6lc_apu_vndec
           if (cs_rvalid_i) begin
             if (cs_err_i) begin
               rec_q.fault      <= APU_VN_FAULT_BOUND;
-              rec_q.fault_word <= pos_q - 16'd1;
+              rec_q.fault_word <= pos_m1_w;
               rec_q.fault_val  <= 32'h0;
-              rec_q.words      <= pos_q - 16'd1;
+              rec_q.words      <= pos_m1_w;
               state_q          <= StDone;
             end else begin
               pnz_q  <= {cs_rdata_i, tmp_q} != 64'h0;
@@ -820,15 +916,21 @@ module g6lc_apu_vndec
             end
           end else if (cons_q && !rd_pend_q) begin
             if (!pnz_q) begin
-              cons_q  <= 1'b0;
-              state_q <= StPnPop;
+              automatic logic pn_ovf_w = ((ret_sp_q + 6'(body_n_q)) > 6'd32);
+              automatic logic pn_ok_w  = (body_n_q != 4'd0) && !pn_ovf_w;
+              cons_q        <= 1'b0;
+              pn_sp_ovf_q   <= pn_ovf_w;
+              pn_top_body_q <= body_q[body_n_q[2:0] - 3'd1];
+              pn_push_en0_q <= pn_ok_w;
+              pn_push_en1_q <= pn_ok_w;
+              state_q       <= StPnPop;
             end else if (pos_q >= len_q) begin
               rec_q.fault      <= APU_VN_FAULT_BOUND;
-              rec_q.fault_word <= pos_q;
-              rec_q.words      <= pos_q;
+              rec_q.fault_word <= pos_sh_q;
+              rec_q.words      <= pos_sh_q;
               state_q          <= StDone;
             end else if (cs_re_o && cs_ready_i) begin
-              pos_q   <= pos_q + 16'd1;
+              pos_q   <= pos_p1_w; pos_sh_q <= pos_p1_w;
               cons_q  <= 1'b0;
               state_q <= StPnSt;
             end
@@ -838,101 +940,110 @@ module g6lc_apu_vndec
           if (cs_rvalid_i) begin
             if (cs_err_i) begin
               rec_q.fault      <= APU_VN_FAULT_BOUND;
-              rec_q.fault_word <= pos_q - 16'd1;
+              rec_q.fault_word <= pos_m1_w;
               rec_q.fault_val  <= 32'h0;
-              rec_q.words      <= pos_q - 16'd1;
+              rec_q.words      <= pos_m1_w;
               state_q          <= StDone;
             end else begin
               pnext_st_q <= cs_rdata_i;
               scan_q     <= 16'(rom_b);
-              state_q    <= StPnScan;
+              state_q    <= StPnScanF;
             end
           end
         end
+        StPnScanF: begin
+          automatic logic [47:0] cw = (32'(scan_q) < APU_VN_CHAIN_WORDS)
+                                      ? APU_VN_CHAIN[scan_q[APU_VN_CHAIN_AW-1:0]] : 48'h0;
+          chain_w_q   <= cw;
+          chain_end_q <= (scan_q >= 16'(APU_VN_CHAIN_WORDS)) || (cw == 48'h0);
+          chain_hit_q <= (scan_q < 16'(APU_VN_CHAIN_WORDS)) && (cw != 48'h0) &&
+                         (cw[31:0] == pnext_st_q);
+          state_q     <= StPnScan;
+        end
         StPnScan: begin
-          if (scan_q >= APU_VN_CHAIN_WORDS || chain_w == 48'h0) begin
+          if (chain_end_q) begin
             rec_q.fault      <= APU_VN_FAULT_PNEXT;
-            rec_q.fault_word <= pos_q - 16'd1;
+            rec_q.fault_word <= pos_m1_w;
             rec_q.fault_val  <= pnext_st_q;
-            rec_q.words      <= pos_q;
+            rec_q.words      <= pos_sh_q;
             state_q          <= StDone;
-          end else if (chain_w[31:0] == pnext_st_q) begin
-            if (rec_q.chain_n == 4'd8) begin
+          end else if (chain_hit_q) begin
+            if (rec_q.chain_n[3]) begin
               rec_q.fault      <= APU_VN_FAULT_BOUND;
-              rec_q.fault_word <= pos_q - 16'd1;
+              rec_q.fault_word <= pos_m1_w;
               rec_q.fault_val  <= pnext_st_q;
-              rec_q.words      <= pos_q;
+              rec_q.words      <= pos_sh_q;
               state_q          <= StDone;
             end else if (pos_q >= len_q) begin
               rec_q.fault      <= APU_VN_FAULT_BOUND;
-              rec_q.fault_word <= pos_q;
-              rec_q.words      <= pos_q;
+              rec_q.fault_word <= pos_sh_q;
+              rec_q.words      <= pos_sh_q;
               state_q          <= StDone;
             end else if (cs_re_o && cs_ready_i) begin
               chain_q[rec_q.chain_n[2:0]] <= 16'(scan_q);
               rec_q.chain_n                   <= rec_q.chain_n + 4'd1;
               body_q[body_n_q[2:0]]           <= chain_w[47:32];
               body_n_q                        <= body_n_q + 4'd1;
-              pos_q                           <= pos_q + 16'd1;
+              pos_q                           <= pos_p1_w; pos_sh_q <= pos_p1_w;
               state_q                         <= StPnLo;
             end
           end else begin
-            scan_q <= scan_q + 16'd1;
+            scan_q  <= scan_q + 16'd1;
+            state_q <= StPnScanF;
           end
         end
         StPnPop: begin
-          // push resume + bodies[0..n-2], enter bodies[n-1] first so the
-          // body programs run in reverse order; each RET pops the next.
           if (body_n_q == 4'd0) begin
-            mpc_q   <= mpc_q + 16'd1;
+            mpc_q   <= mpc_p1_w;
             state_q <= StOpF;
-          end else if (ret_sp_q + 6'(body_n_q) > 6'd32) begin
+          end else if (pn_sp_ovf_q) begin
             rec_q.fault      <= APU_VN_FAULT_ROM;
-            rec_q.fault_word <= pos_q;
+            rec_q.fault_word <= pos_sh_q;
             rec_q.fault_val  <= 32'(mpc_q);
-            rec_q.words      <= pos_q;
+            rec_q.words      <= pos_sh_q;
             state_q          <= StDone;
           end else begin
-            ret_stk_q[ret_sp_q[4:0]] <= mpc_q + 16'd1;
-            for (int i = 0; i < 8; i++)
-              if (i < 32'(body_n_q) - 1)
-                ret_stk_q[5'(ret_sp_q) + 5'd1 + 5'(i)] <= body_q[i];
             ret_sp_q <= ret_sp_q + 6'(body_n_q);
-            mpc_q    <= body_q[body_n_q[2:0] - 3'd1];
+            mpc_q    <= pn_top_body_q;
             state_q  <= StOpF;
           end
         end
 
         StArrSkipF: begin
-          rom_q   <= (32'(mpc_q) < APU_VN_DEC_ROM_WORDS)
-                     ? APU_VN_DEC_ROM[mpc_q[APU_VN_DEC_MPC_AW-1:0]] : 48'h0;
-          state_q <= StArrSkip;
+          automatic logic mpc_bad_w = (|mpc_q[15:APU_VN_DEC_MPC_AW]) ||
+              (mpc_q[APU_VN_DEC_MPC_AW-1:0] >= APU_VN_DEC_MPC_AW'(APU_VN_DEC_ROM_WORDS));
+          automatic logic [7:0] sop_w = mpc_bad_w ? 8'h0
+              : APU_VN_DEC_ROM[mpc_q[APU_VN_DEC_MPC_AW-1:0]][47:40];
+          skip_mpc_bad_q <= mpc_bad_w;
+          skip_is_arr_q  <= (sop_w == O_ARRAY);
+          skip_is_end_q  <= (sop_w == O_ENDARR);
+          skip_d_one_q   <= (skip_d_q == 16'd1);
+          state_q        <= StArrSkip;
         end
 
         // ------------------------------------------------ ARRAY count==0 skip
         StArrSkip: begin
-          // scan forward to the matching ENDARR (nested ARRAYs counted)
-          if (mpc_q >= APU_VN_DEC_ROM_WORDS) begin
+          if (skip_mpc_bad_q) begin
             rec_q.fault      <= APU_VN_FAULT_ROM;
-            rec_q.fault_word <= pos_q;
+            rec_q.fault_word <= pos_sh_q;
             rec_q.fault_val  <= 32'(mpc_q);
-            rec_q.words      <= pos_q;
+            rec_q.words      <= pos_sh_q;
             state_q          <= StDone;
-          end else if (rom_op == O_ARRAY) begin
+          end else if (skip_is_arr_q) begin
             skip_d_q <= skip_d_q + 16'd1;
-            mpc_q    <= mpc_q + 16'd1;
+            mpc_q    <= mpc_p1_w;
             state_q  <= StArrSkipF;
-          end else if (rom_op == O_ENDARR) begin
-            if (skip_d_q == 16'd1) begin
-              mpc_q   <= mpc_q + 16'd1;
+          end else if (skip_is_end_q) begin
+            if (skip_d_one_q) begin
+              mpc_q   <= mpc_p1_w;
               state_q <= StOpF;
             end else begin
               skip_d_q <= skip_d_q - 16'd1;
-              mpc_q    <= mpc_q + 16'd1;
+              mpc_q    <= mpc_p1_w;
               state_q  <= StArrSkipF;
             end
           end else begin
-            mpc_q   <= mpc_q + 16'd1;
+            mpc_q   <= mpc_p1_w;
             state_q <= StArrSkipF;
           end
         end

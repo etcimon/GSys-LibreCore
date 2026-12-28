@@ -5982,6 +5982,21 @@ package g6lc_apu_vn_pkg;
     32'h00000000, 32'h00000000, 32'h00000000, 32'h00000000,
     32'h00000000, 32'h00000000, 32'h00000000
   };
+  // Specialize the existing RCONST ROM at elaboration, not on the reply path.
+  typedef logic [31:0] apu_vn_profile_t [0:APU_VN_PROFILE_WORDS-1];
+  function automatic apu_vn_profile_t apu_vn_profile(input int unsigned lanes);
+    apu_vn_profile_t words;
+    words = APU_VN_PROFILE;
+    words[375] = (lanes == 4) ? 32'd4 : 32'd8;
+    words[449] = (lanes == 4) ? 32'd4 : 32'd8;
+    words[450] = (lanes == 4) ? 32'd4 : 32'd8;
+    words[451] = (lanes == 4) ? 32'd64 : 32'd32;
+    words[472] = (lanes == 4) ? 32'd4 : 32'd8;
+    words[669] = (lanes == 4) ? 32'd4 : 32'd8;
+    words[670] = (lanes == 4) ? 32'd4 : 32'd8;
+    words[671] = (lanes == 4) ? 32'd64 : 32'd32;
+    return words;
+  endfunction
 
   localparam int APU_VN_CAPSET_WORDS = 40;
   localparam logic [31:0] APU_VN_CAPSET [0:APU_VN_CAPSET_WORDS-1] = '{

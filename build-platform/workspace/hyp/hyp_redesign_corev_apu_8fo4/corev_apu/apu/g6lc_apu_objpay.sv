@@ -106,6 +106,7 @@ module g6lc_apu_objpay
 
     typedef enum logic [4:0] {
       StInit, StIdle,
+      StFreeChk,
       StOmReq, StOmWait,
       StBmpRd, StBmpCap, StBmpDec,
       StMarkRd, StMarkWr,
@@ -129,8 +130,10 @@ module g6lc_apu_objpay
     logic [31:0]        run_s_q;     // carried run start (chunk idx)
     logic [31:0]        mark_a_q;    // mark range [a,b) in chunks
     logic [31:0]        mark_b_q;
+    logic [31:0]        mark_cnt_q;
     logic               mark_set_q;  // 1 = allocate, 0 = free
     logic [BmpBits-1:0] mark_w_q;    // current mark word
+    logic [BmpBits-1:0] mark_end_w_q;
     logic [31:0]        used_q;      // allocated chunks (observability)
     // one-line write-merge buffer
     logic               wb_v_q;
@@ -146,6 +149,10 @@ module g6lc_apu_objpay
     logic               nb_wb_hit_q;
     logic [6:0]         bmp_lsbf_q, bmp_riw_q;
     logic [5:0]         bmp_tops_q;
+    logic               bmp_all0_q;
+    logic [31:0]        bmp_need_q, bmp_sbase_q, bmp_run_p64_q;
+    logic               chk_wb_line_hit_q, chk_nb_bad_q, chk_wb_nb_hit_q, chk_wb_rd_hit_q;
+    logic [31:0]        chk_wb_word0_q;
 
     // ---- bitmap SRAM ------------------------------------------------------
     logic                bmp_req, bmp_we;
@@ -248,14 +255,32 @@ module g6lc_apu_objpay
       return line[(4'(off) + 4'(i)) * 32 +: 32];
     endfunction
 
-    // in-line word mask of the accepted READN burst [off, off+words)
-    // — the legality check guarantees off+words <= 16; keep the
-    // arithmetic 32-bit so words==16 doesn't wrap a 4-bit shift
-    logic [15:0] nb_mask;
+    // H-PT6: Constant-shift 16-bit burst mask (0 32-bit adders, 0 variable shifters!)
+    logic [15:0] nb_len_m_w, nb_s0_w, nb_s1_w, nb_s2_w, nb_mask;
     always_comb begin
-      nb_mask = 16'( (32'hFFFF << req_q.addr[3:0]) &
-                     ~(32'hFFFF << (32'(req_q.addr[3:0]) +
-                                    req_q.words)) );
+      unique case (req_q.words[4:0])
+        5'd0:    nb_len_m_w = 16'h0000;
+        5'd1:    nb_len_m_w = 16'h0001;
+        5'd2:    nb_len_m_w = 16'h0003;
+        5'd3:    nb_len_m_w = 16'h0007;
+        5'd4:    nb_len_m_w = 16'h000F;
+        5'd5:    nb_len_m_w = 16'h001F;
+        5'd6:    nb_len_m_w = 16'h003F;
+        5'd7:    nb_len_m_w = 16'h007F;
+        5'd8:    nb_len_m_w = 16'h00FF;
+        5'd9:    nb_len_m_w = 16'h01FF;
+        5'd10:   nb_len_m_w = 16'h03FF;
+        5'd11:   nb_len_m_w = 16'h07FF;
+        5'd12:   nb_len_m_w = 16'h0FFF;
+        5'd13:   nb_len_m_w = 16'h1FFF;
+        5'd14:   nb_len_m_w = 16'h3FFF;
+        5'd15:   nb_len_m_w = 16'h7FFF;
+        default: nb_len_m_w = 16'hFFFF;
+      endcase
+      nb_s0_w = req_q.addr[0] ? {nb_len_m_w[14:0], 1'b0}  : nb_len_m_w;
+      nb_s1_w = req_q.addr[1] ? {nb_s0_w[13:0],    2'b0}  : nb_s0_w;
+      nb_s2_w = req_q.addr[2] ? {nb_s1_w[11:0],    4'b0}  : nb_s1_w;
+      nb_mask = req_q.addr[3] ? {nb_s2_w[7:0],     8'b0}  : nb_s2_w;
     end
 
     assign omp_req_o = '{dir: 1'b1,
@@ -273,20 +298,82 @@ module g6lc_apu_objpay
       state_q    <= StOmReq;
     endtask
 
+    // H-PT1 + H-PT2: Row-local 16-word write-merge payload bank
+    wire wb_clr_w = (state_q == StWStart);
+    wire wb_wr_w  = ((state_q == StChkCap) && bmp_rdata[req_q.addr[11:6]] &&
+                     (req_q.op == APU_OBJPAY_OP_WRITE) && chk_wb_line_hit_q) ||
+                    (state_q == StWMrg);
+    for (genvar gw = 0; gw < 16; gw++) begin : g_wbuf_word
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni) begin
+          wb_data_q[gw*32 +: 32] <= '0;
+          wb_bm_q[gw]            <= 1'b0;
+        end else if (wb_clr_w) begin
+          wb_data_q[gw*32 +: 32] <= '0;
+          wb_bm_q[gw]            <= 1'b0;
+        end else if (wb_wr_w && (req_q.addr[3:0] == 4'(gw))) begin
+          wb_data_q[gw*32 +: 32] <= req_q.wdata;
+          wb_bm_q[gw]            <= 1'b1;
+        end
+      end
+    end
+
+    wire [31:0] scan_sh6_w   = 32'(scan_q) << 6;
+    wire [31:0] riw_base_w   = scan_sh6_w | {26'h0, bmp_riw_q[5:0]};
+    wire [31:0] tops_base_w  = scan_sh6_w | {26'h0, bmp_tops_q};
+    wire        bmp_span_ok  = (bmp_need_q <= 32'd64) && (bmp_lsbf_q >= bmp_need_q[6:0]);
+    wire        bmp_inw_ok   = (nch_q <= 32'd64) && !bmp_riw_q[6];
+    wire [31:0] mark_b_sh6_w = mark_b_q >> 6;
+    wire [BmpBits-1:0] nxt_cursor_w = (mark_b_sh6_w == 32'(BmpWords))
+                                    ? '0 : BmpBits'(mark_b_sh6_w);
+
+    wire        mark_last_w  = (mark_w_q == mark_end_w_q);
+    wire [32:0] bmp_diff33_w = {1'b0, nch_q} - {1'b0, run_q};
+    wire [31:0] free_nch_w   = chunks_of(req_q.words);
+    wire [31:0] free_a_w     = req_q.addr >> CH_SH;
+    wire [31:0] free_b_w     = free_a_w + free_nch_w;
+    wire [32:0] free_end_w   = {1'b0, req_q.addr} + ({1'b0, free_nch_w} << CH_SH);
+    wire        free_bad_w   = (|(req_q.addr & 32'(ChunkWords - 1))) ||
+                               (free_end_w > 33'(PayWords)) ||
+                               (req_q.words > APU_OBJPAY_MAX_WORDS);
+
+    // H-PT1 + H-RL6: Lifecycle-isolated used_q with pre-signed mark_delta_q & 16+16 carry-select
+    logic [31:0] mark_delta_q;
+    wire  [16:0] used_lo_w = {1'b0, used_q[15:0]} + {1'b0, mark_delta_q[15:0]};
+    wire  [15:0] used_hi0  = used_q[31:16] + mark_delta_q[31:16];
+    wire  [15:0] used_hi1  = used_q[31:16] + mark_delta_q[31:16] + 16'd1;
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) begin
+        used_q       <= '0;
+        mark_delta_q <= '0;
+      end else begin
+        unique case (state_q)
+          StFreeChk: mark_delta_q <= ~free_nch_w + 32'd1;
+          StBmpDec:  mark_delta_q <= nch_q;
+          default: ;
+        endcase
+        if (state_q == StMarkWr && mark_last_w)
+          used_q <= {used_lo_w[16] ? used_hi1 : used_hi0, used_lo_w[15:0]};
+      end
+    end
+
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q <= StInit; om_ret_q <= StIdle;
         req_q <= '0; cpl_q <= '0;
         cursor_q <= '0; scan_q <= '0; wrap_q <= '0;
         bits_q <= '0; nch_q <= '0; run_q <= '0; run_s_q <= '0;
-        mark_a_q <= '0; mark_b_q <= '0; mark_set_q <= 1'b0;
-        used_q <= '0;
-        mark_w_q <= '0;
-        wb_v_q <= 1'b0; wb_line_q <= '0; wb_data_q <= '0;
-        wb_bm_q <= '0;
+        mark_a_q <= '0; mark_b_q <= '0; mark_cnt_q <= '0; mark_set_q <= 1'b0;
+        mark_w_q <= '0; mark_end_w_q <= '0;
+        wb_v_q <= 1'b0; wb_line_q <= '0;
         nb_n_q <= '0; nb_i_q <= '0; nb_off_q <= '0;
         nb_wi_q <= '0; nb_wb_hit_q <= 1'b0;
         bmp_lsbf_q <= '0; bmp_riw_q <= '0; bmp_tops_q <= '0;
+        bmp_all0_q <= 1'b0;
+        bmp_need_q <= '0; bmp_sbase_q <= '0; bmp_run_p64_q <= '0;
+        chk_wb_line_hit_q <= 1'b0; chk_nb_bad_q <= 1'b0;
+        chk_wb_nb_hit_q <= 1'b0; chk_wb_rd_hit_q <= 1'b0;
+        chk_wb_word0_q <= '0;
         om_we_q <= 1'b0; om_line_q <= '0; om_wdata_q <= '0;
         om_rdata_q <= '0;
       end else begin
@@ -335,29 +422,7 @@ module g6lc_apu_objpay
               end
             end
             APU_OBJPAY_OP_FREE: begin
-              if (req_i.words != 32'h0 &&
-                  ((req_i.addr & 32'(ChunkWords - 1)) != 32'h0 ||
-                   64'(req_i.addr) +
-                     (64'(chunks_of(req_i.words)) << CH_SH) >
-                     64'(PayWords) ||
-                   req_i.words > APU_OBJPAY_MAX_WORDS)) begin
-                cpl_q   <= '{status: APU_OBJPAY_BOUNDS, base: '0,
-                             rdata: '0};
-                state_q <= StCpl;
-              end else if (req_i.words == 32'h0) begin
-                cpl_q   <= '{status: APU_OBJPAY_OK, base: '0,
-                             rdata: '0};
-                state_q <= StCpl;
-              end else begin
-                mark_a_q   <= req_i.addr >> CH_SH;
-                mark_b_q   <= (req_i.addr >> CH_SH) +
-                              chunks_of(req_i.words);
-                mark_set_q <= 1'b0;
-                mark_w_q   <= BmpBits'(req_i.addr >> (CH_SH + 6));
-                // flush the merge buffer first so no stale data
-                // survives the free
-                state_q <= wb_v_q ? StWFlush : StMarkRd;
-              end
+              state_q <= StFreeChk;
             end
             APU_OBJPAY_OP_WRITE, APU_OBJPAY_OP_READ,
             APU_OBJPAY_OP_READN: begin
@@ -377,38 +442,64 @@ module g6lc_apu_objpay
           endcase
         end
 
+        StFreeChk: begin
+          if (req_q.words == 32'h0) begin
+            cpl_q   <= '{status: APU_OBJPAY_OK, base: '0, rdata: '0};
+            state_q <= StCpl;
+          end else if (free_bad_w) begin
+            cpl_q   <= '{status: APU_OBJPAY_BOUNDS, base: '0, rdata: '0};
+            state_q <= StCpl;
+          end else begin
+            mark_a_q     <= free_a_w;
+            mark_b_q     <= free_b_w;
+            mark_cnt_q   <= free_nch_w;
+            mark_set_q   <= 1'b0;
+            mark_w_q     <= BmpBits'(req_q.addr >> (CH_SH + 6));
+            mark_end_w_q <= BmpBits'((free_b_w - 32'd1) >> 6);
+            state_q      <= wb_v_q ? StWFlush : StMarkRd;
+          end
+        end
+
         // ---------------- next-fit scan (1 word/cycle) -------------------
         StBmpRd:  state_q <= StBmpCap;
         StBmpCap: begin
-          bits_q     <= bmp_rdata;
-          bmp_lsbf_q <= bmp_lsbf_w;
-          bmp_tops_q <= bmp_tops_w;
-          bmp_riw_q  <= bmp_riw_w;
-          state_q    <= StBmpDec;
+          bits_q        <= bmp_rdata;
+          bmp_lsbf_q    <= bmp_lsbf_w;
+          bmp_tops_q    <= bmp_tops_w;
+          bmp_riw_q     <= bmp_riw_w;
+          bmp_all0_q    <= (bmp_rdata == 64'h0);
+          bmp_need_q    <= bmp_diff33_w[32] ? 32'd0 : bmp_diff33_w[31:0];
+          bmp_sbase_q   <= (run_q != 32'h0) ? run_s_q : scan_sh6_w;
+          bmp_run_p64_q <= run_q + 32'd64;
+          state_q       <= StBmpDec;
         end
         StBmpDec: begin
-          if (run_q + 32'(bmp_lsbf_q) >= nch_q) begin
-            mark_a_q <= run_q != 32'h0 ? run_s_q : 32'(scan_q) << 6;
-            mark_b_q <= (run_q != 32'h0 ? run_s_q : 32'(scan_q) << 6) + nch_q;
-            mark_set_q <= 1'b1;
-            mark_w_q   <= BmpBits'((run_q != 32'h0 ? run_s_q : 32'(scan_q) << 6) >> 6);
-            state_q    <= StMarkRd;
-          end else if (nch_q <= 32'd64 && bmp_riw_q != 7'd64) begin
-            mark_a_q   <= (32'(scan_q) << 6) + 32'(bmp_riw_q);
-            mark_b_q   <= (32'(scan_q) << 6) + 32'(bmp_riw_q) + nch_q;
-            mark_set_q <= 1'b1;
-            mark_w_q   <= scan_q;
-            state_q    <= StMarkRd;
+          if (bmp_span_ok) begin
+            mark_a_q     <= bmp_sbase_q;
+            mark_b_q     <= bmp_sbase_q + nch_q;
+            mark_cnt_q   <= nch_q;
+            mark_set_q   <= 1'b1;
+            mark_w_q     <= BmpBits'(bmp_sbase_q >> 6);
+            mark_end_w_q <= BmpBits'((bmp_sbase_q + nch_q - 32'd1) >> 6);
+            state_q      <= StMarkRd;
+          end else if (bmp_inw_ok) begin
+            mark_a_q     <= riw_base_w;
+            mark_b_q     <= riw_base_w + nch_q;
+            mark_cnt_q   <= nch_q;
+            mark_set_q   <= 1'b1;
+            mark_w_q     <= scan_q;
+            mark_end_w_q <= BmpBits'((riw_base_w + nch_q - 32'd1) >> 6);
+            state_q      <= StMarkRd;
           end else if (wrap_q == BmpWords - 1) begin
             cpl_q   <= '{status: APU_OBJPAY_FULL, base: '0, rdata: '0};
             state_q <= StCpl;
           end else begin
-            if (bits_q == 64'h0) begin
-              run_q <= run_q + 32'd64;
-              if (run_q == 32'h0) run_s_q <= 32'(scan_q) << 6;
+            if (bmp_all0_q) begin
+              run_q   <= bmp_run_p64_q;
+              run_s_q <= bmp_sbase_q;
             end else begin
               run_q   <= 32'(6'd63 - bmp_tops_q);
-              run_s_q <= (32'(scan_q) << 6) + 32'(bmp_tops_q) + 32'h1;
+              run_s_q <= tops_base_w + 32'h1;
             end
             wrap_q <= wrap_q + 1'b1;
             if (scan_q == BmpWords - 1) begin
@@ -425,16 +516,12 @@ module g6lc_apu_objpay
         // ---------------- bitmap RMW ------------------------------------
         StMarkRd: state_q <= StMarkWr;
         StMarkWr: begin
-          if (mark_w_q == BmpBits'((mark_b_q - 1) >> 6)) begin
-            // last word in range: the combinational write above has
-            // already been accepted this cycle
+          if (mark_last_w) begin
             if (mark_set_q)
-              cursor_q <= BmpBits'((mark_b_q >> 6) % BmpWords);
-            used_q   <= mark_set_q ? used_q + (mark_b_q - mark_a_q)
-                                   : used_q - (mark_b_q - mark_a_q);
+              cursor_q <= nxt_cursor_w;
             cpl_q    <= '{status: APU_OBJPAY_OK,
                           base: mark_set_q
-                                ? mark_a_q * ChunkWords : '0,
+                                ? (mark_a_q << CH_SH) : '0,
                           rdata: '0};
             state_q  <= StCpl;
           end else begin
@@ -443,19 +530,25 @@ module g6lc_apu_objpay
           end
         end
 
-        // ---------------- WRITE/READ extent check ------------------------
-        StChkRd:  state_q <= StChkCap;
+        // ---------------- WRITE/READ extent check (H-RL4b 2-substep) -----
+        StChkRd: begin
+          chk_wb_line_hit_q <= wb_v_q && (wb_line_q[15:0]  == req_q.addr[19:4]) &&
+                                         (wb_line_q[27:16] == req_q.addr[31:20]) &&
+                                         (wb_line_q[31:28] == 4'h0);
+          chk_nb_bad_q      <= (req_q.words == 32'h0) || (|req_q.words[31:5]) ||
+                               ({1'b0, req_q.addr[3:0]} + req_q.words[4:0] > 5'd16);
+          chk_wb_nb_hit_q   <= ((wb_bm_q & nb_mask) == nb_mask);
+          chk_wb_rd_hit_q   <= wb_bm_q[req_q.addr[3:0]];
+          chk_wb_word0_q    <= wb_data_q[{req_q.addr[3:0], 5'b0} +: 32];
+          state_q           <= StChkCap;
+        end
         StChkCap: begin
           if (!bmp_rdata[req_q.addr[11:6]]) begin
-            // chunk not allocated: past-every-extent is BOUNDS
             cpl_q   <= '{status: APU_OBJPAY_BOUNDS, base: '0,
                          rdata: '0};
             state_q <= StCpl;
           end else if (req_q.op == APU_OBJPAY_OP_WRITE) begin
-            if (wb_v_q && wb_line_q == (req_q.addr >> 4)) begin
-              // merge hit: no objmem traffic at all
-              wb_data_q[req_q.addr[3:0] * 32 +: 32] <= req_q.wdata;
-              wb_bm_q[req_q.addr[3:0]] <= 1'b1;
+            if (chk_wb_line_hit_q) begin
               cpl_q   <= '{status: APU_OBJPAY_OK, base: '0,
                            rdata: '0};
               state_q <= StCpl;
@@ -465,39 +558,28 @@ module g6lc_apu_objpay
               state_q <= StWStart;
             end
           end else if (req_q.op == APU_OBJPAY_OP_READN) begin
-            // READN: burst of `words` words inside one 16-word line.
-            // Illegal bursts answer one BOUNDS completion.
-            if (req_q.words == 32'h0 || req_q.words > 32'd16 ||
-                32'(req_q.addr[3:0]) + req_q.words > 32'd16) begin
+            if (chk_nb_bad_q) begin
               cpl_q   <= '{status: APU_OBJPAY_BOUNDS, base: '0,
                            rdata: '0};
               state_q <= StCpl;
             end else begin
-              nb_n_q   <= 5'(req_q.words);
+              nb_n_q   <= req_q.words[4:0];
               nb_i_q   <= '0;
               nb_off_q <= req_q.addr[3:0];
-              // every requested word already merged in the one-line
-              // write buffer -> no objmem trip at all
-              if (wb_v_q && wb_line_q == (req_q.addr >> 4) &&
-                  (wb_bm_q & nb_mask) == nb_mask) begin
+              if (chk_wb_line_hit_q && chk_wb_nb_hit_q) begin
                 nb_wi_q     <= req_q.addr[3:0] + 4'd1;
                 nb_wb_hit_q <= 1'b1;
                 cpl_q   <= '{status: APU_OBJPAY_OK, base: '0,
-                             rdata: nbeat_word(wb_data_q,
-                                               req_q.addr[3:0], 0)};
+                             rdata: chk_wb_word0_q};
                 state_q <= StNBeat;
               end else begin
                 omp_call(1'b0, req_q.addr >> 4, '0, StNCap);
               end
             end
           end else begin
-            // READ: serve straight out of the merge buffer when it
-            // holds the word, else go to objmem
-            if (wb_v_q && wb_line_q == (req_q.addr >> 4) &&
-                wb_bm_q[req_q.addr[3:0]]) begin
+            if (chk_wb_line_hit_q && chk_wb_rd_hit_q) begin
               cpl_q   <= '{status: APU_OBJPAY_OK, base: '0,
-                           rdata: wb_data_q[req_q.addr[3:0] * 32
-                                            +: 32]};
+                           rdata: chk_wb_word0_q};
               state_q <= StCpl;
             end else begin
               omp_call(1'b0, req_q.addr >> 4, '0, StWCap);
@@ -509,13 +591,9 @@ module g6lc_apu_objpay
         StWStart: begin
           wb_v_q    <= 1'b1;
           wb_line_q <= req_q.addr >> 4;
-          wb_data_q <= '0;
-          wb_bm_q   <= '0;
           state_q   <= StWMrg;
         end
         StWMrg: begin
-          wb_data_q[req_q.addr[3:0] * 32 +: 32] <= req_q.wdata;
-          wb_bm_q[req_q.addr[3:0]] <= 1'b1;
           cpl_q   <= '{status: APU_OBJPAY_OK, base: '0, rdata: '0};
           state_q <= StCpl;
         end

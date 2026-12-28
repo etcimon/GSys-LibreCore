@@ -610,7 +610,7 @@ module g6lc_apu_shcore
         done_o <= 1'b0;
         if (work_i && work_ready_o) begin
           wid_q <= wid_q + 1;
-          if (is_dispatch || is_gfx) begin
+          if (is_gfx || (is_dispatch && apu_sh_grid_valid(work_imm_i, is_dbase))) begin
             disp_q.slot    <= disp_slot_i;
             disp_q.gx      <= is_gfx ? '0 :
                               is_dbase ? work_imm_i[111:96]
@@ -647,8 +647,7 @@ module g6lc_apu_shcore
             pushn_q <= push_n_i;
             pushd_q <= push_i;
           end else begin
-            // vkCmdDispatchIndirect and every unknown ctype:
-            // unsupported in 4a — never silently succeed.
+            // Reject unsupported commands and unrepresentable grids before narrowing.
             done_o <= 1'b1;
             done_pl_o <= '{code: APU_SH_DONE_UNSUPPORTED, wave: '0,
                           pc: '0, robust: '0, work_id: wid_q};

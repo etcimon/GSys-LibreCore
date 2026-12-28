@@ -128,7 +128,8 @@ module g6lc_apu_vnfront
   parameter int unsigned PayStageWords = 32768,
   // FP0: per-class busy-cycle counters over the front FSM state.  =0
   // elaborates no counter cells (observe-only; never in the datapath).
-  parameter bit          PerfClassEn = 1'b0
+  parameter bit          PerfClassEn = 1'b0,
+  parameter int unsigned ShaderLanes  = 8
 ) (
   input  logic               clk_i,
   input  logic               rst_ni,
@@ -271,7 +272,7 @@ module g6lc_apu_vnfront
     localparam logic [4:0] FENCE_NONE = 5'd31;
 
     typedef enum logic [8:0] {
-      StIdle, StDec, StDecWait, StResolve, StResCpl, StAct,
+      StIdle, StDec, StDecWait, StDecPost, StResolve, StResCpl, StActPrep, StAct, StActAlloc,
       StOtReq, StOtCpl, StCrReq, StCrCpl, StCsRd, StCsCap,
       StBlobRd, StBlobLo, StBlobHi,
       StElemAlloc, StElemAllocCpl, StElemAuxCpl,
@@ -279,16 +280,14 @@ module g6lc_apu_vnfront
       StElemSub, StElemSubCpl, StElemSubW,
       StElemFenc, StElemFencCpl,
       StElemRec, StElemRecCpl,
-      StElemRetL, StElemRetR, StElemRetCpl, StElemRetPay,
-      StAllocGo, StAllocCpl, StAllocAux, StRetCpl, StRetPre,
+      StElemRetL, StElemRetR, StRetireBlobGo, StElemRetCpl, StElemRetPay,
+      StAllocGo, StAllocGo2, StAllocEmit, StAllocCpl, StAllocCplErr, StAllocAux, StRetCpl, StRetPre, StRetPre2,
       StRetKids, StRetPgF,
       StBindMemCk,
-      StBind2Rd, StBind2ResC, StBind2MemC, StBind2SetC,
-      // §12.3 3d-d: bind-time device backing — ALLOC_HI completion
-      // check, DEVBACKED aux write, then the SETBIND (single/array)
+      StBind2Rd, StBind2ResC, StBind2MemC0a, StBind2MemC0, StBind2MemC, StBind2SetC,
       StBindDev, StBindDevCas, StBindSet, StBind2Set,
-      StCbGo, StCbCrCpl, StCbSetCpl, StCbPendW,
-      StRecFill, StRecApp, StAppendCpl,
+      StCbGo, StCbExec, StCbEmit, StCbCrCpl, StCbSetCpl, StCbPendW,
+      StRecFill, StRecFillDone, StRecApp, StAppendCpl,
       StSubPush, StSubState, StSubStateNext,
       StWaitIdle, StFencPoll, StFencClr,
       StPoolLoop, StPoolSet,
@@ -309,7 +308,7 @@ module g6lc_apu_vnfront
       // Parked in the pool's size[63:32] = {base>>6, words}; the
       // record-store capacity keeps size[31:0].
       StDPoolFlC, StDPoolFlF, StDPoolRsF,
-      StFlRdNC, StFlSc, StFlScC, StFlScDec, StFlWrC, StFlHit, StFlMiss, StFlIns,
+      StFlRdNC, StFlSc, StFlScC, StFlScC2, StFlScDec, StFlWrC, StFlHit, StFlMiss, StFlIns,
       StDsFPl, StDsFLay, StDsFNs, StDsFRet,
       // §7b: payload machinery
       StOpReq, StOpCpl, StStgRd, StStgCap,
@@ -321,38 +320,37 @@ module g6lc_apu_vnfront
       StApReq, StApCpl,
       // §12.3 F5: descriptor-pool create (pPoolSizes sum -> pages)
       //           and reset (epoch++)
-      StDPoolSum, StDPoolSumC, StDPoolPgC, StDPoolAuxH,
+      StDPoolSum, StDPoolDone, StDPoolSumC, StDPoolPgC, StDPoolAuxH,
       StDPoolAuxS,
       StDPoolRs, StDPoolRsK, StDPoolRsHi,
-      // §12.3 F5: descriptor-set-layout row build in objpay
-      StDslHdrC, StDslRd, StDslPick, StDslEmit,
-      StDslWr, StDslWrC, StDslAuxL, StDslHash,
+      StDslHdrC, StDslRd, StDslPick0, StDslPick, StDslEmit,
+      StDslWr, StDslWrC, StDslAuxL, StDslHash, StDslHash2,
       StDslPtr, StDslPtrC, StDslSamLo, StDslSamHi, StDslSamC,
       StDslSamW0C, StDslSamW1C, StDslFail,
       StDslVfCntC, StDslVfC, StDslFszC,
       // §12.3 F5: descriptor-set allocation element chain
       StDSetLayLo, StDSetLayHi, StDSetLayId, StDSetLayCpl,
       StDSetVdscC, StDSetCntC, StDSetSize,
-      StDSetPoolC, StDSetObj, StDSetOCpl, StDSetAuxH,
+      StDSetPoolC0, StDSetPoolC, StDSetObj, StDSetOCpl, StDSetAuxH,
       StDSetEpoch, StDSetZero, StDSetZeroC, StDSetBump, StDSetBumpC,
       StDiHdr, StDiHdrC, StDiRow, StDiRow0C, StDiRow1C,
       StDiDirWrC,
-      StDiPtrC, StDiSam0C, StDiSam1C, StDiWrite, StDiWriteC,
+      StDiPtrC0, StDiPtrC, StDiSam0C, StDiSam1C, StDiWrite, StDiWriteC,
       StDiFail, StDiFailC,
       // §12.3 F5: vkUpdateDescriptorSets — resolve-set and
       // binding-row-scan subroutines, then record writes/copies
       StRsvLuC, StRsvPoolC, StRsvLayC, StRsvHdrC,
-      StRowSc, StRowW0C, StRowW1C,
+      StRowSc, StRowW0C, StRowW1C, StRowW1D,
       StUpdHdrC, StUpdSetCpl, StUpdWBegin, StUpdWBad, StUpdSpillC, StUpdWNext,
-      StUpdInfo, StUpdInfoC, StUpdBufGo, StUpdBufCpl, StUpdMemCpl,
+      StUpdInfo, StUpdInfoC, StUpdBufGo, StUpdBufCpl, StUpdMemCpl0a, StUpdMemCpl0, StUpdMemCpl,
       StUpdImgRd, StUpdImgGo, StUpdImgVC, StUpdImgIC, StUpdImgMW,
       StUpdImgMC, StUpdImgSC,
-      StUpdTexRd, StUpdTexGo, StUpdTexVC, StUpdTexBC, StUpdTexMC,
+      StUpdTexRd, StUpdTexGo, StUpdTexVC, StUpdTexBC, StUpdTexMC0a, StUpdTexMC0, StUpdTexMC,
       StUpdWr0, StUpdWr1, StUpdWr2, StUpdWr3, StUpdWrO, StUpdElemCk,
       StUpdPoisC,
-      StUpdCpRd, StUpdCpS, StUpdCpD, StUpdCpDSet, StUpdCpGo,
+      StUpdCpRd, StUpdCpS, StUpdCpD, StUpdCpDSet, StUpdCpGo0a, StUpdCpGo0, StUpdCpGo,
       StUpdCpPC, StUpdCpRC, StUpdCpBC, StUpdCpNext,
-      StPayProd, StPayResLo, StPayResHi, StPayResCpl, StPayCapW,
+      StPayProd, StPayProdGo, StPayResLo, StPayResHi, StPayResCpl, StPayCapW,
       StPaySend,
       // §7b/5a-ii + G3b-ii: residency-manager client, module extent
       // staging into ObjPay, pipeline commit, aperture pages
@@ -363,11 +361,11 @@ module g6lc_apu_vnfront
       StShModObj, StShModCpl,
       StPipeH0, StPipeH1, StPipeH2, StPipeH3, StPipeH4,
       StPipeSpId, StPipeSpOff, StPipeSpSz0, StPipeSpSz1,
-      StPipeSpDs0, StPipeSpDs1, StPipeSpDat, StPipeSpLay,
+      StPipeSpDs0, StPipeSpDs1, StPipeSpDat, StPipeSpExt0, StPipeSpExt, StPipeSpLay,
       StPipeLay0, StPipeModCpl, StPipeModPin, StPipeLayCpl,
       StPipeSpAlc, StPipeSpWn, StPipeSpWp, StPipeSpEnd,
       StPipeAlcP, StPipeW1, StPipeW2, StPipeAllocC,
-      StPipeAuxC, StPipeAuxCpl, StPipeAuxHiC, StPipeFail,
+      StPipeAuxC, StPipeAuxCpl, StPipeAuxHiC, StPipeFail, StPipeFailGo,
       StPipeFaux,
       // G3b-ii: module/pipeline retire — RETIRE_LAZY, zombie-safe
       // UNPIN chain (ZDONE frees the module extent + INVALs shcore
@@ -383,26 +381,19 @@ module g6lc_apu_vnfront
       // module pins on failure
       StGpRd, StGpCap, StGpModL, StGpModC, StGpFillC, StGpPinC,
       StGpLayC, StGpAlcC, StGpPayW, StGpPayWd, StGpObjC,
-      StGpAuxH, StGpUnr,
+      StGpAuxH, StGpUnr, StGpUnrGo,
       // G1c: BeginRenderPass record handles — the staged
       // renderPass/framebuffer ids resolve into rec.handle[0..1]
       StBrpIdLo, StBrpIdHi, StBrpIdCpl,
       // §12.3 C/5b: image layout walk, image/view/sampler create,
       // subresource layout reply
-      StImgCk, StImgMip, StImgAuxH, StImgState,
-      StImgVwCk, StImgVwAuxH, StSamCk, StSamAuxH, StImgSubRep,
-      // §12.3 texel-buffer view create: buffer-bound extent check via a
-      // second ObjTab read (mirrors StUpdBufCpl/StUpdMemCpl), then the
-      // {range,offset} size + {bufhandle,fmt} aux pack
-      StBufVwCk, StBufVwMC, StBufVwAuxH,
-      // vkGetQueryPoolResults: pool-field capture + per-query ObjPay
-      // slot read (avail word0 + counter words1..nc) -> exec_w_q
-      // REXBUF payload; WAIT re-polls until every slot is available
-      StQryGo, StQryRd, StQryRdC, StQryFmt, StQryWait, StQryEnd,
-      // Vulkan 1.2/1.3/1.4 host helpers: hostQueryReset, BDA memory
-      // lookup, timeline semaphore signal, maintenance4 image req
+      StImgCk0, StImgCk, StImgMip0, StImgMip, StImgAuxH, StImgState,
+      StImgVwCk0, StImgVwCk, StImgVwAuxH, StSamCk0, StSamCk, StSamAuxH, StImgSubRep0, StImgSubRep,
+      StBufVwCk, StBufVwMC0, StBufVwMC, StBufVwAuxH,
+      StQryGo0a, StQryGo0, StQryGo, StQryClr, StQryRd, StQryRdC, StQryFmt, StQryWait, StQryEnd0, StQryEnd,
       StQryHostRst, StQryHostRstC, StBdaMemC, StSigSemRd, StSigSemHi,
-      StSigSemLk, StSigSemAuxH, StDevImgReqRep,
+      StSigSemLk, StSigSemAuxH, StDevImgReq0, StDevImgReqRep,
+      StImgFmtWalk0, StImgFmtWalk, StImgFmtTail, StUnpinGo,
       StRep, StRepKick, StRepWait, StDone
     } state_e;
     state_e              state_q, ot_ret_q, cr_ret_q, cs_ret_q;
@@ -446,6 +437,66 @@ module g6lc_apu_vnfront
     logic                pay_ovf_q;    // KEEP stream > PayStageWords
     logic [StgBits-1:0]  stg_i_q;      // staged read cursor
     logic [31:0]         stg_word_q;   // captured staged word
+    logic                stg_w_z_q, stg_w_gt16_q;
+    logic                otc_ok_q, otc_is_pool_q, otc_is_mem_q, otc_sz_hi_nz_q, otc_unb_q;
+    logic [31:0]         otc_err_q;
+    logic [63:0]         otc_bump_end_q;
+    logic [15:0]         otc_fl_off_q;
+    logic [24:0]         otc_sbase_q;
+    logic                rep_null_set_q;
+    logic [4:0]          rep_null_idx_q;
+    logic                fnv_init_q, fnv_kick_q, fnv_v_q;
+    logic [31:0]         fnv_word_q, fnv_s0_q, fnv_s1_q;
+    logic [3:0]          ifmt_i_q;
+    logic [4:0]          ifmt_wp_q;
+    logic [5:0]          sp_ext_i_q;
+    logic [31:0]         sp_w0_q, sp_w1_q, sp_w2_q;
+    logic [1:0]          sp_shb_q;
+    logic [3:0]          sp_sz_q;
+    logic [31:0]         dimg_p0_q, dimg_p1_q, dimg_p2_q;
+    logic                stg_w_gt32_q, ds_bump_oom_q;
+    logic [24:0]         ds_bump_sbase_q;
+    logic [31:0]         otc_bda_sum_q, upd_rec_base_q, di_wbase_q, di_sam_base_q;
+    logic                otc_bda_ok_q, fl_fit_q, fl_coal_q;
+    logic [15:0]         fl_min_off_q;
+    logic [63:0]         alloc_sz_q, alloc_off_q, alloc_pid_q;
+    logic [7:0]          alloc_ff_q;
+    logic                cb_bad_q, cb_is_ind_q, cb_is_ind_cnt_q, cb_is_bind_q, cb_is_hres_q, cb_is_exec_q;
+    logic [15:0]         cb_pbnd_q, cb_send_n_q;
+    logic                ivw_bad0_q, ivw_bad1_q, ivw_bad2_q, sam_bad0_q, sam_bad1_q, img_bad_q;
+    logic [31:0]         sam_w1_pre_q, unpin_hnd_q;
+    state_e              unpin_ret_q;
+    logic                updcp_bad_q, qry_bad0_q, qry_bad1_q, b2m_bad_q, memc_ok_q, texmc_ok_q, bvw_bad1_q, bvw_ok0_q;
+    logic [31:0]         cp_s0_q, cp_d0_q, cp_so_sa_q, cp_do_da_q, op_ls1_hnd_q;
+    logic [31:0]         alloc_sz_lo_q, alloc_sz_hi_q, alloc_off_hi_q, alloc_pid_lo_q;
+    logic [31:0]         dimg_p0a_q, dimg_p0b_q, dimg_p1a_q, dimg_p1b_q, dimg_p2a_q, dimg_p2b_q;
+    logic [63:0]         otc_rem_q;
+    logic                otc_poolc_bad_q, otc_dsfpl_bad_q, cb_pend_wait_q, cb_rec_bad_q;
+    logic [31:0]         di_oe_q, di_bptr_q;
+    logic                di_ptr_bad_q, di_elem_last_q, ds_z_last_q, dsl_smp_last_q, dsl_i_last_q;
+    logic                dsl_cand_ok_q, dsl_cand_bad_q;
+    logic [StgBits-1:0]  dsl_cand_smp_q, upd_fskip_q, upd_pskip_q;
+    logic                gp_vp_we_q, gp_sc_we_q;
+    logic [3:0]          gp_arr_idx_q;
+    logic [2:0]          gp_arr_fld_q;
+    logic [31:0]         gp_arr_wdata_q;
+    logic                stg_w_gt4_q, stg_w_gt8_q, stg_w_gt14_q, stg_w_gt15_q, stg_w_gt2047_q;
+    logic [31:0]         op_ds_lo_q, op_ds_hi_q, fenc_stat_res_q, fl_wr_addr_q, fl_shrink_w_q;
+    logic [15:0]         fl_sum_len_q, dset_vb_q, dset_vd_q;
+    logic                dset_has_vd_q, upd_row_bad_q, upd_pois_hit_q, upd_last_i_q;
+    logic [63:0]         upd_eboff_q, upd_toffrng_q;
+    logic [31:0]         imw_plane_q, imsub_off_q, imsub_sz_q, imsub_dp_q, gq_end_res_q;
+    logic                imw_m_last_q, imw_m_hit_q, imsub_zero_q, gq_wait_agn_q;
+    logic [1:0]          ifmt_act_q, pf_act_q;
+    logic                stg_w_gt7_q, stg_w_eq1_q, stg_w_eq16_q;
+    logic                dec_f_cdev_q, dec_f_any_q, dec_unsup_q;
+    logic                op_has_ns_q, op_has_ls1_q, op_has_ls12_q, dsl_cnt_bad_q, poolc_oom_q, imm2_eq1_q;
+    logic [31:0]         op_ls2_hnd_q;
+    logic [5:0]          op_ls2_kind_q;
+    logic                pay_lt_nset_q, pay_lt_pbnd_q;
+    logic [StgBits-1:0]  pay_stg_vb_q, pay_stg_bd_q;
+    logic [63:0]         upd_end_q;
+    logic [32:0]         gq_end_idx_q;
 
     logic [31:0]         op_base_q;    // held ObjPay extent {base,words}
     logic [15:0]         op_words_q;
@@ -1038,7 +1089,7 @@ module g6lc_apu_vnfront
       else if (stg_req && !stg_we) stg_rdt_q <= stg_tile_w;
     end
 
-    g6lc_apu_vnrep #(.Enable(1'b1)) i_rep (
+    g6lc_apu_vnrep #(.Enable(1'b1), .ShaderLanes(ShaderLanes)) i_rep (
       .clk_i(clk_i), .rst_ni(rst_ni),
       .start_i(rep_start), .op_i(op_q), .result_i(result_q),
       .exec_w_i(exec_w_q), .exec_n_i(16'(APU_VN_EXEC_WORDS)),
@@ -1544,16 +1595,36 @@ module g6lc_apu_vnfront
     wire signed [31:0] act_ps_w  = (act_q.parent_qslot != APU_VN_QSLOT_NONE)
                                    ? int'(act_q.parent_qslot) : -1;
 
+    // H-PT2: parallel 8-slot optional-handle lookup (replaces 8-iter serial for loop, 22.1 -> 6 FO4!)
+    logic [7:0] dec_fs_v, op_fs_v;
+    for (genvar gf = 0; gf < 8; gf++) begin : g_fs_slot
+      assign dec_fs_v[gf] = dec_op.qv[gf] && (dec_op.qrole[gf] == APU_VN_ROLE_OPTIONAL) && (dec_op.q[gf] != 64'h0);
+      assign op_fs_v[gf]  = op_q.qv[gf]   && (op_q.qrole[gf]   == APU_VN_ROLE_OPTIONAL) && (op_q.q[gf]   != 64'h0);
+    end
     logic signed [31:0] dec_fs_w, op_fs_w;
     always_comb begin
-      dec_fs_w = -1;
-      op_fs_w  = -1;
-      for (int i = 0; i < 8; i++) begin
-        if (dec_op.qv[i] && dec_op.qrole[i] == APU_VN_ROLE_OPTIONAL && dec_op.q[i] != 64'h0)
-          dec_fs_w = i;
-        if (op_q.qv[i] && op_q.qrole[i] == APU_VN_ROLE_OPTIONAL && op_q.q[i] != 64'h0)
-          op_fs_w = i;
-      end
+      unique casez (dec_fs_v)
+        8'b1zzz_zzzz: dec_fs_w = 32'sd7;
+        8'b01zz_zzzz: dec_fs_w = 32'sd6;
+        8'b001z_zzzz: dec_fs_w = 32'sd5;
+        8'b0001_zzzz: dec_fs_w = 32'sd4;
+        8'b0000_1zzz: dec_fs_w = 32'sd3;
+        8'b0000_01zz: dec_fs_w = 32'sd2;
+        8'b0000_001z: dec_fs_w = 32'sd1;
+        8'b0000_0001: dec_fs_w = 32'sd0;
+        default:      dec_fs_w = -32'sd1;
+      endcase
+      unique casez (op_fs_v)
+        8'b1zzz_zzzz: op_fs_w = 32'sd7;
+        8'b01zz_zzzz: op_fs_w = 32'sd6;
+        8'b001z_zzzz: op_fs_w = 32'sd5;
+        8'b0001_zzzz: op_fs_w = 32'sd4;
+        8'b0000_1zzz: op_fs_w = 32'sd3;
+        8'b0000_01zz: op_fs_w = 32'sd2;
+        8'b0000_001z: op_fs_w = 32'sd1;
+        8'b0000_0001: op_fs_w = 32'sd0;
+        default:      op_fs_w = -32'sd1;
+      endcase
     end
 
     // Low-FO4 9-bit layers * layer_bytes shift-add (0 Mul!)
@@ -1584,71 +1655,73 @@ module g6lc_apu_vnfront
           ? APU_VN_CHAIN[op_q.chain[i][APU_VN_CHAIN_AW-1:0]][31:0] : 32'h0;
     end
 
-    // Pre-built ExecImgFmtProps reply vector (hoisted out of always_ff)
-    logic [APU_VN_EXEC_WORDS*32-1:0] imgfmt_exec_w;
-    always_comb begin
-      int unsigned wp;
-      logic [31:0] mw, mh, md, mm, ml;
-      imgfmt_exec_w = exec_w_q;
-      wp = 0;
-      for (int i = 7; i >= 0; i--) begin
-        if (i < int'(op_q.chain_n)) begin
-          if (chain_st[i] == APU_VN_STYPE_VK_EXTERNAL_IMAGE_FORMAT_PROPERTIES) begin
-            imgfmt_exec_w[wp*32 + 0*32 +: 32] = 32'd3;
-            imgfmt_exec_w[wp*32 + 1*32 +: 32] = 32'd1;
-            imgfmt_exec_w[wp*32 + 2*32 +: 32] = 32'd1;
-            wp = wp + 3;
-          end else if (chain_st[i] == APU_VN_STYPE_VK_SAMPLER_YCBCR_CONVERSION_IMAGE_FORMAT_PROPERTIES) begin
-            imgfmt_exec_w[wp*32 +: 32] = '0;
-            wp = wp + 1;
-          end
-        end
+    // H-PT2: row-local rep_null_mask_q[0..31] (eliminates 9x 32b dynamic LHS demuxes!)
+    for (genvar gn = 0; gn < 32; gn++) begin : g_rep_null
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni) rep_null_mask_q[gn] <= 1'b0;
+        else if (state_q == StIdle && start_i) rep_null_mask_q[gn] <= 1'b0;
+        else if (rep_null_set_q && (rep_null_idx_q == 5'(gn))) rep_null_mask_q[gn] <= 1'b1;
       end
-      mw = 32'd4096; mh = 32'd4096; md = 32'd1; mm = 32'd13; ml = 32'd256;
-      if (op_q.imm[1] == 32'd0)      begin mh = 32'd1; md = 32'd1; end
-      else if (op_q.imm[1] == 32'd2) begin mw = 32'd256; mh = 32'd256; md = 32'd256; mm = 32'd9; ml = 32'd1; end
-      imgfmt_exec_w[(wp + 0)*32 +: 32] = mw;
-      imgfmt_exec_w[(wp + 1)*32 +: 32] = mh;
-      imgfmt_exec_w[(wp + 2)*32 +: 32] = md;
-      imgfmt_exec_w[(wp + 3)*32 +: 32] = mm;
-      imgfmt_exec_w[(wp + 4)*32 +: 32] = ml;
-      imgfmt_exec_w[(wp + 5)*32 +: 32] = 32'd1;
-      imgfmt_exec_w[(wp + 6)*32 +: 32] = 32'h0200_0000;
-      imgfmt_exec_w[(wp + 7)*32 +: 32] = 32'h0;
     end
 
-    logic alloc_ext_bad_w, alloc_feat_bad_w;
-    always_comb begin
-      alloc_ext_bad_w  = 1'b0;
-      alloc_feat_bad_w = 1'b0;
-      for (int i = 0; i < 8; i++) begin
-        if (i < int'(op_q.chain_n)) begin
-          if (chain_st[i] == APU_VN_STYPE_VK_IMPORT_MEMORY_RESOURCE_INFO_MESA ||
-              chain_st[i] == APU_VN_STYPE_VK_IMPORT_MEMORY_FD_INFO_KHR)
-            alloc_ext_bad_w = 1'b1;
+    // H-PT1 + H-RL1: 2-stage pipelined FNV-1a hash engine (0 fnv1a_w calls in main FSM, <=12 FO4!)
+    wire [31:0] fnv_t_w = dsl_hash_q ^ fnv_word_q;
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) begin
+        dsl_hash_q <= '0;
+        fnv_s0_q   <= '0;
+        fnv_s1_q   <= '0;
+        fnv_v_q    <= 1'b0;
+      end else begin
+        fnv_v_q <= fnv_kick_q;
+        if (fnv_kick_q) begin
+          fnv_s0_q <= ((fnv_t_w << 24) + (fnv_t_w << 8)) + (fnv_t_w << 7);
+          fnv_s1_q <= ((fnv_t_w << 4)  + (fnv_t_w << 1)) + fnv_t_w;
         end
+        if (fnv_init_q)      dsl_hash_q <= 32'h811C_9DC5;
+        else if (fnv_v_q)    dsl_hash_q <= fnv_s0_q + fnv_s1_q;
       end
-      if (op_q.immv[APU_VN_CVAL_VK_EXPORT_MEMORY_ALLOCATE_INFO_HANDLE_TYPES] &&
-          (op_q.imm[APU_VN_CVAL_VK_EXPORT_MEMORY_ALLOCATE_INFO_HANDLE_TYPES] & ~32'h1) != 32'h0)
-        alloc_ext_bad_w = 1'b1;
-      if (op_q.immv[APU_VN_CVAL_VK_MEMORY_ALLOCATE_FLAGS_INFO_FLAGS] &&
-          (op_q.imm[APU_VN_CVAL_VK_MEMORY_ALLOCATE_FLAGS_INFO_FLAGS] & ~32'h7) != 32'h0)
-        alloc_feat_bad_w = 1'b1;
     end
 
-    // DI-H2: the two variableDescriptorCount chain structs.  The decoder
-    // emits their keep-fields as a self-delimiting pay prefix only while
-    // the struct rides the command's pNext; chain_st mirrors that.
-    logic dsl_bf_w, ds_vd_w;
-    always_comb begin
-      dsl_bf_w = 1'b0;
-      ds_vd_w  = 1'b0;
-      for (int i = 0; i < 8; i++) begin
-        if (i < int'(op_q.chain_n)) begin
-          if (chain_st[i] == APU_VN_STYPE_VK_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO)
-            dsl_bf_w = 1'b1;
-          if (chain_st[i] == APU_VN_STYPE_VK_DESCRIPTOR_SET_VARIABLE_DESCRIPTOR_COUNT_ALLOCATE_INFO)
-            ds_vd_w = 1'b1;
+    // H-PT2: parallel 8-bit pNext chain predicates (replaces 8-step serial loop, 21.8 -> 9 FO4!)
+    logic [7:0] chain_ext_v, chain_dsl_bf_v, chain_ds_vd_v;
+    for (genvar gc = 0; gc < 8; gc++) begin : g_chain_pred
+      wire in_n = (gc < op_q.chain_n);
+      assign chain_ext_v[gc]    = in_n && ((chain_st[gc] == APU_VN_STYPE_VK_IMPORT_MEMORY_RESOURCE_INFO_MESA) ||
+                                           (chain_st[gc] == APU_VN_STYPE_VK_IMPORT_MEMORY_FD_INFO_KHR));
+      assign chain_dsl_bf_v[gc] = in_n && (chain_st[gc] == APU_VN_STYPE_VK_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO);
+      assign chain_ds_vd_v[gc]  = in_n && (chain_st[gc] == APU_VN_STYPE_VK_DESCRIPTOR_SET_VARIABLE_DESCRIPTOR_COUNT_ALLOCATE_INFO);
+    end
+    wire alloc_ext_bad_w  = (|chain_ext_v) ||
+                            (op_q.immv[APU_VN_CVAL_VK_EXPORT_MEMORY_ALLOCATE_INFO_HANDLE_TYPES] &&
+                             ((op_q.imm[APU_VN_CVAL_VK_EXPORT_MEMORY_ALLOCATE_INFO_HANDLE_TYPES] & ~32'h1) != 32'h0));
+    wire alloc_feat_bad_w = op_q.immv[APU_VN_CVAL_VK_MEMORY_ALLOCATE_FLAGS_INFO_FLAGS] &&
+                            ((op_q.imm[APU_VN_CVAL_VK_MEMORY_ALLOCATE_FLAGS_INFO_FLAGS] & ~32'h7) != 32'h0);
+    wire dsl_bf_w = |chain_dsl_bf_v;
+    wire ds_vd_w  = |chain_ds_vd_v;
+
+    // H-PT1: isolated ds_pent_q capture (eliminates 250b struct broadcast inside StDSetPoolC / StDsFPl!)
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) ds_pent_q <= '0;
+      else if (state_q == StOtCpl && ot_cpl_valid_i &&
+               (ot_ret_q == StDSetPoolC || ot_ret_q == StDsFPl))
+        ds_pent_q <= ot_cpl_i.entry;
+    end
+
+    // H-PT2: row-local gp_vp_arr_q & gp_sc_arr_q (eliminates dynamic 2D LHS mux inside StGpCap!)
+    for (genvar gv = 0; gv < 16; gv++) begin : g_gp_vpsc
+      for (genvar gf = 0; gf < 6; gf++) begin : g_vp_f
+        always_ff @(posedge clk_i or negedge rst_ni) begin
+          if (!rst_ni) gp_vp_arr_q[gv][gf] <= '0;
+          else if (gp_vp_we_q && (gp_arr_idx_q == 4'(gv)) && (gp_arr_fld_q == 3'(gf)))
+            gp_vp_arr_q[gv][gf] <= gp_arr_wdata_q;
+        end
+      end
+      for (genvar gs = 0; gs < 4; gs++) begin : g_sc_f
+        always_ff @(posedge clk_i or negedge rst_ni) begin
+          if (!rst_ni) gp_sc_arr_q[gv][gs] <= '0;
+          else if (gp_sc_we_q && (gp_arr_idx_q == 4'(gv)) && (gp_arr_fld_q[1:0] == 2'(gs)))
+            gp_sc_arr_q[gv][gs] <= gp_arr_wdata_q;
         end
       end
     end
@@ -1662,8 +1735,39 @@ module g6lc_apu_vnfront
     // total directory bytes stay <= dsum*8, plus <32 B of 32-byte
     // rounding slack per set (maxSets*32 covers it).  Saturates like
     // the old dsum<<5 form.
-    wire [63:0] ds_pool_bytes_w = dsum_q*64'd40 +
-                                  {32'h0, op_q.imm[1]}*64'd32;
+    wire [63:0] ds_pool_bytes_w = ({dsum_q[58:0], 5'b0} + {dsum_q[60:0], 3'b0}) +
+                                  {27'h0, op_q.imm[1], 5'b0};
+
+    // H-PT4: hoist all remaining pure combinational functions out of always_ff (calls=0!)
+    localparam int unsigned DEC_ACT_IDX_W = $clog2(APU_VN_DEC_TYPE_MAX + 1);
+    wire [4:0]  dec_ek_w      = exec_kind(dec_op.cmd_type);
+    wire [4:0]  op_ek_w       = exec_kind(op_q.cmd_type);
+    wire [7:0]  op_need_res_v;
+    for (genvar gn = 0; gn < 8; gn++) begin : g_need_res
+      assign op_need_res_v[gn] = need_res(op_q, gn);
+    end
+    wire        cur_need_res_w = op_need_res_v[res_i_q[2:0]];
+    wire [95:0] fmt_props_w    = f_vn_fmt_props(op_q.imm[0]);
+    wire [7:0]  img_fmt_imm2_w = f_img_fmt(op_q.imm[2]);
+    wire [1:0]  prep_n_w       = 2'(prepend_n(act_q.obj_kind));
+    wire        act_is_pay_w   = is_pay_kind(act_q.obj_kind);
+    wire        act_is_auxr_w  = is_auxret_kind(act_q.obj_kind);
+    wire [7:0]  ffree_w        = fence_free();
+    wire        op_is_xfer_w   = apu_cmdexec_is_xfer(op_q.cmd_type);
+    wire        upd_is_buf_w   = is_buf_typ(upd_type_q[7:0]);
+    wire        upd_is_img_w   = is_img_typ(upd_type_q[7:0]);
+    wire        upd_is_tex_w   = is_tex_typ(upd_type_q[7:0]);
+    wire        stg_vattr_ok_w = f_vattr_ok(stg_word_q);
+    wire [31:0] gp_pay_word_w  = gp_pay_w(pay_i_q[7:0]);
+    wire [2:0]  ivw_dim_imm1_w = f_view_dim(op_q.imm[1]);
+    wire        ivw_compat_w   = f_view_compat(ent_q.state[20:19], ivw_vdim_w,
+                                               op_q.imm[10], ivw_ac_w, 32'(ivw_ilays_w));
+    wire [7:0]  sam_q44_b_w    = f_f32_q44({1'b0, op_q.imm[7][30:0]});
+    wire [7:0]  sam_q44_hi_w   = f_f32_q44(op_q.imm[13]);
+    wire [7:0]  sam_q44_lo_w   = f_f32_q44(op_q.imm[12]);
+    wire        ifmt_usage_ok_w = f_vn_usage_ok(op_q.imm[0], op_q.imm[2], op_q.imm[3]);
+    wire        imgck_usage_ok_w = f_vn_usage_ok(op_q.imm[2], op_q.imm[9], op_q.imm[10]);
+    wire [31:0] ot_err_live_w  = err_of(ot_cpl_i.status);
     wire [63:0] bind_moff_w = (op_ds_w < 0) ? 64'h0 : op_q.q[op_ds_w];
     // D-BIND: dsl_off_q already carries the directory prefix, so the
     // bound is on the whole arena slice (directory + records <= 2047
@@ -1692,53 +1796,8 @@ module g6lc_apu_vnfront
                                 cp_sa_q + cp_n_q > {16'h0, cp_scnt_q} ||
                                 cp_da_q + cp_n_q > {16'h0, rw_cnt_q};
 
-    logic [31:0] pl_sval_next_w [32];
-    logic [31:0] pl_sval_hi_next_w [32];
-    always_comb begin
-      for (int i = 0; i < 32; i++) begin
-        automatic logic [6:0]  wi  = {1'b0, pl_soff_q[i][7:2]};
-        automatic logic [1:0]  shb = pl_soff_q[i][1:0];
-        automatic logic [6:0]  w0i = wi;
-        automatic logic [6:0]  w1i = wi + 7'd1;
-        automatic logic [6:0]  w2i = wi + 7'd2;
-        automatic logic [31:0] w0, w1, w2;
-        automatic logic [95:0] sh96;
-        automatic logic [63:0] val64;
-        // an 8-byte entry reads a 3-word window so an unaligned offset
-        // still yields all eight bytes; the in-flight staged word
-        // substitutes its slot and out-of-range words read as zero
-        w0 = (w0i >= 7'd16) ? 32'h0 :
-             (w0i == {1'b0, pl_di_q}) ? stg_word_q : pl_data_q[w0i[3:0]];
-        w1 = (w1i >= 7'd16) ? 32'h0 :
-             (w1i == {1'b0, pl_di_q}) ? stg_word_q : pl_data_q[w1i[3:0]];
-        w2 = (w2i >= 7'd16) ? 32'h0 :
-             (w2i == {1'b0, pl_di_q}) ? stg_word_q : pl_data_q[w2i[3:0]];
-        sh96  = {w2, w1, w0} >> {shb, 3'b0};
-        val64 = sh96[63:0];
-        unique case (pl_ssz_q[i])
-          4'd1: begin
-            pl_sval_next_w[i]    = {24'h0, val64[7:0]};
-            pl_sval_hi_next_w[i] = 32'h0;
-          end
-          4'd2: begin
-            pl_sval_next_w[i]    = {16'h0, val64[15:0]};
-            pl_sval_hi_next_w[i] = 32'h0;
-          end
-          4'd4: begin
-            pl_sval_next_w[i]    = val64[31:0];
-            pl_sval_hi_next_w[i] = 32'h0;
-          end
-          4'd8: begin
-            pl_sval_next_w[i]    = val64[31:0];
-            pl_sval_hi_next_w[i] = val64[63:32];
-          end
-          default: begin
-            pl_sval_next_w[i]    = 32'h0;
-            pl_sval_hi_next_w[i] = 32'h0;
-          end
-        endcase
-      end
-    end
+    // Single-entry specialization constant shifter (driven from staged sp_w0/w1/w2_q!)
+    wire [95:0] sp_sh96_w = {sp_w2_q, sp_w1_q, sp_w0_q} >> {sp_shb_q, 3'b0};
     // spec-blob word count past the count word: 3 per entry
     wire [6:0] pl_spt_w = {1'b0, pl_sn_q} * 7'd3;
 
@@ -1891,7 +1950,60 @@ module g6lc_apu_vnfront
         otr_q <= '0; crr_q <= '0; csa_q <= '0; csw_q <= '0;
         opr_q <= '0;
         stg_n_q <= '0; pay_ovf_q <= 1'b0;
-        stg_i_q <= '0; stg_word_q <= '0;
+        stg_i_q <= '0; stg_word_q <= '0; stg_w_z_q <= 1'b0; stg_w_gt16_q <= 1'b0;
+        otc_ok_q <= 1'b0; otc_is_pool_q <= 1'b0; otc_is_mem_q <= 1'b0;
+        otc_sz_hi_nz_q <= 1'b0; otc_unb_q <= 1'b0; otc_err_q <= '0;
+        otc_bump_end_q <= '0; otc_fl_off_q <= '0; otc_sbase_q <= '0;
+        rep_null_set_q <= 1'b0; rep_null_idx_q <= '0;
+        fnv_init_q <= 1'b0; fnv_kick_q <= 1'b0; fnv_word_q <= '0;
+        ifmt_i_q <= '0; ifmt_wp_q <= '0;
+        sp_ext_i_q <= '0; sp_w0_q <= '0; sp_w1_q <= '0; sp_w2_q <= '0;
+        sp_shb_q <= '0; sp_sz_q <= '0;
+        dimg_p0_q <= '0; dimg_p1_q <= '0; dimg_p2_q <= '0;
+        stg_w_gt32_q <= 1'b0; ds_bump_oom_q <= 1'b0; ds_bump_sbase_q <= '0;
+        otc_bda_sum_q <= '0; upd_rec_base_q <= '0; di_wbase_q <= '0; di_sam_base_q <= '0;
+        otc_bda_ok_q <= 1'b0; fl_fit_q <= 1'b0; fl_coal_q <= 1'b0; fl_min_off_q <= '0;
+        alloc_sz_q <= '0; alloc_off_q <= '0; alloc_pid_q <= '0; alloc_ff_q <= '0;
+        cb_bad_q <= 1'b0; cb_is_ind_q <= 1'b0; cb_is_ind_cnt_q <= 1'b0;
+        cb_is_bind_q <= 1'b0; cb_is_hres_q <= 1'b0; cb_is_exec_q <= 1'b0;
+        cb_pbnd_q <= '0; cb_send_n_q <= '0;
+        ivw_bad0_q <= 1'b0; ivw_bad1_q <= 1'b0; ivw_bad2_q <= 1'b0;
+        sam_bad0_q <= 1'b0; sam_bad1_q <= 1'b0; img_bad_q <= 1'b0;
+        sam_w1_pre_q <= '0; unpin_hnd_q <= '0; unpin_ret_q <= StIdle;
+        updcp_bad_q <= 1'b0; qry_bad0_q <= 1'b0; qry_bad1_q <= 1'b0;
+        b2m_bad_q <= 1'b0; memc_ok_q <= 1'b0; texmc_ok_q <= 1'b0;
+        bvw_bad1_q <= 1'b0; bvw_ok0_q <= 1'b0;
+        cp_s0_q <= '0; cp_d0_q <= '0; cp_so_sa_q <= '0; cp_do_da_q <= '0; op_ls1_hnd_q <= '0;
+        alloc_sz_lo_q <= '0; alloc_sz_hi_q <= '0; alloc_off_hi_q <= '0; alloc_pid_lo_q <= '0;
+        dimg_p0a_q <= '0; dimg_p0b_q <= '0; dimg_p1a_q <= '0; dimg_p1b_q <= '0;
+        dimg_p2a_q <= '0; dimg_p2b_q <= '0;
+        otc_rem_q <= '0; otc_poolc_bad_q <= 1'b0; otc_dsfpl_bad_q <= 1'b0;
+        cb_pend_wait_q <= 1'b0; cb_rec_bad_q <= 1'b0;
+        di_oe_q <= '0; di_bptr_q <= '0;
+        di_ptr_bad_q <= 1'b0; di_elem_last_q <= 1'b0; ds_z_last_q <= 1'b0;
+        dsl_smp_last_q <= 1'b0; dsl_i_last_q <= 1'b0;
+        dsl_cand_ok_q <= 1'b0; dsl_cand_bad_q <= 1'b0;
+        dsl_cand_smp_q <= '0; upd_fskip_q <= '0; upd_pskip_q <= '0;
+        gp_vp_we_q <= 1'b0; gp_sc_we_q <= 1'b0;
+        gp_arr_idx_q <= '0; gp_arr_fld_q <= '0; gp_arr_wdata_q <= '0;
+        stg_w_gt4_q <= 1'b0; stg_w_gt8_q <= 1'b0; stg_w_gt14_q <= 1'b0;
+        stg_w_gt15_q <= 1'b0; stg_w_gt2047_q <= 1'b0;
+        op_ds_lo_q <= '0; op_ds_hi_q <= '0; fenc_stat_res_q <= '0;
+        fl_wr_addr_q <= '0; fl_shrink_w_q <= '0;
+        fl_sum_len_q <= '0; dset_vb_q <= '0; dset_vd_q <= '0;
+        dset_has_vd_q <= 1'b0; upd_row_bad_q <= 1'b0; upd_pois_hit_q <= 1'b0; upd_last_i_q <= 1'b0;
+        upd_eboff_q <= '0; upd_toffrng_q <= '0;
+        imw_plane_q <= '0; imsub_off_q <= '0; imsub_sz_q <= '0; imsub_dp_q <= '0; gq_end_res_q <= '0;
+        imw_m_last_q <= 1'b0; imw_m_hit_q <= 1'b0; imsub_zero_q <= 1'b0; gq_wait_agn_q <= 1'b0;
+        ifmt_act_q <= '0; pf_act_q <= '0;
+        stg_w_gt7_q <= 1'b0; stg_w_eq1_q <= 1'b0; stg_w_eq16_q <= 1'b0;
+        dec_f_cdev_q <= 1'b0; dec_f_any_q <= 1'b0; dec_unsup_q <= 1'b0;
+        op_has_ns_q <= 1'b0; op_has_ls1_q <= 1'b0; op_has_ls12_q <= 1'b0;
+        dsl_cnt_bad_q <= 1'b0; poolc_oom_q <= 1'b0; imm2_eq1_q <= 1'b0;
+        op_ls2_hnd_q <= '0; op_ls2_kind_q <= '0;
+        pay_lt_nset_q <= 1'b0; pay_lt_pbnd_q <= 1'b0;
+        pay_stg_vb_q <= '0; pay_stg_bd_q <= '0;
+        upd_end_q <= '0; gq_end_idx_q <= '0;
         op_base_q <= '0; op_words_q <= '0; pay_i_q <= '0;
         prepend_n_q <= '0;
         for (int i = 0; i < 2; i++) prepend_w_q[i] <= '0;
@@ -1910,7 +2022,6 @@ module g6lc_apu_vnfront
         dsl_acnt_q <= '0; dsl_next_q <= '0; dsl_smp_i_q <= '0;
         dsl_pick_smp_q <= '0; dsl_smp_lo_q <= '0; dsl_saux_q <= '0;
         dsl_off_q <= '0; dsl_dn_q <= '0; dsl_recs_q <= '0;
-        dsl_hash_q <= '0;
         lay_lo_q <= '0;
         ent_j_q <= '0;
         ds_layh_q <= '0; ds_layb_q <= '0; ds_layw_q <= '0;
@@ -1921,7 +2032,7 @@ module g6lc_apu_vnfront
         di_bind_q <= '0; di_dyn_q <= 1'b0; di_imm_q <= 1'b0;
         di_dynbase_q <= '0;
         ds_sbyt_q <= '0; ds_ndyn_q <= '0; ds_sbase_q <= '0;
-        ds_z_i_q <= '0; ds_z_n_q <= '0; ds_pent_q <= '0;
+        ds_z_i_q <= '0; ds_z_n_q <= '0;
         ds_err_q <= 1'b0;
         // DI-H2
         dsl_varm_q <= '0; dsl_fi_q <= '0; dsl_fcnt_q <= '0;
@@ -1998,7 +2109,6 @@ module g6lc_apu_vnfront
         sem_sig_val_q <= '0; sem_sig_id_q <= '0; sem_sig_ph_q <= '0;
         bda_boff_q <= '0;
         pg_ok_q <= 1'b0; pg_res_q <= '0;
-        rep_null_mask_q <= '0;
         pl_modid_q <= '0; pl_layid_q <= '0; pl_spec_q <= 1'b0;
         pl_layh_q <= '0; pl_errv_q <= 1'b0; auxhi_val_q <= '0;
         pre_gp_q <= 1'b0; gp_ph_q <= '0; gp_stg_q <= '0;
@@ -2026,7 +2136,6 @@ module g6lc_apu_vnfront
         gp_vp_cnt_q <= '0; gp_sc_cnt_q <= '0;
         gp_vp_n_q <= '0; gp_sc_n_q <= '0;
         gp_vp_i_q <= '0; gp_sc_i_q <= '0;
-        gp_vp_arr_q <= '0; gp_sc_arr_q <= '0;
         gp_pv_q <= '0; gp_ps_q <= '0;
         ret_gp_q <= 1'b0;
         blob_i_q <= '0; blob_n_q <= '0; blob_sel_q <= 1'b0;
@@ -2051,8 +2160,13 @@ module g6lc_apu_vnfront
         sub_more_q   <= 1'b0;
         sub_pend_crec_q <= '0; sub_pend_hndl_q <= '0;
       end else begin
-        ex_fence_clr_o <= '0;
+        ex_fence_clr_o  <= '0;
         ex_fence_fail_o <= '0;
+        rep_null_set_q  <= 1'b0;
+        fnv_init_q      <= 1'b0;
+        fnv_kick_q      <= 1'b0;
+        gp_vp_we_q      <= 1'b0;
+        gp_sc_we_q      <= 1'b0;
         // decoder KEEP stream → staging SRAM (any state while the
         // decoder runs); overflow is reported at decode done
         if (dec_pay_v) begin
@@ -2069,7 +2183,6 @@ module g6lc_apu_vnfront
             rep_len_q  <= rep_len_i;
             fault_q <= '0; rep_words_q <= '0; rep_skip_q <= 1'b0;
             result_q <= APU_VK_SUCCESS;
-            rep_null_mask_q <= '0;
             stg_n_q <= '0; pay_ovf_q <= 1'b0;
             payf_q <= 1'b0;
             for (int i = 0; i < 8; i++) hnd_q[i] <= '0;
@@ -2093,104 +2206,67 @@ module g6lc_apu_vnfront
 
           StDec: state_q <= StDecWait;
           StDecWait: if (dec_done) begin
-// pragma translate_off
-`ifdef G6LC_APU_DBG_LOST
-            $display("[DBG] vnf cmd: ctype=%08x imm0=%08x t=%0t",
-                     dec_op.cmd_type, dec_op.imm[0], $time);
-`endif
-// pragma translate_on
-            op_q <= dec_op;
-            if (dec_op.fault == APU_VN_FAULT_FLAGS &&
-                dec_op.cmd_type ==
-                APU_VN_TYPE_VK_CREATE_DEVICE_EXT) begin
-              // 3d-b: a feature bit set outside the profile mask is an
-              // unimplemented-feature request, not a malformed command —
-              // answer VK_ERROR_FEATURE_NOT_PRESENT with a real reply
-              // (pDevice = NULL handle) instead of faulting the ring
-              result_q <= APU_VK_ERROR_FEATURE_NOT_PRESENT;
-              state_q  <= StRep;
-            end else if (dec_op.fault != APU_VN_FAULT_NONE) begin
-// pragma translate_off
-`ifdef G6LC_APU_DBG_LOST
-              $display("[DBG] vnf fault: ctype=%08x fault=%0d t=%0t",
-                       dec_op.cmd_type, dec_op.fault, $time);
-`endif
-// pragma translate_on
-              result_q   <= APU_VK_ERROR_UNKNOWN;
-              fault_q    <= dec_op.fault;
-              rep_skip_q <= 1'b1;
-              state_q    <= StDone;
-            end else if (pay_ovf_q) begin
-              // §7b: staging overflow is a decode-class fault; the
-              // ring goes FATAL like any decode fault
-              result_q   <= APU_VK_ERROR_UNKNOWN;
-              fault_q    <= APU_VN_FAULT_PAYLOAD;
-              rep_skip_q <= 1'b1;
-              state_q    <= StDone;
-            end else if (dec_op.cmd_type > 32'(APU_VN_DEC_TYPE_MAX) ||
-                         APU_VN_ACT[dec_op.cmd_type[
-                             $clog2(APU_VN_DEC_TYPE_MAX+1)-1:0]]
-                             .act_class == APU_VN_ACT_UNSUPPORTED) begin
-              result_q   <= APU_VK_ERROR_FEATURE_NOT_PRESENT;
-              rep_skip_q <= 1'b1;
-              state_q    <= StDone;
-            end else begin
-              act_q   <= APU_VN_ACT[dec_op.cmd_type[
-                           $clog2(APU_VN_DEC_TYPE_MAX+1)-1:0]];
-              res_i_q <= '0;
-              if (APU_VN_ACT[dec_op.cmd_type[
-                      $clog2(APU_VN_DEC_TYPE_MAX+1)-1:0]].act_class
-                  inside {APU_VN_ACT_CB_BEGIN, APU_VN_ACT_CB_END,
-                          APU_VN_ACT_CB_RESET, APU_VN_ACT_RECORD}) begin
-                watch_q <= {1'b0, APU_VN_ACT[dec_op.cmd_type[
-                                $clog2(APU_VN_DEC_TYPE_MAX+1)-1:0]]
-                                .cmdbuf_qslot};
-              end else if (exec_kind(dec_op.cmd_type) == ExecBufReq ||
-                           exec_kind(dec_op.cmd_type) == ExecImgReq ||
-                           exec_kind(dec_op.cmd_type) == ExecQueryRes ||
-                           exec_kind(dec_op.cmd_type) == ExecBufAddr ||
-                           exec_kind(dec_op.cmd_type) == ExecSemVal ||
-                           exec_kind(dec_op.cmd_type) == ExecPrivGet ||
-                           dec_op.cmd_type ==
-                           APU_VN_TYPE_VK_GET_FENCE_STATUS_EXT) begin
-                // watch 2nd LOOKUP object (buffer/image/queryPool/semaphore/
-                // privateDataSlot/fence) so ent_q carries its fields
-                watch_q <= dec_ls1_w < 0 ? 4'hF : 4'(dec_ls1_w);
-              end else if (dec_op.cmd_type ==
-                           APU_VN_TYPE_VK_CREATE_IMAGE_VIEW_EXT ||
-                           dec_op.cmd_type ==
-                           APU_VN_TYPE_VK_CREATE_BUFFER_VIEW_EXT ||
-                           dec_op.cmd_type ==
-                           APU_VN_TYPE_VK_GET_IMAGE_SUBRESOURCE_LAYOUT_EXT ||
-                           dec_op.cmd_type ==
-                           APU_VN_TYPE_VK_GET_IMAGE_SUBRESOURCE_LAYOUT_2_EXT
-                          ) begin
-                watch_q <= dec_ls1_w < 0 ? 4'hF : 4'(dec_ls1_w);
-              end else if (APU_VN_ACT[dec_op.cmd_type[
-                      $clog2(APU_VN_DEC_TYPE_MAX+1)-1:0]].act_class
-                           == APU_VN_ACT_BIND) begin
-                watch_q <= dec_ls1_w < 0 ? 4'hF : 4'(dec_ls1_w);
-              end else if (dec_op.cmd_type ==
-                           APU_VN_TYPE_VK_QUEUE_SUBMIT_EXT ||
-                           dec_op.cmd_type ==
-                           APU_VN_TYPE_VK_QUEUE_SUBMIT_2_EXT) begin
-                watch_q <= dec_fs_w < 0 ? 4'hF : 4'(dec_fs_w);
-              end else if (APU_VN_ACT[dec_op.cmd_type[
-                      $clog2(APU_VN_DEC_TYPE_MAX+1)-1:0]].act_class
-                           == APU_VN_ACT_EVENT) begin
-                watch_q <= dec_ls1_w < 0 ? 4'hF : 4'(dec_ls1_w);
-              end else begin
-                watch_q <= 4'hF;
-              end
-              state_q <= StResolve;
-            end
+            op_q         <= dec_op;
+            act_q        <= APU_VN_ACT[dec_op.cmd_type[DEC_ACT_IDX_W-1:0]];
+            dec_f_cdev_q <= (dec_op.fault == APU_VN_FAULT_FLAGS) &&
+                            (dec_op.cmd_type == APU_VN_TYPE_VK_CREATE_DEVICE_EXT);
+            dec_f_any_q  <= (dec_op.fault != APU_VN_FAULT_NONE);
+            dec_unsup_q  <= (dec_op.cmd_type > 32'(APU_VN_DEC_TYPE_MAX)) ||
+                            (APU_VN_ACT[dec_op.cmd_type[DEC_ACT_IDX_W-1:0]].act_class == APU_VN_ACT_UNSUPPORTED);
+            res_i_q      <= '0;
+            watch_q <= (APU_VN_ACT[dec_op.cmd_type[DEC_ACT_IDX_W-1:0]].act_class
+                        inside {APU_VN_ACT_CB_BEGIN, APU_VN_ACT_CB_END,
+                                APU_VN_ACT_CB_RESET, APU_VN_ACT_RECORD})
+                         ? {1'b0, APU_VN_ACT[dec_op.cmd_type[DEC_ACT_IDX_W-1:0]].cmdbuf_qslot}
+                       : (dec_op.cmd_type == APU_VN_TYPE_VK_QUEUE_SUBMIT_EXT ||
+                          dec_op.cmd_type == APU_VN_TYPE_VK_QUEUE_SUBMIT_2_EXT)
+                         ? (dec_fs_w < 0 ? 4'hF : 4'(dec_fs_w))
+                       : (dec_ek_w == ExecBufReq || dec_ek_w == ExecImgReq ||
+                          dec_ek_w == ExecQueryRes || dec_ek_w == ExecBufAddr ||
+                          dec_ek_w == ExecSemVal || dec_ek_w == ExecPrivGet ||
+                          dec_op.cmd_type == APU_VN_TYPE_VK_GET_FENCE_STATUS_EXT ||
+                          dec_op.cmd_type == APU_VN_TYPE_VK_CREATE_IMAGE_VIEW_EXT ||
+                          dec_op.cmd_type == APU_VN_TYPE_VK_CREATE_BUFFER_VIEW_EXT ||
+                          dec_op.cmd_type == APU_VN_TYPE_VK_GET_IMAGE_SUBRESOURCE_LAYOUT_EXT ||
+                          dec_op.cmd_type == APU_VN_TYPE_VK_GET_IMAGE_SUBRESOURCE_LAYOUT_2_EXT ||
+                          APU_VN_ACT[dec_op.cmd_type[DEC_ACT_IDX_W-1:0]].act_class == APU_VN_ACT_BIND ||
+                          APU_VN_ACT[dec_op.cmd_type[DEC_ACT_IDX_W-1:0]].act_class == APU_VN_ACT_EVENT)
+                         ? (dec_ls1_w < 0 ? 4'hF : 4'(dec_ls1_w))
+                         : 4'hF;
+            state_q <= StDecPost;
           end
 
-          // ---- resolve LOOKUP/OPTIONAL handles -------------------------
+          StDecPost: begin
+            unique casez ({dec_f_cdev_q, dec_f_any_q, pay_ovf_q, dec_unsup_q})
+              4'b1zzz: begin
+                result_q <= APU_VK_ERROR_FEATURE_NOT_PRESENT;
+                state_q  <= StRep;
+              end
+              4'b01zz: begin
+                result_q   <= APU_VK_ERROR_UNKNOWN;
+                fault_q    <= op_q.fault;
+                rep_skip_q <= 1'b1;
+                state_q    <= StDone;
+              end
+              4'b001z: begin
+                result_q   <= APU_VK_ERROR_UNKNOWN;
+                fault_q    <= APU_VN_FAULT_PAYLOAD;
+                rep_skip_q <= 1'b1;
+                state_q    <= StDone;
+              end
+              4'b0001: begin
+                result_q   <= APU_VK_ERROR_FEATURE_NOT_PRESENT;
+                rep_skip_q <= 1'b1;
+                state_q    <= StDone;
+              end
+              default: state_q <= StResolve;
+            endcase
+          end
+
           StResolve: begin
             if (res_i_q == 4'd8) begin
-              state_q <= StAct;
-            end else if (need_res(op_q, res_i_q)) begin
+              state_q <= StActPrep;
+            end else if (cur_need_res_w) begin
               otr_q  <= '{op: APU_OBJTAB_OP_LOOKUP,
                           id: APU_VN_ID_TAG | op_q.q[res_i_q[2:0]],
                           kind: op_q.qkind[res_i_q[2:0]], default: '0};
@@ -2219,28 +2295,41 @@ module g6lc_apu_vnfront
             end
           end
 
-          // ---- class dispatch -------------------------------------------
+          StActPrep: begin
+            op_has_ns_q     <= (op_ns_w >= 0);
+            op_has_ls1_q    <= (op_ls1_w >= 0);
+            op_has_ls12_q   <= (op_ls1_w >= 0) && (op_ls2_w >= 0);
+            dsl_cnt_bad_q   <= (op_q.imm[1] > 32'(APU_DESC_BND));
+            imm2_eq1_q      <= (op_q.imm[2] == 32'd1);
+            op_ls1_hnd_q    <= (op_ls1_w < 0) ? 32'h0 : hnd_q[op_ls1_w[2:0]];
+            op_ls2_hnd_q    <= (op_ls2_w < 0) ? 32'h0 : hnd_q[op_ls2_w[2:0]];
+            op_ls2_kind_q   <= (op_ls2_w < 0) ? 6'h0  : op_q.qkind[op_ls2_w[2:0]];
+            op_ds_lo_q      <= (op_ds_w  < 0) ? 32'h0 : op_q.q[op_ds_w[2:0]][31:0];
+            op_ds_hi_q      <= (op_ds_w  < 0) ? 32'h0 : op_q.q[op_ds_w[2:0]][63:32];
+            fenc_stat_res_q <= (op_ls1_w < 0 || ent_q.aux[7:0] >= 8'(Fences))
+                               ? APU_VK_ERROR_UNKNOWN
+                               : ex_fence_lost_i[fenc_fsb_w]
+                                 ? APU_VK_ERROR_DEVICE_LOST
+                               : ex_fence_signaled_i[fenc_fsb_w]
+                                 ? APU_VK_SUCCESS : APU_VK_NOT_READY;
+            state_q         <= StAct;
+          end
+
           StAct: begin
             unique case (act_q.act_class)
               APU_VN_ACT_NOP_OK, APU_VN_ACT_MAP:
                 state_q <= StRep;
               APU_VN_ACT_UPDATE: begin
-                // §12.3 F5: vkUpdateDescriptorSets walks the staged
-                // writes, then the staged copies
-                if (op_q.cmd_type ==
-                    APU_VN_TYPE_VK_UPDATE_DESCRIPTOR_SETS_EXT &&
-                    op_q.imm[0] != 32'h0) begin
-                  upd_i_q   <= '0;
-                  upd_h_q   <= '0;
-                  stg_i_q   <= '0;
+                upd_i_q <= '0;
+                cp_i_q  <= '0;
+                upd_h_q <= '0;
+                stg_i_q <= '0;
+                if (op_q.cmd_type != APU_VN_TYPE_VK_UPDATE_DESCRIPTOR_SETS_EXT) begin
+                  state_q <= StRep;
+                end else if (op_q.imm[0] != 32'h0) begin
                   stg_ret_q <= StUpdHdrC;
                   state_q   <= StStgRd;
-                end else if (op_q.cmd_type ==
-                             APU_VN_TYPE_VK_UPDATE_DESCRIPTOR_SETS_EXT &&
-                             op_q.imm[1] != 32'h0) begin
-                  cp_i_q    <= '0;
-                  upd_h_q   <= '0;
-                  stg_i_q   <= '0;
+                end else if (op_q.imm[1] != 32'h0) begin
                   stg_ret_q <= StUpdCpRd;
                   state_q   <= StStgRd;
                 end else begin
@@ -2248,7 +2337,7 @@ module g6lc_apu_vnfront
                 end
               end
               APU_VN_ACT_QUERY: begin
-                case (exec_kind(op_q.cmd_type))
+                case (op_ek_w)
                   // aux[31:8] holds the created size in 256B blocks
                   // (buffers) or 4KiB blocks (images); ALLOC parked it
                   // there via SETAUX.
@@ -2283,8 +2372,8 @@ module g6lc_apu_vnfront
                     imw_h_q   <= ent_q.aux[31:16];
                     imw_fmt_q <= ent_q.aux[39:32];
                     imw_smp_q <= ent_q.state[25:24];
-                    imw_ret_q <= StImgSubRep;
-                    state_q   <= StImgMip;
+                    imw_ret_q <= StImgSubRep0;
+                    state_q   <= StImgMip0;
                   end
                   ExecEnumPd: begin
                     exec_w_q[0*32 +: 32] <= 32'd1;   // one physical device
@@ -2365,30 +2454,17 @@ module g6lc_apu_vnfront
                     state_q     <= StRep;
                   end
                   ExecFmt: begin
-                    // per-format {linear, optimal, buffer} from the
-                    // generated APU_VN_FMT3 table; format = imm[0]
-                    exec_w_q[95:0] <= f_vn_fmt_props(op_q.imm[0]);
-                    state_q     <= StRep;
+                    exec_w_q[95:0] <= fmt_props_w;
+                    state_q        <= StRep;
                   end
                   ExecImgFmt: begin
-                    // chained output REXEC bodies consume exec words in
-                    // reverse chain order (vnrep nests reply bodies):
-                    // VkExternalImageFormatProperties ->
-                    //   VkExternalMemoryProperties {3,1,1},
-                    // VkSamplerYcbcrConversionImageFormatProperties ->
-                    //   combinedFormatSamplerDescriptorCount = 0;
-                    // then the main VkImageFormatProperties body.
-                    exec_w_q <= imgfmt_exec_w;
-                    // refuse formats outside the profile table, and any
-                    // {type, tiling, usage, flags} we do not implement:
-                    // type is 1D, 2D, or 3D (§9a), tiling OPTIMAL or
-                    // LINEAR, no create flags, usage within the
-                    // format's feature-derived mask (APU_VN_FMT_USAGE).
                     if (op_q.imm[1] > 32'd2 ||
                         op_q.imm[4] != 32'h0 ||
-                        !f_vn_usage_ok(op_q.imm[0], op_q.imm[2], op_q.imm[3]))
+                        !ifmt_usage_ok_w)
                       result_q <= APU_VK_ERROR_FORMAT_NOT_SUPPORTED;
-                    state_q     <= StRep;
+                    ifmt_i_q  <= 4'd7;
+                    ifmt_wp_q <= 5'd0;
+                    state_q   <= StImgFmtWalk0;
                   end
                   ExecMres: begin
                     // vkGetMemoryResourcePropertiesMESA:
@@ -2412,7 +2488,7 @@ module g6lc_apu_vnfront
                     gq_ct_q      <= '0;
                     gq_ew_q      <= '0;
                     gq_notready_q<= 1'b0;
-                    state_q      <= StQryGo;
+                    state_q      <= StQryGo0a;
                   end
                   ExecBufAddr: begin
                     // Vulkan 1.2 BDA / opaque capture address: return
@@ -2481,11 +2557,11 @@ module g6lc_apu_vnfront
                     imw_acc_q <= '0;
                     imw_w_q   <= (op_q.imm[3] == 32'd0) ? 16'd1 : 16'(op_q.imm[3]);
                     imw_h_q   <= (op_q.imm[4] == 32'd0) ? 16'd1 : 16'(op_q.imm[4]);
-                    imw_fmt_q <= (f_img_fmt(op_q.imm[2]) == APU_IMG_FMT_NONE)
-                                 ? 8'd2 : f_img_fmt(op_q.imm[2]);
+                    imw_fmt_q <= (img_fmt_imm2_w == APU_IMG_FMT_NONE)
+                                 ? 8'd2 : img_fmt_imm2_w;
                     imw_smp_q <= img_smp_w;
-                    imw_ret_q <= StDevImgReqRep;
-                    state_q   <= StImgMip;
+                    imw_ret_q <= StDevImgReq0;
+                    state_q   <= StImgMip0;
                   end
                   ExecPrivGet: begin
                     // Vulkan 1.3 privateData: stored u64 in slot aux
@@ -2502,250 +2578,24 @@ module g6lc_apu_vnfront
                 endcase
               end
               APU_VN_ACT_ALLOC: begin
-// pragma translate_off
-`ifdef VNFRONT_TRACE
-                $display("ALLOC kind=%0d new=%0d ct=%0d",
-                         act_q.obj_kind, op_ns_w,
-                         op_q.cmd_type);
-`endif
-// pragma translate_on
-                if (op_ns_w >= 0) begin
-                  // §7b: layout objects park a payload extent first —
-                  // an ObjPay FULL means the object is never created
-                  if (act_q.obj_kind ==
-                      6'(APU_VN_KIND_VK_PIPELINE_LAYOUT)) begin
-                    prepend_w_q[0] <= op_q.imm[1];
-                    prepend_w_q[1] <= op_q.imm[2];
-                    prepend_n_q    <= 2'(prepend_n(act_q.obj_kind));
-                    op_words_q     <= 16'(op_q.pay_words) +
-                                      16'(prepend_n(act_q.obj_kind));
-                    opr_q    <= '{op: APU_OBJPAY_OP_ALLOC,
-                                  words: 32'(op_q.pay_words) +
-                                          32'(prepend_n(act_q.obj_kind)),
-                                  default: '0};
-                    op_ret_q <= StPayAlcCpl;
-                    state_q  <= StOpReq;
-                  end else if (act_q.obj_kind ==
-                      6'(APU_VN_KIND_VK_DESCRIPTOR_SET_LAYOUT)) begin
-                    // §12.3 F5: bindings become two-word {binding,type,
-                    // count}/{off,dyn,dynbase} rows behind a header
-                    // word; <= APU_DESC_BND bindings is a device limit
-                    if (op_q.imm[1] > 32'(APU_DESC_BND)) begin
-                      result_q <= APU_VK_ERROR_OUT_OF_DEVICE_MEMORY;
-                      state_q  <= StRep;
-                    end else begin
-                      prepend_n_q <= '0;
-                      dsl_next_q <= 16'd1 + 3*16'(op_q.imm[1]);
-                      // DI-H2: a BindingFlagsCreateInfo pNext prefixes pay
-                      // with {bindingCount,pBindingFlags[]}.  Read that
-                      // count now so the ObjPay extent and the immutable-
-                      // sampler detect in StDslFszC size the binding
-                      // records only — never the prefix words.
-                      if (dsl_bf_w) begin
-                        stg_i_q   <= '0;
-                        stg_ret_q <= StDslFszC;
-                        state_q   <= StStgRd;
-                      end else begin
-                        state_q   <= StDslFszC;
-                      end
-                    end
-                  end else if (act_q.obj_kind ==
-                               6'(APU_VN_KIND_VK_DESCRIPTOR_POOL)) begin
-                    // §12.3 F5: Σ pPoolSizes.descriptorCount ×
-                    // APU_DESC_BYTES of aperture record backing,
-                    // allocated through vgpages after the staged
-                    // {type,count} pairs are summed
-                    ds_i_q  <= '0;
-                    dsum_q  <= '0;
-                    state_q <= StDPoolSum;
-                  end else if (act_q.obj_kind ==
-                               6'(APU_VN_KIND_VK_SHADER_MODULE)) begin
-                    // G3b-ii: the pCode words park in an ObjPay
-                    // extent (chunk-parked in aux[63:32]); the FILL
-                    // that follows streams them into a resident slot
-                    // and runs the commit scan for validation
-                    opr_q    <= '{op: APU_OBJPAY_OP_ALLOC,
-                                  words: 32'(op_q.blob[0].words),
-                                  default: '0};
-                    op_ret_q <= StShModObj;
-                    state_q  <= StOpReq;
-                  end else if (act_q.obj_kind ==
-                               6'(APU_VN_KIND_VK_DEVICE_MEMORY)) begin
-                    // 3d-b: pNext policy before any allocation —
-                    //   VkExportMemoryAllocateInfo     : handleTypes must
-                    //     subset VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD
-                    //   VkMemoryAllocateFlagsInfo    : flags must be 0
-                    //   VkMemoryDedicatedAllocateInfo: hint, ignored
-                    //   VkImportMemoryFdInfoKHR /
-                    //   VkImportMemoryResourceInfoMESA: refused
-                    if (alloc_ext_bad_w) begin
-                      result_q <= APU_VK_ERROR_INVALID_EXTERNAL_HANDLE;
-                      state_q  <= StRep;
-                    end else if (alloc_feat_bad_w) begin
-                      result_q <= APU_VK_ERROR_FEATURE_NOT_PRESENT;
-                      state_q  <= StRep;
-                    end else if (op_q.imm[2] == 32'd1) begin
-                      pg_ok_q  <= 1'b1;
-                      pg_res_q <= APU_MEM_UNBACKED;
-                      state_q  <= StAllocGo;
-                    end else begin
-                      pg_op_q    <= APU_VGPAGES_OP_ALLOC_PRIV;
-                      pg_base_q  <= '0;
-                      pg_bytes_q <= op_ds_w < 0 ? 32'h0 : 32'(op_q.q[op_ds_w]);
-                      pg_ret_q   <= StAllocGo;
-                      state_q    <= StPgReq;
-                    end
-                  end else if (act_q.obj_kind ==
-                               6'(APU_VN_KIND_VK_IMAGE)) begin
-                    // §12.3 C/5b: validate + mip-walk layer_bytes
-                    // before the ALLOC (entry.size = requirement)
-                    state_q <= StImgCk;
-                  end else if (act_q.obj_kind ==
-                               6'(APU_VN_KIND_VK_IMAGE_VIEW)) begin
-                    state_q <= StImgVwCk;
-                  end else if (act_q.obj_kind ==
-                               6'(APU_VN_KIND_VK_BUFFER_VIEW)) begin
-                    // §12.3 texel-buffer view — bound-extent check needs
-                    // the buffer's bound VkDeviceMemory (2nd ObjTab read)
-                    state_q <= StBufVwCk;
-                  end else if (act_q.obj_kind ==
-                               6'(APU_VN_KIND_VK_SAMPLER)) begin
-                    state_q <= StSamCk;
-                  end else if (act_q.obj_kind ==
-                               6'(APU_VN_KIND_VK_RENDER_PASS) ||
-                               act_q.obj_kind ==
-                               6'(APU_VN_KIND_VK_FRAMEBUFFER)) begin
-                    // G1c: payload objects — the staged keep words
-                    // copy verbatim to ObjPay; the object gets
-                    // aux[63:48]=base, aux[47:32]=words (retire frees
-                    // the extent through the is_pay_kind path)
-                    prepend_n_q <= '0;
-                    op_words_q  <= 16'(op_q.pay_words);
-                    opr_q    <= '{op: APU_OBJPAY_OP_ALLOC,
-                                  words: 32'(op_q.pay_words),
-                                  default: '0};
-                    op_ret_q <= StPayAlcCpl;
-                    state_q  <= StOpReq;
-                  end else if (act_q.obj_kind ==
-                               6'(APU_VN_KIND_VK_QUERY_POOL)) begin
-                    // bounded profile (mirrors vn_golden): imm[0]=0,
-                    // imm[1]=queryType in {0,1,2}, imm[2]=queryCount
-                    // <=4096, imm[3]=statistics mask subset of 0x87 for
-                    // PIPELINE_STATISTICS and 0 otherwise; any violation
-                    // refuses before the ObjTab alloc
-                    if (op_q.imm[0] != 32'h0 ||
-                        !(op_q.imm[1] == 32'd0 || op_q.imm[1] == 32'd1 ||
-                          op_q.imm[1] == 32'd2) ||
-                        op_q.imm[2] > 32'd4096 ||
-                        (op_q.imm[1] == 32'd1
-                           ? (op_q.imm[3] & ~32'h87) != 32'h0
-                           : op_q.imm[3] != 32'h0)) begin
-                      result_q <= APU_VK_ERROR_FEATURE_NOT_PRESENT;
-                      state_q  <= StRep;
-                    end else if (op_q.imm[2] == 32'd0) begin
-                      // empty pool: no result extent
-                      op_base_q <= '0;
-                      op_words_q <= '0;
-                      state_q  <= StAllocGo;
-                    end else begin
-                      // result store: uniform 16-word (64B) slot record —
-                      // word[0] availability, words[1:8] up to 4 x u64
-                      // counters, rest reserved; power-of-2 stride keeps
-                      // slot addressing a shift.  Base is parked into
-                      // aux[63:32] as {chunk,words} at StAllocCpl.
-                      // StPayAlcCpl captures op_base_q and falls through
-                      // to StAllocGo for this kind.
-                      op_words_q <= 16'(op_q.imm[2] << 4);
-                      opr_q    <= '{op: APU_OBJPAY_OP_ALLOC,
-                                    words: 32'(op_q.imm[2] << 4),
-                                    default: '0};
-                      op_ret_q <= StPayAlcCpl;
-                      state_q  <= StOpReq;
-                    end
-                  end else begin
-                    state_q <= StAllocGo;
-                  end
-                end else if (act_q.obj_kind ==
-                             6'(APU_VN_KIND_VK_DESCRIPTOR_SET)) begin
-                  // §12.3 F5: vkAllocateDescriptorSets elements need
-                  // the staged layout ids — descriptor-set chain;
-                  // the first failure latches ds_err_q so the
-                  // remaining elements echo VK_NULL_HANDLE without
-                  // further pool consumption
-                  ds_err_q    <= 1'b0;
-                  blob_sel_q  <= act_q.flags[1];
-                  blob_i_q    <= '0;
-                  blob_n_q    <= 16'(op_q.blob[act_q.flags[1]].words
-                                    >> 1);
-                  blob_ret_q  <= StDSetLayLo;
-                  blob_done_q <= StRep;
-                  // DI-H2: a VariableDescriptorCountAllocateInfo pNext
-                  // prefixes pay with {descriptorSetCount,
-                  // pDescriptorCounts[]} — read the count word first so
-                  // payskip/cnt can offset the layout-id reads.
-                  ds_vact_q   <= '0;
-                  if (ds_vd_w) begin
-                    ds_vdsc_q    <= 1'b1;
-                    ds_vcnt_q    <= '0;
-                    ds_payskip_q <= '0;
-                    stg_i_q      <= '0;
-                    stg_ret_q    <= StDSetVdscC;
-                    state_q      <= StStgRd;
-                  end else begin
-                    ds_vdsc_q    <= 1'b0;
-                    ds_vcnt_q    <= '0;
-                    ds_payskip_q <= '0;
-                    state_q      <= StBlobRd;
-                  end
-                end else if (act_q.obj_kind ==
-                             6'(APU_VN_KIND_VK_PIPELINE) &&
-                             op_q.pay_words != 16'h0) begin
-                  // §7b/5a-ii: per-element {module id, spec, layout id}
-                  // in the staging SRAM; out-ids in the flags[1] blob.
-                  // No ObjPay extent — the object keeps {slot,layout}
-                  // in aux and failed elements echo VK_NULL_HANDLE.
-                  // G1c: graphics elements take the staged keep-word
-                  // parse at StGpRd and DO park a 44-word ObjPay state
-                  // block ({pay_base,gfx,fs,vs} in aux lo).
-                  blob_sel_q  <= act_q.flags[1];
-                  blob_i_q    <= '0;
-                  blob_n_q    <= 16'(op_q.blob[act_q.flags[1]].words
-                                    >> 1);
-                  pl_errv_q   <= 1'b0;
-                  pre_gp_q    <= op_q.cmd_type ==
-                                 APU_VN_TYPE_VK_CREATE_GRAPHICS_PIPELINES_EXT;
-                  blob_ret_q  <= StPipeH0;
-                  blob_done_q <= StRep;
-                  state_q     <= StBlobRd;
-                end else begin
-                  // act flags[1] names the blob slot holding the
-                  // out ids (vkAllocateDescriptorSets emits its
-                  // pDescriptorSets in blob 1, behind pSetLayouts).
-                  blob_sel_q  <= act_q.flags[1];
-                  blob_i_q    <= '0;
-                  blob_n_q    <= 16'(op_q.blob[act_q.flags[1]].words
-                                    >> 1);
-                  blob_ret_q  <= StElemAlloc;
-                  blob_done_q <= StRep;
-                  state_q     <= StBlobRd;
-                end
+                qry_bad0_q <= (op_q.imm[0] != 32'h0) ||
+                              !(op_q.imm[1] == 32'd0 || op_q.imm[1] == 32'd1 || op_q.imm[1] == 32'd2) ||
+                              (op_q.imm[2] > 32'd4096) ||
+                              (op_q.imm[1] == 32'd1 ? (op_q.imm[3] & ~32'h87) != 32'h0
+                                                    : op_q.imm[3] != 32'h0);
+                state_q <= StActAlloc;
               end
               APU_VN_ACT_RETIRE: begin
                 if (op_ret_w < 0) begin
-                  // blob-carried retire (vkFreeCommandBuffers /
-                  // vkFreeDescriptorSets): per-id LOOKUP+RETIRE
                   blob_sel_q  <= 1'b0;
                   blob_i_q    <= '0;
                   blob_n_q    <= 16'(op_q.blob[0].words >> 1);
                   blob_ret_q  <= StElemRetL;
                   blob_done_q <= StRep;
                   state_q     <= StBlobRd;
-                end else if (act_q.obj_kind ==
-                             6'(APU_VN_KIND_VK_COMMAND_BUFFER) ||
-                             act_q.obj_kind ==
-                             6'(APU_VN_KIND_VK_FENCE) ||
-                             is_pay_kind(act_q.obj_kind) ||
-                             is_auxret_kind(act_q.obj_kind)) begin
+                end else if (act_q.obj_kind == 6'(APU_VN_KIND_VK_COMMAND_BUFFER) ||
+                             act_q.obj_kind == 6'(APU_VN_KIND_VK_FENCE) ||
+                             act_is_pay_w || act_is_auxr_w) begin
                   // pre-LOOKUP: aux[7:0] frees the arena bit for
                   // CB/FENCE; aux[63:32] frees the ObjPay extent for
                   // payload kinds
@@ -2765,33 +2615,28 @@ module g6lc_apu_vnfront
                 end
               end
               APU_VN_ACT_BIND: begin
-                if (op_q.cmd_type ==
-                    APU_VN_TYPE_VK_BIND_BUFFER_MEMORY_2_EXT ||
-                    op_q.cmd_type ==
-                    APU_VN_TYPE_VK_BIND_IMAGE_MEMORY_2_EXT) begin
-                  // 3d-b: the *Memory2 array elements stage
-                  // {res, mem, off} triples — walk them
-                  if (op_q.imm[0][15:0] == 16'h0) begin
-                    state_q <= StRep;
-                  end else begin
+                case (op_q.cmd_type)
+                  APU_VN_TYPE_VK_BIND_BUFFER_MEMORY_2_EXT,
+                  APU_VN_TYPE_VK_BIND_IMAGE_MEMORY_2_EXT: begin
                     b2_i_q    <= '0;
                     b2_h_q    <= '0;
                     stg_i_q   <= '0;
                     stg_ret_q <= StBind2Rd;
-                    state_q   <= StStgRd;
+                    state_q   <= (op_q.imm[0][15:0] == 16'h0) ? StRep : StStgRd;
                   end
-                end else begin
-                  if (op_ls1_w < 0 || op_ls2_w < 0) begin
-                    result_q <= APU_VK_ERROR_UNKNOWN;
-                    state_q  <= StRep;
-                  end else begin
-                    otr_q    <= '{op: APU_OBJTAB_OP_LOOKUP,
-                                 id: {32'h0, hnd_q[op_ls2_w]},
-                                 kind: op_q.qkind[op_ls2_w], default: '0};
-                    ot_ret_q <= StBindMemCk;
-                    state_q  <= StOtReq;
+                  default: begin
+                    if (!op_has_ls12_q) begin
+                      result_q <= APU_VK_ERROR_UNKNOWN;
+                      state_q  <= StRep;
+                    end else begin
+                      otr_q    <= '{op: APU_OBJTAB_OP_LOOKUP,
+                                   id: {32'h0, op_ls2_hnd_q},
+                                   kind: op_ls2_kind_q, default: '0};
+                      ot_ret_q <= StBindMemCk;
+                      state_q  <= StOtReq;
+                    end
                   end
-                end
+                endcase
               end
               APU_VN_ACT_CB_BEGIN, APU_VN_ACT_CB_END,
               APU_VN_ACT_CB_RESET, APU_VN_ACT_RECORD:
@@ -2840,108 +2685,79 @@ module g6lc_apu_vnfront
                     state_q     <= StBlobRd;
                   end
                   APU_VN_TYPE_VK_GET_FENCE_STATUS_EXT: begin
-                    if (op_ls1_w < 0 ||
-                        ent_q.aux[7:0] >= 8'(Fences)) begin
-                      result_q <= APU_VK_ERROR_UNKNOWN;
-                    end else begin
-                      result_q <= ex_fence_lost_i[fenc_fsb_w]
-                          ? APU_VK_ERROR_DEVICE_LOST
-                          : ex_fence_signaled_i[fenc_fsb_w]
-                            ? APU_VK_SUCCESS : APU_VK_NOT_READY;
-                    end
-                    state_q <= StRep;
+                    result_q <= fenc_stat_res_q;
+                    state_q  <= StRep;
                   end
                   default: state_q <= StRep;
                 endcase
               end
               APU_VN_ACT_POOL_RESET: begin
-                if (op_q.cmd_type ==
-                    APU_VN_TYPE_VK_RESET_DESCRIPTOR_POOL_EXT) begin
-                  // §12.3 F5: bump the pool epoch so sets minted from
-                  // it become dead at dispatch; bump/counters clear
-                  if (op_ls1_w < 0) begin
-                    result_q <= APU_VK_ERROR_UNKNOWN;
-                    state_q  <= StRep;
-                  end else begin
-                    otr_q    <= '{op: APU_OBJTAB_OP_LOOKUP,
-                                 id: {32'h0, hnd_q[op_ls1_w]},
-                                 kind: 6'(APU_VN_KIND_VK_DESCRIPTOR_POOL),
-                                 default: '0};
-                    ot_ret_q <= StDPoolRs;
-                    state_q  <= StOtReq;
-                  end
+                if (!op_has_ls1_q) begin
+                  result_q <= APU_VK_ERROR_UNKNOWN;
+                  state_q  <= StRep;
+                end else if (op_q.cmd_type == APU_VN_TYPE_VK_RESET_DESCRIPTOR_POOL_EXT) begin
+                  otr_q    <= '{op: APU_OBJTAB_OP_LOOKUP,
+                               id: {32'h0, op_ls1_hnd_q},
+                               kind: 6'(APU_VN_KIND_VK_DESCRIPTOR_POOL),
+                               default: '0};
+                  ot_ret_q <= StDPoolRs;
+                  state_q  <= StOtReq;
+                end else if (pushed_q != ex_done_seq_i) begin
+                  pw_ret_q <= StPoolLoop;
+                  state_q  <= StCbPendW;
                 end else begin
-                  // §5a G3b-iii: command-pool reset — the chain head
-                  // is the pool's aux[63:32]; StPoolLoop LOOKUPs it.
-                  // A reset with command buffers still in flight would
-                  // wipe their streams under the executor — the spec
-                  // requires the app to have synchronized; drain first
-                  // rather than corrupting the read
-                  if (op_ls1_w < 0) begin
-                    result_q <= APU_VK_ERROR_UNKNOWN;
-                    state_q  <= StRep;
-                  end else if (pushed_q != ex_done_seq_i) begin
-                    pw_ret_q <= StPoolLoop;
-                    state_q  <= StCbPendW;
-                  end else
-                    state_q <= StPoolLoop;
+                  state_q  <= StPoolLoop;
                 end
               end
               APU_VN_ACT_EVENT: begin
-                // §5a G3b-iii + Vulkan 1.2/1.3/1.4 host mutations:
-                // vkGetEventStatus/vkSetEvent/vkResetEvent,
-                // vkResetQueryPool (hostQueryReset),
-                // vkSignalSemaphore (timelineSemaphore),
-                // vkSetPrivateData (privateData), vkCopyImageToImage.
-                if (op_q.cmd_type ==
-                    APU_VN_TYPE_VK_RESET_QUERY_POOL_EXT) begin
-                  gq_first_q <= op_q.imm[0];
-                  gq_count_q <= op_q.imm[1];
-                  gq_pool_q  <= ent_q.size[31:0];
-                  gq_base_q  <= {16'h0, ent_q.aux[63:48]} << 6;
-                  gq_qi_q    <= '0;
-                  state_q    <= (op_q.imm[1] == 32'h0 ||
-                                 op_q.imm[0] >= ent_q.size[31:0])
-                                ? StRep : StQryHostRst;
-                end else if (op_q.cmd_type ==
-                             APU_VN_TYPE_VK_SIGNAL_SEMAPHORE_EXT) begin
-                  sem_sig_ph_q <= '0;
-                  stg_i_q      <= '0;
-                  stg_ret_q    <= StSigSemRd;
-                  state_q      <= StStgRd;
-                end else if (op_q.cmd_type ==
-                             APU_VN_TYPE_VK_SET_PRIVATE_DATA_EXT) begin
-                  if (op_ls1_w < 0) begin
-                    result_q <= APU_VK_ERROR_UNKNOWN;
-                    state_q  <= StRep;
-                  end else begin
-                    hnd_pay_q   <= hnd_q[op_ls1_w];
-                    auxlo_val_q <= op_q.q[3][31:0];
-                    auxhi_val_q <= op_q.q[3][63:32];
-                    auxlo_ret_q <= StSigSemAuxH;
-                    state_q     <= StAuxLo;
+                case (op_q.cmd_type)
+                  APU_VN_TYPE_VK_RESET_QUERY_POOL_EXT: begin
+                    gq_first_q <= op_q.imm[0];
+                    gq_count_q <= op_q.imm[1];
+                    gq_pool_q  <= ent_q.size[31:0];
+                    gq_base_q  <= {16'h0, ent_q.aux[63:48]} << 6;
+                    gq_qi_q    <= '0;
+                    state_q    <= (op_q.imm[1] == 32'h0 ||
+                                   op_q.imm[0] >= ent_q.size[31:0])
+                                  ? StRep : StQryHostRst;
                   end
-                end else if (op_q.cmd_type ==
-                             APU_VN_TYPE_VK_COPY_IMAGE_TO_IMAGE_EXT) begin
-                  state_q <= StRep;
-                end else begin
-                  if (op_ls1_w < 0) begin
-                    result_q <= APU_VK_ERROR_UNKNOWN;
-                    state_q  <= StRep;
-                  end else if (op_q.cmd_type ==
-                               APU_VN_TYPE_VK_GET_EVENT_STATUS_EXT) begin
-                    result_q <= ent_q.state[0]
-                                ? APU_VK_EVENT_SET : APU_VK_EVENT_RESET;
-                    state_q  <= StRep;
-                  end else begin
-                    hnd_pay_q  <= hnd_q[op_ls1_w];
-                    stv_val_q  <= {31'h0, op_q.cmd_type ==
-                                   APU_VN_TYPE_VK_SET_EVENT_EXT};
-                    stv_mask_q <= 32'h1;
-                    stv_ret_q  <= StRep;
-                    state_q    <= StStSet;
+                  APU_VN_TYPE_VK_SIGNAL_SEMAPHORE_EXT: begin
+                    sem_sig_ph_q <= '0;
+                    stg_i_q      <= '0;
+                    stg_ret_q    <= StSigSemRd;
+                    state_q      <= StStgRd;
                   end
-                end
+                  APU_VN_TYPE_VK_SET_PRIVATE_DATA_EXT: begin
+                    if (!op_has_ls1_q) begin
+                      result_q <= APU_VK_ERROR_UNKNOWN;
+                      state_q  <= StRep;
+                    end else begin
+                      hnd_pay_q   <= op_ls1_hnd_q;
+                      auxlo_val_q <= op_q.q[3][31:0];
+                      auxhi_val_q <= op_q.q[3][63:32];
+                      auxlo_ret_q <= StSigSemAuxH;
+                      state_q     <= StAuxLo;
+                    end
+                  end
+                  APU_VN_TYPE_VK_COPY_IMAGE_TO_IMAGE_EXT: state_q <= StRep;
+                  APU_VN_TYPE_VK_GET_EVENT_STATUS_EXT: begin
+                    result_q <= !op_has_ls1_q ? APU_VK_ERROR_UNKNOWN
+                                : ent_q.state[0] ? APU_VK_EVENT_SET : APU_VK_EVENT_RESET;
+                    state_q  <= StRep;
+                  end
+                  default: begin
+                    if (!op_has_ls1_q) begin
+                      result_q <= APU_VK_ERROR_UNKNOWN;
+                      state_q  <= StRep;
+                    end else begin
+                      hnd_pay_q  <= op_ls1_hnd_q;
+                      stv_val_q  <= {31'h0, op_q.cmd_type == APU_VN_TYPE_VK_SET_EVENT_EXT};
+                      stv_mask_q <= 32'h1;
+                      stv_ret_q  <= StRep;
+                      state_q    <= StStSet;
+                    end
+                  end
+                endcase
               end
               default: begin
                 result_q <= APU_VK_ERROR_UNKNOWN;
@@ -2950,9 +2766,165 @@ module g6lc_apu_vnfront
             endcase
           end
 
+          StActAlloc: begin
+            if (op_has_ns_q) begin
+              unique case (act_q.obj_kind)
+                6'(APU_VN_KIND_VK_PIPELINE_LAYOUT): begin
+                  prepend_w_q[0] <= op_q.imm[1];
+                  prepend_w_q[1] <= op_q.imm[2];
+                  prepend_n_q    <= prep_n_w;
+                  op_words_q     <= op_q.pay_words + {14'h0, prep_n_w};
+                  opr_q    <= '{op: APU_OBJPAY_OP_ALLOC,
+                                words: {16'h0, op_q.pay_words} + {30'h0, prep_n_w},
+                                default: '0};
+                  op_ret_q <= StPayAlcCpl;
+                  state_q  <= StOpReq;
+                end
+                6'(APU_VN_KIND_VK_DESCRIPTOR_SET_LAYOUT): begin
+                  prepend_n_q <= '0;
+                  dsl_next_q  <= 16'd1 + ({op_q.imm[1][14:0], 1'b0} + op_q.imm[1][15:0]);
+                  stg_i_q     <= '0;
+                  stg_ret_q   <= StDslFszC;
+                  if (dsl_cnt_bad_q) begin
+                    result_q <= APU_VK_ERROR_OUT_OF_DEVICE_MEMORY;
+                    state_q  <= StRep;
+                  end else begin
+                    state_q  <= dsl_bf_w ? StStgRd : StDslFszC;
+                  end
+                end
+                6'(APU_VN_KIND_VK_DESCRIPTOR_POOL): begin
+                  ds_i_q  <= '0;
+                  dsum_q  <= '0;
+                  state_q <= StDPoolSum;
+                end
+                6'(APU_VN_KIND_VK_SHADER_MODULE): begin
+                  opr_q    <= '{op: APU_OBJPAY_OP_ALLOC,
+                                words: 32'(op_q.blob[0].words),
+                                default: '0};
+                  op_ret_q <= StShModObj;
+                  state_q  <= StOpReq;
+                end
+                6'(APU_VN_KIND_VK_DEVICE_MEMORY): begin
+                  unique casez ({alloc_ext_bad_w, alloc_feat_bad_w, (op_q.imm[2] == 32'd1)})
+                    3'b1zz: begin
+                      result_q <= APU_VK_ERROR_INVALID_EXTERNAL_HANDLE;
+                      state_q  <= StRep;
+                    end
+                    3'b01z: begin
+                      result_q <= APU_VK_ERROR_FEATURE_NOT_PRESENT;
+                      state_q  <= StRep;
+                    end
+                    3'b001: begin
+                      pg_ok_q  <= 1'b1;
+                      pg_res_q <= APU_MEM_UNBACKED;
+                      state_q  <= StAllocGo;
+                    end
+                    default: begin
+                      pg_op_q    <= APU_VGPAGES_OP_ALLOC_PRIV;
+                      pg_base_q  <= '0;
+                      pg_bytes_q <= op_ds_lo_q;
+                      pg_ret_q   <= StAllocGo;
+                      state_q    <= StPgReq;
+                    end
+                  endcase
+                end
+                6'(APU_VN_KIND_VK_IMAGE):       state_q <= StImgCk0;
+                6'(APU_VN_KIND_VK_IMAGE_VIEW):  state_q <= StImgVwCk0;
+                6'(APU_VN_KIND_VK_BUFFER_VIEW): state_q <= StBufVwCk;
+                6'(APU_VN_KIND_VK_SAMPLER):     state_q <= StSamCk0;
+                6'(APU_VN_KIND_VK_RENDER_PASS),
+                6'(APU_VN_KIND_VK_FRAMEBUFFER): begin
+                  prepend_n_q <= '0;
+                  op_words_q  <= op_q.pay_words;
+                  opr_q    <= '{op: APU_OBJPAY_OP_ALLOC,
+                                words: {16'h0, op_q.pay_words},
+                                default: '0};
+                  op_ret_q <= StPayAlcCpl;
+                  state_q  <= StOpReq;
+                end
+                6'(APU_VN_KIND_VK_QUERY_POOL): begin
+                  op_base_q <= '0;
+                  unique casez ({qry_bad0_q, (op_q.imm[2] == 32'd0)})
+                    2'b1z: begin
+                      result_q <= APU_VK_ERROR_FEATURE_NOT_PRESENT;
+                      state_q  <= StRep;
+                    end
+                    2'b01: begin
+                      op_words_q <= '0;
+                      state_q    <= StAllocGo;
+                    end
+                    default: begin
+                      op_words_q <= {op_q.imm[2][11:0], 4'b0};
+                      opr_q    <= '{op: APU_OBJPAY_OP_ALLOC,
+                                    words: {op_q.imm[2][27:0], 4'b0},
+                                    default: '0};
+                      op_ret_q <= StPayAlcCpl;
+                      state_q  <= StOpReq;
+                    end
+                  endcase
+                end
+                default: state_q <= StAllocGo;
+              endcase
+            end else begin
+              blob_sel_q  <= act_q.flags[1];
+              blob_i_q    <= '0;
+              blob_n_q    <= 16'(op_q.blob[act_q.flags[1]].words >> 1);
+              blob_done_q <= StRep;
+              unique case (act_q.obj_kind)
+                6'(APU_VN_KIND_VK_DESCRIPTOR_SET): begin
+                  ds_err_q     <= 1'b0;
+                  blob_ret_q   <= StDSetLayLo;
+                  ds_vact_q    <= '0;
+                  ds_vcnt_q    <= '0;
+                  ds_payskip_q <= '0;
+                  ds_vdsc_q    <= ds_vd_w;
+                  stg_i_q      <= '0;
+                  stg_ret_q    <= StDSetVdscC;
+                  state_q      <= ds_vd_w ? StStgRd : StBlobRd;
+                end
+                6'(APU_VN_KIND_VK_PIPELINE): begin
+                  if (op_q.pay_words != 16'h0) begin
+                    pl_errv_q  <= 1'b0;
+                    pre_gp_q   <= (op_q.cmd_type == APU_VN_TYPE_VK_CREATE_GRAPHICS_PIPELINES_EXT);
+                    blob_ret_q <= StPipeH0;
+                  end else begin
+                    blob_ret_q <= StElemAlloc;
+                  end
+                  state_q <= StBlobRd;
+                end
+                default: begin
+                  blob_ret_q <= StElemAlloc;
+                  state_q    <= StBlobRd;
+                end
+              endcase
+            end
+          end
+
           // ---- generic subroutines --------------------------------------
           StOtReq: if (ot_req_ready_i) state_q <= StOtCpl;
-          StOtCpl: if (ot_cpl_valid_i) state_q <= ot_ret_q;
+          StOtCpl: if (ot_cpl_valid_i) begin
+            otc_ok_q        <= (ot_cpl_i.status == APU_OBJTAB_OK);
+            otc_err_q       <= ot_err_live_w;
+            otc_is_pool_q   <= (ot_cpl_i.entry.kind == 6'(APU_VN_KIND_VK_DESCRIPTOR_POOL));
+            otc_is_mem_q    <= (ot_cpl_i.entry.kind == 6'(APU_VN_KIND_VK_DEVICE_MEMORY));
+            otc_sz_hi_nz_q  <= (|ot_cpl_i.entry.size[63:32]);
+            otc_unb_q       <= (ot_cpl_i.entry.aux[63:32] == APU_MEM_UNBACKED);
+            otc_bda_ok_q    <= (ot_cpl_i.status == APU_OBJTAB_OK) &&
+                               (ot_cpl_i.entry.aux[63:32] != APU_MEM_UNBACKED);
+            otc_bda_sum_q   <= ot_cpl_i.entry.aux[63:32] + bda_boff_q;
+            otc_bump_end_q  <= ({52'h0, ot_cpl_i.entry.aux[43:32]} << 5) + {48'h0, ds_sbyt_q};
+            otc_fl_off_q    <= 16'(((32'(rsv_base_q) << 2) - ot_cpl_i.entry.aux[31:0]) >> 5);
+            otc_sbase_q     <= 25'((ot_cpl_i.entry.aux[31:0] + ({20'h0, ot_cpl_i.entry.aux[43:32]} << 5)) >> 2);
+            otc_poolc_bad_q <= (ot_cpl_i.status != APU_OBJTAB_OK) ||
+                               (ot_cpl_i.entry.kind != 6'(APU_VN_KIND_VK_DESCRIPTOR_POOL)) ||
+                               (ot_cpl_i.entry.gen != op_ls1_hnd_q[31:16]) ||
+                               ({12'h0, ot_cpl_i.entry.aux[63:44]} >= {16'h0, ot_cpl_i.entry.state[31:16]});
+            otc_dsfpl_bad_q <= (ot_cpl_i.status != APU_OBJTAB_OK) ||
+                               (ot_cpl_i.entry.kind != 6'(APU_VN_KIND_VK_DESCRIPTOR_POOL)) ||
+                               (ot_cpl_i.handle != rsv_phnd_q) ||
+                               (~(|ot_cpl_i.entry.size[63:32]));
+            state_q         <= ot_ret_q;
+          end
           // RESET_POOL/DESTROY_POOL stream SWEEP interims before the
           // final OK — their consumer states are valid-gated
           // themselves, so route straight there instead of consuming
@@ -2976,8 +2948,19 @@ module g6lc_apu_vnfront
           // one staged payload word -> stg_word_q -> stg_ret_q
           StStgRd:  state_q <= StStgCap;
           StStgCap: begin
-            stg_word_q <= stg_rdata;
-            state_q    <= stg_ret_q;
+            stg_word_q     <= stg_rdata;
+            stg_w_z_q      <= (stg_rdata == 32'h0);
+            stg_w_eq1_q    <= (stg_rdata == 32'd1);
+            stg_w_eq16_q   <= (stg_rdata == 32'h10);
+            stg_w_gt4_q    <= (stg_rdata > 32'd4);
+            stg_w_gt7_q    <= (stg_rdata > 32'd7);
+            stg_w_gt8_q    <= (stg_rdata > 32'd8);
+            stg_w_gt14_q   <= (stg_rdata > 32'd14);
+            stg_w_gt15_q   <= (stg_rdata > 32'd15);
+            stg_w_gt16_q   <= (stg_rdata > 32'd16);
+            stg_w_gt32_q   <= (stg_rdata > 32'd32);
+            stg_w_gt2047_q <= (stg_rdata > 32'd2047);
+            state_q        <= stg_ret_q;
           end
           StCsRd:  if (front_rdy) state_q <= StCsCap;
           StCsCap: begin
@@ -3020,289 +3003,203 @@ module g6lc_apu_vnfront
 
           // ---- ALLOC single NEW-slot ------------------------------------
           StAllocGo: begin
-// pragma translate_off
-`ifdef G6LC_APU_DBG_LOST
-            if (op_q.cmd_type == 32'd70)
-              $display("[DBG] vnf allocgo: kind=%0d ns=%0d q0=%016x t=%0t",
-                       act_q.obj_kind, op_ns_w, op_q.q[0], $time);
-`endif
-// pragma translate_on
-            if (op_q.cmd_type == APU_VN_TYPE_VK_CREATE_FENCE_EXT &&
-                fence_free() == 8'hFF) begin
-              result_q <= APU_VK_ERROR_OUT_OF_DEVICE_MEMORY;
-              state_q  <= StRep;
-            end else if ((act_q.obj_kind ==
-                          6'(APU_VN_KIND_VK_DEVICE_MEMORY) ||
-                          act_q.obj_kind ==
-                          6'(APU_VN_KIND_VK_DESCRIPTOR_POOL)) &&
-                         !pg_ok_q) begin
-              // §7b/5a-ii: vgpages FULL -> OOM, no object created
+            automatic logic [31:0] ist_w = imw_lay_q << img_smp_w;
+            automatic logic [11:0] il_w  = (op_q.imm[1] == 32'd2) ? op_q.imm[5][11:0] : op_q.imm[7][11:0];
+            alloc_ff_q     <= ffree_w;
+            alloc_pid_lo_q <= (act_ps_w < 0) ? 32'h0 : hnd_q[act_ps_w];
+            alloc_off_hi_q <= (act_q.obj_kind == 6'(APU_VN_KIND_VK_DEVICE_MEMORY) && op_q.imm[2] == 32'd1)
+                              ? APU_MEM_UNBACKED : 32'h0;
+            dimg_p0a_q     <= (il_w[0] ? ist_w : 32'h0) + (il_w[1] ? (ist_w << 1) : 32'h0);
+            dimg_p0b_q     <= (il_w[2] ? (ist_w << 2) : 32'h0) + (il_w[3] ? (ist_w << 3) : 32'h0);
+            dimg_p1a_q     <= (il_w[4] ? (ist_w << 4) : 32'h0) + (il_w[5] ? (ist_w << 5) : 32'h0);
+            dimg_p1b_q     <= (il_w[6] ? (ist_w << 6) : 32'h0) + (il_w[7] ? (ist_w << 7) : 32'h0);
+            dimg_p2a_q     <= (il_w[8]  ? (ist_w << 8)  : 32'h0) + (il_w[9]  ? (ist_w << 9)  : 32'h0);
+            dimg_p2b_q     <= (il_w[10] ? (ist_w << 10) : 32'h0) + (il_w[11] ? (ist_w << 11) : 32'h0);
+            if (op_q.cmd_type == APU_VN_TYPE_VK_CREATE_BUFFER_EXT)
+              aux_size_q <= 24'((op_ds_lo_q + 32'd255) >> 8);
+            else
+              aux_size_q <= '0;
+            state_q <= StAllocGo2;
+          end
+
+          StAllocGo2: begin
+            dimg_p0_q <= dimg_p0a_q + dimg_p0b_q;
+            dimg_p1_q <= dimg_p1a_q + dimg_p1b_q;
+            dimg_p2_q <= dimg_p2a_q + dimg_p2b_q;
+            are_i_q   <= alloc_ff_q[4:0];
+            unique case (act_q.obj_kind)
+              6'(APU_VN_KIND_VK_DESCRIPTOR_POOL): begin
+                alloc_sz_hi_q <= (fl_base_q == 32'h0) ? 32'h0 : {16'(fl_base_q >> 6), 16'(DsFreeMax + 1)};
+                alloc_sz_lo_q <= (|ds_pool_bytes_w[63:32]) ? 32'hFFFF_FFFF : ds_pool_bytes_w[31:0];
+              end
+              6'(APU_VN_KIND_VK_IMAGE): begin
+                alloc_sz_hi_q <= 32'h0;
+                alloc_sz_lo_q <= 32'h0;
+              end
+              6'(APU_VN_KIND_VK_QUERY_POOL): begin
+                alloc_sz_hi_q <= 32'h0;
+                alloc_sz_lo_q <= op_q.imm[2];
+              end
+              6'(APU_VN_KIND_VK_BUFFER_VIEW): begin
+                alloc_sz_hi_q <= bvw_rng_q;
+                alloc_sz_lo_q <= bvw_off_q;
+              end
+              6'(APU_VN_KIND_VK_DESCRIPTOR_SET_LAYOUT): begin
+                alloc_sz_hi_q <= {30'h0, dsl_vb_dyn_q, dsl_vb_max_q[15]};
+                alloc_sz_lo_q <= {dsl_vb_max_q[14:0], dsl_vb_num_q, dsl_vb_v_q};
+              end
+              default: begin
+                alloc_sz_hi_q <= op_ds_hi_q;
+                alloc_sz_lo_q <= op_ds_lo_q;
+              end
+            endcase
+            if ((op_q.cmd_type == APU_VN_TYPE_VK_CREATE_FENCE_EXT && alloc_ff_q == 8'hFF) ||
+                ((act_q.obj_kind == 6'(APU_VN_KIND_VK_DEVICE_MEMORY) ||
+                  act_q.obj_kind == 6'(APU_VN_KIND_VK_DESCRIPTOR_POOL)) && !pg_ok_q)) begin
               result_q <= APU_VK_ERROR_OUT_OF_DEVICE_MEMORY;
               state_q  <= StRep;
             end else begin
-              // created size -> aux[31:8] blocks (ObjTab.ALLOC ignores
-              // req.size); buffers in 256B units — §12.3 5b: images
-              // carry {h,w} in aux[31:0] instead and layer_bytes>>6 in
-              // state, so no size aux write
-              if (op_q.cmd_type == APU_VN_TYPE_VK_CREATE_BUFFER_EXT)
-                aux_size_q <= 24'((op_ds_w < 0 ? 64'h0 : op_q.q[op_ds_w]) +
-                                  64'd255 >> 8);
-              else
-                aux_size_q <= '0;
-              if (op_q.cmd_type == APU_VN_TYPE_VK_CREATE_FENCE_EXT)
-                are_i_q <= 5'(fence_free());
-              otr_q <= '{op: APU_OBJTAB_OP_ALLOC,
-                         id: APU_VN_ID_TAG | op_q.q[op_ns_w],
-                         kind: act_q.obj_kind,
-                         parent_id: act_ps_w < 0 ? 64'h0
-                                                 : {32'h0, hnd_q[act_ps_w]},
-                         // §7b/5a-ii: entry.size feeds descriptor
-                         // dispatch (buffer size) and the memory FREE;
-                         // §12.3 F5: for pools it is the record-store
-                         // byte capacity Σcount×APU_DESC_BYTES;
-                         // §12.3 5b: for images it is the bound-memory
-                         // requirement layers*layer_bytes
-                         size: act_q.obj_kind ==
-                              6'(APU_VN_KIND_VK_DESCRIPTOR_POOL)
-                              // §5a G3b-iii: size[63:32] parks the
-                              // free-list ObjPay block {chunk,words}
-                              ? {fl_base_q == 32'h0
-                                 ? 32'h0
-                                 : {16'(fl_base_q >> 6),
-                                    16'(DsFreeMax + 1)},
-                                 ds_pool_bytes_w > 64'hFFFF_FFFF
-                                 ? 32'hFFFF_FFFF
-                                 : 32'(ds_pool_bytes_w)}
-                              : act_q.obj_kind ==
-                                6'(APU_VN_KIND_VK_IMAGE)
-                              // 3D stores depth as the layer count
-                              // (aux), and one layer_bytes is one
-                              // slice.  The bound size has to be
-                              // depth*layer_bytes or a full-volume
-                              // clear walks off the mapping.  1D/2D
-                              // use arrayLayers.
-                              ? 64'(op_q.imm[1] == 32'd2
-                                    ? op_q.imm[5] : op_q.imm[7]) *
-                                // MSAA: imw_lay_q is the per-sample
-                                // plane; the bound size is
-                                // layers*samples*plane.
-                                64'(imw_lay_q << img_smp_w)
-                              : act_q.obj_kind ==
-                                6'(APU_VN_KIND_VK_QUERY_POOL)
-                              // bounded profile: entry.size = queryCount
-                              ? {32'h0, op_q.imm[2]}
-                              : act_q.obj_kind ==
-                                6'(APU_VN_KIND_VK_BUFFER_VIEW)
-                              // §12.3 texel-buffer view: entry.size =
-                              // {range[63:32], offset[31:0]} resolved in
-                              // StBufVwMC (VK_WHOLE_SIZE already applied)
-                              ? {bvw_rng_q, bvw_off_q}
-                              : act_q.obj_kind ==
-                                6'(APU_VN_KIND_VK_DESCRIPTOR_SET_LAYOUT)
-                              // DI-H2: entry.size[33:0] parks the
-                              // variable-binding marker
-                              // {has,num[15:0],max[15:0],dyn}.  Always
-                              // encode (has=0 for plain layouts) so bit0
-                              // is a reliable flag; entry.size is never
-                              // read for kind-16 objects.
-                              ? {30'h0, dsl_vb_dyn_q, dsl_vb_max_q,
-                                 dsl_vb_num_q, dsl_vb_v_q}
-                              : op_ds_w < 0 ? 64'h0 : op_q.q[op_ds_w],
-                         // §12.3 3d-d: a type-1 (lazy host-visible)
-                         // entry is born aux[63:32]=UNBACKED — no
-                         // SETAUXHI window in which a racing
-                         // MAP_BLOB could read aux=0 as base 0
-                         offset: act_q.obj_kind ==
-                                 6'(APU_VN_KIND_VK_DEVICE_MEMORY) &&
-                                 op_q.imm[2] == 32'd1
-                                 ? {APU_MEM_UNBACKED, 32'h0} : 64'h0,
-                         ctx: ctx_i, default: '0};
-              ot_ret_q <= StAllocCpl;
-              state_q  <= StOtReq;
+              state_q <= StAllocEmit;
             end
           end
+
+          StAllocEmit: begin
+            otr_q    <= '{op: APU_OBJTAB_OP_ALLOC,
+                          id: APU_VN_ID_TAG | op_q.q[op_ns_w],
+                          kind: act_q.obj_kind,
+                          parent_id: {32'h0, alloc_pid_lo_q},
+                          size: {alloc_sz_hi_q,
+                                 (act_q.obj_kind == 6'(APU_VN_KIND_VK_IMAGE))
+                                 ? ((dimg_p0_q + dimg_p1_q) + dimg_p2_q) : alloc_sz_lo_q},
+                          offset: {alloc_off_hi_q, 32'h0},
+                          ctx: ctx_i, default: '0};
+            ot_ret_q <= StAllocCpl;
+            state_q  <= StOtReq;
+          end
+
           StAllocCpl: begin
-            if (ot_cpl_i.status != APU_OBJTAB_OK) begin
-              result_q <= err_of(ot_cpl_i.status);
-              if (is_pay_kind(act_q.obj_kind)) begin
-                // object not created: release the payload extent
-                opr_q    <= '{op: APU_OBJPAY_OP_FREE,
-                              addr: op_base_q,
-                              words: {16'h0, op_words_q},
-                              default: '0};
-                op_ret_q <= StRep;
-                state_q  <= StOpReq;
-              end else if (act_q.obj_kind ==
-                           6'(APU_VN_KIND_VK_QUERY_POOL) &&
-                           op_words_q != 16'h0) begin
-                // object not created: release the result extent
-                opr_q    <= '{op: APU_OBJPAY_OP_FREE,
-                              addr: op_base_q,
-                              words: {16'h0, op_words_q},
-                              default: '0};
-                op_ret_q <= StRep;
-                state_q  <= StOpReq;
-              end else if (act_q.obj_kind ==
-                           6'(APU_VN_KIND_VK_SHADER_MODULE)) begin
-                // G3b-ii: object not created — release the parked
-                // pCode extent
-                opr_q    <= '{op: APU_OBJPAY_OP_FREE,
-                              addr: op_base_q,
-                              words: {16'h0, op_words_q},
-                              default: '0};
-                op_ret_q <= StRep;
-                state_q  <= StOpReq;
-              end else if (act_q.obj_kind ==
-                           6'(APU_VN_KIND_VK_DESCRIPTOR_POOL) &&
-                           fl_base_q != 32'h0) begin
-                // §5a G3b-iii: release the free-list block first,
-                // then the record-store pages
-                opr_q    <= '{op: APU_OBJPAY_OP_FREE,
-                             addr: fl_base_q,
-                             words: 32'(DsFreeMax + 1), default: '0};
-                op_ret_q <= StDPoolFlF;
-                state_q  <= StOpReq;
-              end else if ((act_q.obj_kind ==
-                            6'(APU_VN_KIND_VK_DEVICE_MEMORY) &&
-                            pg_res_q != APU_MEM_UNBACKED) ||
-                           act_q.obj_kind ==
-                           6'(APU_VN_KIND_VK_DESCRIPTOR_POOL)) begin
-                // release the held aperture pages — §12.3 C: a lazy
-                // type-1 allocation holds none
-                pg_op_q  <= APU_VGPAGES_OP_FREE;
-                pg_ret_q <= StRep;
-                state_q  <= StPgReq;
-              end else begin
-                state_q <= StRep;
-              end
-            end else if (act_q.obj_kind ==
-                         6'(APU_VN_KIND_VK_DESCRIPTOR_POOL)) begin
-              // §12.3 F5: aux[31:0] = record-store aperture byte base,
-              // aux[63:32] = {nsets[19:0], bump[11:0]},
-              // state = {maxSets[15:0], epoch[15:0]}
-              hnd_pay_q   <= ot_cpl_i.handle;
-              auxlo_val_q <= pg_res_q;
-              auxlo_mask_q <= 32'hFFFF_FFFF;
-              auxlo_ret_q <= StDPoolAuxH;
-              state_q     <= StAuxLo;
-            end else if (op_q.cmd_type ==
-                         APU_VN_TYPE_VK_CREATE_BUFFER_EXT) begin
-              otr_q <= '{op: APU_OBJTAB_OP_SETAUX,
-                         id: {32'h0, ot_cpl_i.handle},
-                         kind: act_q.obj_kind,
-                         mask: 32'hFFFF_FF00,
-                         value: {aux_size_q, 8'h0},
-                         ctx: ctx_i, default: '0};
-              ot_ret_q <= StAllocAux;
-              state_q  <= StOtReq;
-            end else if (op_q.cmd_type ==
-                         APU_VN_TYPE_VK_CREATE_IMAGE_EXT) begin
-              // §9a image aux: [15:0]=w [31:16]=h [39:32]=fmt
-              // [44:40]=mips [53:45]=layers (depth for 3D) [63:54]=usage.
-              // state[18:0] = layer_bytes>>6, state[20:19] = VkImageType.
-              // MemReq answers layers*layer_bytes exactly.
-              hnd_pay_q   <= ot_cpl_i.handle;
-              auxlo_val_q <= {op_q.imm[4][15:0], op_q.imm[3][15:0]};
-              auxlo_mask_q <= 32'hFFFF_FFFF;
-              auxlo_ret_q <= StImgAuxH;
-              state_q     <= StAuxLo;
-            end else if (op_q.cmd_type ==
-                         APU_VN_TYPE_VK_CREATE_IMAGE_VIEW_EXT) begin
-              // view aux: [15:0]=image slot, [27:16]=swizzle (4x3b),
-              // [31:28]=baseMip, [35:32]=levelCount, [45:36]=baseLayer,
-              // [55:46]=layerCount, [58:56]=descriptor dim
-              hnd_pay_q   <= ot_cpl_i.handle;
-              auxlo_val_q <= {4'(op_q.imm[8]),
-                              3'(op_q.imm[6][2:0]),
-                              3'(op_q.imm[5][2:0]),
-                              3'(op_q.imm[4][2:0]),
-                              3'(op_q.imm[3][2:0]),
-                              hnd_q[op_ls1_w][15:0]};
-              auxlo_mask_q <= 32'hFFFF_FFFF;
-              auxlo_ret_q <= StImgVwAuxH;
-              state_q     <= StAuxLo;
-            end else if (op_q.cmd_type ==
-                         APU_VN_TYPE_VK_CREATE_SAMPLER_EXT) begin
-              hnd_pay_q    <= ot_cpl_i.handle;
-              auxlo_val_q  <= sam_w0_q;
-              auxlo_mask_q <= 32'hFFFF_FFFF;
-              auxlo_ret_q  <= StSamAuxH;
-              state_q      <= StAuxLo;
-            end else if (op_q.cmd_type ==
-                         APU_VN_TYPE_VK_CREATE_BUFFER_VIEW_EXT) begin
-              // §12.3 texel-buffer view: aux[31:0]=buffer {gen,slot},
-              // aux[63:32]=device format id (StBufVwAuxH writes hi)
-              hnd_pay_q    <= ot_cpl_i.handle;
-              auxlo_val_q  <= bvw_buf_q;
-              auxlo_mask_q <= 32'hFFFF_FFFF;
-              auxlo_ret_q  <= StBufVwAuxH;
-              state_q      <= StAuxLo;
-            end else if (op_q.cmd_type ==
-                         APU_VN_TYPE_VK_CREATE_FENCE_EXT) begin
-              otr_q <= '{op: APU_OBJTAB_OP_SETAUX,
-                         id: {32'h0, ot_cpl_i.handle},
-                         kind: act_q.obj_kind,
-                         mask: 32'hFF,
-                         value: {27'h0, are_i_q},
-                         ctx: ctx_i, default: '0};
-              ot_ret_q <= StAllocAux;
-              state_q  <= StOtReq;
-            end else if (act_q.obj_kind ==
-                         6'(APU_VN_KIND_VK_SHADER_MODULE)) begin
-              // G3b-ii: aux[63:32] parks the pCode extent
-              // {chunk=base>>6, words}; aux[31:0] owns no slot —
-              // residency is ShaderCore's cache, populated by the
-              // validating FILL that follows the aux write
-              hnd_pay_q   <= ot_cpl_i.handle;
-              auxhi_val_q <= {16'(op_base_q >> 6), op_words_q};
-              auxhi_ret_q <= StShFill;
-              state_q     <= StAuxSet;
-            end else if (act_q.obj_kind ==
-                         6'(APU_VN_KIND_VK_DEVICE_MEMORY)) begin
-              // §7b/5a-ii: aux[63:32] = aperture page base.
-              // §12.3 3d-d: a type-1 entry carries its UNBACKED aux
-              // from the ALLOC — only the type-0 private-arena base
-              // still goes through SETAUXHI.
+            if (!otc_ok_q) begin
+              result_q <= otc_err_q;
+              state_q  <= StAllocCplErr;
+            end else begin
               hnd_pay_q <= ot_cpl_i.handle;
-              if (op_q.imm[2] == 32'd1)
-                state_q <= StRep;
-              else begin
-                auxhi_val_q <= pg_res_q;
-                auxhi_ret_q <= StRep;
-                state_q     <= StAuxSet;
-              end
-            end else if (act_q.obj_kind ==
-                         6'(APU_VN_KIND_VK_QUERY_POOL)) begin
-              // bounded profile: aux[31:0] = queryType |
-              // (pipelineStatistics << 8); aux[63:32] parks the
-              // result-extent {chunk,words} for the slot store
-              hnd_pay_q    <= ot_cpl_i.handle;
-              auxlo_val_q  <= (op_q.imm[3] << 8) | op_q.imm[1];
-              auxlo_mask_q <= 32'hFFFF_FFFF;
-              auxlo_ret_q  <= StAuxSet;
-              auxhi_val_q  <= {16'(op_base_q >> 6), op_words_q};
-              auxhi_ret_q  <= StRep;
-              state_q      <= StAuxLo;
-            end else if (is_pay_kind(act_q.obj_kind)) begin
-              // §7b: copy staging -> ObjPay, then SETAUXHI
-              // {base>>6,words} — §5a G3b-i: the parked base is a
-              // CHUNK index (64-word chunks) so 2^16 chunks reach the
-              // full 16 MiB PayMem; unpark sites <<6 back to words;
-              // §12.3 F5: the descriptor-set-layout's
-              // row table is already written — auxhi, then the
-              // {ndyn,set_bytes} aux half
-              hnd_pay_q   <= ot_cpl_i.handle;
-              auxhi_val_q <= {16'(op_base_q >> 6), op_words_q};
-              if (act_q.obj_kind ==
-                  6'(APU_VN_KIND_VK_DESCRIPTOR_SET_LAYOUT)) begin
-                auxhi_ret_q <= StDslAuxL;
-                state_q     <= StAuxSet;
-              end else begin
-                pay_i_q     <= '0;
-                pay_done_q  <= StAuxSet;
-                auxhi_ret_q <= StRep;
-                state_q     <= StPayLoop;
-              end
+              unique case (act_q.obj_kind)
+                6'(APU_VN_KIND_VK_DESCRIPTOR_POOL): begin
+                  auxlo_val_q  <= pg_res_q;
+                  auxlo_mask_q <= 32'hFFFF_FFFF;
+                  auxlo_ret_q  <= StDPoolAuxH;
+                  state_q      <= StAuxLo;
+                end
+                6'(APU_VN_KIND_VK_BUFFER): begin
+                  otr_q <= '{op: APU_OBJTAB_OP_SETAUX,
+                             id: {32'h0, ot_cpl_i.handle},
+                             kind: act_q.obj_kind,
+                             mask: 32'hFFFF_FF00,
+                             value: {aux_size_q, 8'h0},
+                             ctx: ctx_i, default: '0};
+                  ot_ret_q <= StAllocAux;
+                  state_q  <= StOtReq;
+                end
+                6'(APU_VN_KIND_VK_IMAGE): begin
+                  auxlo_val_q  <= {op_q.imm[4][15:0], op_q.imm[3][15:0]};
+                  auxlo_mask_q <= 32'hFFFF_FFFF;
+                  auxlo_ret_q  <= StImgAuxH;
+                  state_q      <= StAuxLo;
+                end
+                6'(APU_VN_KIND_VK_IMAGE_VIEW): begin
+                  auxlo_val_q  <= {4'(op_q.imm[8]),
+                                   3'(op_q.imm[6][2:0]),
+                                   3'(op_q.imm[5][2:0]),
+                                   3'(op_q.imm[4][2:0]),
+                                   3'(op_q.imm[3][2:0]),
+                                   op_ls1_hnd_q[15:0]};
+                  auxlo_mask_q <= 32'hFFFF_FFFF;
+                  auxlo_ret_q  <= StImgVwAuxH;
+                  state_q      <= StAuxLo;
+                end
+                6'(APU_VN_KIND_VK_SAMPLER): begin
+                  auxlo_val_q  <= sam_w0_q;
+                  auxlo_mask_q <= 32'hFFFF_FFFF;
+                  auxlo_ret_q  <= StSamAuxH;
+                  state_q      <= StAuxLo;
+                end
+                6'(APU_VN_KIND_VK_BUFFER_VIEW): begin
+                  auxlo_val_q  <= bvw_buf_q;
+                  auxlo_mask_q <= 32'hFFFF_FFFF;
+                  auxlo_ret_q  <= StBufVwAuxH;
+                  state_q      <= StAuxLo;
+                end
+                6'(APU_VN_KIND_VK_FENCE): begin
+                  otr_q <= '{op: APU_OBJTAB_OP_SETAUX,
+                             id: {32'h0, ot_cpl_i.handle},
+                             kind: act_q.obj_kind,
+                             mask: 32'hFF,
+                             value: {27'h0, are_i_q},
+                             ctx: ctx_i, default: '0};
+                  ot_ret_q <= StAllocAux;
+                  state_q  <= StOtReq;
+                end
+                6'(APU_VN_KIND_VK_SHADER_MODULE): begin
+                  auxhi_val_q <= {16'(op_base_q >> 6), op_words_q};
+                  auxhi_ret_q <= StShFill;
+                  state_q     <= StAuxSet;
+                end
+                6'(APU_VN_KIND_VK_DEVICE_MEMORY): begin
+                  auxhi_val_q <= pg_res_q;
+                  auxhi_ret_q <= StRep;
+                  state_q     <= imm2_eq1_q ? StRep : StAuxSet;
+                end
+                6'(APU_VN_KIND_VK_QUERY_POOL): begin
+                  auxlo_val_q  <= (op_q.imm[3] << 8) | op_q.imm[1];
+                  auxlo_mask_q <= 32'hFFFF_FFFF;
+                  auxlo_ret_q  <= StAuxSet;
+                  auxhi_val_q  <= {16'(op_base_q >> 6), op_words_q};
+                  auxhi_ret_q  <= StRep;
+                  state_q      <= StAuxLo;
+                end
+                6'(APU_VN_KIND_VK_DESCRIPTOR_SET_LAYOUT): begin
+                  auxhi_val_q <= {16'(op_base_q >> 6), op_words_q};
+                  auxhi_ret_q <= StDslAuxL;
+                  state_q     <= StAuxSet;
+                end
+                default: begin
+                  if (act_is_pay_w) begin
+                    auxhi_val_q <= {16'(op_base_q >> 6), op_words_q};
+                    pay_i_q     <= '0;
+                    pay_done_q  <= StAuxSet;
+                    auxhi_ret_q <= StRep;
+                    state_q     <= StPayLoop;
+                  end else begin
+                    state_q <= StRep;
+                  end
+                end
+              endcase
+            end
+          end
+
+          StAllocCplErr: begin
+            if (act_is_pay_w ||
+                (act_q.obj_kind == 6'(APU_VN_KIND_VK_QUERY_POOL) && op_words_q != 16'h0) ||
+                act_q.obj_kind == 6'(APU_VN_KIND_VK_SHADER_MODULE)) begin
+              opr_q    <= '{op: APU_OBJPAY_OP_FREE,
+                            addr: op_base_q,
+                            words: {16'h0, op_words_q},
+                            default: '0};
+              op_ret_q <= StRep;
+              state_q  <= StOpReq;
+            end else if (act_q.obj_kind == 6'(APU_VN_KIND_VK_DESCRIPTOR_POOL) &&
+                         fl_base_q != 32'h0) begin
+              opr_q    <= '{op: APU_OBJPAY_OP_FREE,
+                            addr: fl_base_q,
+                            words: 32'(DsFreeMax + 1), default: '0};
+              op_ret_q <= StDPoolFlF;
+              state_q  <= StOpReq;
+            end else if ((act_q.obj_kind == 6'(APU_VN_KIND_VK_DEVICE_MEMORY) &&
+                          pg_res_q != APU_MEM_UNBACKED) ||
+                         act_q.obj_kind == 6'(APU_VN_KIND_VK_DESCRIPTOR_POOL)) begin
+              pg_op_q  <= APU_VGPAGES_OP_FREE;
+              pg_ret_q <= StRep;
+              state_q  <= StPgReq;
             end else begin
               state_q <= StRep;
             end
@@ -3342,14 +3239,11 @@ module g6lc_apu_vnfront
             state_q  <= StOtReq;
           end
           StElemAllocCpl: begin
-            if (ot_cpl_i.status != APU_OBJTAB_OK) begin
-              result_q <= err_of(ot_cpl_i.status);
-              state_q <= StRep;
-            end else if (act_q.obj_kind ==
-                         6'(APU_VN_KIND_VK_COMMAND_BUFFER)) begin
-              // §5a G3b-iii: own {gen,slot} parks in the descriptor's
-              // w9; the 64-word descriptor block comes next
-              hnd_pay_q <= ot_cpl_i.handle;
+            hnd_pay_q <= ot_cpl_i.handle;
+            if (!otc_ok_q) begin
+              result_q <= otc_err_q;
+              state_q  <= StRep;
+            end else if (act_q.obj_kind == 6'(APU_VN_KIND_VK_COMMAND_BUFFER)) begin
               opr_q    <= '{op: APU_OBJPAY_OP_ALLOC,
                            words: {16'h0, 16'(APU_CBD_WORDS)},
                            default: '0};
@@ -3374,13 +3268,12 @@ module g6lc_apu_vnfront
               ot_ret_q  <= StCbFailR;
               state_q   <= StOtReq;
             end else begin
-              cbd_q     <= op_cpl_i.base;
-              cb_poolh_q <= op_ls1_w < 0
-                            ? 32'h0 : hnd_q[op_ls1_w];
-              otr_q     <= '{op: APU_OBJTAB_OP_LOOKUP,
-                            id: {32'h0, hnd_q[op_ls1_w]},
-                            kind: 6'(APU_VN_KIND_VK_COMMAND_POOL),
-                            ctx: ctx_i, default: '0};
+              cbd_q      <= op_cpl_i.base;
+              cb_poolh_q <= op_ls1_hnd_q;
+              otr_q      <= '{op: APU_OBJTAB_OP_LOOKUP,
+                              id: {32'h0, op_ls1_hnd_q},
+                              kind: 6'(APU_VN_KIND_VK_COMMAND_POOL),
+                              ctx: ctx_i, default: '0};
               ot_ret_q  <= StCbPoolC;
               state_q   <= StOtReq;
             end
@@ -3491,7 +3384,7 @@ module g6lc_apu_vnfront
           end
           StElemPdCpl: begin
             if (ot_cpl_i.status != APU_OBJTAB_OK) begin
-              result_q <= err_of(ot_cpl_i.status);
+              result_q <= otc_err_q;
               state_q  <= StRep;
             end else begin
               // remember the client id for
@@ -3667,59 +3560,52 @@ module g6lc_apu_vnfront
             state_q  <= StOtReq;
           end
           StElemRetR: begin
-            if (ot_cpl_i.status != APU_OBJTAB_OK) begin
+            if (!otc_ok_q) begin
               result_q <= APU_VK_ERROR_UNKNOWN;
               state_q  <= StRep;
-            end else if (act_q.obj_kind ==
-                         6'(APU_VN_KIND_VK_COMMAND_BUFFER)) begin
-              // §5a G3b-iii: RESET drops the record/payload chains,
-              // then w10/w11 unlink from the pool chain and the
-              // descriptor block frees.  aux[63:32] is the descriptor
-              // word address.
-              cbd_q    <= ot_cpl_i.entry.aux[63:32];
-              hnd_pay_q <= ot_cpl_i.handle;
-              cb_poolh_q <= op_ls1_w < 0
-                            ? 32'h0 : hnd_q[op_ls1_w];
-              if (ot_cpl_i.entry.aux[63:32] != 32'h0) begin
-                crr_q    <= '{op: APU_CMDREC_OP_RESET,
-                             cbd: ot_cpl_i.entry.aux[63:32],
-                             idx: '0, rec: '0, pay_n: '0,
-                             flags: '0};
-                cr_ret_q <= StCbFRd;
-                state_q  <= StCrReq;
-              end else begin
-                state_q  <= StCbFRd;
-              end
-            end else if (act_q.obj_kind ==
-                         6'(APU_VN_KIND_VK_DESCRIPTOR_SET)) begin
-              // §5a G3b-iii: the set's record-store extent returns to
-              // the minting pool's free list (FREE_DESCRIPTOR_SET
-              // pools only).  set aux[24:0] = record word index,
-              // size[31:0] = pool handle, aux[63:32] = layout handle.
-              rsv_base_q <= ot_cpl_i.entry.aux[24:0];
-              rsv_phnd_q <= ot_cpl_i.entry.size[31:0];
-              rsv_layh_q <= {32'h0, ot_cpl_i.entry.aux[63:32]};
-              hnd_pay_q  <= ot_cpl_i.handle;
-              otr_q    <= '{op: APU_OBJTAB_OP_READSLOT,
-                           id: {48'h0, ot_cpl_i.entry.size[15:0]},
-                           kind: 6'(APU_VN_KIND_VK_DESCRIPTOR_POOL),
-                           default: '0};
-              ot_ret_q <= StDsFPl;
-              state_q  <= StOtReq;
             end else begin
-              // §7b: payload kinds free their ObjPay extent on retire;
-              // a query pool's aux[63:32] parks its result-slot extent
-              payf_q       <= is_pay_kind(act_q.obj_kind) ||
-                              act_q.obj_kind ==
-                              6'(APU_VN_KIND_VK_QUERY_POOL);
-              // §5a: parked payload base is a 64-word chunk index
-              payf_base_q  <= 32'(ot_cpl_i.entry.aux[63:48]) << 6;
-              payf_words_q <= ot_cpl_i.entry.aux[47:32];
-              otr_q    <= '{op: APU_OBJTAB_OP_RETIRE, id: blob_id_q,
-                           kind: act_q.obj_kind, default: '0};
-              ot_ret_q <= StElemRetCpl;
-              state_q  <= StOtReq;
+              unique case (act_q.obj_kind)
+                6'(APU_VN_KIND_VK_COMMAND_BUFFER): begin
+                  cbd_q      <= ot_cpl_i.entry.aux[63:32];
+                  hnd_pay_q  <= ot_cpl_i.handle;
+                  cb_poolh_q <= op_ls1_hnd_q;
+                  if (ot_cpl_i.entry.aux[63:32] != 32'h0) begin
+                    crr_q    <= '{op: APU_CMDREC_OP_RESET,
+                                  cbd: ot_cpl_i.entry.aux[63:32],
+                                  idx: '0, rec: '0, pay_n: '0,
+                                  flags: '0};
+                    cr_ret_q <= StCbFRd;
+                    state_q  <= StCrReq;
+                  end else begin
+                    state_q  <= StCbFRd;
+                  end
+                end
+                6'(APU_VN_KIND_VK_DESCRIPTOR_SET): begin
+                  rsv_base_q <= ot_cpl_i.entry.aux[24:0];
+                  rsv_phnd_q <= ot_cpl_i.entry.size[31:0];
+                  rsv_layh_q <= {32'h0, ot_cpl_i.entry.aux[63:32]};
+                  hnd_pay_q  <= ot_cpl_i.handle;
+                  otr_q      <= '{op: APU_OBJTAB_OP_READSLOT,
+                                  id: {48'h0, ot_cpl_i.entry.size[15:0]},
+                                  kind: 6'(APU_VN_KIND_VK_DESCRIPTOR_POOL),
+                                  default: '0};
+                  ot_ret_q   <= StDsFPl;
+                  state_q    <= StOtReq;
+                end
+                default: begin
+                  payf_q       <= act_is_pay_w || (act_q.obj_kind == 6'(APU_VN_KIND_VK_QUERY_POOL));
+                  payf_base_q  <= 32'(ot_cpl_i.entry.aux[63:48]) << 6;
+                  payf_words_q <= ot_cpl_i.entry.aux[47:32];
+                  state_q      <= StRetireBlobGo;
+                end
+              endcase
             end
+          end
+          StRetireBlobGo: begin
+            otr_q    <= '{op: APU_OBJTAB_OP_RETIRE, id: blob_id_q,
+                          kind: act_q.obj_kind, default: '0};
+            ot_ret_q <= StElemRetCpl;
+            state_q  <= StOtReq;
           end
           // §5a G3b-iii: command-buffer retire chain — after RESET the
           // descriptor's w10/w11 hold the pool links; unlink, then
@@ -3805,46 +3691,25 @@ module g6lc_apu_vnfront
           // = minting pool/layout handles — resolve the pool first
           // (gen check proves the set still belongs to it)
           StDsFPl: begin
-            if (ot_cpl_i.status != APU_OBJTAB_OK ||
-                ot_cpl_i.entry.kind !=
-                    6'(APU_VN_KIND_VK_DESCRIPTOR_POOL) ||
-                ot_cpl_i.handle != rsv_phnd_q ||
-                ot_cpl_i.entry.size[63:32] == 32'h0) begin
-              // dead pool, or the pool has no free list (no
-              // FREE_DESCRIPTOR_SET bit): plain retire, the record
-              // space stays claimed
-              otr_q    <= '{op: APU_OBJTAB_OP_RETIRE, id: blob_id_q,
-                           kind: act_q.obj_kind, default: '0};
-              ot_ret_q <= StElemRetCpl;
-              state_q  <= StOtReq;
+            if (otc_dsfpl_bad_q) begin
+              state_q <= StRetireBlobGo;
             end else begin
-              ds_pent_q <= ot_cpl_i.entry;
               fl_base_q <= 32'(ot_cpl_i.entry.size[63:48]) << 6;
-              // 32B-unit offset of the set inside the record store.
-              // The shift is 32-bit: a 25-bit << 2 drops the top two
-              // bits of any set whose word index is >= 2^23.
-              fl_off_q  <= 16'(((32'(rsv_base_q) << 2) -
-                                ot_cpl_i.entry.aux[31:0]) >> 5);
-              // the set's byte size is in its layout's aux[15:0]
-              otr_q    <= '{op: APU_OBJTAB_OP_READSLOT,
-                           id: {48'h0, rsv_layh_q[15:0]},
-                           kind: 6'(APU_VN_KIND_VK_DESCRIPTOR_SET_LAYOUT),
-                           default: '0};
-              ot_ret_q <= StDsFLay;
-              state_q  <= StOtReq;
+              fl_off_q  <= otc_fl_off_q;
+              otr_q     <= '{op: APU_OBJTAB_OP_READSLOT,
+                             id: {48'h0, rsv_layh_q[15:0]},
+                             kind: 6'(APU_VN_KIND_VK_DESCRIPTOR_SET_LAYOUT),
+                             default: '0};
+              ot_ret_q  <= StDsFLay;
+              state_q   <= StOtReq;
             end
           end
           StDsFLay: begin
-            fl_len_q <= ot_cpl_i.status == APU_OBJTAB_OK
-                        ? 16'(ot_cpl_i.entry.aux[15:0] >> 5) : 16'h0;
-            if (ot_cpl_i.status != APU_OBJTAB_OK ||
+            fl_len_q <= otc_ok_q ? 16'(ot_cpl_i.entry.aux[15:0] >> 5) : 16'h0;
+            if (!otc_ok_q ||
                 ot_cpl_i.handle != rsv_layh_q[31:0] ||
                 ot_cpl_i.entry.aux[15:0] == 16'h0) begin
-              // dead layout — the extent is unknowable; plain retire
-              otr_q    <= '{op: APU_OBJTAB_OP_RETIRE, id: blob_id_q,
-                           kind: act_q.obj_kind, default: '0};
-              ot_ret_q <= StElemRetCpl;
-              state_q  <= StOtReq;
+              state_q <= StRetireBlobGo;
             end else begin
               // free-list insert+coalesce — w0 = used slots first
               fl_sig_q <= 1'b1;
@@ -3880,55 +3745,70 @@ module g6lc_apu_vnfront
             end
           end
           StFlScC: begin
+            fl_eoff_s_q <= fl_eoff_w;
+            fl_elen_s_q <= fl_elen_w;
+            fl_eend_s_q <= {1'b0, fl_eoff_w} + {1'b0, fl_elen_w};
+            fl_end_s_q  <= {1'b0, fl_off_q}  + {1'b0, fl_len_q};
+            fl_wr_addr_q<= fl_base_q + {23'h0, fl_i_q} + 32'd1;
             if (op_cpl_i.status != APU_OBJPAY_OK) begin
               state_q <= fl_sig_q ? StDsFNs : StFlMiss;
             end else begin
-              fl_eoff_s_q <= fl_eoff_w;
-              fl_elen_s_q <= fl_elen_w;
-              fl_eend_s_q <= {1'b0, fl_eoff_w} + {1'b0, fl_elen_w};
-              fl_end_s_q  <= {1'b0, fl_off_q}  + {1'b0, fl_len_q};
-              state_q     <= StFlScDec;
+              state_q <= StFlScC2;
             end
           end
+          StFlScC2: begin
+            fl_fit_q      <= (fl_elen_s_q != 16'h0) && (fl_elen_s_q >= fl_len_q);
+            fl_coal_q     <= (fl_eend_s_q == {1'b0, fl_off_q}) ||
+                             (fl_end_s_q  == {1'b0, fl_eoff_s_q});
+            fl_min_off_q  <= (fl_eoff_s_q < fl_off_q) ? fl_eoff_s_q : fl_off_q;
+            fl_sum_len_q  <= fl_len_q + fl_elen_s_q;
+            fl_shrink_w_q <= {16'(fl_eoff_s_q + fl_len_q), 16'(fl_elen_s_q - fl_len_q)};
+            state_q       <= StFlScDec;
+          end
           StFlScDec: begin
-            if (!fl_sig_q) begin
-              if (fl_elen_s_q != 16'h0) fl_live_q <= 1'b1;
-              if (fl_elen_s_q != 16'h0 && fl_elen_s_q >= fl_len_q) begin
+            unique casez ({fl_sig_q, (fl_elen_s_q == 16'h0), fl_fit_q, fl_coal_q})
+              4'b001z: begin
+                fl_live_q <= 1'b1;
                 fl_hit_q  <= fl_i_q;
                 fl_off_q  <= fl_eoff_s_q;
                 opr_q     <= '{op: APU_OBJPAY_OP_WRITE,
-                              addr: fl_base_q + 32'd1 + 32'(fl_i_q),
-                              wdata: {16'(fl_eoff_s_q + fl_len_q),
-                                      16'(fl_elen_s_q - fl_len_q)},
-                              default: '0};
+                               addr: fl_wr_addr_q,
+                               wdata: fl_shrink_w_q,
+                               default: '0};
                 fl_ret_q  <= StFlHit;
-                state_q   <= StOpReq;
                 op_ret_q  <= StFlWrC;
-              end else begin
-                fl_i_q  <= fl_i_q + 8'd1;
-                state_q <= StFlSc;
+                state_q   <= StOpReq;
               end
-            end else begin
-              if (fl_elen_s_q == 16'h0) begin
+              4'b000z: begin
+                fl_live_q <= 1'b1;
+                fl_i_q    <= fl_i_q + 8'd1;
+                state_q   <= StFlSc;
+              end
+              4'b01zz: begin
+                fl_i_q    <= fl_i_q + 8'd1;
+                state_q   <= StFlSc;
+              end
+              4'b11zz: begin
                 if (fl_hit_q == 8'hFF) fl_hit_q <= fl_i_q;
                 fl_i_q  <= fl_i_q + 8'd1;
                 state_q <= StFlSc;
-              end else if ((fl_eend_s_q == {1'b0, fl_off_q}) ||
-                           (fl_end_s_q  == {1'b0, fl_eoff_s_q})) begin
-                fl_off_q  <= fl_eoff_s_q < fl_off_q ? fl_eoff_s_q : fl_off_q;
-                fl_len_q  <= fl_len_q + fl_elen_s_q;
-                opr_q     <= '{op: APU_OBJPAY_OP_WRITE,
-                              addr: fl_base_q + 32'd1 + 32'(fl_i_q),
+              end
+              4'b10z1: begin
+                fl_off_q <= fl_min_off_q;
+                fl_len_q <= fl_sum_len_q;
+                opr_q    <= '{op: APU_OBJPAY_OP_WRITE,
+                              addr: fl_wr_addr_q,
                               wdata: 32'h0, default: '0};
-                fl_ret_q  <= StFlSc;
-                fl_i_q    <= fl_i_q + 8'd1;
-                op_ret_q  <= StFlWrC;
-                state_q   <= StOpReq;
-              end else begin
+                fl_ret_q <= StFlSc;
+                fl_i_q   <= fl_i_q + 8'd1;
+                op_ret_q <= StFlWrC;
+                state_q  <= StOpReq;
+              end
+              default: begin
                 fl_i_q  <= fl_i_q + 8'd1;
                 state_q <= StFlSc;
               end
-            end
+            endcase
           end
           StFlWrC: state_q <= fl_ret_q;
           // insert after a coalesce scan: dead slot first, append
@@ -3996,24 +3876,23 @@ module g6lc_apu_vnfront
           // live extent at all the store is simply exhausted and the
           // correct answer is OUT_OF_POOL_MEMORY
           StFlMiss: begin
-            if (64'(ds_pent_q.aux[43:32]) * 64'd32 +
-                64'(ds_sbyt_q) > 64'(ds_pent_q.size[31:0])) begin
-              result_q <= fl_live_q
-                          ? APU_VK_ERROR_FRAGMENTED_POOL
-                          : APU_VK_ERROR_OUT_OF_POOL_MEMORY;
-              ds_err_q <= 1'b1;
-              rep_null_mask_q[blob_i_q[4:0]] <= 1'b1;
-              blob_i_q <= blob_i_q + 16'd1;
-              state_q  <= StBlobRd;
+            if (ds_bump_oom_q) begin
+              result_q       <= fl_live_q
+                                ? APU_VK_ERROR_FRAGMENTED_POOL
+                                : APU_VK_ERROR_OUT_OF_POOL_MEMORY;
+              ds_err_q       <= 1'b1;
+              rep_null_set_q <= 1'b1;
+              rep_null_idx_q <= blob_i_q[4:0];
+              blob_i_q       <= blob_i_q + 16'd1;
+              state_q        <= StBlobRd;
             end else begin
-              ds_sbase_q <= 25'((ds_pent_q.aux[31:0] +
-                                 (ds_pent_q.aux[43:32] << 5)) >> 2);
+              ds_sbase_q <= ds_bump_sbase_q;
               state_q    <= StDSetObj;
             end
           end
           StElemRetCpl: begin
-            if (ot_cpl_i.status != APU_OBJTAB_OK) begin
-              result_q <= err_of(ot_cpl_i.status);
+            if (!otc_ok_q) begin
+              result_q <= otc_err_q;
               state_q  <= StRep;
             end else if (payf_q && payf_words_q != 16'h0) begin
               payf_q <= 1'b0;
@@ -4034,135 +3913,94 @@ module g6lc_apu_vnfront
 
           // ---- RETIRE ----------------------------------------------------
           StRetPre: begin
-            if (ot_cpl_i.status != APU_OBJTAB_OK) begin
+            aux_free_q   <= ot_cpl_i.entry.aux[7:0];
+            aux_fence_q  <= (act_q.obj_kind == 6'(APU_VN_KIND_VK_FENCE));
+            aux_free_v_q <= (act_q.obj_kind == 6'(APU_VN_KIND_VK_FENCE)) &&
+                            (ot_cpl_i.entry.aux[7:0] < 8'(Fences));
+            payf_q       <= act_is_pay_w ||
+                            (act_q.obj_kind == 6'(APU_VN_KIND_VK_DESCRIPTOR_POOL) && otc_sz_hi_nz_q) ||
+                            (act_q.obj_kind == 6'(APU_VN_KIND_VK_QUERY_POOL));
+            payf_base_q  <= (act_q.obj_kind == 6'(APU_VN_KIND_VK_DESCRIPTOR_POOL))
+                            ? (32'(ot_cpl_i.entry.size[63:48]) << 6)
+                            : (32'(ot_cpl_i.entry.aux[63:48]) << 6);
+            payf_words_q <= (act_q.obj_kind == 6'(APU_VN_KIND_VK_DESCRIPTOR_POOL))
+                            ? ot_cpl_i.entry.size[47:32]
+                            : ot_cpl_i.entry.aux[47:32];
+            unique case (act_q.obj_kind)
+              6'(APU_VN_KIND_VK_DEVICE_MEMORY): begin
+                pg_base_q  <= ot_cpl_i.entry.aux[63:32];
+                pg_bytes_q <= ot_cpl_i.entry.size[31:0];
+              end
+              6'(APU_VN_KIND_VK_DESCRIPTOR_POOL): begin
+                pg_base_q  <= ot_cpl_i.entry.aux[31:0];
+                pg_bytes_q <= ot_cpl_i.entry.size[31:0];
+              end
+              default: ;
+            endcase
+            ret_mh_q    <= ot_cpl_i.handle;
+            ret_poolh_q <= ot_cpl_i.handle[15:0];
+            ret_gp_q    <= ot_cpl_i.entry.aux[6];
+            ret_payb_q  <= 32'(ot_cpl_i.entry.aux[31:16]) << 6;
+            ret_pw_q    <= ot_cpl_i.entry.aux[6]
+                           ? (ot_cpl_i.entry.aux[7] ? 16'd240 : 16'd72)
+                           : 16'd2;
+            if (!otc_ok_q) begin
               result_q <= APU_VK_ERROR_UNKNOWN;
               state_q  <= StRep;
             end else begin
-              aux_free_q   <= ot_cpl_i.entry.aux[7:0];
-              aux_fence_q  <= act_q.obj_kind ==
-                              6'(APU_VN_KIND_VK_FENCE);
-              aux_free_v_q <= act_q.obj_kind ==
-                               6'(APU_VN_KIND_VK_FENCE) &&
-                              ot_cpl_i.entry.aux[7:0] < 8'(Fences);
-              // §7b: payload kinds free their ObjPay extent on retire;
-              // §5a G3b-iii: a FREE_DESCRIPTOR_SET pool's size[63:32]
-              // parks its free-list block; a query pool's aux[63:32]
-              // parks its result-slot extent
-              payf_q       <= is_pay_kind(act_q.obj_kind) ||
-                              (act_q.obj_kind ==
-                               6'(APU_VN_KIND_VK_DESCRIPTOR_POOL) &&
-                               ot_cpl_i.entry.size[63:32] != 32'h0) ||
-                              act_q.obj_kind ==
-                              6'(APU_VN_KIND_VK_QUERY_POOL);
-              // §5a: parked payload base is a 64-word chunk index
-              payf_base_q  <=
-                  act_q.obj_kind == 6'(APU_VN_KIND_VK_DESCRIPTOR_POOL)
-                  ? 32'(ot_cpl_i.entry.size[63:48]) << 6
-                  : 32'(ot_cpl_i.entry.aux[63:48]) << 6;
-              payf_words_q <=
-                  act_q.obj_kind == 6'(APU_VN_KIND_VK_DESCRIPTOR_POOL)
-                  ? ot_cpl_i.entry.size[47:32]
-                  : ot_cpl_i.entry.aux[47:32];
-              if (act_q.obj_kind ==
-                  6'(APU_VN_KIND_VK_DEVICE_MEMORY)) begin
-                // §7b/5a-ii: hold the aperture extent for the
-                // post-retire FREE
-                pg_base_q  <= ot_cpl_i.entry.aux[63:32];
-                pg_bytes_q <= 32'(ot_cpl_i.entry.size);
-              end
-              if (act_q.obj_kind ==
-                  6'(APU_VN_KIND_VK_DESCRIPTOR_POOL)) begin
-                // §12.3 F5: pool's record store lives at aux[31:0]
-                // (aux[63:32] is {nsets,bump}); §12.3 F5-d: retire
-                // the pool's live descriptor sets first — they own
-                // nothing outside the pool arena and must not hold
-                // the table entry past the parent's death
-                pg_base_q  <= ot_cpl_i.entry.aux[31:0];
-                pg_bytes_q <= 32'(ot_cpl_i.entry.size[31:0]);
-              end
-              if (act_q.obj_kind ==
-                  6'(APU_VN_KIND_VK_SHADER_MODULE)) begin
-                // G3b-ii: lazy retire — the directory id dies now;
-                // pipelines may hold ObjTab pins, in which case the
-                // entry zombies until their last UNPIN (the ZDONE
-                // completion frees the extent + INVALs residency).
-                // ret_mh_q keeps the {gen,slot} handle for the INVAL
-                // when the retire completes immediately (pins==0).
-                ret_mh_q  <= ot_cpl_i.handle;
+              state_q <= StRetPre2;
+            end
+          end
+
+          StRetPre2: begin
+            unique case (act_q.obj_kind)
+              6'(APU_VN_KIND_VK_SHADER_MODULE): begin
                 otr_q    <= '{op: APU_OBJTAB_OP_RETIRE_LAZY,
-                             id: APU_VN_ID_TAG | op_q.q[
-                                 op_ret_w],
-                             kind: act_q.obj_kind, default: '0};
+                              id: APU_VN_ID_TAG | op_q.q[op_ret_w],
+                              kind: act_q.obj_kind, default: '0};
                 ot_ret_q <= StRetLazyC;
                 state_q  <= StOtReq;
-              end else if (act_q.obj_kind ==
-                           6'(APU_VN_KIND_VK_PIPELINE)) begin
-                // G3b-ii: pipelines carry no shcore refs — their
-                // ObjPay block holds the stage module {handle,park}
-                // pairs.  Read the first handle before retiring;
-                // a graphics pipeline's second handle follows.
-                ret_gp_q   <= ot_cpl_i.entry.aux[6];
-                ret_payb_q <= 32'(ot_cpl_i.entry.aux[31:16]) << 6;
-                // aux[7] = multi-viewport: the ObjPay block is 240 words
-                // (w80..239 viewport/scissor arrays) not the 72-word
-                // single-viewport layout
-                ret_pw_q   <= ot_cpl_i.entry.aux[6]
-                              ? (ot_cpl_i.entry.aux[7] ? 16'd240 : 16'd72)
-                              : 16'd2;
-                opr_q      <= '{op: APU_OBJPAY_OP_READ,
-                               addr: (32'(ot_cpl_i.entry.aux[31:16])
-                                      << 6) +
-                                     (ot_cpl_i.entry.aux[6]
-                                      ? 32'd44 : 32'd0),
-                               default: '0};
-                op_ret_q   <= StRetPBR;
-                state_q    <= StOpReq;
-              end else if (act_q.obj_kind ==
-                           6'(APU_VN_KIND_VK_DESCRIPTOR_POOL)) begin
-                // §12.3 F5-d: kill live sets first so the pool's own
-                // RETIRE cannot report BUSY_CHILDREN
+              end
+              6'(APU_VN_KIND_VK_PIPELINE): begin
+                opr_q    <= '{op: APU_OBJPAY_OP_READ,
+                              addr: ret_payb_q + (ret_gp_q ? 32'd44 : 32'd0),
+                              default: '0};
+                op_ret_q <= StRetPBR;
+                state_q  <= StOpReq;
+              end
+              6'(APU_VN_KIND_VK_DESCRIPTOR_POOL): begin
                 otr_q    <= '{op: APU_OBJTAB_OP_RETIRE_KIDS,
-                             id: {48'h0, ot_cpl_i.handle[15:0]},
-                             default: '0};
+                              id: {48'h0, ret_poolh_q},
+                              default: '0};
                 ot_ret_q <= StRetKids;
                 state_q  <= StOtReq;
-              end else if (act_q.obj_kind ==
-                           6'(APU_VN_KIND_VK_COMMAND_POOL)) begin
-                // §5a G3b-iii: the pool chain head is aux[63:32] —
-                // DESTROY_POOL walks it (per-buffer RESET + descriptor
-                // FREE, SWEEP interims carry w9 handles we can drop —
-                // RETIRE_KIDS kills the entries wholesale), then the
-                // buffers' ObjTab entries die so the pool's own
-                // RETIRE cannot report BUSY_CHILDREN
+              end
+              6'(APU_VN_KIND_VK_COMMAND_POOL): begin
                 if (ot_cpl_i.entry.aux[63:32] != 32'h0) begin
-                  ret_poolh_q <= ot_cpl_i.handle[15:0];
-                  crr_q    <= '{op: APU_CMDREC_OP_DESTROY_POOL,
-                               cbd: ot_cpl_i.entry.aux[63:32],
-                               idx: '0, rec: '0, pay_n: '0,
-                               flags: '0};
-                  cr_ret_q <= StPoolDes;
+                  crr_q      <= '{op: APU_CMDREC_OP_DESTROY_POOL,
+                                  cbd: ot_cpl_i.entry.aux[63:32],
+                                  idx: '0, rec: '0, pay_n: '0,
+                                  flags: '0};
+                  cr_ret_q   <= StPoolDes;
                   pl_sweep_q <= 1'b1;
-                  state_q  <= StCrReq;
+                  state_q    <= StCrReq;
                 end else begin
                   otr_q    <= '{op: APU_OBJTAB_OP_RETIRE_KIDS,
-                               id: {48'h0, ot_cpl_i.handle[15:0]},
-                               default: '0};
+                                id: {48'h0, ret_poolh_q},
+                                default: '0};
                   ot_ret_q <= StRetKids;
                   state_q  <= StOtReq;
                 end
-              end else begin
+              end
+              default: begin
                 otr_q    <= '{op: APU_OBJTAB_OP_RETIRE,
-                             id: APU_VN_ID_TAG | op_q.q[
-                                 op_ret_w],
-                             kind: act_q.obj_kind, default: '0};
+                              id: APU_VN_ID_TAG | op_q.q[op_ret_w],
+                              kind: act_q.obj_kind, default: '0};
                 ot_ret_q <= StRetCpl;
                 state_q  <= StOtReq;
               end
-            end
+            endcase
           end
-          // §12.3 F5-d: descriptor-pool retire tail — sets are dead,
-          // the parent's refcnt was zeroed wholesale; now retire the
-          // pool itself
           StRetKids: begin
             if (ot_cpl_i.status != APU_OBJTAB_OK) begin
               result_q <= APU_VK_ERROR_UNKNOWN;
@@ -4178,7 +4016,7 @@ module g6lc_apu_vnfront
           end
           StRetCpl: begin
             if (ot_cpl_i.status != APU_OBJTAB_OK) begin
-              result_q <= err_of(ot_cpl_i.status);
+              result_q <= otc_err_q;
               state_q  <= StRep;
             end else begin
               if (aux_free_v_q) begin
@@ -4304,23 +4142,25 @@ module g6lc_apu_vnfront
                            id: APU_VN_ID_TAG | b2_mem_q,
                            kind: 6'(APU_VN_KIND_VK_DEVICE_MEMORY),
                            ctx: ctx_i, default: '0};
-              ot_ret_q <= StBind2MemC;
+              ot_ret_q <= StBind2MemC0a;
               state_q  <= StOtReq;
             end
           end
+          StBind2MemC0a: begin
+            otc_rem_q <= ot_cpl_i.entry.size - b2_off_q;
+            b2m_bad_q <= !otc_ok_q || (b2_off_q > ot_cpl_i.entry.size);
+            state_q   <= StBind2MemC0;
+          end
+          StBind2MemC0: begin
+            if (b2_rsz_q > otc_rem_q) b2m_bad_q <= 1'b1;
+            state_q <= StBind2MemC;
+          end
           StBind2MemC: begin
-            // same subtractive extent check as the single-bind path
-            if (ot_cpl_i.status != APU_OBJTAB_OK ||
-                b2_off_q > ot_cpl_i.entry.size ||
-                b2_rsz_q > ot_cpl_i.entry.size - b2_off_q) begin
+            if (b2m_bad_q) begin
               result_q <= APU_VK_ERROR_UNKNOWN;
               state_q  <= StRep;
-            end else if (ot_cpl_i.entry.aux[63:32] ==
-                         APU_MEM_UNBACKED) begin
-              // §12.3 3d-d: same bind-time backing as the single path;
-              // a FULL fails the whole Bind*2 call before any SETBIND
-              // of this element commits
-              if (|ot_cpl_i.entry.size[63:32]) begin
+            end else if (otc_unb_q) begin
+              if (otc_sz_hi_nz_q) begin
                 result_q <= APU_VK_ERROR_OUT_OF_DEVICE_MEMORY;
                 state_q  <= StRep;
               end else begin
@@ -4337,14 +4177,10 @@ module g6lc_apu_vnfront
             end else begin
               otr_q <= '{op: APU_OBJTAB_OP_SETBIND,
                          id: {32'h0, b2_rid_q},
-                         kind: op_q.cmd_type ==
-                               APU_VN_TYPE_VK_BIND_BUFFER_MEMORY_2_EXT
-                               ? 6'(APU_VN_KIND_VK_BUFFER)
-                               : 6'(APU_VN_KIND_VK_IMAGE),
+                         kind: op_q.cmd_type == APU_VN_TYPE_VK_BIND_BUFFER_MEMORY_2_EXT
+                               ? 6'(APU_VN_KIND_VK_BUFFER) : 6'(APU_VN_KIND_VK_IMAGE),
                          mem_id: {32'h0, ot_cpl_i.handle},
                          offset: b2_off_q,
-                         // the resource's declared size is the bound
-                         // extent for §7b dispatch
                          size: b2_rsz_q,
                          ctx: ctx_i, default: '0};
               ot_ret_q <= StBind2SetC;
@@ -4391,20 +4227,20 @@ module g6lc_apu_vnfront
             end
           end
           StBindDevCas: begin
-            if (ot_cpl_i.status == APU_OBJTAB_CONFLICT) begin
-              // the map's kernel offset won: release the extent we
-              // allocated — the memory stays where the kernel put it
-              pg_op_q    <= APU_VGPAGES_OP_FREE;
-              pg_base_q  <= pg_res_q;
-              pg_bytes_q <= bnd_msz_q;
-              pg_ret_q   <= bnd_arr_q ? StBind2Set : StBindSet;
-              state_q    <= StPgReq;
-            end else if (ot_cpl_i.status != APU_OBJTAB_OK) begin
-              result_q <= err_of(ot_cpl_i.status);
-              state_q  <= StRep;
-            end else begin
-              state_q <= bnd_arr_q ? StBind2Set : StBindSet;
-            end
+            unique casez ({(ot_cpl_i.status == APU_OBJTAB_CONFLICT), otc_ok_q})
+              2'b1z: begin
+                pg_op_q    <= APU_VGPAGES_OP_FREE;
+                pg_base_q  <= pg_res_q;
+                pg_bytes_q <= bnd_msz_q;
+                pg_ret_q   <= bnd_arr_q ? StBind2Set : StBindSet;
+                state_q    <= StPgReq;
+              end
+              2'b01: state_q <= bnd_arr_q ? StBind2Set : StBindSet;
+              default: begin
+                result_q <= otc_err_q;
+                state_q  <= StRep;
+              end
+            endcase
           end
           StBindSet: begin
             otr_q <= '{op: APU_OBJTAB_OP_SETBIND,
@@ -4433,203 +4269,140 @@ module g6lc_apu_vnfront
 
           // ---- CB_BEGIN/END/RESET + RECORD dispatch ----------------------
           StCbGo: begin
-            if (act_q.act_class == APU_VN_ACT_CB_BEGIN) begin
-              if ((ent_q.state &
-                   (APU_CB_RECORDING | APU_CB_INVALID)) != 0) begin
-                result_q <= APU_VK_ERROR_UNKNOWN;
-                state_q  <= StRep;
-              end else if ((ent_q.state & APU_CB_PENDING) != 0 &&
-                           pushed_q != ex_done_seq_i) begin
-                // §6.1: a re-begin raced its owner submission — the
-                // fence's feedback slot can wake the guest before
-                // cmdexec's EXECUTABLE restore lands; wait out the
-                // drain, then the stale PENDING mark is superseded by
-                // the implicit reset this begin performs
-                pw_ret_q <= StCbGo;
-                state_q  <= StCbPendW;
-              end else begin
-                // implicit reset: an EXECUTABLE (or drained-PENDING)
-                // buffer rewinds here — cmdrec BEGIN clears the
-                // stream's count/payload-top/seal itself.  §5a
-                // G3b-iii: aux[63:32] is the descriptor word address;
-                // req.flags carries VkCommandBufferUsageFlags mapped
-                // onto {rp_cont(bit5), simult(bit4), one_time(bit3)}
-                crr_q    <= '{op: APU_CMDREC_OP_BEGIN,
-                              cbd: ent_q.aux[63:32], idx: '0,
-                              rec: '0, pay_n: '0,
-                              flags: {26'h0, op_q.imm[0][1],
-                                      op_q.imm[0][2], op_q.imm[0][0],
-                                      3'b0}};
-                cr_ret_q <= StCbCrCpl;
-                state_q  <= StCrReq;
-              end
-            end else if (act_q.act_class == APU_VN_ACT_CB_END) begin
-              if ((ent_q.state & APU_CB_RECORDING) == 0) begin
-                result_q <= APU_VK_ERROR_UNKNOWN;
-                state_q  <= StRep;
-              end else begin
-                crr_q    <= '{op: APU_CMDREC_OP_END,
-                              cbd: ent_q.aux[63:32], idx: '0,
-                              rec: '0, pay_n: '0, flags: '0};
-                cr_ret_q <= StCbCrCpl;
-                state_q  <= StCrReq;
-              end
-            end else if (act_q.act_class == APU_VN_ACT_CB_RESET) begin
-              if ((ent_q.state & APU_CB_PENDING) != 0 &&
-                  pushed_q != ex_done_seq_i) begin
-                // a reset on an in-flight buffer would wipe its
-                // stream under the executor — drain first
-                pw_ret_q <= StCbGo;
-                state_q  <= StCbPendW;
-              end else begin
-                crr_q    <= '{op: APU_CMDREC_OP_RESET,
-                              cbd: ent_q.aux[63:32], idx: '0,
-                              rec: '0, pay_n: '0, flags: '0};
-                cr_ret_q <= StCbCrCpl;
-                state_q  <= StCrReq;
-              end
-            end else begin
-              // RECORD: requires RECORDING, not PENDING/INVALID
-              // pragma translate_off
-              if ($test$plusargs("VNREC"))
-                $display("VNREC ct=%0d ent_st=%08x ent_aux=%08x hnd=%08x act_cq=%0d",
-                         op_q.cmd_type, ent_q.state, ent_q.aux,
-                         hnd_q[int'(act_q.cmdbuf_qslot)],
-                         act_q.cmdbuf_qslot);
-              // pragma translate_on
-              if ((ent_q.state & APU_CB_RECORDING) == 0 ||
-                  (ent_q.state & (APU_CB_INVALID | APU_CB_PENDING)) != 0 ||
-                  (rec_push && op_q.imm[2] > 32'd256) ||
-                  // G1c: maxVertexInputBindings = 16; a call whose
-                  // [firstBinding, firstBinding+bindingCount) range
-                  // exceeds the 16-slot binding table cannot be
-                  // recorded into the arena stream
-                  (rec_vb && {1'b0, op_q.imm[0]} + {1'b0, op_q.imm[1]} > 33'd16)) begin
-                // §7b: pValues over 256 B joins the INVALID path
-                result_q <= APU_VK_ERROR_UNKNOWN;
-                otr_q    <= '{op: APU_OBJTAB_OP_SETSTATE,
-                              id: {32'h0,
-                                   hnd_q[int'(act_q.cmdbuf_qslot)]},
-                              kind: 6'(APU_VN_KIND_VK_COMMAND_BUFFER),
-                              mask: APU_CB_STATE_MASK,
-                              value: APU_CB_INVALID, default: '0};
-                ot_ret_q <= StRep;
-                state_q  <= StOtReq;
-              end else begin
-                rec_q <= '{ctype: op_q.cmd_type, flags: op_q.cmd_flags,
-                           handle: '0, kind: '0,
-                           imm: {op_q.imm[7], op_q.imm[6], op_q.imm[5],
-                                 op_q.imm[4], op_q.imm[3], op_q.imm[2],
-                                 op_q.imm[1], op_q.imm[0]},
-                           spare: '0};
-                if (op_q.cmd_type ==
-                    APU_VN_TYPE_VK_CMD_DRAW_INDIRECT_EXT ||
-                    op_q.cmd_type ==
-                    APU_VN_TYPE_VK_CMD_DRAW_INDEXED_INDIRECT_EXT ||
-                    op_q.cmd_type ==
-                    APU_VN_TYPE_VK_CMD_DISPATCH_INDIRECT_EXT ||
-                    op_q.cmd_type ==
-                    APU_VN_TYPE_VK_CMD_DRAW_INDIRECT_COUNT_EXT ||
-                    op_q.cmd_type ==
-                    APU_VN_TYPE_VK_CMD_DRAW_INDEXED_INDIRECT_COUNT_EXT) begin
-                  // §5a G3b-iii: the indirect operand's byte offset
-                  // is the command's only u64 top-level arg — the
-                  // decode lands it in q[2]; the record carries it in
-                  // imm[2:3] for the executor's aperture fetch
-                  rec_q.imm[2] <= op_q.q[2][31:0];
-                  rec_q.imm[3] <= op_q.q[2][63:32];
-                  // Vulkan 1.2 drawIndirectCount: countBufferOffset is
-                  // the second u64 arg (q[4]) — carried in imm[4:5] so
-                  // the executor can read the draw count
-                  if (op_q.cmd_type ==
-                      APU_VN_TYPE_VK_CMD_DRAW_INDIRECT_COUNT_EXT ||
-                      op_q.cmd_type ==
-                      APU_VN_TYPE_VK_CMD_DRAW_INDEXED_INDIRECT_COUNT_EXT) begin
-                    rec_q.imm[4] <= op_q.q[4][31:0];
-                    rec_q.imm[5] <= op_q.q[4][63:32];
-                  end
+            automatic logic [2:0] bcnt_w =
+                (op_q.imm[1] >= 32'd4) ? 3'd0
+              : (op_q.imm[2] > (32'd4 - op_q.imm[1])) ? 3'(32'd4 - op_q.imm[1])
+              : op_q.imm[2][2:0];
+            automatic logic [6:0] dcnt_w = (op_q.imm[3] > 32'd64) ? 7'd64 : op_q.imm[3][6:0];
+            cb_pend_wait_q  <= ((ent_q.state & APU_CB_PENDING) != 0) && (pushed_q != ex_done_seq_i);
+            cb_rec_bad_q    <= ((ent_q.state & APU_CB_RECORDING) == 0) ||
+                               ((ent_q.state & (APU_CB_INVALID | APU_CB_PENDING)) != 0) ||
+                               (rec_push && (op_q.imm[2] > 32'd256)) ||
+                               (rec_vb   && ({1'b0, op_q.imm[0]} + {1'b0, op_q.imm[1]} > 33'd16));
+            cb_pbnd_q       <= {12'h0, bcnt_w, 1'b0};
+            cb_is_ind_cnt_q <= (op_q.cmd_type == APU_VN_TYPE_VK_CMD_DRAW_INDIRECT_COUNT_EXT) ||
+                               (op_q.cmd_type == APU_VN_TYPE_VK_CMD_DRAW_INDEXED_INDIRECT_COUNT_EXT);
+            cb_is_ind_q     <= (op_q.cmd_type == APU_VN_TYPE_VK_CMD_DRAW_INDIRECT_EXT) ||
+                               (op_q.cmd_type == APU_VN_TYPE_VK_CMD_DRAW_INDEXED_INDIRECT_EXT) ||
+                               (op_q.cmd_type == APU_VN_TYPE_VK_CMD_DISPATCH_INDIRECT_EXT) ||
+                               (op_q.cmd_type == APU_VN_TYPE_VK_CMD_DRAW_INDIRECT_COUNT_EXT) ||
+                               (op_q.cmd_type == APU_VN_TYPE_VK_CMD_DRAW_INDEXED_INDIRECT_COUNT_EXT);
+            cb_is_bind_q    <= (op_q.cmd_type == APU_VN_TYPE_VK_CMD_BIND_DESCRIPTOR_SETS_EXT);
+            cb_is_exec_q    <= (op_q.cmd_type == APU_VN_TYPE_VK_CMD_EXECUTE_COMMANDS_EXT);
+            cb_is_hres_q    <= (op_q.cmd_type == APU_VN_TYPE_VK_CMD_EXECUTE_COMMANDS_EXT) ||
+                               (op_q.cmd_type == APU_VN_TYPE_VK_CMD_WAIT_EVENTS_EXT);
+            case (op_q.cmd_type)
+              APU_VN_TYPE_VK_CMD_BIND_DESCRIPTOR_SETS_EXT:
+                cb_send_n_q <= {12'h0, bcnt_w, 1'b0} + {9'h0, dcnt_w};
+              APU_VN_TYPE_VK_CMD_EXECUTE_COMMANDS_EXT,
+              APU_VN_TYPE_VK_CMD_WAIT_EVENTS_EXT:
+                cb_send_n_q <= op_q.imm[0][15:0];
+              APU_VN_TYPE_VK_CMD_SET_VIEWPORT_EXT,
+              APU_VN_TYPE_VK_CMD_SET_VIEWPORT_WITH_COUNT_EXT,
+              APU_VN_TYPE_VK_CMD_SET_SCISSOR_EXT,
+              APU_VN_TYPE_VK_CMD_SET_SCISSOR_WITH_COUNT_EXT,
+              APU_VN_TYPE_VK_CMD_BEGIN_RENDER_PASS_EXT,
+              APU_VN_TYPE_VK_CMD_BEGIN_RENDER_PASS_2_EXT,
+              APU_VN_TYPE_VK_CMD_BIND_INDEX_BUFFER_EXT,
+              APU_VN_TYPE_VK_CMD_BIND_INDEX_BUFFER_2_EXT,
+              APU_VN_TYPE_VK_CMD_SET_BLEND_CONSTANTS_EXT,
+              APU_VN_TYPE_VK_CMD_PUSH_DESCRIPTOR_SET_EXT,
+              APU_VN_TYPE_VK_CMD_PUSH_DESCRIPTOR_SET_2_EXT:
+                cb_send_n_q <= op_q.pay_words;
+              default:
+                cb_send_n_q <= rec_vb ? ({op_q.imm[1][14:0], 1'b0} + op_q.imm[1][15:0])
+                             : (rec_push || op_is_xfer_w) ? op_q.pay_words : 16'h0;
+            endcase
+            state_q <= StCbExec;
+          end
+
+          StCbExec: begin
+            unique case (act_q.act_class)
+              APU_VN_ACT_CB_BEGIN: begin
+                if ((ent_q.state & (APU_CB_RECORDING | APU_CB_INVALID)) != 0) begin
+                  result_q <= APU_VK_ERROR_UNKNOWN;
+                  state_q  <= StRep;
+                end else if (cb_pend_wait_q) begin
+                  pw_ret_q <= StCbGo;
+                  state_q  <= StCbPendW;
+                end else begin
+                  crr_q    <= '{op: APU_CMDREC_OP_BEGIN,
+                                cbd: ent_q.aux[63:32], idx: '0,
+                                rec: '0, pay_n: '0,
+                                flags: {26'h0, op_q.imm[0][1],
+                                        op_q.imm[0][2], op_q.imm[0][0],
+                                        3'b0}};
+                  cr_ret_q <= StCbCrCpl;
+                  state_q  <= StCrReq;
                 end
-                // §7b/§12.3 F5: payload-arena word counts per record —
-                // BindDS emits {set handle, ndyn} pairs (2×sets)
-                // ahead of the verbatim dynamic-offset words
-                pay_bind_q <= op_q.cmd_type ==
-                              APU_VN_TYPE_VK_CMD_BIND_DESCRIPTOR_SETS_EXT;
-                // G1c: BindVB streams nbind resolved buffer handles
-                // then the verbatim u64 offset words
-                pay_vb_q   <= rec_vb;
-                // §5a G3b-iii: ExecuteCommands/WaitEvents stream the
-                // staged u64 id lists re-resolved to {gen,slot}
-                // handles — one word per element
-                pay_hres_q  <= op_q.cmd_type ==
-                               APU_VN_TYPE_VK_CMD_EXECUTE_COMMANDS_EXT ||
-                               op_q.cmd_type ==
-                               APU_VN_TYPE_VK_CMD_WAIT_EVENTS_EXT;
-                pay_hkind_q <= op_q.cmd_type ==
-                               APU_VN_TYPE_VK_CMD_EXECUTE_COMMANDS_EXT
-                               ? 6'(APU_VN_KIND_VK_COMMAND_BUFFER)
-                               : 6'(APU_VN_KIND_VK_EVENT);
-                pay_nset_q <= 16'(rec_vb ? op_q.imm[1] : op_q.imm[2]);
-                pay_pbnd_q <=
-                    16'(op_q.imm[2] > 32'd4 - op_q.imm[1]
-                        ? 32'd4 - op_q.imm[1] : op_q.imm[2]) << 1;
-                pay_send_n_q <=
-                    op_q.cmd_type ==
-                    APU_VN_TYPE_VK_CMD_BIND_DESCRIPTOR_SETS_EXT
-                    ? 16'(2*(op_q.imm[2] > 32'd4 - op_q.imm[1]
-                             ? 32'd4 - op_q.imm[1] : op_q.imm[2])
-                          + (op_q.imm[3] > 32'd64
-                             ? 32'd64 : op_q.imm[3]))
-                    : rec_vb
-                      // resolved handle word + u64 offset per binding
-                    ? 16'(op_q.imm[1] * 32'd3)
-                    : op_q.cmd_type ==
-                      APU_VN_TYPE_VK_CMD_EXECUTE_COMMANDS_EXT ||
-                      op_q.cmd_type ==
-                      APU_VN_TYPE_VK_CMD_WAIT_EVENTS_EXT
-                      // §5a G3b-iii: one resolved handle word per
-                      // listed element (imm[0] = the element count)
-                    ? 16'(op_q.imm[0])
-                    : rec_push ||
-                      // §12.3 C/5a+5b: Xfer operand payloads (copy
-                      // regions, fill/update headers, update data,
-                      // image region/range words — VkImageBlit 20w/
-                      // region, depth-stencil clear 5w pRanges) stream
-                      // verbatim like push constants; the shared
-                      // predicate covers the promoted *2 ctypes too
-                      apu_cmdexec_is_xfer(op_q.cmd_type) ||
-                      // G1c: dynamic-state + render-pass keeps stream
-                      // verbatim (viewport 6w/vp, scissor 4w/sc,
-                      // BeginRP 9+4w/clearval; BindIndexBuffer's u64
-                      // offset is 2 kept words)
-                      op_q.cmd_type ==
-                      APU_VN_TYPE_VK_CMD_SET_VIEWPORT_EXT ||
-                      op_q.cmd_type == APU_VN_TYPE_VK_CMD_SET_VIEWPORT_WITH_COUNT_EXT ||
-                      op_q.cmd_type ==
-                      APU_VN_TYPE_VK_CMD_SET_SCISSOR_EXT ||
-                      op_q.cmd_type == APU_VN_TYPE_VK_CMD_SET_SCISSOR_WITH_COUNT_EXT ||
-                      op_q.cmd_type ==
-                      APU_VN_TYPE_VK_CMD_BEGIN_RENDER_PASS_EXT ||
-                      op_q.cmd_type ==
-                      APU_VN_TYPE_VK_CMD_BEGIN_RENDER_PASS_2_EXT ||
-                      op_q.cmd_type ==
-                      APU_VN_TYPE_VK_CMD_BIND_INDEX_BUFFER_EXT ||
-                      op_q.cmd_type == APU_VN_TYPE_VK_CMD_BIND_INDEX_BUFFER_2_EXT ||
-                      // G2a: the four float blendConstants words
-                      op_q.cmd_type ==
-                      APU_VN_TYPE_VK_CMD_SET_BLEND_CONSTANTS_EXT ||
-                      // §23 D-PUSH: the nested VkWriteDescriptorSet
-                      // stream (per-write header + union words) rides
-                      // the payload chain verbatim like push constants
-                      op_q.cmd_type ==
-                      APU_VN_TYPE_VK_CMD_PUSH_DESCRIPTOR_SET_EXT ||
-                      op_q.cmd_type ==
-                      APU_VN_TYPE_VK_CMD_PUSH_DESCRIPTOR_SET_2_EXT
-                      ? 16'(op_q.pay_words) : 16'h0;
-                res_i_q <= '0;
-                rhi_q   <= '0;
-                state_q <= StRecFill;
+              end
+              APU_VN_ACT_CB_END: begin
+                if ((ent_q.state & APU_CB_RECORDING) == 0) begin
+                  result_q <= APU_VK_ERROR_UNKNOWN;
+                  state_q  <= StRep;
+                end else begin
+                  crr_q    <= '{op: APU_CMDREC_OP_END,
+                                cbd: ent_q.aux[63:32], idx: '0,
+                                rec: '0, pay_n: '0, flags: '0};
+                  cr_ret_q <= StCbCrCpl;
+                  state_q  <= StCrReq;
+                end
+              end
+              APU_VN_ACT_CB_RESET: begin
+                if (cb_pend_wait_q) begin
+                  pw_ret_q <= StCbGo;
+                  state_q  <= StCbPendW;
+                end else begin
+                  crr_q    <= '{op: APU_CMDREC_OP_RESET,
+                                cbd: ent_q.aux[63:32], idx: '0,
+                                rec: '0, pay_n: '0, flags: '0};
+                  cr_ret_q <= StCbCrCpl;
+                  state_q  <= StCrReq;
+                end
+              end
+              default: begin
+                if (cb_rec_bad_q) begin
+                  result_q <= APU_VK_ERROR_UNKNOWN;
+                  otr_q    <= '{op: APU_OBJTAB_OP_SETSTATE,
+                                id: {32'h0, hnd_q[int'(act_q.cmdbuf_qslot)]},
+                                kind: 6'(APU_VN_KIND_VK_COMMAND_BUFFER),
+                                mask: APU_CB_STATE_MASK,
+                                value: APU_CB_INVALID, default: '0};
+                  ot_ret_q <= StRep;
+                  state_q  <= StOtReq;
+                end else begin
+                  state_q  <= StCbEmit;
+                end
+              end
+            endcase
+          end
+
+          StCbEmit: begin
+            rec_q <= '{ctype: op_q.cmd_type, flags: op_q.cmd_flags,
+                       handle: '0, kind: '0,
+                       imm: {op_q.imm[7], op_q.imm[6], op_q.imm[5],
+                             op_q.imm[4], op_q.imm[3], op_q.imm[2],
+                             op_q.imm[1], op_q.imm[0]},
+                       spare: '0};
+            if (cb_is_ind_q) begin
+              rec_q.imm[2] <= op_q.q[2][31:0];
+              rec_q.imm[3] <= op_q.q[2][63:32];
+              if (cb_is_ind_cnt_q) begin
+                rec_q.imm[4] <= op_q.q[4][31:0];
+                rec_q.imm[5] <= op_q.q[4][63:32];
               end
             end
+            pay_bind_q   <= cb_is_bind_q;
+            pay_vb_q     <= rec_vb;
+            pay_hres_q   <= cb_is_hres_q;
+            pay_hkind_q  <= cb_is_exec_q ? 6'(APU_VN_KIND_VK_COMMAND_BUFFER)
+                                         : 6'(APU_VN_KIND_VK_EVENT);
+            pay_nset_q   <= rec_vb ? op_q.imm[1][15:0] : op_q.imm[2][15:0];
+            pay_pbnd_q   <= cb_pbnd_q;
+            pay_send_n_q <= cb_send_n_q;
+            res_i_q      <= '0;
+            rhi_q        <= '0;
+            state_q      <= StRecFill;
           end
           StCbCrCpl: begin
             if (cr_cpl_i.status != APU_CMDREC_OK) begin
@@ -4662,39 +4435,32 @@ module g6lc_apu_vnfront
           // ---- RECORD: fill handle slots, then append -------------------
           StRecFill: begin
             if (rhi_q == 4'd4 || res_i_q == 4'd8) begin
-              if ((op_q.cmd_type ==
-                   APU_VN_TYPE_VK_CMD_BIND_DESCRIPTOR_SETS_EXT ||
-                   rec_vb) &&
-                  op_q.blob[0].words >= 17'd2 && rhi_q < 4'd4) begin
-                blob_sel_q  <= 1'b0;
-                blob_i_q    <= '0;
-                blob_n_q    <= 16'd1;
-                blob_ret_q  <= StElemRec;
-                blob_done_q <= StRep;
-                state_q     <= StBlobRd;
-              end else if (op_q.cmd_type ==
-                           APU_VN_TYPE_VK_CMD_BEGIN_RENDER_PASS_EXT ||
-                           op_q.cmd_type ==
-                           APU_VN_TYPE_VK_CMD_BEGIN_RENDER_PASS_2_EXT) begin
-                // G1c: the staged keeps lead with {renderPass id,
-                // framebuffer id} — both resolve into record
-                // handles[0..1] so the executor re-checks them at
-                // submit like every other operand
-                brp_i_q   <= 1'b0;
-                stg_i_q   <= '0;
-                stg_ret_q <= StBrpIdLo;
-                state_q   <= StStgRd;
-              end else begin
-                state_q <= StRecApp;
-              end
-            end else if (res_i_q == 4'(act_q.cmdbuf_qslot) ||
-                         !need_res(op_q, res_i_q)) begin
+              state_q <= StRecFillDone;
+            end else if (res_i_q == 4'(act_q.cmdbuf_qslot) || !cur_need_res_w) begin
               res_i_q <= res_i_q + 4'd1;
             end else begin
               rec_q.handle[rhi_q[1:0]] <= hnd_q[res_i_q[2:0]];
               rec_q.kind[rhi_q[1:0]]   <= {2'b0, op_q.qkind[res_i_q[2:0]]};
               rhi_q   <= rhi_q + 4'd1;
               res_i_q <= res_i_q + 4'd1;
+            end
+          end
+          StRecFillDone: begin
+            if ((cb_is_bind_q || rec_vb) && op_q.blob[0].words >= 17'd2 && rhi_q < 4'd4) begin
+              blob_sel_q  <= 1'b0;
+              blob_i_q    <= '0;
+              blob_n_q    <= 16'd1;
+              blob_ret_q  <= StElemRec;
+              blob_done_q <= StRep;
+              state_q     <= StBlobRd;
+            end else if (op_q.cmd_type == APU_VN_TYPE_VK_CMD_BEGIN_RENDER_PASS_EXT ||
+                         op_q.cmd_type == APU_VN_TYPE_VK_CMD_BEGIN_RENDER_PASS_2_EXT) begin
+              brp_i_q   <= 1'b0;
+              stg_i_q   <= '0;
+              stg_ret_q <= StBrpIdLo;
+              state_q   <= StStgRd;
+            end else begin
+              state_q <= StRecApp;
             end
           end
           StAppendCpl: begin
@@ -4806,7 +4572,7 @@ module g6lc_apu_vnfront
           end
           StAuxLoCpl: begin
             if (ot_cpl_i.status != APU_OBJTAB_OK) begin
-              result_q <= err_of(ot_cpl_i.status);
+              result_q <= otc_err_q;
               state_q  <= StRep;
             end else begin
               state_q <= auxlo_ret_q;
@@ -4824,7 +4590,7 @@ module g6lc_apu_vnfront
           end
           StStSetCpl: begin
             if (ot_cpl_i.status != APU_OBJTAB_OK) begin
-              result_q <= err_of(ot_cpl_i.status);
+              result_q <= otc_err_q;
               state_q  <= StRep;
             end else begin
               state_q <= stv_ret_q;
@@ -4850,22 +4616,20 @@ module g6lc_apu_vnfront
           // Σ pPoolSizes[i].descriptorCount (staged {type,count} pairs,
           // count rides the odd word) -> dsum_q records -> vgpages
           StDPoolSum: begin
-            if (32'(ds_i_q) >= op_q.imm[2]) begin
-              // sum complete: hand the byte count to vgpages; the
-              // record store is device-internal so it comes from the
-              // private arena — the guest kernel's shm drm_mm can
-              // never collide with it at MAP_BLOB
-              pg_op_q    <= APU_VGPAGES_OP_ALLOC_PRIV;
-              pg_base_q  <= '0;
-              pg_bytes_q <= ds_pool_bytes_w > 64'hFFFF_FFFF
-                            ? 32'hFFFF_FFFF : 32'(ds_pool_bytes_w);
-              pg_ret_q   <= StDPoolPgC;
-              state_q    <= StPgReq;
+            if ({16'h0, ds_i_q} >= op_q.imm[2]) begin
+              state_q <= StDPoolDone;
             end else begin
               stg_i_q   <= StgBits'({16'h0, ds_i_q} << 1) + 10'd1;
               stg_ret_q <= StDPoolSumC;
               state_q   <= StStgRd;
             end
+          end
+          StDPoolDone: begin
+            pg_op_q    <= APU_VGPAGES_OP_ALLOC_PRIV;
+            pg_base_q  <= '0;
+            pg_bytes_q <= (|ds_pool_bytes_w[63:32]) ? 32'hFFFF_FFFF : ds_pool_bytes_w[31:0];
+            pg_ret_q   <= StDPoolPgC;
+            state_q    <= StPgReq;
           end
           StDPoolSumC: begin
             dsum_q  <= dsum_q + 64'(stg_word_q);
@@ -4979,12 +4743,10 @@ module g6lc_apu_vnfront
           // five-word binding headers plus sampler arrays; emit two-word
           // apu_sh_bindrow_t-compatible rows at op_base+1+2j
           StDslHdrC: begin
-            // Empty layouts must not inherit the preceding layout's extent,
-            // dynamic count or compatibility hash.
-            dsl_off_q <= '0;
-            dsl_dn_q <= '0;
+            dsl_off_q  <= '0;
+            dsl_dn_q   <= '0;
             dsl_recs_q <= '0;
-            dsl_hash_q <= 32'h811C_9DC5;
+            fnv_init_q <= 1'b1;
             // DI-H2: reset the variable-binding capture for every DSL
             // create — including the empty-layout fast path that skips
             // the StDsl* scan — so a stale flag can never leak into
@@ -5028,28 +4790,31 @@ module g6lc_apu_vnfront
           end
           StDslRd: begin
             case (dsl_h_q)
-              3'd0: dsl_b_q <= stg_word_q[15:0];
-              3'd1: dsl_t_q <= stg_word_q[7:0];
-              3'd2: dsl_c_q <= stg_word_q[15:0];
+              3'd0: dsl_b_q    <= stg_word_q[15:0];
+              3'd1: dsl_t_q    <= stg_word_q[7:0];
+              3'd2: dsl_c_q    <= stg_word_q[15:0];
               3'd4: dsl_acnt_q <= stg_word_q[15:0];
-              default: ;                    // stageFlags: unused
+              default: ;
             endcase
-            stg_i_q <= stg_i_q + 1'b1;
+            stg_i_q        <= stg_i_q + 1'b1;
+            dsl_cand_smp_q <= stg_i_q + 1'b1;
             if (dsl_h_q != 3'd4) begin
               dsl_h_q   <= dsl_h_q + 3'd1;
               stg_ret_q <= StDslRd;
               state_q   <= StStgRd;
             end else begin
-              stg_i_q <= stg_i_q + 1'b1 + StgBits'(stg_word_q << 1);
-              state_q <= StDslPick;
+              state_q <= StDslPick0;
             end
           end
+          StDslPick0: begin
+            stg_i_q        <= stg_i_q + StgBits'({dsl_acnt_q, 1'b0});
+            dsl_cand_ok_q  <= (dsl_i_q == 16'h0 || dsl_b_q > dsl_last_q) &&
+                              (!dsl_pick_v_q || dsl_b_q < dsl_pick_b_q);
+            dsl_cand_bad_q <= (dsl_acnt_q != 16'h0) &&
+                              (dsl_acnt_q != dsl_c_q || (dsl_t_q != 8'd0 && dsl_t_q != 8'd1));
+            state_q <= StDslPick;
+          end
           StDslPick: begin
-            // pBindings order is arbitrary. Emit rows in binding-number
-            // order so dynbase and the content hash have canonical meaning.
-            // DI-H2: dsl_scan_q is this binding's pBindings[] index; a set
-            // pBindingFlags[i] VARIABLE bit marks the variable binding
-            // (VUID-03004 makes it the highest-numbered = last emitted).
             if (dsl_scan_q < 16'(APU_DESC_BND) &&
                 dsl_varm_q[dsl_scan_q[$clog2(APU_DESC_BND)-1:0]]) begin
               dsl_vb_v_q   <= 1'b1;
@@ -5057,16 +4822,17 @@ module g6lc_apu_vnfront
               dsl_vb_max_q <= dsl_c_q;
               dsl_vb_dyn_q <= (dsl_t_q == 8'd8 || dsl_t_q == 8'd9);
             end
-            if ((dsl_i_q == 16'h0 || dsl_b_q > dsl_last_q) &&
-                (!dsl_pick_v_q || dsl_b_q < dsl_pick_b_q)) begin
-              dsl_pick_v_q <= 1'b1;
-              dsl_pick_b_q <= dsl_b_q;
-              dsl_pick_t_q <= dsl_t_q;
-              dsl_pick_c_q <= dsl_c_q;
+            if (dsl_cand_ok_q) begin
+              dsl_pick_v_q   <= 1'b1;
+              dsl_pick_b_q   <= dsl_b_q;
+              dsl_pick_t_q   <= dsl_t_q;
+              dsl_pick_c_q   <= dsl_c_q;
               dsl_pick_imm_q <= dsl_acnt_q != 16'h0;
-              dsl_pick_smp_q <= stg_i_q - StgBits'({dsl_acnt_q, 1'b0});
+              dsl_pick_smp_q <= dsl_cand_smp_q;
             end
-            if (dsl_scan_q + 16'd1 >= 16'(op_q.imm[1])) begin
+            if (dsl_cand_bad_q) begin
+              state_q <= StDslFail;
+            end else if (dsl_scan_q + 16'd1 >= 16'(op_q.imm[1])) begin
               state_q <= StDslEmit;
             end else begin
               dsl_scan_q <= dsl_scan_q + 16'd1;
@@ -5074,10 +4840,6 @@ module g6lc_apu_vnfront
               stg_ret_q  <= StDslRd;
               state_q    <= StStgRd;
             end
-            if (dsl_acnt_q != 16'h0 &&
-                (dsl_acnt_q != dsl_c_q ||
-                 (dsl_t_q != 8'd0 && dsl_t_q != 8'd1)))
-              state_q <= StDslFail;
           end
           // DI-H2: consume the BindingFlagsCreateInfo pay prefix
           // {bindingCount, pBindingFlags[]} before the binding records.
@@ -5194,9 +4956,11 @@ module g6lc_apu_vnfront
             end
           end
           StDslSamW0C: begin
+            dsl_smp_last_q <= ((dsl_smp_i_q + 16'd1) >= dsl_c_q);
             if (op_cpl_i.status != APU_OBJPAY_OK) state_q <= StDslFail;
             else begin
-              dsl_hash_q <= fnv1a_w(dsl_hash_q, dsl_saux_q[31:0]);
+              fnv_kick_q <= 1'b1;
+              fnv_word_q <= dsl_saux_q[31:0];
               opr_q <= '{op: APU_OBJPAY_OP_WRITE,
                          addr: op_base_q + 32'(dsl_next_q) + 32'd1,
                          wdata: dsl_saux_q[63:32], default: '0};
@@ -5207,9 +4971,10 @@ module g6lc_apu_vnfront
           StDslSamW1C: begin
             if (op_cpl_i.status != APU_OBJPAY_OK) state_q <= StDslFail;
             else begin
-              dsl_hash_q <= fnv1a_w(dsl_hash_q, dsl_saux_q[63:32]);
+              fnv_kick_q <= 1'b1;
+              fnv_word_q <= dsl_saux_q[63:32];
               dsl_next_q <= dsl_next_q + 16'd2;
-              if (dsl_smp_i_q + 16'd1 >= dsl_c_q) state_q <= StDslWr;
+              if (dsl_smp_last_q) state_q <= StDslWr;
               else begin
                 dsl_smp_i_q <= dsl_smp_i_q + 16'd1;
                 stg_i_q <= stg_i_q + 1'b1;
@@ -5226,6 +4991,7 @@ module g6lc_apu_vnfront
             state_q <= StOpReq;
           end
           StDslWr: begin
+            dsl_i_last_q <= ((dsl_i_q + 16'd1) >= op_q.imm[1][15:0]);
             opr_q    <= '{op: APU_OBJPAY_OP_WRITE,
                          addr: op_base_q + 32'd1 +
                                (32'(dsl_i_q) << 1) + 32'(dsl_k_q),
@@ -5239,39 +5005,39 @@ module g6lc_apu_vnfront
             state_q  <= StOpReq;
           end
           StDslWrC: begin
-            if (op_cpl_i.status != APU_OBJPAY_OK) begin
-              result_q <= APU_VK_ERROR_UNKNOWN;
-              state_q  <= StRep;
-            end else if (dsl_k_q == 1'b0) begin
-              dsl_k_q    <= 1'b1;
-              dsl_hash_q <= fnv1a_w(dsl_hash_q,
-                                    {dsl_b_q[7:0], dsl_t_q, dsl_c_q});
-              state_q <= StDslWr;
-            end else begin
-              dsl_hash_q <= fnv1a_w(
-                  dsl_hash_q,
-                  {dsl_b_q[15:8], dsl_off_q[11:0],
-                   dsl_wrc_dyn_w,
-                   dsl_imm_q, 6'b0, dsl_dn_q[3:0]});
-              dsl_off_q  <= dsl_off_q + 20'(dsl_c_q);
-              dsl_recs_q <= dsl_recs_q + dsl_c_q;
-              if (dsl_wrc_dyn_w) dsl_dn_q <= dsl_dn_q + dsl_c_q;
-              dsl_i_q <= dsl_i_q + 16'd1;
-              dsl_last_q <= dsl_b_q;
-              dsl_h_q <= '0;
-              if (dsl_i_q + 16'd1 >= 16'(op_q.imm[1])) begin
-                state_q <= StAllocGo;
-              end else begin
-                dsl_scan_q <= '0;
-                dsl_pick_v_q <= 1'b0;
-                // DI-H2: restart the binding scan at the first record,
-                // past any flags prefix — pay[0] is the prefix count,
-                // not a binding, once BindingFlagsCreateInfo is present.
-                stg_i_q   <= dsl_bbase_q;
-                stg_ret_q <= StDslRd;
-                state_q   <= StStgRd;
+            unique casez ({(op_cpl_i.status != APU_OBJPAY_OK), dsl_k_q})
+              2'b1z: begin
+                result_q <= APU_VK_ERROR_UNKNOWN;
+                state_q  <= StRep;
               end
-            end
+              2'b00: begin
+                dsl_k_q    <= 1'b1;
+                fnv_kick_q <= 1'b1;
+                fnv_word_q <= {dsl_b_q[7:0], dsl_t_q, dsl_c_q};
+                state_q    <= StDslWr;
+              end
+              default: begin
+                fnv_kick_q <= 1'b1;
+                fnv_word_q <= {dsl_b_q[15:8], dsl_off_q[11:0],
+                               dsl_wrc_dyn_w,
+                               dsl_imm_q, 6'b0, dsl_dn_q[3:0]};
+                dsl_off_q  <= dsl_off_q + 20'(dsl_c_q);
+                dsl_recs_q <= dsl_recs_q + dsl_c_q;
+                if (dsl_wrc_dyn_w) dsl_dn_q <= dsl_dn_q + dsl_c_q;
+                dsl_i_q    <= dsl_i_q + 16'd1;
+                dsl_last_q <= dsl_b_q;
+                dsl_h_q    <= '0;
+                if (dsl_i_last_q) begin
+                  state_q <= StAllocGo;
+                end else begin
+                  dsl_scan_q   <= '0;
+                  dsl_pick_v_q <= 1'b0;
+                  stg_i_q      <= dsl_bbase_q;
+                  stg_ret_q    <= StDslRd;
+                  state_q      <= StStgRd;
+                end
+              end
+            endcase
           end
           // DSL aux[31:0] = {ndyn[15:0], set_bytes[15:0]} then reply
           StDslAuxL: begin
@@ -5284,10 +5050,17 @@ module g6lc_apu_vnfront
           // emitted row words plus the final ndyn count — dispatch
           // compatibility is by content, not object identity
           StDslHash: begin
-            stv_val_q  <= fnv1a_w(dsl_hash_q, {16'h0, dsl_dn_q});
-            stv_mask_q <= 32'hFFFF_FFFF;
-            stv_ret_q  <= StRep;
-            state_q    <= StStSet;
+            fnv_kick_q <= 1'b1;
+            fnv_word_q <= {16'h0, dsl_dn_q};
+            state_q    <= StDslHash2;
+          end
+          StDslHash2: begin
+            if (!fnv_v_q) begin
+              stv_val_q  <= dsl_hash_q;
+              stv_mask_q <= 32'hFFFF_FFFF;
+              stv_ret_q  <= StRep;
+              state_q    <= StStSet;
+            end
           end
 
           // ---- §12.3 F5: vkAllocateDescriptorSets element chain ----------
@@ -5306,7 +5079,7 @@ module g6lc_apu_vnfront
             if (ds_err_q) begin
               // an earlier element failed: null the rest without
               // further pool consumption
-              rep_null_mask_q[blob_i_q[4:0]] <= 1'b1;
+              begin rep_null_set_q <= 1'b1; rep_null_idx_q <= blob_i_q[4:0]; end
               blob_i_q <= blob_i_q + 16'd1;
               state_q  <= StBlobRd;
             end else begin
@@ -5338,7 +5111,7 @@ module g6lc_apu_vnfront
               // dead/foreign layout id: the element fails
               result_q <= APU_VK_ERROR_UNKNOWN;
               ds_err_q <= 1'b1;
-              rep_null_mask_q[blob_i_q[4:0]] <= 1'b1;
+              begin rep_null_set_q <= 1'b1; rep_null_idx_q <= blob_i_q[4:0]; end
               blob_i_q <= blob_i_q + 16'd1;
               state_q  <= StBlobRd;
             end else begin
@@ -5347,18 +5120,15 @@ module g6lc_apu_vnfront
               ds_layw_q <= ot_cpl_i.entry.aux[47:32];
               ds_ndyn_q <= ot_cpl_i.entry.aux[31:16];
               ds_sbyt_q <= ot_cpl_i.entry.aux[15:0];
-              // DI-H2: the layout's variable-binding marker is parked in
-              // entry.size[33:0] = {has,num[15:0],max[15:0],dyn}.
-              ds_lvb_v_q   <= ot_cpl_i.entry.size[0];
-              ds_lvb_num_q <= ot_cpl_i.entry.size[16:1];
-              ds_lvb_max_q <= ot_cpl_i.entry.size[32:17];
-              ds_lvb_dyn_q <= ot_cpl_i.entry.size[33];
-              ds_vact_q    <= 32'h0;
-              // Read this set's actual count only when the layout is
-              // variable AND the alloc pNext supplied a count for this
-              // index; otherwise the count is 0 (spec: absent/0 -> 0).
-              if (ot_cpl_i.entry.size[0] && ds_vdsc_q &&
-                  blob_i_q < ds_vcnt_q) begin
+              ds_lvb_v_q    <= ot_cpl_i.entry.size[0];
+              ds_lvb_num_q  <= ot_cpl_i.entry.size[16:1];
+              ds_lvb_max_q  <= ot_cpl_i.entry.size[32:17];
+              ds_lvb_dyn_q  <= ot_cpl_i.entry.size[33];
+              ds_vact_q     <= 32'h0;
+              dset_vd_q     <= ot_cpl_i.entry.size[32:17];
+              dset_vb_q     <= {ot_cpl_i.entry.size[27:17], 5'b0};
+              dset_has_vd_q <= ot_cpl_i.entry.size[0] && (|ot_cpl_i.entry.size[32:17]);
+              if (ot_cpl_i.entry.size[0] && ds_vdsc_q && blob_i_q < ds_vcnt_q) begin
                 stg_i_q   <= StgBits'(32'(blob_i_q) + 32'd1);
                 stg_ret_q <= StDSetCntC;
                 state_q   <= StStgRd;
@@ -5367,54 +5137,46 @@ module g6lc_apu_vnfront
               end
             end
           end
-          // DI-H2: this set's actual variable count, staged at
-          // pay[1+blob_i_q]; lands in StDSetSize for the shrink.  Clamp
-          // to the binding max here (VUID-09380) so the directory
-          // bindrow count and the extent shrink both see the clamped
-          // value — the model writes min(count, max) into drow['count'].
           StDSetCntC: begin
-            ds_vact_q <= (stg_word_q > {16'h0, ds_lvb_max_q})
-                         ? {16'h0, ds_lvb_max_q} : stg_word_q;
-            state_q   <= StDSetSize;
+            automatic logic [15:0] vact16 = (stg_word_q > {16'h0, ds_lvb_max_q})
+                                            ? ds_lvb_max_q : stg_word_q[15:0];
+            ds_vact_q     <= {16'h0, vact16};
+            dset_vd_q     <= ds_lvb_max_q - vact16;
+            dset_vb_q     <= {(ds_lvb_max_q - vact16), 5'b0};
+            dset_has_vd_q <= ds_lvb_v_q && (vact16 < ds_lvb_max_q);
+            state_q       <= StDSetSize;
           end
-          // DI-H2: apply the (max - actual) shrink to the set's record
-          // extent and dynamic count, then issue the pool READSLOT the
-          // capacity/maxSets checks consume.
           StDSetSize: begin
-            if (ds_lvb_v_q && dset_vdiff_w != 16'h0) begin
-              ds_sbyt_q <= ds_sbyt_q - dset_vbytes_w;
-              if (ds_lvb_dyn_q)
-                ds_ndyn_q <= ds_ndyn_q - dset_vdiff_w;
+            if (dset_has_vd_q) begin
+              ds_sbyt_q <= ds_sbyt_q - dset_vb_q;
+              if (ds_lvb_dyn_q) ds_ndyn_q <= ds_ndyn_q - dset_vd_q;
             end
-            // pool entry for the capacity / maxSets checks
             otr_q    <= '{op: APU_OBJTAB_OP_READSLOT,
-                         id: {48'h0, hnd_q[op_ls1_w][15:0]},
-                         kind: 6'(APU_VN_KIND_VK_DESCRIPTOR_POOL),
-                         default: '0};
-            ot_ret_q <= StDSetPoolC;
+                          id: {48'h0, op_ls1_hnd_q[15:0]},
+                          kind: 6'(APU_VN_KIND_VK_DESCRIPTOR_POOL),
+                          default: '0};
+            ot_ret_q <= StDSetPoolC0;
             state_q  <= StOtReq;
           end
+          StDSetPoolC0: begin
+            ds_bump_oom_q   <= (otc_bump_end_q > {32'h0, ot_cpl_i.entry.size[31:0]});
+            poolc_oom_q     <= otc_poolc_bad_q ||
+                               (!otc_sz_hi_nz_q && (otc_bump_end_q > {32'h0, ot_cpl_i.entry.size[31:0]}));
+            ds_bump_sbase_q <= otc_sbase_q;
+            fl_bump_q       <= 1'b0;
+            state_q         <= StDSetPoolC;
+          end
           StDSetPoolC: begin
-            if (ot_cpl_i.status != APU_OBJTAB_OK ||
-                ot_cpl_i.entry.kind !=
-                    6'(APU_VN_KIND_VK_DESCRIPTOR_POOL) ||
-                ot_cpl_i.entry.gen != hnd_q[op_ls1_w][31:16] ||
-                32'(ot_cpl_i.entry.aux[63:44]) >=
-                    ot_cpl_i.entry.state[31:16]) begin
-              // dead pool or maxSets reached — Vulkan
-              // OUT_OF_POOL_MEMORY; later elements of this call fail
-              // the same way
-              result_q <= APU_VK_ERROR_OUT_OF_POOL_MEMORY;
-              ds_err_q <= 1'b1;
-              rep_null_mask_q[blob_i_q[4:0]] <= 1'b1;
-              blob_i_q <= blob_i_q + 16'd1;
-              state_q  <= StBlobRd;
-            end else begin
-              ds_pent_q  <= ot_cpl_i.entry;
-              fl_bump_q  <= 1'b0;
-              if (ot_cpl_i.entry.size[63:32] != 32'h0) begin
-                // §5a G3b-iii: FREE_DESCRIPTOR_SET pool — first-fit
-                // the free list, then the bump space behind it
+            unique casez ({poolc_oom_q, otc_sz_hi_nz_q})
+              2'b1z: begin
+                result_q       <= APU_VK_ERROR_OUT_OF_POOL_MEMORY;
+                ds_err_q       <= 1'b1;
+                rep_null_set_q <= 1'b1;
+                rep_null_idx_q <= blob_i_q[4:0];
+                blob_i_q       <= blob_i_q + 16'd1;
+                state_q        <= StBlobRd;
+              end
+              2'b01: begin
                 fl_base_q <= 32'(ot_cpl_i.entry.size[63:48]) << 6;
                 fl_len_q  <= 16'(ds_sbyt_q >> 5);
                 fl_sig_q  <= 1'b0;
@@ -5422,27 +5184,16 @@ module g6lc_apu_vnfront
                 fl_i_q    <= '0;
                 fl_hit_q  <= 8'hFF;
                 opr_q     <= '{op: APU_OBJPAY_OP_READ,
-                              addr: 32'(ot_cpl_i.entry.size[63:48])
-                                    << 6,
-                              default: '0};
+                               addr: 32'(ot_cpl_i.entry.size[63:48]) << 6,
+                               default: '0};
                 op_ret_q  <= StFlRdNC;
                 state_q   <= StOpReq;
-              end else if (64'(ot_cpl_i.entry.aux[43:32]) * 64'd32 +
-                           64'(ds_sbyt_q) >
-                           64'(ot_cpl_i.entry.size[31:0])) begin
-                // record store exhausted
-                result_q <= APU_VK_ERROR_OUT_OF_POOL_MEMORY;
-                ds_err_q <= 1'b1;
-                rep_null_mask_q[blob_i_q[4:0]] <= 1'b1;
-                blob_i_q <= blob_i_q + 16'd1;
-                state_q  <= StBlobRd;
-              end else begin
-                ds_sbase_q <=
-                    25'((ot_cpl_i.entry.aux[31:0] +
-                         (ot_cpl_i.entry.aux[43:32] << 5)) >> 2);
+              end
+              default: begin
+                ds_sbase_q <= ds_bump_sbase_q;
                 state_q    <= StDSetObj;
               end
-            end
+            endcase
           end
           StDSetObj: begin
             otr_q    <= '{op: APU_OBJTAB_OP_ALLOC,
@@ -5461,9 +5212,9 @@ module g6lc_apu_vnfront
           end
           StDSetOCpl: begin
             if (ot_cpl_i.status != APU_OBJTAB_OK) begin
-              result_q <= err_of(ot_cpl_i.status);
+              result_q <= otc_err_q;
               ds_err_q <= 1'b1;
-              rep_null_mask_q[blob_i_q[4:0]] <= 1'b1;
+              begin rep_null_set_q <= 1'b1; rep_null_idx_q <= blob_i_q[4:0]; end
               blob_i_q <= blob_i_q + 16'd1;
               state_q  <= StBlobRd;
             end else begin
@@ -5490,8 +5241,9 @@ module g6lc_apu_vnfront
           end
           // zero the record store: ds_sbyt_q bytes, 8 per beat
           StDSetZero: begin
-            ds_z_i_q <= '0;
-            ds_z_n_q <= ds_sbyt_q >> 3;
+            ds_z_i_q    <= '0;
+            ds_z_n_q    <= ds_sbyt_q >> 3;
+            ds_z_last_q <= ((ds_sbyt_q >> 3) <= 16'd1);
             if (ds_sbyt_q == 16'h0) begin
               state_q <= StDSetBump;
             end else begin
@@ -5504,8 +5256,9 @@ module g6lc_apu_vnfront
             end
           end
           StDSetZeroC: begin
-            ds_z_i_q <= ds_z_i_q + 16'd1;
-            if (ds_z_i_q + 16'd1 >= ds_z_n_q) begin
+            ds_z_i_q    <= ds_z_i_q + 16'd1;
+            ds_z_last_q <= ((ds_z_i_q + 16'd2) >= ds_z_n_q);
+            if (ds_z_last_q) begin
               state_q <= StDiHdr;
             end else begin
               ap_addr_q <= ap_addr_q + 32'd8;
@@ -5584,63 +5337,77 @@ module g6lc_apu_vnfront
               opr_q <= '{op: APU_OBJPAY_OP_READ,
                          addr: di_base_q + 32'd1 + (32'(di_n_q) << 1) +
                                32'(di_i_q), default: '0};
-              op_ret_q <= StDiPtrC;
+              op_ret_q <= StDiPtrC0;
               state_q <= StOpReq;
             end
           end
+          StDiPtrC0: begin
+            di_ptr_q     <= op_cpl_i.rdata[15:0];
+            di_bptr_q    <= di_base_q + op_cpl_i.rdata;
+            di_elem_q    <= '0;
+            di_ptr_bad_q <= (op_cpl_i.rdata < (32'd1 + ({15'h0, di_n_q, 1'b0} + {16'h0, di_n_q}))) ||
+                            ((op_cpl_i.rdata + {15'h0, di_count_q, 1'b0}) > {16'h0, ds_layw_q});
+            state_q      <= StDiPtrC;
+          end
           StDiPtrC: begin
-            di_ptr_q <= op_cpl_i.rdata[15:0];
-            di_elem_q <= '0;
-            opr_q <= '{op: APU_OBJPAY_OP_READ,
-                       addr: di_base_q + op_cpl_i.rdata, default: '0};
+            opr_q    <= '{op: APU_OBJPAY_OP_READ,
+                          addr: di_bptr_q, default: '0};
             op_ret_q <= StDiSam0C;
-            state_q <= StOpReq;
-            if (op_cpl_i.rdata < 32'd1 + 3*32'(di_n_q) ||
-                op_cpl_i.rdata + 2*32'(di_count_q) > 32'(ds_layw_q))
-              state_q <= StDiFail;
+            state_q  <= di_ptr_bad_q ? StDiFail : StOpReq;
           end
           StDiSam0C: begin
             di_sampler_q[31:0] <= op_cpl_i.rdata;
+            di_oe_q            <= {20'h0, di_off_q} + {16'h0, di_elem_q};
             opr_q <= '{op: APU_OBJPAY_OP_READ,
-                       addr: di_base_q + 32'(di_ptr_q) +
-                             (32'(di_elem_q) << 1) + 32'd1, default: '0};
+                       addr: di_bptr_q + {15'h0, di_elem_q, 1'b1}, default: '0};
             op_ret_q <= StDiSam1C;
-            state_q <= StOpReq;
+            state_q  <= StOpReq;
           end
           StDiSam1C: begin
             di_sampler_q[63:32] <= op_cpl_i.rdata;
-            di_beat_q <= '0;
+            di_beat_q           <= '0;
+            di_elem_last_q      <= ((di_elem_q + 16'd1) >= di_count_q);
+            di_wbase_q          <= ({5'h0, ds_sbase_q, 2'b00} + (di_oe_q << 5)) | 32'd8;
             state_q <= StDiWrite;
           end
           StDiWrite: begin
-            ap_we_q <= 1'b1;
-            ap_addr_q <= {5'h0, ds_sbase_q, 2'b00} +
-                         ((32'(di_off_q) + 32'(di_elem_q)) << 5) +
-                         (di_beat_q == 2'd0 ? 32'd8 :
-                          di_beat_q == 2'd1 ? 32'd16 : 32'd24);
-            ap_wdata_q <= di_beat_q == 2'd0
-                ? {48'h0, 7'h0, di_type_q == 8'd0, di_type_q}
-                : di_beat_q == 2'd1 ? {di_sampler_q[31:0], 32'h0}
-                : {32'h0, di_sampler_q[63:32]};
-            ap_wstrb_q <= di_beat_q == 2'd0 ? 8'hFF :
-                          di_beat_q == 2'd1 ? 8'hF0 : 8'h0F;
+            ap_we_q   <= 1'b1;
+            ap_addr_q <= di_wbase_q;
+            unique case (di_beat_q)
+              2'd0: begin
+                ap_wdata_q[31:0]  <= {16'h0, 7'h0, (di_type_q == 8'd0), di_type_q};
+                ap_wdata_q[63:32] <= 32'h0;
+                ap_wstrb_q        <= 8'hFF;
+              end
+              2'd1: begin
+                ap_wdata_q[31:0]  <= 32'h0;
+                ap_wdata_q[63:32] <= di_sampler_q[31:0];
+                ap_wstrb_q        <= 8'hF0;
+              end
+              default: begin
+                ap_wdata_q[31:0]  <= di_sampler_q[63:32];
+                ap_wdata_q[63:32] <= 32'h0;
+                ap_wstrb_q        <= 8'h0F;
+              end
+            endcase
             ap_ret_q <= StDiWriteC;
-            state_q <= StApReq;
+            state_q  <= StApReq;
           end
           StDiWriteC: begin
             if (di_beat_q != 2'd2) begin
-              di_beat_q <= di_beat_q + 2'd1;
-              state_q <= StDiWrite;
-            end else if (di_elem_q + 16'd1 >= di_count_q) begin
-              di_i_q <= di_i_q + 16'd1;
+              di_beat_q  <= di_beat_q + 2'd1;
+              di_wbase_q <= di_wbase_q + 32'd8;
+              state_q    <= StDiWrite;
+            end else if (di_elem_last_q) begin
+              di_i_q  <= di_i_q + 16'd1;
               state_q <= StDiRow;
             end else begin
               di_elem_q <= di_elem_q + 16'd1;
-              opr_q <= '{op: APU_OBJPAY_OP_READ,
-                         addr: di_base_q + 32'(di_ptr_q) +
-                               ((32'(di_elem_q) + 32'd1) << 1), default: '0};
-              op_ret_q <= StDiSam0C;
-              state_q <= StOpReq;
+              opr_q     <= '{op: APU_OBJPAY_OP_READ,
+                             addr: di_bptr_q + ({15'h0, di_elem_q, 1'b0} + 32'd2),
+                             default: '0};
+              op_ret_q  <= StDiSam0C;
+              state_q   <= StOpReq;
             end
           end
           StDiFail: begin
@@ -5655,7 +5422,7 @@ module g6lc_apu_vnfront
           StDiFailC: begin
             result_q <= APU_VK_ERROR_UNKNOWN;
             ds_err_q <= 1'b1;
-            rep_null_mask_q[blob_i_q[4:0]] <= 1'b1;
+            begin rep_null_set_q <= 1'b1; rep_null_idx_q <= blob_i_q[4:0]; end
             blob_i_q <= blob_i_q + 16'd1;
             state_q <= StBlobRd;
           end
@@ -5677,7 +5444,7 @@ module g6lc_apu_vnfront
           end
           StDSetBumpC: begin
             if (ot_cpl_i.status != APU_OBJTAB_OK) begin
-              result_q <= err_of(ot_cpl_i.status);
+              result_q <= otc_err_q;
               state_q  <= StRep;
             end else begin
               blob_i_q <= blob_i_q + 16'd1;
@@ -5784,21 +5551,26 @@ module g6lc_apu_vnfront
             end
           end
           StRowW1C: begin
-            // w1[31:24] is binding[15:8].  A low-byte hit on a
-            // different binding keeps scanning.  off32 is w1[23:12].
             if (op_cpl_i.status != APU_OBJPAY_OK) begin
               rw_ok_q <= 1'b0;
-              state_q <= row_ret_q;
-            end else if (!rw_seq_q &&
-                         op_cpl_i.rdata[31:24] != rw_bind_q[15:8]) begin
+              state_q <= StRowW1D;
+            end else if (!rw_seq_q && op_cpl_i.rdata[31:24] != rw_bind_q[15:8]) begin
               rw_i_q  <= rw_i_q + 16'd1;
               state_q <= StRowSc;
             end else begin
               rw_off_q <= {8'h0, op_cpl_i.rdata[23:12]};
               rw_imm_q <= op_cpl_i.rdata[10];
               rw_ok_q  <= 1'b1;
-              state_q  <= row_ret_q;
+              state_q  <= StRowW1D;
             end
+          end
+          StRowW1D: begin
+            upd_rec_base_q <= {5'h0, rsv_base_q, 2'b00} + {15'h0, rw_off_q[11:0], 5'b0};
+            upd_fskip_q    <= StgBits'(upd_full_skip_w);
+            upd_pskip_q    <= StgBits'(upd_skip_w);
+            upd_row_bad_q  <= !rw_ok_q || (rw_typ_q != upd_type_q[7:0]);
+            upd_pois_hit_q <= (rw_cnt_q != 16'h0) && (upd_arr_q >= {16'h0, rw_cnt_q});
+            state_q        <= row_ret_q;
           end
 
           // ---- §12.3 F5: vkUpdateDescriptorSets staged walk ----------------
@@ -5853,11 +5625,10 @@ module g6lc_apu_vnfront
             end
           end
           StUpdWBegin: begin
-            upd_pois_q <= 1'b0;
-            upd_img_q  <= 1'b0;
+            upd_pois_q   <= 1'b0;
+            upd_img_q    <= 1'b0;
+            upd_last_i_q <= (({16'h0, upd_i_q} + 32'd1) >= op_q.imm[0]);
             if (rsv_dead_q) begin
-              // dead pool or layout: the records are unreachable —
-              // consume this write's staged infos and move on
               stg_i_q <= stg_i_q + StgBits'(upd_full_skip_w);
               state_q <= StUpdWNext;
             end else begin
@@ -5870,20 +5641,11 @@ module g6lc_apu_vnfront
           end
           StUpdWBad: begin
             upd_imm_q <= rw_imm_q;
-            // write-level failures poison the set at WNext.  A
-            // descriptorCount that overruns the binding is not an
-            // error: Consecutive Binding Updates spill the remainder
-            // into subsequent same-type bindings (StUpdInfo/
-            // StUpdSpillC).  Fatal here are only a missing or
-            // incompatible row, or a dstArrayElement already past the
-            // array end.
-            upd_bad_q <= !rw_ok_q || rw_typ_q != upd_type_q[7:0];
-            if (!rw_ok_q || rw_typ_q != upd_type_q[7:0] ||
-                (rw_cnt_q != 16'h0 &&
-                 upd_arr_q >= {16'h0, rw_cnt_q}))
+            upd_bad_q <= upd_row_bad_q;
+            if (upd_row_bad_q || upd_pois_hit_q)
               upd_pois_q <= 1'b1;
-            if (!rw_ok_q || rw_typ_q != upd_type_q[7:0]) begin
-              stg_i_q <= stg_i_q + StgBits'(upd_full_skip_w);
+            if (upd_row_bad_q) begin
+              stg_i_q <= stg_i_q + upd_fskip_q;
               state_q <= StUpdWNext;
             end else begin
               ent_j_q <= '0;
@@ -5892,15 +5654,12 @@ module g6lc_apu_vnfront
             end
           end
           StUpdSpillC: begin
-            // the spilled-to row resolved: continue only into a
-            // type-compatible binding; otherwise poison the set and
-            // consume the still-unwritten staged infos
             rw_seq_q  <= 1'b0;
             upd_imm_q <= rw_imm_q;
-            if (!rw_ok_q || rw_typ_q != upd_type_q[7:0]) begin
+            if (upd_row_bad_q) begin
               upd_pois_q <= 1'b1;
-              stg_i_q <= stg_i_q + StgBits'(upd_skip_w);
-              state_q <= StUpdWNext;
+              stg_i_q    <= stg_i_q + upd_pskip_q;
+              state_q    <= StUpdWNext;
             end else begin
               arr_i_q <= '0;
               state_q <= StUpdInfo;
@@ -5918,33 +5677,25 @@ module g6lc_apu_vnfront
               rw_seq_q  <= 1'b1;
               row_ret_q <= StUpdSpillC;
               state_q   <= StRowSc;
-            end else if (is_buf_typ(upd_type_q[7:0])) begin
+            end else if (upd_is_buf_w) begin
               upd_h_q   <= '0;
               stg_ret_q <= StUpdInfoC;
               state_q   <= StStgRd;
-            end else if (is_img_typ(upd_type_q[7:0])) begin
-              // §12.3 C/5b: VkDescriptorImageInfo {sampler u64,
-              // imageView u64, imageLayout u32} — 5 staged words
+            end else if (upd_is_img_w) begin
               upd_h_q   <= '0;
               stg_ret_q <= StUpdImgRd;
               state_q   <= StStgRd;
-            end else if (is_tex_typ(upd_type_q[7:0])) begin
-              // §12.3 texel-buffer: pTexelBufferView is a VkBufferView
-              // u64 handle — 2 staged words
+            end else if (upd_is_tex_w) begin
               upd_h_q   <= '0;
               stg_ret_q <= StUpdTexRd;
               state_q   <= StStgRd;
             end else begin
-              // other descriptor kinds: no staged info; write a
-              // null record carrying the declared kind (refused
-              // downstream — texel buffers land with raster)
               upd_img_q  <= 1'b0;
               upd_elok_q <= 1'b0;
               upd_eb_q   <= '0;
               upd_esz_q  <= '0;
               upd_mh_q   <= '0;
-              upd_rec_q  <= {5'h0, rsv_base_q, 2'b00} +
-                            ((32'(rw_off_q) + arr_i_q) << 5);
+              upd_rec_q  <= upd_rec_base_q + {arr_i_q[26:0], 5'b0};
               state_q    <= StUpdWr0;
             end
           end
@@ -5975,18 +5726,9 @@ module g6lc_apu_vnfront
             state_q  <= StOtReq;
           end
           StUpdBufCpl: begin
-            upd_rec_q <= {5'h0, rsv_base_q, 2'b00} +
-                         ((32'(rw_off_q) + arr_i_q) << 5);
-            if (ot_cpl_i.status != APU_OBJTAB_OK ||
-                ot_cpl_i.entry.bind_mem[15:0] == APU_OBJTAB_SLOT_NONE) begin
+            upd_rec_q <= upd_rec_base_q + {arr_i_q[26:0], 5'b0};
+            if (!otc_ok_q || ot_cpl_i.entry.bind_mem[15:0] == APU_OBJTAB_SLOT_NONE) begin
               upd_elok_q <= 1'b0;
-// pragma translate_off
-`ifdef G6LC_APU_DBG_LOST
-              $display("[DBG] upd-buffail set=%08x buf=%016x st=%0d bmem=%08x t=%0t",
-                       rsv_hnd_q, upd_buf_q, ot_cpl_i.status,
-                       ot_cpl_i.entry.bind_mem, $time);
-`endif
-// pragma translate_on
               state_q    <= StUpdWr0;
             end else begin
               ud_mslot_q <= ot_cpl_i.entry.bind_mem[15:0];
@@ -5997,43 +5739,30 @@ module g6lc_apu_vnfront
                            id: {48'h0, ot_cpl_i.entry.bind_mem[15:0]},
                            kind: 6'(APU_VN_KIND_VK_DEVICE_MEMORY),
                            default: '0};
-              ot_ret_q <= StUpdMemCpl;
+              ot_ret_q <= StUpdMemCpl0a;
               state_q  <= StOtReq;
             end
           end
+          StUpdMemCpl0a: begin
+            otc_rem_q   <= {32'h0, upd_esz_q} - upd_off_q;
+            upd_end_q   <= ({32'h0, upd_eb_q} + upd_off_q) + upd_rnge_w;
+            memc_ok_q   <= otc_ok_q && otc_is_mem_q &&
+                           (ot_cpl_i.entry.gen == ud_mgen_q) && !otc_unb_q &&
+                           (upd_off_q <= {32'h0, upd_esz_q});
+            state_q     <= StUpdMemCpl0;
+          end
+          StUpdMemCpl0: begin
+            if ((upd_rnge_w > otc_rem_q) || (upd_end_q > ot_cpl_i.entry.size))
+              memc_ok_q <= 1'b0;
+            state_q <= StUpdMemCpl;
+          end
           StUpdMemCpl: begin
-            // buffer {bind_offset,size} in upd_eb/upd_esz, memory in
-            // ot_cpl_i: §12.3 3d-d record carries the memory handle +
-            // offset, no aperture base — the LSU resolves the current
-            // base at record-fetch time.  Visible range = info.range
-            // (VK_WHOLE_SIZE -> buf.size - info.offset), bounded by
-            // the buffer extent
-            if (ot_cpl_i.status != APU_OBJTAB_OK ||
-                ot_cpl_i.entry.kind !=
-                    6'(APU_VN_KIND_VK_DEVICE_MEMORY) ||
-                ot_cpl_i.entry.gen != ud_mgen_q ||
-                ot_cpl_i.entry.aux[63:32] == APU_MEM_UNBACKED ||
-                upd_off_q > 64'(upd_esz_q) ||
-                upd_rnge_w > 64'(upd_esz_q) - upd_off_q ||
-                64'(upd_eb_q) + upd_off_q + upd_rnge_w >
-                    ot_cpl_i.entry.size) begin
+            if (!memc_ok_q) begin
               upd_elok_q <= 1'b0;
-// pragma translate_off
-`ifdef G6LC_APU_DBG_LOST
-              $display("[DBG] upd-memfail set=%08x buf=%016x st=%0d kind=%0d gen=%0d!=%0d unb=%0d maux=%016x eb=%x off=%x rng=%x esz=%x msz=%x t=%0t",
-                       rsv_hnd_q, upd_buf_q, ot_cpl_i.status,
-                       ot_cpl_i.entry.kind, ot_cpl_i.entry.gen,
-                       ud_mgen_q,
-                       ot_cpl_i.entry.aux[63:32] == APU_MEM_UNBACKED,
-                       ot_cpl_i.entry.aux, upd_eb_q, upd_off_q,
-                       upd_rnge_w, upd_esz_q, ot_cpl_i.entry.size, $time);
-`endif
-// pragma translate_on
             end else begin
               upd_elok_q <= 1'b1;
-              // record +0 = mem{gen,slot}, +28 = bind_off + info.off
               upd_mh_q   <= {ud_mgen_q, ud_mslot_q};
-              upd_eb_q   <= upd_eb_q + 32'(upd_off_q);
+              upd_eb_q   <= upd_eb_q + upd_off_q[31:0];
               upd_esz_q  <= upd_rnge_w[31:0];
             end
             state_q <= StUpdWr0;
@@ -6065,8 +5794,7 @@ module g6lc_apu_vnfront
             upd_esz_q  <= '0;
             upd_iw_q   <= '0;
             upd_mh_q   <= '0;
-            upd_rec_q  <= {5'h0, rsv_base_q, 2'b00} +
-                          ((32'(rw_off_q) + arr_i_q) << 5);
+            upd_rec_q  <= upd_rec_base_q + {arr_i_q[26:0], 5'b0};
             if (upd_type_q[7:0] == 8'd0 && upd_imm_q) begin
               // Layout-owned SAMPLER descriptors ignore sampler writes.
               upd_elok_q <= 1'b1;
@@ -6244,27 +5972,14 @@ module g6lc_apu_vnfront
             state_q  <= StOtReq;
           end
           StUpdTexVC: begin
-            // view resolved: size={view_off,view_rng}, aux={buf hnd,fmt}
-            upd_rec_q <= {5'h0, rsv_base_q, 2'b00} +
-                         ((32'(rw_off_q) + arr_i_q) << 5);
-// pragma translate_off
-`ifdef G6LC_APU_DBG_LOST
-            $display("[DBG] texVC st=%0d kind=%0d gen=%0d aux=%016x sz=%016x t=%0t",
-                     ot_cpl_i.status, ot_cpl_i.entry.kind,
-                     ot_cpl_i.entry.gen, ot_cpl_i.entry.aux,
-                     ot_cpl_i.entry.size, $time);
-`endif
-// pragma translate_on
-            if (ot_cpl_i.status != APU_OBJTAB_OK) begin
+            upd_rec_q <= upd_rec_base_q + {arr_i_q[26:0], 5'b0};
+            if (!otc_ok_q) begin
               upd_elok_q <= 1'b0;
               state_q    <= StUpdWr0;
             end else begin
               upd_texoff_q <= ot_cpl_i.entry.size[31:0];
               upd_texrng_q <= ot_cpl_i.entry.size[63:32];
               upd_texdid_q <= ot_cpl_i.entry.aux[39:32];
-              // aux[31:0] = underlying buffer {gen,slot} generational
-              // handle — id[63:32]==0 selects the direct entry-SRAM
-              // decode (no APU_VN_ID_TAG directory probe)
               otr_q    <= '{op: APU_OBJTAB_OP_LOOKUP,
                            id: {32'h0, ot_cpl_i.entry.aux[31:0]},
                            kind: 6'(APU_VN_KIND_VK_BUFFER),
@@ -6274,19 +5989,7 @@ module g6lc_apu_vnfront
             end
           end
           StUpdTexBC: begin
-            // buffer resolved: capture bind {slot,gen,off} + size, then
-            // read the bound VkDeviceMemory for extent/backing
-// pragma translate_off
-`ifdef G6LC_APU_DBG_LOST
-            $display("[DBG] texBC st=%0d kind=%0d gen=%0d bindmem=%08x boff=%016x bsz=%016x t=%0t",
-                     ot_cpl_i.status, ot_cpl_i.entry.kind,
-                     ot_cpl_i.entry.gen, ot_cpl_i.entry.bind_mem,
-                     ot_cpl_i.entry.bind_offset, ot_cpl_i.entry.size, $time);
-`endif
-// pragma translate_on
-            if (ot_cpl_i.status != APU_OBJTAB_OK ||
-                ot_cpl_i.entry.bind_mem[15:0] ==
-                    APU_OBJTAB_SLOT_NONE) begin
+            if (!otc_ok_q || ot_cpl_i.entry.bind_mem[15:0] == APU_OBJTAB_SLOT_NONE) begin
               upd_elok_q <= 1'b0;
               state_q    <= StUpdWr0;
             end else begin
@@ -6298,25 +6001,25 @@ module g6lc_apu_vnfront
                            id: {48'h0, ot_cpl_i.entry.bind_mem[15:0]},
                            kind: 6'(APU_VN_KIND_VK_DEVICE_MEMORY),
                            default: '0};
-              ot_ret_q <= StUpdTexMC;
+              ot_ret_q <= StUpdTexMC0a;
               state_q  <= StOtReq;
             end
           end
+          StUpdTexMC0a: begin
+            otc_rem_q     <= texmc_ext_w;
+            upd_toffrng_q <= {32'h0, upd_texoff_q} + {32'h0, upd_texrng_q};
+            texmc_ok_q    <= otc_ok_q && otc_is_mem_q &&
+                             (ot_cpl_i.entry.gen == ud_mgen_q) && !otc_unb_q && !otc_sz_hi_nz_q &&
+                             (upd_texboff_q <= texmc_msz_w);
+            state_q       <= StUpdTexMC0;
+          end
+          StUpdTexMC0: begin
+            if (upd_toffrng_q > otc_rem_q)
+              texmc_ok_q <= 1'b0;
+            state_q <= StUpdTexMC;
+          end
           StUpdTexMC: begin
-            // memory entry: §12.3 C unbacked backing fails the record;
-            // bound extent = min(buf.size, mem.size - bind_off) with
-            // mem.size <= 32 bits and bind_off <= mem.size (model
-            // _buf_bound_size + the fetch-time UNBACKED gate).  elok ->
-            // record {mh=mem hnd, esz=view_rng, eb=bind_off+view_off,
-            // word3=texdid}
-            if (ot_cpl_i.status != APU_OBJTAB_OK ||
-                ot_cpl_i.entry.kind !=
-                    6'(APU_VN_KIND_VK_DEVICE_MEMORY) ||
-                ot_cpl_i.entry.gen != ud_mgen_q ||
-                ot_cpl_i.entry.aux[63:32] == APU_MEM_UNBACKED ||
-                ot_cpl_i.entry.size[63:32] != 32'h0 ||
-                upd_texboff_q > texmc_msz_w ||
-                64'(upd_texoff_q) + 64'(upd_texrng_q) > texmc_ext_w) begin
+            if (!texmc_ok_q) begin
               upd_elok_q <= 1'b0;
             end else begin
               upd_elok_q <= 1'b1;
@@ -6438,7 +6141,7 @@ module g6lc_apu_vnfront
                            ctx: ctx_i, default: '0};
               ot_ret_q <= StUpdPoisC;
               state_q  <= StOtReq;
-            end else if (32'(upd_i_q) + 32'd1 < op_q.imm[0]) begin
+            end else if (!upd_last_i_q) begin
               upd_i_q   <= upd_i_q + 16'd1;
               upd_h_q   <= '0;
               stg_ret_q <= StUpdHdrC;
@@ -6513,18 +6216,27 @@ module g6lc_apu_vnfront
             cp_dead_q  <= !rsv_ok_q || rsv_dead_q;
             rw_bind_q  <= cp_db_q[15:0];
             rw_i_q     <= '0;
-            row_ret_q  <= StUpdCpGo;
+            row_ret_q  <= StUpdCpGo0a;
             state_q    <= StRowSc;
           end
-          // both rows resolved: bounds-check then copy record beats
+          StUpdCpGo0a: begin
+            updcp_bad_q <= updcp_bad_w;
+            cp_so_sa_q  <= {16'h0, cp_soff_q} + cp_sa_q;
+            cp_do_da_q  <= {16'h0, rw_off_q}  + cp_da_q;
+            state_q     <= StUpdCpGo0;
+          end
+          StUpdCpGo0: begin
+            cp_s0_q <= {5'h0, cp_sbase_q, 2'b00} + (cp_so_sa_q << 5);
+            cp_d0_q <= {5'h0, cp_dbase_q, 2'b00} + (cp_do_da_q << 5);
+            state_q <= StUpdCpGo;
+          end
           StUpdCpGo: begin
-            cp_imm_q <= rw_imm_q;
+            cp_imm_q   <= rw_imm_q;
             cp_doff_q  <= rw_off_q;
             cp_dcnt2_q <= rw_cnt_q;
             if (cp_dead_q) begin
               state_q <= StUpdCpNext;
-            end else if (updcp_bad_w) begin
-              // poison the dst set; the copy writes nothing
+            end else if (updcp_bad_q) begin
               otr_q    <= '{op: APU_OBJTAB_OP_SETAUX,
                            id: {32'h0, rsv_hnd_q},
                            kind: 6'(APU_VN_KIND_VK_DESCRIPTOR_SET),
@@ -6538,12 +6250,9 @@ module g6lc_apu_vnfront
               ent_j_q   <= '0;
               cp_b_q    <= '0;
               ap_we_q   <= 1'b0;
-              ap_addr_q <= {5'h0, cp_sbase_q, 2'b00} +
-                           ((32'(cp_soff_q) + cp_sa_q) << 5);
-              cp_scur_q <= {5'h0, cp_sbase_q, 2'b00} +
-                           ((32'(cp_soff_q) + cp_sa_q) << 5) + 32'd8;
-              cp_dcur_q <= {5'h0, cp_dbase_q, 2'b00} +
-                           ((32'(rw_off_q)  + cp_da_q) << 5);
+              ap_addr_q <= cp_s0_q;
+              cp_scur_q <= cp_s0_q + 32'd8;
+              cp_dcur_q <= cp_d0_q;
               ap_ret_q  <= StUpdCpRC;
               state_q   <= StApReq;
             end
@@ -6603,46 +6312,41 @@ module g6lc_apu_vnfront
           // id resolves through ObjTab, ndyn rides the set's aux) then
           // streams the verbatim dynamic-offset words
           StPayProd: begin
-            if (pay_hres_q) begin
-              // §5a G3b-iii: every produced word resolves the staged
-              // u64 id at 2*send/2*send+1 through ObjTab
-              stg_i_q   <= StgBits'(pay_send_q << 1);
-              stg_ret_q <= StPayResLo;
-              state_q   <= StStgRd;
-            end else if (pay_vb_q && pay_send_q < pay_nset_q) begin
-              // G1c: buffer-handle word — staged buffer id for
-              // binding b sits at words 2b/2b+1
-              stg_i_q   <= StgBits'(pay_send_q << 1);
-              stg_ret_q <= StPayResLo;
-              state_q   <= StStgRd;
-            end else if (pay_vb_q) begin
-              // u64 offset words follow the staged id block
-              stg_i_q   <= StgBits'((pay_nset_q << 1) +
-                                    (pay_send_q - pay_nset_q));
-              stg_ret_q <= StPayCapW;
-              state_q   <= StStgRd;
-            end else if (pay_bind_q && pay_send_q < pay_pbnd_q) begin
-              if (!pay_send_q[0]) begin
-                // even send index = handle word: staged set id for
-                // set s sits at words 2s/2s+1 — send == 2s here
-                stg_i_q   <= StgBits'(pay_send_q);
+            pay_lt_nset_q <= (pay_send_q < pay_nset_q);
+            pay_lt_pbnd_q <= (pay_send_q < pay_pbnd_q);
+            pay_stg_vb_q  <= StgBits'(pay_nset_q) + StgBits'(pay_send_q);
+            pay_stg_bd_q  <= StgBits'({pay_nset_q[StgBits-2:0], 1'b0}) +
+                             (StgBits'(pay_send_q) - StgBits'(pay_pbnd_q));
+            state_q       <= StPayProdGo;
+          end
+          StPayProdGo: begin
+            unique casez ({pay_hres_q, pay_vb_q, pay_bind_q})
+              3'b1zz: begin
+                stg_i_q   <= StgBits'(pay_send_q << 1);
                 stg_ret_q <= StPayResLo;
                 state_q   <= StStgRd;
-              end else begin
-                // odd send index = the set's dynamic-descriptor count
-                pay_word_q <= {27'h0, pay_ndyn_q};
-                state_q    <= pro_ret_q;
               end
-            end else if (pay_bind_q) begin
-              stg_i_q   <= StgBits'((pay_nset_q << 1) +
-                                    (pay_send_q - pay_pbnd_q));
-              stg_ret_q <= StPayCapW;
-              state_q   <= StStgRd;
-            end else begin
-              stg_i_q   <= StgBits'(pay_send_q);
-              stg_ret_q <= StPayCapW;
-              state_q   <= StStgRd;
-            end
+              3'b01z: begin
+                stg_i_q   <= pay_lt_nset_q ? StgBits'(pay_send_q << 1) : pay_stg_vb_q;
+                stg_ret_q <= pay_lt_nset_q ? StPayResLo : StPayCapW;
+                state_q   <= StStgRd;
+              end
+              3'b001: begin
+                if (pay_lt_pbnd_q && pay_send_q[0]) begin
+                  pay_word_q <= {27'h0, pay_ndyn_q};
+                  state_q    <= pro_ret_q;
+                end else begin
+                  stg_i_q   <= pay_lt_pbnd_q ? StgBits'(pay_send_q) : pay_stg_bd_q;
+                  stg_ret_q <= pay_lt_pbnd_q ? StPayResLo : StPayCapW;
+                  state_q   <= StStgRd;
+                end
+              end
+              default: begin
+                stg_i_q   <= StgBits'(pay_send_q);
+                stg_ret_q <= StPayCapW;
+                state_q   <= StStgRd;
+              end
+            endcase
           end
           StPayResLo: begin
             lay_lo_q  <= stg_word_q;
@@ -6690,29 +6394,20 @@ module g6lc_apu_vnfront
 
           // ---- SUBMIT: push, mark PENDING ---------------------------------
           StSubPush: begin
-            if (sub_q.nbufs == 3'd0) begin
-              // all-rejected (or fenceless empty trailing chunk): no
-              // executor record — StDone fails an armed fence via
-              // ex_fence_fail_o exactly as before chunking
-              result_q <= APU_VK_ERROR_UNKNOWN;
-              state_q  <= StRep;
-            end else if (ex_submit_ready_i) begin
-              // §7b exception contract: a partially rejected
-              // submission still runs its resolvable buffers — Mesa's
-              // feedback CB writes the slot the guest polls — but the
-              // reply reports the rejection and StDone fails the
-              // armed fence (DEVICE_LOST surfaces to the app)
-              if (sub_lost_q)
+            unique casez ({(sub_q.nbufs == 3'd0), ex_submit_ready_i})
+              2'b1z: begin
                 result_q <= APU_VK_ERROR_UNKNOWN;
-              pushed_q <= pushed_q + 16'h1;
-              // the armed fence is only handed to the executor by the
-              // LAST chunk — mid-walk pushes keep it armed so a fault
-              // exit before the last chunk still fails it at StDone
-              if (!sub_more_q)
-                sub_armed_q <= 1'b0;
-              are_i_q  <= '0;
-              state_q  <= StSubState;
-            end
+                state_q  <= StRep;
+              end
+              2'b01: begin
+                if (sub_lost_q) result_q <= APU_VK_ERROR_UNKNOWN;
+                pushed_q <= pushed_q + 16'h1;
+                if (!sub_more_q) sub_armed_q <= 1'b0;
+                are_i_q  <= '0;
+                state_q  <= StSubState;
+              end
+              default: ;
+            endcase
           end
           StSubState: begin
             if (are_i_q >= {2'b0, sub_q.nbufs}) begin
@@ -6791,50 +6486,48 @@ module g6lc_apu_vnfront
             end
           end
           StPoolSweep: begin
-            // each iteration consumes exactly one cmdrec completion —
-            // cr_cpl_ready_o is state-gated by pl_sweep_q so a SWEEP
-            // waits while this state detours through the ObjTab
-            // SETSTATE; the interim pdata is only real in a valid
-            // cycle
             if (cr_cpl_valid_i) begin
-              if (cr_cpl_i.status == APU_CMDREC_SWEEP) begin
-                otr_q    <= '{op: APU_OBJTAB_OP_SETSTATE,
-                             id: {32'h0, cr_cpl_i.pdata},
-                             kind: 6'(APU_VN_KIND_VK_COMMAND_BUFFER),
-                             mask: APU_CB_STATE_MASK, value: '0,
-                             default: '0};
-                ot_ret_q <= StPoolSweep;
-                state_q  <= StOtReq;
-              end else if (cr_cpl_i.status == APU_CMDREC_OK) begin
-                pl_sweep_q <= 1'b0;
-                state_q <= StRep;
-              end else begin
-                pl_sweep_q <= 1'b0;
-                result_q <= APU_VK_ERROR_UNKNOWN;
-                state_q  <= StRep;
-              end
+              unique case (cr_cpl_i.status)
+                APU_CMDREC_SWEEP: begin
+                  otr_q    <= '{op: APU_OBJTAB_OP_SETSTATE,
+                               id: {32'h0, cr_cpl_i.pdata},
+                               kind: 6'(APU_VN_KIND_VK_COMMAND_BUFFER),
+                               mask: APU_CB_STATE_MASK, value: '0,
+                               default: '0};
+                  ot_ret_q <= StPoolSweep;
+                  state_q  <= StOtReq;
+                end
+                APU_CMDREC_OK: begin
+                  pl_sweep_q <= 1'b0;
+                  state_q    <= StRep;
+                end
+                default: begin
+                  pl_sweep_q <= 1'b0;
+                  result_q   <= APU_VK_ERROR_UNKNOWN;
+                  state_q    <= StRep;
+                end
+              endcase
             end
           end
           StPoolSweepS: state_q <= StPoolSweep;
-          // DESTROY_POOL stream for vkDestroyCommandPool — interim
-          // SWEEPs need no state write (RETIRE_KIDS sweeps the
-          // entries); the final OK lands the RETIRE_KIDS
           StPoolDes: begin
-            if (cr_cpl_valid_i &&
-                cr_cpl_i.status == APU_CMDREC_SWEEP) begin
-              state_q <= StPoolDes;
-            end else if (cr_cpl_valid_i &&
-                         cr_cpl_i.status == APU_CMDREC_OK) begin
-              pl_sweep_q <= 1'b0;
-              otr_q    <= '{op: APU_OBJTAB_OP_RETIRE_KIDS,
-                           id: {48'h0, ret_poolh_q},
-                           default: '0};
-              ot_ret_q <= StRetKids;
-              state_q  <= StOtReq;
-            end else if (cr_cpl_valid_i) begin
-              pl_sweep_q <= 1'b0;
-              result_q <= APU_VK_ERROR_UNKNOWN;
-              state_q  <= StRep;
+            if (cr_cpl_valid_i) begin
+              unique case (cr_cpl_i.status)
+                APU_CMDREC_SWEEP: state_q <= StPoolDes;
+                APU_CMDREC_OK: begin
+                  pl_sweep_q <= 1'b0;
+                  otr_q      <= '{op: APU_OBJTAB_OP_RETIRE_KIDS,
+                                 id: {48'h0, ret_poolh_q},
+                                 default: '0};
+                  ot_ret_q   <= StRetKids;
+                  state_q    <= StOtReq;
+                end
+                default: begin
+                  pl_sweep_q <= 1'b0;
+                  result_q   <= APU_VK_ERROR_UNKNOWN;
+                  state_q    <= StRep;
+                end
+              endcase
             end
           end
 
@@ -7053,12 +6746,11 @@ module g6lc_apu_vnfront
                   gp_ph_q      <= 5'd1; state_q <= StGpRd;
                 end
               end
-              5'd1: begin  // stage0: VERTEX, or FRAGMENT when stageCount==2
-                if (stg_word_q == 32'd1) begin
+              5'd1: begin
+                if (stg_w_eq1_q) begin
                   gp_has_vs_q <= 1'b1; gp_cur_fs_q <= 1'b0;
                   gp_ph_q <= 5'd2; state_q <= StGpRd;
-                end else if ((stg_word_q == 32'h10) &&
-                             (gp_scnt_q == 2'd2)) begin
+                end else if (stg_w_eq16_q && (gp_scnt_q == 2'd2)) begin
                   gp_has_fs_q <= 1'b1; gp_cur_fs_q <= 1'b1;
                   gp_ph_q <= 5'd2; state_q <= StGpRd;
                 end else begin
@@ -7101,15 +6793,13 @@ module g6lc_apu_vnfront
                 if (stg_word_q == 32'h0) state_q <= StPipeFail;
                 else begin gp_ph_q <= 5'd8; state_q <= StGpRd; end
               end
-              5'd8: begin  // vertexBindingDescriptionCount (0..16)
-                // 0 is legal (a gl_VertexIndex-only VS): the ARRAY
-                // stages no elements, the next word is the attr count
-                if (stg_word_q > 32'd16)
+              5'd8: begin
+                if (stg_w_gt16_q)
                   state_q <= StPipeFail;
                 else begin
                   gp_nbind_q <= 5'(stg_word_q);
                   gp_i_q     <= '0;
-                  gp_ph_q    <= (stg_word_q == 32'h0) ? 5'd12 : 5'd9;
+                  gp_ph_q    <= stg_w_z_q ? 5'd12 : 5'd9;
                   state_q    <= StGpRd;
                 end
               end
@@ -7163,8 +6853,8 @@ module g6lc_apu_vnfront
                   gp_ph_q <= 5'd15; state_q <= StGpRd;
                 end
               end
-              5'd15: begin // format
-                if (!f_vattr_ok(stg_word_q)) state_q <= StPipeFail;
+              5'd15: begin
+                if (!stg_vattr_ok_w) state_q <= StPipeFail;
                 else begin
                   gp_atr_q[gp_i_q[3:0]][19:12] <= stg_word_q[7:0];
                   gp_ph_q <= 5'd16; state_q <= StGpRd;
@@ -7202,23 +6892,23 @@ module g6lc_apu_vnfront
               // scissorCount, pScissors count, 4 VkRect2D words).  The
               // array-count keeps are 0 when the pointers are NULL —
               // legal only for the matching dynamic state.
-              6'd46: begin // pViewportState presence (optional)
-                gp_vpp_q <= (stg_word_q != 32'h0);
-                gp_ph_q  <= (stg_word_q == 32'h0) ? 6'd19 : 6'd47;
+              6'd46: begin
+                gp_vpp_q <= !stg_w_z_q;
+                gp_ph_q  <= stg_w_z_q ? 6'd19 : 6'd47;
                 state_q  <= StGpRd;
               end
-              6'd47: begin // viewportCount (<= maxViewports = 16)
-                if (stg_word_q > 32'd16) state_q <= StPipeFail;
+              6'd47: begin
+                if (stg_w_gt16_q) state_q <= StPipeFail;
                 else begin
                   gp_vp_cnt_q <= stg_word_q[4:0];
                   gp_ph_q <= 6'd48; state_q <= StGpRd;
                 end
               end
-              6'd48: begin // pViewports element count: 0 -> dynamic
-                if (stg_word_q == 32'h0) begin
+              6'd48: begin
+                if (stg_w_z_q) begin
                   gp_vp_n_q <= 5'd0;
                   gp_ph_q  <= 6'd55; state_q <= StGpRd;
-                end else if (stg_word_q > 32'd16) begin
+                end else if (stg_w_gt16_q) begin
                   state_q <= StPipeFail;
                 end else begin
                   gp_vpa_q  <= 1'b1;
@@ -7231,7 +6921,10 @@ module g6lc_apu_vnfront
               // gp_ph_q-49 the field.  Element 0 also lands in gp_vp_q so
               // the single-viewport w34..39 words stay bit-identical.
               6'd49, 6'd50, 6'd51, 6'd52, 6'd53, 6'd54: begin
-                gp_vp_arr_q[gp_vp_i_q][3'(gp_ph_q - 6'd49)] <= stg_word_q;
+                gp_vp_we_q     <= 1'b1;
+                gp_arr_idx_q   <= gp_vp_i_q;
+                gp_arr_fld_q   <= 3'(gp_ph_q - 6'd49);
+                gp_arr_wdata_q <= stg_word_q;
                 if (gp_vp_i_q == 4'd0)
                   gp_vp_q[3'(gp_ph_q - 6'd49)] <= stg_word_q;
                 if (gp_ph_q == 6'd54) begin
@@ -7246,18 +6939,18 @@ module g6lc_apu_vnfront
                 end
                 state_q <= StGpRd;
               end
-              6'd55: begin // scissorCount (<= maxViewports = 16)
-                if (stg_word_q > 32'd16) state_q <= StPipeFail;
+              6'd55: begin
+                if (stg_w_gt16_q) state_q <= StPipeFail;
                 else begin
                   gp_sc_cnt_q <= stg_word_q[4:0];
                   gp_ph_q <= 6'd56; state_q <= StGpRd;
                 end
               end
-              6'd56: begin // pScissors element count: 0 -> dynamic
-                if (stg_word_q == 32'h0) begin
+              6'd56: begin
+                if (stg_w_z_q) begin
                   gp_sc_n_q <= 5'd0;
                   gp_ph_q  <= 6'd19; state_q <= StGpRd;
-                end else if (stg_word_q > 32'd16) begin
+                end else if (stg_w_gt16_q) begin
                   state_q <= StPipeFail;
                 end else begin
                   gp_sca_q  <= 1'b1;
@@ -7266,10 +6959,11 @@ module g6lc_apu_vnfront
                   gp_ph_q   <= 6'd57; state_q <= StGpRd;
                 end
               end
-              // VkRect2D[4] per element: gp_sc_i_q walks the array.
-              // Element 0 also lands in gp_sc_q for the w40..43 words.
               6'd57, 6'd58, 6'd59, 6'd60: begin
-                gp_sc_arr_q[gp_sc_i_q][2'(gp_ph_q - 6'd57)] <= stg_word_q;
+                gp_sc_we_q     <= 1'b1;
+                gp_arr_idx_q   <= gp_sc_i_q;
+                gp_arr_fld_q   <= {1'b0, 2'(gp_ph_q - 6'd57)};
+                gp_arr_wdata_q <= stg_word_q;
                 if (gp_sc_i_q == 4'd0)
                   gp_sc_q[2'(gp_ph_q - 6'd57)] <= stg_word_q;
                 if (gp_ph_q == 6'd60) begin
@@ -7392,18 +7086,19 @@ module g6lc_apu_vnfront
                 gp_ph_q   <= 7'd69; state_q <= StGpRd;
               end
               7'd69, 7'd70, 7'd71, 7'd72, 7'd76, 7'd77, 7'd78, 7'd79: begin
-                // stencil ops, front then back: fail, pass, depthFail, compare
-                if (stg_word_q > 32'd7) state_q <= StPipeFail;
+                if (stg_w_gt7_q) state_q <= StPipeFail;
                 else begin
-                  if (gp_ph_q == 7'd69) gp_sff_q <= stg_word_q[2:0];
-                  if (gp_ph_q == 7'd70) gp_sfp_q <= stg_word_q[2:0];
-                  if (gp_ph_q == 7'd71) gp_sfd_q <= stg_word_q[2:0];
-                  if (gp_ph_q == 7'd72) gp_sfc_q <= stg_word_q[2:0];
-                  if (gp_ph_q == 7'd76) gp_sbf_q <= stg_word_q[2:0];
-                  if (gp_ph_q == 7'd77) gp_sbp_q <= stg_word_q[2:0];
-                  if (gp_ph_q == 7'd78) gp_sbd_q <= stg_word_q[2:0];
-                  if (gp_ph_q == 7'd79) gp_sbc_q <= stg_word_q[2:0];
-                  gp_ph_q <= (gp_ph_q == 7'd79) ? 7'd80 : gp_ph_q + 7'd1;
+                  unique case (gp_ph_q[3:0])
+                    4'd5: gp_sff_q <= stg_word_q[2:0]; // 69 & 15 = 5
+                    4'd6: gp_sfp_q <= stg_word_q[2:0]; // 70 & 15 = 6
+                    4'd7: gp_sfd_q <= stg_word_q[2:0]; // 71 & 15 = 7
+                    4'd8: gp_sfc_q <= stg_word_q[2:0]; // 72 & 15 = 8
+                    4'd12: gp_sbf_q <= stg_word_q[2:0]; // 76 & 15 = 12
+                    4'd13: gp_sbp_q <= stg_word_q[2:0]; // 77 & 15 = 13
+                    4'd14: gp_sbd_q <= stg_word_q[2:0]; // 78 & 15 = 14
+                    default: gp_sbc_q <= stg_word_q[2:0]; // 79 & 15 = 15
+                  endcase
+                  gp_ph_q <= gp_ph_q + 7'd1;
                   state_q <= StGpRd;
                 end
               end
@@ -7442,59 +7137,57 @@ module g6lc_apu_vnfront
                   gp_ph_q  <= 6'd28; state_q <= StGpRd;
                 end
               end
-              6'd28: begin // attachmentCount (0..8)
-                if (stg_word_q > 32'd8) begin
+              6'd28: begin
+                if (stg_w_gt8_q) begin
                   state_q <= StPipeFail;
                 end else begin
                   gp_natt_q <= stg_word_q[3:0];
                   gp_i_q    <= '0;
-                  gp_ph_q   <= (stg_word_q == 32'h0) ? 6'd37 : 6'd29;
+                  gp_ph_q   <= stg_w_z_q ? 6'd37 : 6'd29;
                   state_q   <= StGpRd;
                 end
               end
-              // per-attachment {en, srcC, dstC, opC, srcA, dstA,
-              // opA, mask} -> gp_blend_q packed as apu_rast_blend_t
-              6'd29: begin // blendEnable
-                gp_blend_q[gp_i_q[2:0]][0] <= |stg_word_q;
+              6'd29: begin
+                gp_blend_q[gp_i_q[2:0]][0] <= !stg_w_z_q;
                 gp_ph_q <= 6'd30; state_q <= StGpRd;
               end
-              6'd30: begin // srcColorBlendFactor (0..14)
-                if (stg_word_q > 32'd14) state_q <= StPipeFail;
+              6'd30: begin
+                if (stg_w_gt14_q) state_q <= StPipeFail;
                 else begin
                   gp_blend_q[gp_i_q[2:0]][5:1] <= stg_word_q[4:0];
                   gp_ph_q <= 6'd31; state_q <= StGpRd;
                 end
               end
-              6'd31: begin // dstColorBlendFactor
-                if (stg_word_q > 32'd14) state_q <= StPipeFail;
+              6'd31: begin
+                if (stg_w_gt14_q) state_q <= StPipeFail;
                 else begin
                   gp_blend_q[gp_i_q[2:0]][10:6] <= stg_word_q[4:0];
                   gp_ph_q <= 6'd32; state_q <= StGpRd;
                 end
               end
-              6'd32: begin // colorBlendOp (0..4)
-                if (stg_word_q > 32'd4) state_q <= StPipeFail;
+              6'd32: begin
+                if (stg_w_gt4_q) state_q <= StPipeFail;
                 else begin
                   gp_blend_q[gp_i_q[2:0]][13:11] <= stg_word_q[2:0];
                   gp_ph_q <= 6'd33; state_q <= StGpRd;
                 end
               end
-              6'd33: begin // srcAlphaBlendFactor
-                if (stg_word_q > 32'd14) state_q <= StPipeFail;
+              6'd33: begin
+                if (stg_w_gt14_q) state_q <= StPipeFail;
                 else begin
                   gp_blend_q[gp_i_q[2:0]][18:14] <= stg_word_q[4:0];
                   gp_ph_q <= 6'd34; state_q <= StGpRd;
                 end
               end
-              6'd34: begin // dstAlphaBlendFactor
-                if (stg_word_q > 32'd14) state_q <= StPipeFail;
+              6'd34: begin
+                if (stg_w_gt14_q) state_q <= StPipeFail;
                 else begin
                   gp_blend_q[gp_i_q[2:0]][23:19] <= stg_word_q[4:0];
                   gp_ph_q <= 6'd35; state_q <= StGpRd;
                 end
               end
-              6'd35: begin // alphaBlendOp
-                if (stg_word_q > 32'd4) state_q <= StPipeFail;
+              6'd35: begin
+                if (stg_w_gt4_q) state_q <= StPipeFail;
                 else begin
                   gp_blend_q[gp_i_q[2:0]][26:24] <= stg_word_q[2:0];
                   gp_ph_q <= 6'd36; state_q <= StGpRd;
@@ -7716,15 +7409,7 @@ module g6lc_apu_vnfront
           StGpPayW: begin
             opr_q    <= '{op: APU_OBJPAY_OP_WRITE,
                          addr: op_base_q + 32'(pay_i_q),
-                         wdata: gp_pay_w(pay_i_q[7:0]), default: '0};
-// pragma translate_off
-`ifdef G6LC_APU_DBG_LOST
-            $display("[DBG] vnf gpayw[%0d] @%04x = %08x (fsm=%02x top=%02x na=%0d nb=%0d cull=%0d ff=%0d) t=%0t",
-                     pay_i_q, op_base_q + pay_i_q, gp_pay_w(pay_i_q[7:0]),
-                     gp_fsm_q, gp_top_q, gp_nattr_q, gp_nbind_q,
-                     gp_cull_q, gp_ff_q, $time);
-`endif
-// pragma translate_on
+                         wdata: gp_pay_word_w, default: '0};
             op_ret_q <= StGpPayWd;
             state_q  <= StOpReq;
           end
@@ -7792,24 +7477,31 @@ module g6lc_apu_vnfront
           // unwind ObjTab module pins taken by this element (the
           // ObjPay extent, if any, was already freed at StGpObjC)
           StGpUnr: begin
-            if (gp_refs_q == 2'd0) begin
-              if (!pl_errv_q) begin
-                pl_errv_q <= 1'b1;
-                result_q  <= APU_VK_ERROR_UNKNOWN;
-              end
-              rep_null_mask_q[blob_i_q[4:0]] <= 1'b1;
-              blob_i_q <= blob_i_q + 16'd1;
-              state_q  <= StBlobRd;
+            unpin_hnd_q <= (gp_refs_q == 2'd2) ? gp_mh1_q : gp_mh0_q;
+            pf_act_q    <= (gp_refs_q == 2'd0) ? 2'd0 : 2'd2;
+            state_q     <= StGpUnrGo;
+          end
+          StGpUnrGo: begin
+            if (pf_act_q[1]) begin
+              gp_refs_q   <= gp_refs_q - 2'd1;
+              unpin_ret_q <= StGpUnr;
+              state_q     <= StUnpinGo;
             end else begin
-              otr_q    <= '{op: APU_OBJTAB_OP_UNPIN,
-                           id: {32'h0, gp_refs_q == 2'd2
-                                       ? gp_mh1_q : gp_mh0_q},
-                           kind: 6'(APU_VN_KIND_VK_SHADER_MODULE),
-                           ctx: ctx_i, default: '0};
-              gp_refs_q <= gp_refs_q - 2'd1;
-              ot_ret_q  <= StGpUnr;
-              state_q   <= StOtReq;
+              pl_errv_q <= 1'b1;
+              if (!pl_errv_q) result_q <= APU_VK_ERROR_UNKNOWN;
+              rep_null_set_q <= 1'b1;
+              rep_null_idx_q <= blob_i_q[4:0];
+              blob_i_q       <= blob_i_q + 16'd1;
+              state_q        <= StBlobRd;
             end
+          end
+          StUnpinGo: begin
+            otr_q    <= '{op: APU_OBJTAB_OP_UNPIN,
+                          id: {32'h0, unpin_hnd_q},
+                          kind: 6'(APU_VN_KIND_VK_SHADER_MODULE),
+                          ctx: ctx_i, default: '0};
+            ot_ret_q <= unpin_ret_q;
+            state_q  <= StOtReq;
           end
           StPipeH1: begin
             pl_modid_q[31:0] <= stg_word_q;
@@ -7830,8 +7522,6 @@ module g6lc_apu_vnfront
             state_q   <= StStgRd;
           end
           StPipeH4: begin
-            // no specialization: this word is the layout id low half.
-            // a live pSpecializationInfo starts with mapEntryCount.
             if (!pl_spec_q) begin
               pl_layid_q[31:0] <= stg_word_q;
               pl_sn_q   <= '0;
@@ -7839,15 +7529,14 @@ module g6lc_apu_vnfront
               stg_i_q   <= stg_i_q + 1'b1;
               stg_ret_q <= StPipeLay0;
               state_q   <= StStgRd;
-            end else if (stg_word_q > 32'd32) begin
+            end else if (stg_w_gt32_q) begin
               state_q <= StPipeFail;
             end else begin
               pl_sn_q   <= stg_word_q[5:0];
               pl_si_q   <= '0;
               pl_specb_q <= '0;
               stg_i_q   <= stg_i_q + 1'b1;
-              stg_ret_q <= stg_word_q == 32'h0 ? StPipeSpDs0
-                                               : StPipeSpId;
+              stg_ret_q <= stg_w_z_q ? StPipeSpDs0 : StPipeSpId;
               state_q   <= StStgRd;
             end
           end
@@ -7875,13 +7564,12 @@ module g6lc_apu_vnfront
             end
           end
           StPipeSpSz1: begin
-            if (stg_word_q != 32'h0) begin
+            if (!stg_w_z_q) begin
               state_q <= StPipeFail;
             end else begin
               pl_si_q   <= pl_si_q + 6'd1;
               stg_i_q   <= stg_i_q + 1'b1;
-              stg_ret_q <= (pl_si_q + 6'd1 == pl_sn_q) ? StPipeSpDs0
-                                                       : StPipeSpId;
+              stg_ret_q <= ((pl_si_q + 6'd1) == pl_sn_q) ? StPipeSpDs0 : StPipeSpId;
               state_q   <= StStgRd;
             end
           end
@@ -7906,23 +7594,64 @@ module g6lc_apu_vnfront
             end
           end
           StPipeSpDat: begin
-            // pl_di_q < pl_dn_q <= 16 (dataSize <= 64): a 4-bit index
             pl_data_q[pl_di_q[3:0]] <= stg_word_q;
             if (pl_di_q + 6'd1 == pl_dn_q) begin
-              for (int i = 0; i < 32; i++) begin
-                if (i < 32'(pl_sn_q)) begin
-                  pl_sval_q[i]    <= pl_sval_next_w[i];
-                  pl_sval_hi_q[i] <= pl_sval_hi_next_w[i];
-                end
+              sp_ext_i_q <= '0;
+              if (pl_sn_q == 6'd0) begin
+                stg_i_q   <= stg_i_q + 1'b1;
+                stg_ret_q <= StPipeSpLay;
+                state_q   <= StStgRd;
+              end else begin
+                state_q <= StPipeSpExt0;
               end
-              stg_i_q   <= stg_i_q + 1'b1;
-              stg_ret_q <= StPipeSpLay;
-              state_q   <= StStgRd;
             end else begin
               pl_di_q   <= pl_di_q + 6'd1;
               stg_i_q   <= stg_i_q + 1'b1;
               stg_ret_q <= StPipeSpDat;
               state_q   <= StStgRd;
+            end
+          end
+          StPipeSpExt0: begin
+            automatic logic [6:0] w0i = {1'b0, pl_soff_q[sp_ext_i_q[4:0]][7:2]};
+            automatic logic [6:0] w1i = w0i + 7'd1;
+            automatic logic [6:0] w2i = w0i + 7'd2;
+            sp_w0_q  <= (w0i >= 7'd16) ? 32'h0 : pl_data_q[w0i[3:0]];
+            sp_w1_q  <= (w1i >= 7'd16) ? 32'h0 : pl_data_q[w1i[3:0]];
+            sp_w2_q  <= (w2i >= 7'd16) ? 32'h0 : pl_data_q[w2i[3:0]];
+            sp_shb_q <= pl_soff_q[sp_ext_i_q[4:0]][1:0];
+            sp_sz_q  <= pl_ssz_q[sp_ext_i_q[4:0]];
+            state_q  <= StPipeSpExt;
+          end
+          StPipeSpExt: begin
+            unique case (sp_sz_q)
+              4'd1: begin
+                pl_sval_q[sp_ext_i_q[4:0]]    <= {24'h0, sp_sh96_w[7:0]};
+                pl_sval_hi_q[sp_ext_i_q[4:0]] <= 32'h0;
+              end
+              4'd2: begin
+                pl_sval_q[sp_ext_i_q[4:0]]    <= {16'h0, sp_sh96_w[15:0]};
+                pl_sval_hi_q[sp_ext_i_q[4:0]] <= 32'h0;
+              end
+              4'd4: begin
+                pl_sval_q[sp_ext_i_q[4:0]]    <= sp_sh96_w[31:0];
+                pl_sval_hi_q[sp_ext_i_q[4:0]] <= 32'h0;
+              end
+              4'd8: begin
+                pl_sval_q[sp_ext_i_q[4:0]]    <= sp_sh96_w[31:0];
+                pl_sval_hi_q[sp_ext_i_q[4:0]] <= sp_sh96_w[63:32];
+              end
+              default: begin
+                pl_sval_q[sp_ext_i_q[4:0]]    <= 32'h0;
+                pl_sval_hi_q[sp_ext_i_q[4:0]] <= 32'h0;
+              end
+            endcase
+            if (sp_ext_i_q + 6'd1 >= pl_sn_q) begin
+              stg_i_q   <= stg_i_q + 1'b1;
+              stg_ret_q <= StPipeSpLay;
+              state_q   <= StStgRd;
+            end else begin
+              sp_ext_i_q <= sp_ext_i_q + 6'd1;
+              state_q    <= StPipeSpExt0;
             end
           end
           StPipeSpLay: begin
@@ -8137,39 +7866,31 @@ module g6lc_apu_vnfront
           // ObjTab module pins taken so far unwind first (a compute
           // element holds at most one, a graphics element up to two)
           StPipeFail: begin
-`ifdef G6LC_APU_DBG_LOST
-// pragma translate_off
-            $display("[DBG] pipefail: spec=%0d pin=%0d modh=%08x modid=%016x layid=%016x errv=%0d i=%0d/%0d t=%0t",
-                     pl_spec_q, pl_pin_q, pl_modh_q, pl_modid_q,
-                     pl_layid_q, pl_errv_q, blob_i_q, blob_n_q, $time);
-// pragma translate_on
-`endif
-            if (!pre_gp_q && pl_pin_q) begin
-              otr_q     <= '{op: APU_OBJTAB_OP_UNPIN,
-                            id: {32'h0, pl_modh_q},
-                            kind: 6'(APU_VN_KIND_VK_SHADER_MODULE),
-                            ctx: ctx_i, default: '0};
-              pl_pin_q  <= 1'b0;
-              ot_ret_q  <= StPipeFail;
-              state_q   <= StOtReq;
-            end else if (pre_gp_q && gp_refs_q != 2'd0) begin
-              otr_q     <= '{op: APU_OBJTAB_OP_UNPIN,
-                            id: {32'h0, gp_refs_q == 2'd2
-                                        ? gp_mh1_q : gp_mh0_q},
-                            kind: 6'(APU_VN_KIND_VK_SHADER_MODULE),
-                            ctx: ctx_i, default: '0};
-              gp_refs_q <= gp_refs_q - 2'd1;
-              ot_ret_q  <= StPipeFail;
-              state_q   <= StOtReq;
-            end else begin
-              if (!pl_errv_q) begin
-                pl_errv_q <= 1'b1;
-                result_q  <= APU_VK_ERROR_UNKNOWN;
+            unpin_hnd_q <= pre_gp_q ? ((gp_refs_q == 2'd2) ? gp_mh1_q : gp_mh0_q) : pl_modh_q;
+            unpin_ret_q <= StPipeFail;
+            pf_act_q    <= (!pre_gp_q && pl_pin_q) ? 2'd1
+                         : (pre_gp_q && (gp_refs_q != 2'd0)) ? 2'd2 : 2'd0;
+            state_q     <= StPipeFailGo;
+          end
+          StPipeFailGo: begin
+            unique case (pf_act_q)
+              2'd1: begin
+                pl_pin_q <= 1'b0;
+                state_q  <= StUnpinGo;
               end
-              rep_null_mask_q[blob_i_q[4:0]] <= 1'b1;
-              blob_i_q <= blob_i_q + 16'd1;
-              state_q  <= StBlobRd;
-            end
+              2'd2: begin
+                gp_refs_q <= gp_refs_q - 2'd1;
+                state_q   <= StUnpinGo;
+              end
+              default: begin
+                pl_errv_q <= 1'b1;
+                if (!pl_errv_q) result_q <= APU_VK_ERROR_UNKNOWN;
+                rep_null_set_q <= 1'b1;
+                rep_null_idx_q <= blob_i_q[4:0];
+                blob_i_q       <= blob_i_q + 16'd1;
+                state_q        <= StBlobRd;
+              end
+            endcase
           end
 
           // ---- G3b-ii: retire continuations ----------------------------
@@ -8180,7 +7901,7 @@ module g6lc_apu_vnfront
           // residency
           StRetLazyC: begin
             if (ot_cpl_i.status != APU_OBJTAB_OK) begin
-              result_q <= err_of(ot_cpl_i.status);
+              result_q <= otc_err_q;
               state_q  <= StRep;
             end else if (ot_cpl_i.entry.pins != 8'h0) begin
               // zombie: extent + residency release rides the last
@@ -8252,7 +7973,7 @@ module g6lc_apu_vnfront
 // pragma translate_on
 `endif
             if (ot_cpl_i.status != APU_OBJTAB_OK) begin
-              result_q <= err_of(ot_cpl_i.status);
+              result_q <= otc_err_q;
               state_q  <= StRep;
             end else begin
               unp_ret_q <= StRetPNext;
@@ -8354,16 +8075,17 @@ module g6lc_apu_vnfront
           //      7=arrayLayers 8=samples 9=tiling 10=usage 11=sharing
           // 1D: h=1,d=1,w<=4096.  2D: d=1, w/h<=4096.  3D: arrayLayers=1,
           // w/h/d<=256, depth stored as the layer count.
+          StImgCk0: begin
+            img_bad_q <= !imgck_dimok_w || !img_smp_ok_w || !img_smp_dimok_w ||
+                         (op_q.imm[6] < 32'd1) || (op_q.imm[6] > {27'h0, imgck_mcap_w}) ||
+                         !imgck_usage_ok_w;
+            state_q   <= StImgCk;
+          end
           StImgCk: begin
-            if (f_img_fmt(op_q.imm[2]) == APU_IMG_FMT_NONE) begin
+            if (img_fmt_imm2_w == APU_IMG_FMT_NONE) begin
               result_q <= APU_VK_ERROR_FORMAT_NOT_SUPPORTED;
               state_q  <= StRep;
-            end else if (!imgck_dimok_w ||
-                         !img_smp_ok_w || !img_smp_dimok_w ||
-                         op_q.imm[6] < 32'd1 ||
-                         op_q.imm[6] > 32'(imgck_mcap_w) ||
-                         !f_vn_usage_ok(op_q.imm[2], op_q.imm[9], op_q.imm[10])
-                        ) begin
+            end else if (img_bad_q) begin
               result_q <= APU_VK_ERROR_FEATURE_NOT_PRESENT;
               state_q  <= StRep;
             end else begin
@@ -8378,34 +8100,38 @@ module g6lc_apu_vnfront
               imw_fmt_q <= f_img_fmt(op_q.imm[2]);
               imw_smp_q <= img_smp_w;
               imw_ret_q <= StAllocGo;
-              state_q   <= StImgMip;
+              state_q   <= StImgMip0;
             end
           end
-          // one mip level per cycle; captures off/pitch/dims at imw_tgt_q
-          StImgMip: begin
+          StImgMip0: begin
+            imw_plane_q  <= imw_plane_w;
+            imw_m_last_q <= ((imw_m_q + 5'd1) >= imw_nm_q);
+            imw_m_hit_q  <= (imw_m_q == imw_tgt_q);
             if (imw_m_q == imw_tgt_q) begin
               imw_off_q <= imw_acc_q;
               imw_pit_q <= imw_pt_w;
               imw_wm_q  <= imw_wm_w;
               imw_hm_q  <= imw_hm_w;
             end
-            if (imw_m_q + 5'd1 >= imw_nm_q) begin
-              imw_lay_q <= imw_acc_q + imw_plane_w;
+            state_q <= StImgMip;
+          end
+          StImgMip: begin
+            if (imw_m_last_q) begin
+              imw_lay_q <= imw_acc_q + imw_plane_q;
               state_q   <= imw_ret_q;
             end else begin
-              imw_acc_q <= imw_acc_q + imw_plane_w;
+              imw_acc_q <= imw_acc_q + imw_plane_q;
               imw_m_q   <= imw_m_q + 5'd1;
+              state_q   <= StImgMip0;
             end
           end
           // image post-alloc: aux[63:32] = {usage,layers,mips,fmt}.
           // 3D stores depth in the layer field.  state[20:19] = imageType,
           // state[18:0] = layer_bytes>>6.
           StImgAuxH: begin
-            // aux[53:45] keeps layers[8:0]; layers[11:9] moves to
-            // state[23:21] in StImgState (12-bit maxImageArrayLayers).
             auxhi_val_q <= {10'(op_q.imm[10]), 9'(iml_ly_w),
                             5'(op_q.imm[6]),
-                            f_img_fmt(op_q.imm[2])};
+                            img_fmt_imm2_w};
             auxhi_ret_q <= StImgState;
             state_q     <= StAuxSet;
           end
@@ -8428,91 +8154,68 @@ module g6lc_apu_vnfront
           // ent_q = watched image entry.  imm: 1=viewType 2=format
           // 3..6=swizzle r/g/b/a 7=aspect 8=baseMip 9=levelCount
           // 10=baseLayer 11=layerCount (VK_REMAINING_* = all-ones)
+          StImgVwCk0: begin
+            ivw_bad0_q <= (ivw_vdim_w == 3'd7) || !ivw_compat_w || !ivw_aspok_w ||
+                          (op_q.imm[3] > 32'd6) || (op_q.imm[4] > 32'd6) ||
+                          (op_q.imm[5] > 32'd6) || (op_q.imm[6] > 32'd6);
+            ivw_bad1_q <= (img_fmt_imm2_w == APU_IMG_FMT_NONE) ||
+                          (img_fmt_imm2_w != ent_q.aux[39:32]);
+            ivw_bad2_q <= (op_q.imm[8] >= {27'h0, ivw_imips_w}) || (ivw_lc_w == 32'h0) ||
+                          ((op_q.imm[8] + ivw_lc_w) > {27'h0, ivw_imips_w}) ||
+                          (op_q.imm[10] >= {20'h0, ivw_ilays_w}) || (ivw_ac_w == 32'h0) ||
+                          ((op_q.imm[10] + ivw_ac_w) > {20'h0, ivw_ilays_w});
+            state_q <= StImgVwCk;
+          end
           StImgVwCk: begin
-            if (ivw_vdim_w == 3'd7 ||
-                !f_view_compat(ent_q.state[20:19], ivw_vdim_w,
-                               op_q.imm[10], ivw_ac_w, 32'(ivw_ilays_w)) ||
-                !ivw_aspok_w ||
-                op_q.imm[3] > 32'd6 || op_q.imm[4] > 32'd6 ||
-                op_q.imm[5] > 32'd6 || op_q.imm[6] > 32'd6) begin
+            if (ivw_bad0_q) begin
               result_q <= APU_VK_ERROR_FEATURE_NOT_PRESENT;
               state_q  <= StRep;
-            end else if (f_img_fmt(op_q.imm[2]) == APU_IMG_FMT_NONE ||
-                         f_img_fmt(op_q.imm[2]) != ent_q.aux[39:32]) begin
-              result_q <= APU_VK_ERROR_FORMAT_NOT_SUPPORTED;
-              state_q  <= StRep;
-            end else if (op_q.imm[8] >= 32'(ivw_imips_w) || ivw_lc_w == 32'h0 ||
-                         op_q.imm[8] + ivw_lc_w > 32'(ivw_imips_w) ||
-                         op_q.imm[10] >= 32'(ivw_ilays_w) || ivw_ac_w == 32'h0 ||
-                         op_q.imm[10] + ivw_ac_w > 32'(ivw_ilays_w)) begin
+            end else if (ivw_bad1_q || ivw_bad2_q) begin
               result_q <= APU_VK_ERROR_FORMAT_NOT_SUPPORTED;
               state_q  <= StRep;
             end else begin
-              vw_lvl_q <= 4'(ivw_lc_w);
+              vw_lvl_q <= ivw_lc_w[3:0];
               vw_lay_q <= ivw_vdim_w == 3'd4 ? ivw_ilays_w :
-                          ivw_vdim_w == 3'd5 ? 12'd6 : 12'(ivw_ac_w);
+                          ivw_vdim_w == 3'd5 ? 12'd6 : ivw_ac_w[11:0];
               state_q  <= StAllocGo;
             end
           end
           StImgVwAuxH: begin
-            // aux[58:56]=dim [55:46]=layerCount[9:0] [45:36]=baseLayer[9:0]
-            // [35:32]=levelCount; the high bits ride the former 5'h0 spare:
-            // aux[63:62]=layerCount[11:10], aux[61]=baseLayer[10],
-            // aux[60:59]=spare — low-field positions unchanged.
             auxhi_val_q <= {vw_lay_q[11:10], op_q.imm[10][10], 2'h0,
-                            f_view_dim(op_q.imm[1]),
+                            ivw_dim_imm1_w,
                             vw_lay_q[9:0], op_q.imm[10][9:0], vw_lvl_q};
             auxhi_ret_q <= StRep;
             state_q     <= StAuxSet;
           end
 
-          // ---- §12.3 C/5b: sampler create --------------------------------
-          // imm: 1=mag 2=min 3=mipmap 4..6=addrU/V/W 7=bias(f32)
-          // 8=anisoEn 10=cmpEn 11=cmpOp 12=minLod 13=maxLod
-          // 14=borderColor 15=unnormCoords
-          StSamCk: begin
-// pragma translate_off
-`ifdef G6LC_APU_DBG_LOST
-            $display("[DBG] vnf samck: ctype=%08x imm1=%0d imm2=%0d imm4=%0d imm14=%0d imm15=%0d t=%0t",
-                     op_q.cmd_type, op_q.imm[1], op_q.imm[2], op_q.imm[4],
-                     op_q.imm[14], op_q.imm[15], $time);
-`endif
-// pragma translate_on
-            if (op_q.imm[1] > 32'd1 || op_q.imm[2] > 32'd1 ||
-                op_q.imm[3] > 32'd1 || op_q.imm[8] > 32'd1 ||
-                op_q.imm[11] > 32'd7 || op_q.imm[14] > 32'd5) begin
-              result_q <= APU_VK_ERROR_FEATURE_NOT_PRESENT;
-              state_q  <= StRep;
-            end else if (op_q.imm[4] > 32'd4 || op_q.imm[5] > 32'd4 ||
-                         op_q.imm[6] > 32'd4 ||
-                         (op_q.imm[15] != 32'h0 &&
+          StSamCk0: begin
+            sam_bad0_q <= (op_q.imm[1] > 32'd1) || (op_q.imm[2] > 32'd1) ||
+                          (op_q.imm[3] > 32'd1) || (op_q.imm[8] > 32'd1) ||
+                          (op_q.imm[11] > 32'd7) || (op_q.imm[14] > 32'd5) ||
+                          (op_q.imm[4] > 32'd4) || (op_q.imm[5] > 32'd4) ||
+                          (op_q.imm[6] > 32'd4);
+            sam_bad1_q <= (op_q.imm[15] != 32'h0) &&
                           (op_q.imm[1] != op_q.imm[2] ||
                            op_q.imm[3] != 32'h0 || op_q.imm[8] != 32'h0 ||
                            op_q.imm[10] != 32'h0 ||
                            (op_q.imm[4] != 32'd2 && op_q.imm[4] != 32'd3) ||
-                           (op_q.imm[5] != 32'd2 && op_q.imm[5] != 32'd3)))) begin
-              // unnormalized coords need mag==min, NEAREST mipmap, no
-              // aniso/compare and CLAMP_TO_EDGE/BORDER U+V (Vulkan 1.0
-              // VUIDs); MIRROR_CLAMP_TO_EDGE (4) stays admitted
+                           (op_q.imm[5] != 32'd2 && op_q.imm[5] != 32'd3));
+            sam_w1_pre_q <= {7'h0, op_q.imm[7][31], sam_q44_b_w, sam_q44_hi_w, sam_q44_lo_w};
+            state_q <= StSamCk;
+          end
+          StSamCk: begin
+            if (sam_bad0_q || sam_bad1_q) begin
               result_q <= APU_VK_ERROR_FEATURE_NOT_PRESENT;
               state_q  <= StRep;
             end else begin
-              // record +20..+27: word0 {mag[1:0],min[3:2],mm[4],
-              // addrU[7:5],addrV[10:8],addrW[13:11],border[16:14],
-              // {cmpEn,cmpOp}[20:17],unnorm[21]}; word1 {minLod[7:0](q4.4),
-              // maxLod[15:8](q4.4),bias[24:16](sign+4.4)}
               sam_w0_q <= {10'h0, (op_q.imm[15] != 32'h0),
                            4'({op_q.imm[10][0], op_q.imm[11][2:0]}),
                            3'(op_q.imm[14]), 3'(op_q.imm[6]),
                            3'(op_q.imm[5]), 3'(op_q.imm[4]),
                            1'(op_q.imm[3]), 2'(op_q.imm[2]),
                            2'(op_q.imm[1])};
-              sam_w1_q <= {7'h0,
-                           {op_q.imm[7][31],
-                            f_f32_q44({1'b0, op_q.imm[7][30:0]})},
-                           f_f32_q44(op_q.imm[13]),
-                           f_f32_q44(op_q.imm[12])};
-              state_q <= StAllocGo;
+              sam_w1_q <= sam_w1_pre_q;
+              state_q  <= StAllocGo;
             end
           end
           StSamAuxH: begin
@@ -8543,26 +8246,27 @@ module g6lc_apu_vnfront
                             id: {48'h0, ent_q.bind_mem[15:0]},
                             kind: 6'(APU_VN_KIND_VK_DEVICE_MEMORY),
                             default: '0};
-              ot_ret_q <= StBufVwMC;
+              ot_ret_q <= StBufVwMC0;
               state_q  <= StOtReq;
             end
           end
+          StBufVwMC0: begin
+            bvw_ok0_q  <= bvw_memok_w;
+            bvw_bad1_q <= (bvw_did_q == 8'hFF) || (bvw_off_w > bvw_ext_w) ||
+                          (bvw_rng_w == 64'h0) || (bvw_rng_w > (bvw_ext_w - bvw_off_w)) || bvw_abad_w;
+            bvw_off_q  <= bvw_off_w[31:0];
+            bvw_rng_q  <= bvw_rng_w[31:0];
+            state_q    <= StBufVwMC;
+          end
           StBufVwMC: begin
-            // ot_cpl_i.entry = bound VkDeviceMemory.  _buf_bound_size:
-            // valid iff mem is a DEVICE_MEMORY whose gen still owns the
-            // slot, mem.size fits u32 and bind_off <= mem.size — NO
-            // UNBACKED gate (lazy type-1 memory is still bound).
-            if (!bvw_memok_w) begin
+            if (!bvw_ok0_q) begin
               result_q <= APU_VK_ERROR_UNKNOWN;
               state_q  <= StRep;
-            end else if (bvw_did_q == 8'hFF || bvw_off_w > bvw_ext_w ||
-                         bvw_rng_w == 64'h0 || bvw_rng_w > (bvw_ext_w - bvw_off_w) || bvw_abad_w) begin
+            end else if (bvw_bad1_q) begin
               result_q <= APU_VK_ERROR_FORMAT_NOT_SUPPORTED;
               state_q  <= StRep;
             end else begin
-              bvw_off_q <= bvw_off_w[31:0];
-              bvw_rng_q <= bvw_rng_w[31:0];
-              state_q   <= StAllocGo;
+              state_q  <= StAllocGo;
             end
           end
           StBufVwAuxH: begin
@@ -8576,70 +8280,64 @@ module g6lc_apu_vnfront
           // ent_q = image; imm: 0=aspect 1=mipLevel 2=arrayLayer.
           // Reply VkSubresourceLayout {offset,size,rowPitch,arrayPitch,
           // depthPitch} = 10 words of exec_w
+          StImgSubRep0: begin
+            exec_w_q     <= EXEC_W_ZERO;
+            imsub_zero_q <= (op_q.imm[0] != 32'd1) ||
+                            (op_q.imm[1] >= {27'h0, ent_q.aux[44:40]}) ||
+                            (op_q.imm[2] >= {20'h0, img_ly_w});
+            imsub_off_q  <= imw_lay_off_w + imw_off_q;
+            imsub_sz_q   <= imw_plane_w << imw_smp_q;
+            imsub_dp_q   <= (ent_q.state[20:19] == 2'd2) ? imw_lstride_w : imw_plane_w;
+            state_q      <= StImgSubRep;
+          end
           StImgSubRep: begin
-            exec_w_q <= EXEC_W_ZERO;
-            if (op_q.imm[0] != 32'd1 ||
-                op_q.imm[1] >= 32'({27'h0, ent_q.aux[44:40]}) ||
-                op_q.imm[2] >= 32'(img_ly_w)) begin
-              result_q <= APU_VK_SUCCESS;   // out-of-range: zero layout
-              state_q  <= StRep;
-            end else begin
-              exec_w_q[0*32 +: 32] <= imw_lay_off_w + imw_off_q;
-              // size = this mip's bytes across all samples
-              // (imw_plane_w<<samples); samples=0 -> single-sample.
-              exec_w_q[2*32 +: 32] <= imw_plane_w << imw_smp_q;
+            if (!imsub_zero_q) begin
+              exec_w_q[0*32 +: 32] <= imsub_off_q;
+              exec_w_q[2*32 +: 32] <= imsub_sz_q;
               exec_w_q[4*32 +: 32] <= imw_pit_q;
-              // arrayPitch/depthPitch are per-array-layer strides, so
-              // they include the MSAA sample count (imw_lstride_w).
               exec_w_q[6*32 +: 32] <= imw_lstride_w;
-              // 3D slices are stored as layers of a full mip chain, so
-              // the slice stride is the layer stride.  1D/2D keep the
-              // per-sample plane.
-              exec_w_q[8*32 +: 32] <= ent_q.state[20:19] == 2'd2
-                  ? imw_lstride_w : imw_plane_w;
-              result_q <= APU_VK_SUCCESS;
-              state_q  <= StRep;
+              exec_w_q[8*32 +: 32] <= imsub_dp_q;
             end
+            result_q <= APU_VK_SUCCESS;
+            state_q  <= StRep;
           end
 
-          // ---- vkGetQueryPoolResults (ExecQueryRes) -------------------
-          // ent_q is the queryPool (watch_q = 2nd LOOKUP).  StQryGo
-          // validates flags/geometry/size and sizes the record; the walk
-          // then reads each slot's availability word + counter words
-          // with single-word OP_READ fetches (vnfront has no multi-
-          // completion consume path, so READN is not used) and formats
-          // u64 lo/hi pairs into exec_w_q for the generated REXBUF reply.
-          // WAIT re-walks until every slot publishes availability.
+          StQryGo0a: begin
+            gq_nc_q      <= 8'(gq_ncv_w);
+            gq_packed_q  <= gq_psz_w[31:0];
+            gq_needed_q  <= gq_need_w[31:0];
+            gq_end_idx_q <= {1'b0, gq_first_q} + {1'b0, gq_count_q};
+            qry_bad0_q   <= ((gq_flags_q & ~32'hF) != 32'h0) ||
+                            (gq_ptype_q == 8'd2 && gq_flags_q[2]);
+            qry_bad1_q   <= (gq_ptype_q > 8'd2) || (gq_psz_w < {32'h0, gq_recb_w}) ||
+                            (gq_need_w > 64'(32'((APU_VN_EXEC_WORDS - 1) * 4))) ||
+                            (gq_count_q > 32'd1 &&
+                             (gq_flags_q[0] ? (gq_psz_w[2:0] != 3'h0) : (gq_psz_w[1:0] != 2'h0)));
+            state_q <= StQryGo0;
+          end
+          StQryGo0: begin
+            if ((gq_end_idx_q > {1'b0, gq_pool_q}) || (gq_dsize_q < gq_need_w))
+              qry_bad1_q <= 1'b1;
+            state_q <= StQryGo;
+          end
           StQryGo: begin
-            // counters per query: a statistics pool returns one u64 per
-            // enabled statistic in spec order — the four implemented
-            // bits {0,1,2,7} that cmdexec's StQryEndD compacts into
-            // words[1..nc]; occlusion/timestamp return a single u64.
-            gq_nc_q     <= 8'(gq_ncv_w);
-            gq_packed_q <= 32'(gq_psz_w[31:0]);
-            if ((gq_flags_q & ~32'hF) != 32'h0 ||
-                (gq_ptype_q == 8'd2 && gq_flags_q[2])) begin
+            if (qry_bad0_q) begin
               result_q <= APU_VK_ERROR_FEATURE_NOT_PRESENT;
               exec_w_q[0*32 +: 32] <= 32'h0;
               state_q  <= StRep;
-            end else if (gq_ptype_q > 8'd2 || gq_psz_w < {32'h0, gq_recb_w} ||
-                         (gq_count_q > 32'd1 &&
-                          (gq_flags_q[0] ? (gq_psz_w[2:0] != 3'h0)
-                                         : (gq_psz_w[1:0] != 2'h0))) ||
-                         64'({32'h0, gq_first_q}) + 64'(gq_count_q) >
-                             64'(gq_pool_q) ||
-                         gq_dsize_q < gq_need_w ||
-                         gq_need_w > 64'(32'((APU_VN_EXEC_WORDS - 1) * 4))) begin
+            end else if (qry_bad1_q) begin
               result_q <= APU_VK_ERROR_VALIDATION_FAILED;
               exec_w_q[0*32 +: 32] <= 32'h0;
               state_q  <= StRep;
             end else begin
-              exec_w_q <= EXEC_W_ZERO;
-              exec_w_q[0*32 +: 32] <= gq_need_w[31:0];
-              gq_needed_q <= gq_need_w[31:0];
-              gq_ew_q     <= 32'd1;
-              state_q     <= (gq_count_q == 32'h0) ? StQryEnd : StQryRd;
+              gq_ew_q <= 32'd1;
+              state_q <= StQryClr;
             end
+          end
+          StQryClr: begin
+            exec_w_q             <= EXEC_W_ZERO;
+            exec_w_q[0*32 +: 32] <= gq_needed_q;
+            state_q              <= (gq_count_q == 32'h0) ? StQryEnd0 : StQryRd;
           end
           // fetch slot word gq_rd_q of query (firstQuery+qi): word0 is
           // availability, words1..nc are the u32 counter deltas
@@ -8713,14 +8411,15 @@ module g6lc_apu_vnfront
             gq_av_q <= 1'b0;
             gq_ct_q <= '0;
             state_q <= (gq_qi_q + 32'd1 >= gq_count_q)
-                        ? StQryEnd : StQryRd;
+                        ? StQryEnd0 : StQryRd;
           end
-          // all slots walked: WAIT re-polls while any is unavailable,
-          // else report OK / NOT_READY per the availability seen —
-          // PARTIAL (flags&4) reports SUCCESS with zeros for the
-          // unpublished slots instead of NOT_READY.
+          StQryEnd0: begin
+            gq_wait_agn_q <= gq_flags_q[1] && gq_notready_q;
+            gq_end_res_q  <= (gq_notready_q && !gq_flags_q[2]) ? APU_VK_NOT_READY : APU_VK_SUCCESS;
+            state_q       <= StQryEnd;
+          end
           StQryEnd: begin
-            if (gq_flags_q[1] && gq_notready_q) begin
+            if (gq_wait_agn_q) begin
               gq_qi_q       <= '0;
               gq_rd_q       <= '0;
               gq_ew_q       <= 32'd1;
@@ -8729,8 +8428,7 @@ module g6lc_apu_vnfront
               gq_notready_q <= 1'b0;
               state_q       <= StQryRd;
             end else begin
-              result_q <= (gq_notready_q && !gq_flags_q[2])
-                          ? APU_VK_NOT_READY : APU_VK_SUCCESS;
+              result_q <= gq_end_res_q;
               state_q  <= StRep;
             end
           end
@@ -8756,14 +8454,8 @@ module g6lc_apu_vnfront
           end
           // vkGetBufferDeviceAddress memory READSLOT completion
           StBdaMemC: begin
-            if (ot_cpl_i.status == APU_OBJTAB_OK &&
-                ot_cpl_i.entry.aux[63:32] != APU_MEM_UNBACKED) begin
-              exec_w_q[0*32 +: 32] <= ot_cpl_i.entry.aux[63:32] + bda_boff_q;
-              exec_w_q[1*32 +: 32] <= 32'h0000_0001;
-            end else begin
-              exec_w_q[0*32 +: 32] <= 32'h0;
-              exec_w_q[1*32 +: 32] <= 32'h0;
-            end
+            exec_w_q[0*32 +: 32] <= otc_bda_ok_q ? otc_bda_sum_q : 32'h0;
+            exec_w_q[1*32 +: 32] <= otc_bda_ok_q ? 32'h0000_0001 : 32'h0;
             state_q <= StRep;
           end
           // vkSignalSemaphore: read staged {sem_lo, sem_hi, val_lo, val_hi}
@@ -8806,12 +8498,67 @@ module g6lc_apu_vnfront
             state_q     <= StAuxSet;
           end
           // vkGetDeviceImageMemoryRequirements reply after StImgMip
+          StDevImgReq0: begin
+            dimg_p0a_q <= (dimg_lays_w[0] ? imw_lstride_w        : 32'h0) +
+                          (dimg_lays_w[1] ? (imw_lstride_w << 1) : 32'h0);
+            dimg_p0b_q <= (dimg_lays_w[2] ? (imw_lstride_w << 2) : 32'h0) +
+                          (dimg_lays_w[3] ? (imw_lstride_w << 3) : 32'h0);
+            dimg_p1a_q <= (dimg_lays_w[4] ? (imw_lstride_w << 4) : 32'h0) +
+                          (dimg_lays_w[5] ? (imw_lstride_w << 5) : 32'h0);
+            dimg_p1b_q <= (dimg_lays_w[6] ? (imw_lstride_w << 6) : 32'h0) +
+                          (dimg_lays_w[7] ? (imw_lstride_w << 7) : 32'h0);
+            dimg_p2a_q <= (dimg_lays_w[8]  ? (imw_lstride_w << 8)  : 32'h0) +
+                          (dimg_lays_w[9]  ? (imw_lstride_w << 9)  : 32'h0);
+            dimg_p2b_q <= (dimg_lays_w[10] ? (imw_lstride_w << 10) : 32'h0) +
+                          (dimg_lays_w[11] ? (imw_lstride_w << 11) : 32'h0);
+            state_q    <= StDevImgReqRep;
+          end
           StDevImgReqRep: begin
-            exec_w_q[0*32 +: 32] <= f_mul12_32(imw_lstride_w, dimg_lays_w[11:0]);
+            exec_w_q[0*32 +: 32] <= ((dimg_p0a_q + dimg_p0b_q) + (dimg_p1a_q + dimg_p1b_q)) +
+                                    (dimg_p2a_q + dimg_p2b_q);
             exec_w_q[1*32 +: 32] <= 32'h0;
             exec_w_q[2*32 +: 32] <= 32'd64;
             exec_w_q[3*32 +: 32] <= 32'h0;
             exec_w_q[4*32 +: 32] <= 32'd3;
+            state_q <= StRep;
+          end
+          StImgFmtWalk0: begin
+            ifmt_act_q <= (ifmt_i_q >= op_q.chain_n) ? 2'd0
+                        : (chain_st[ifmt_i_q[2:0]] == APU_VN_STYPE_VK_EXTERNAL_IMAGE_FORMAT_PROPERTIES) ? 2'd1
+                        : (chain_st[ifmt_i_q[2:0]] == APU_VN_STYPE_VK_SAMPLER_YCBCR_CONVERSION_IMAGE_FORMAT_PROPERTIES) ? 2'd2
+                        : 2'd0;
+            state_q <= StImgFmtWalk;
+          end
+          StImgFmtWalk: begin
+            unique case (ifmt_act_q)
+              2'd1: begin
+                exec_w_q[(ifmt_wp_q + 5'd0)*32 +: 32] <= 32'd3;
+                exec_w_q[(ifmt_wp_q + 5'd1)*32 +: 32] <= 32'd1;
+                exec_w_q[(ifmt_wp_q + 5'd2)*32 +: 32] <= 32'd1;
+                ifmt_wp_q <= ifmt_wp_q + 5'd3;
+              end
+              2'd2: begin
+                exec_w_q[ifmt_wp_q*32 +: 32] <= 32'h0;
+                ifmt_wp_q <= ifmt_wp_q + 5'd1;
+              end
+              default: ;
+            endcase
+            if (ifmt_i_q == 4'd0) begin
+              state_q <= StImgFmtTail;
+            end else begin
+              ifmt_i_q <= ifmt_i_q - 4'd1;
+              state_q  <= StImgFmtWalk0;
+            end
+          end
+          StImgFmtTail: begin
+            exec_w_q[(ifmt_wp_q + 5'd0)*32 +: 32] <= (op_q.imm[1] == 32'd2) ? 32'd256 : 32'd4096;
+            exec_w_q[(ifmt_wp_q + 5'd1)*32 +: 32] <= (op_q.imm[1] == 32'd0) ? 32'd1 : (op_q.imm[1] == 32'd2) ? 32'd256 : 32'd4096;
+            exec_w_q[(ifmt_wp_q + 5'd2)*32 +: 32] <= (op_q.imm[1] == 32'd2) ? 32'd256 : 32'd1;
+            exec_w_q[(ifmt_wp_q + 5'd3)*32 +: 32] <= (op_q.imm[1] == 32'd2) ? 32'd9   : 32'd13;
+            exec_w_q[(ifmt_wp_q + 5'd4)*32 +: 32] <= (op_q.imm[1] == 32'd2) ? 32'd1   : 32'd256;
+            exec_w_q[(ifmt_wp_q + 5'd5)*32 +: 32] <= 32'd1;
+            exec_w_q[(ifmt_wp_q + 5'd6)*32 +: 32] <= 32'h0200_0000;
+            exec_w_q[(ifmt_wp_q + 5'd7)*32 +: 32] <= 32'h0;
             state_q <= StRep;
           end
 
@@ -8986,7 +8733,7 @@ module g6lc_apu_vnfront
         if (s inside {
                       StOpReq, StOpCpl, StStgRd, StStgCap, StPayAlcCpl, StPayLoop,
                       StPayNext, StPayWr, StAuxSet, StAuxHiCpl, StAuxLo, StAuxLoCpl,
-                      StStSet, StStSetCpl, StApReq, StApCpl, StPayProd, StPayResLo,
+                      StStSet, StStSetCpl, StApReq, StApCpl, StPayProd, StPayProdGo, StPayResLo,
                       StPayResHi, StPayResCpl, StPayCapW, StPaySend
                       }) return VF_PAY;
         if (s inside {

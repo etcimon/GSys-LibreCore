@@ -167,6 +167,7 @@ class Model:
         self.cmd_info = {}
         self.profile_words_pool = []
         self.profile_words_idx = {}
+        self.profile_lane_words = {}
         self.cur_transport = False
         # §7b keep-lists: profile['keep'][cmd]['fields'] is a list of
         # dotted member paths (pointer hops transparent, struct-array
@@ -1126,6 +1127,7 @@ class Model:
 
     def reply_body(self, ty):
         """Body of a reply out-struct: RCONST profile block or REXEC."""
+        body_ty = ty
         words = self.profile_words(ty)
         if words is None:
             # *2 wrappers ({sType,pNext,single member}) around a
@@ -1134,9 +1136,10 @@ class Model:
                    if v.name not in ('sType', 'pNext')]
             if len(mem) == 1 and mem[0].ty.base.category in (
                     vkxml.VkType.STRUCT, vkxml.VkType.UNION):
-                words = self.profile_words(mem[0].ty.base)
+                body_ty = mem[0].ty.base
+                words = self.profile_words(body_ty)
         if words is not None:
-            idx = self.profile_block(words)
+            idx = self.profile_block(words, body_ty)
             return [['RCONST', 0, (idx | (len(words) << 16)), ty.name]]
         n = self.struct_words(ty)
         if n is None:
@@ -1261,14 +1264,22 @@ class Model:
             self.zero_member_words(var, out)
         return out
 
-    def profile_block(self, words):
-        key = tuple(words)
+    def profile_block(self, words, ty):
+        # Intern by both supported variants: unrelated constants may
+        # match the default profile but not its four-lane specialization.
+        four = self.profile_words(ty, lanes=4)
+        eight = self.profile_words(ty, lanes=8)
+        key = tuple(zip(words, four, eight, strict=True))
         if key not in self.profile_words_idx:
-            self.profile_words_idx[key] = len(self.profile_words_pool)
+            base = len(self.profile_words_pool)
+            self.profile_words_idx[key] = base
             self.profile_words_pool.extend(words)
+            for i, (_, a, b) in enumerate(key):
+                if a != b:
+                    self.profile_lane_words[base + i] = (a, b)
         return self.profile_words_idx[key]
 
-    def profile_words(self, ty):
+    def profile_words(self, ty, *, lanes=None):
         p = self.profile
         name = ty.name
         if name == 'VkPhysicalDeviceFeatures':
@@ -1399,7 +1410,8 @@ class Model:
             for t in str(sg.get('supportedOperations', 'BASIC'))\
                     .split('|'):
                 ov |= sop['VK_SUBGROUP_FEATURE_' + t + '_BIT']
-            return [int(sg.get('subgroupSize', 8)), sv, ov,
+            return [lanes if lanes is not None else int(sg.get('subgroupSize', 8)),
+                    sv, ov,
                     1 if sg.get('quadOperationsInAllStages', False)
                     else 0]
         if name in (
@@ -1421,7 +1433,7 @@ class Model:
             'VkPhysicalDeviceFloatControlsProperties',
             'VkPhysicalDeviceDescriptorIndexingProperties',
         ):
-            return self.rollup_prop_words(ty)
+            return self.rollup_prop_words(ty, lanes=lanes)
         # 3d-b: profile 'zero_bodies' allowlist — non-bool chained
         # property structs whose truthful answer is all zeros.
         if name in self.profile.get('zero_bodies', []):
@@ -1439,7 +1451,7 @@ class Model:
             return [1 if feats.get(v.name, False) else 0 for v in members]
         return None
 
-    def rollup_prop_words(self, ty):
+    def rollup_prop_words(self, ty, *, lanes=None):
         """Generate wire words for Vulkan 1.1-1.4 property rollup and
         extension property structs from profile sections."""
         p = self.profile
@@ -1458,7 +1470,7 @@ class Model:
         for t in str(sg.get('supportedOperations', 'BASIC')).split('|'):
             if t:
                 ov |= sop['VK_SUBGROUP_FEATURE_' + t + '_BIT']
-        sg_size = int(sg.get('subgroupSize', 8))
+        sg_size = lanes if lanes is not None else int(sg.get('subgroupSize', 8))
         vals = {
             # 1.1 rollup
             'subgroupSize': sg_size,
@@ -1539,6 +1551,9 @@ class Model:
         }
         # allow [properties] overrides for any scalar field
         for k, v in vp.items():
+            if k in ('subgroupSize', 'minSubgroupSize', 'maxSubgroupSize',
+                     'maxComputeWorkgroupSubgroups'):
+                continue
             if isinstance(v, bool):
                 vals[k] = 1 if v else 0
             elif isinstance(v, int):
@@ -1995,6 +2010,15 @@ def emit_sv(model, asm, profile):
       % len(model.profile_words_pool))
     arr(32, 'APU_VN_PROFILE', '[0:APU_VN_PROFILE_WORDS-1]',
         model.profile_words_pool, lambda w: "32'h%08X" % w)
+    A('  // Specialize the existing RCONST ROM at elaboration, not on the reply path.')
+    A('  typedef logic [31:0] apu_vn_profile_t [0:APU_VN_PROFILE_WORDS-1];')
+    A('  function automatic apu_vn_profile_t apu_vn_profile(input int unsigned lanes);')
+    A('    apu_vn_profile_t words;')
+    A('    words = APU_VN_PROFILE;')
+    for idx, (four, eight) in sorted(model.profile_lane_words.items()):
+        A(f'    words[{idx}] = (lanes == 4) ? 32\'d{four} : 32\'d{eight};')
+    A('    return words;')
+    A('  endfunction')
     A('')
     # Venus capset (6b): virgl_renderer_capset_venus from Mesa 26.0.8
     # venus_hw.h — 40 words / 160 bytes, served by vgctl on GET_CAPSET.
@@ -2700,7 +2724,7 @@ def limits_member_names():
     return _LIMITS_MEMBERS
 
 
-def audit_profile(profile):
+def audit_profile(profile, *, waves=32):
     findings = []
     checked = 0
 
@@ -2715,6 +2739,22 @@ def audit_profile(profile):
     check('device.apiVersion', version_text, 'an explicit Vulkan 1.0–1.4 version', bool(version))
     minor = int(version[1]) if version else 0
     limits = profile.get('limits', {})
+    lanes = profile.get('subgroup', {}).get('subgroupSize')
+    check('subgroup.subgroupSize', lanes, '4 or 8 physical lanes',
+          type(lanes) is int and lanes in (4, 8))
+    check('shader.maxWaves', waves, '8, 16, 32 or 64',
+          type(waves) is int and waves in (8, 16, 32, 64))
+    if type(lanes) is int and type(waves) is int:
+        cap = min(256, lanes * waves)
+        n = limits.get('maxComputeWorkGroupInvocations')
+        check('limits.residentInvocations', n, f'1..{cap}', type(n) is int and 1 <= n <= cap)
+        dims = limits.get('maxComputeWorkGroupSize')
+        check('limits.implementedShape', dims, f'up to [{cap}, {cap}, {min(64, cap)}]',
+              isinstance(dims, list) and len(dims) == 3 and
+              all(type(x) is int and 1 <= x <= bound
+                  for x, bound in zip(dims, (cap, cap, min(cap, 64)))))
+    check('limits.implementedGrid', limits.get('maxComputeWorkGroupCount'),
+          '[65535, 65535, 65535]', limits.get('maxComputeWorkGroupCount') == [65535] * 3)
     minima = {'maxBoundDescriptorSets': 4, 'maxPushConstantsSize': 128,
               'maxPerStageResources': 128, 'maxDescriptorSetUniformBuffers': 72,
               'maxDescriptorSetStorageBuffers': 24, 'maxDescriptorSetStorageImages': 24,
@@ -2846,10 +2886,13 @@ SKU_PRESETS = {
 }
 
 
-def apply_sku_cfg(profile, sku_name=None, mem_mib=None, cores=None, lanes=None, rast=None, schans=None, mhz=None):
+def apply_sku_cfg(profile, sku_name=None, mem_mib=None, cores=None, lanes=None, rast=None, schans=None, mhz=None, waves=None):
     """Apply configurable memory (MB/GB), Storamic channels, and pipeline counts
     onto profile dict and return analytical throughput/FLOPs-per-area/Roofline summary."""
     cfg = dict(SKU_PRESETS[sku_name]) if sku_name else dict(SKU_PRESETS['fpga128m'])
+    if sku_name is None:
+        cfg['lanes'] = profile.get('subgroup', {}).get('subgroupSize', 8)
+        cfg['waves'] = 32
     if mem_mib is not None:
         cfg['mem_mib']   = int(mem_mib)
         cfg['guest_mib'] = max(32, int(mem_mib) // 2)
@@ -2859,23 +2902,26 @@ def apply_sku_cfg(profile, sku_name=None, mem_mib=None, cores=None, lanes=None, 
     if rast   is not None: cfg['rast']   = int(rast)
     if schans is not None: cfg['schans'] = int(schans)
     if mhz    is not None: cfg['mhz']    = int(mhz)
-    if any(x is not None for x in (sku_name, mem_mib, cores, lanes, rast, schans, mhz)):
-        priv_b  = cfg['priv_mib']  << 20
-        guest_b = cfg['guest_mib'] << 20
-        profile.setdefault('memory', {})
-        profile['memory']['heap0_size'] = priv_b
-        profile['memory']['heap1_size'] = guest_b
-        profile.setdefault('maintenance3', {})
-        profile['maintenance3']['maxMemoryAllocationSize'] = max(priv_b, guest_b)
-        profile.setdefault('image_format_props', {})
-        profile['image_format_props']['maxResourceSize'] = min(max(priv_b, guest_b), 0x40000000)
+    if waves  is not None: cfg['waves']  = int(waves)
+    if any(x is not None for x in (sku_name, mem_mib, cores, lanes, rast, schans, mhz, waves)):
+        if sku_name is not None or mem_mib is not None:
+            priv_b  = cfg['priv_mib']  << 20
+            guest_b = cfg['guest_mib'] << 20
+            profile.setdefault('memory', {})
+            profile['memory']['heap0_size'] = priv_b
+            profile['memory']['heap1_size'] = guest_b
+            profile.setdefault('maintenance3', {})
+            profile['maintenance3']['maxMemoryAllocationSize'] = max(priv_b, guest_b)
+            profile.setdefault('image_format_props', {})
+            profile['image_format_props']['maxResourceSize'] = min(max(priv_b, guest_b), 0x40000000)
         profile.setdefault('subgroup', {})
         profile['subgroup']['subgroupSize'] = cfg['lanes']
         profile.setdefault('limits', {})
-        max_inv = min(1024, cfg['lanes'] * cfg['waves'])
-        profile['limits']['maxComputeWorkGroupInvocations'] = max(256, max_inv)
-        profile['limits']['maxComputeWorkGroupSize'] = [max(256, max_inv), max(256, max_inv), 64]
-        profile['limits']['timestampPeriod'] = round(1000.0 / cfg['mhz'], 4)
+        max_inv = min(256, cfg['lanes'] * cfg['waves'])
+        profile['limits']['maxComputeWorkGroupInvocations'] = max_inv
+        profile['limits']['maxComputeWorkGroupSize'] = [max_inv, max_inv, min(max_inv, 64)]
+        if sku_name is not None or mhz is not None:
+            profile['limits']['timestampPeriod'] = round(1000.0 / cfg['mhz'], 4)
     fp32_fpc = 2 * cfg['cores'] * cfg['lanes'] * 4
     fp32_gf  = (fp32_fpc * cfg['mhz']) / 1000.0
     fp16_gf  = 2.0 * fp32_gf
@@ -2901,13 +2947,17 @@ def main():
                         help='Apply named scalability SKU preset (memory MB/GB + pipelines + Storamic channels)')
     parser.add_argument('--mem-mib', type=int, default=None, help='Total APU memory in MiB (128..16384)')
     parser.add_argument('--shader-cores', type=int, default=None, help='Parallel shader pipelines (1..16)')
-    parser.add_argument('--shader-lanes', type=int, default=None, help='Physical SIMT lanes / subgroupSize (8/16/32)')
+    parser.add_argument('--shader-lanes', type=int, choices=(4, 8), default=None,
+                        help='Physical SIMT lanes / subgroupSize (4/8)')
+    parser.add_argument('--max-waves', type=int, choices=(8, 16, 32, 64), default=None,
+                        help='Resident waves per shader core')
     parser.add_argument('--rast-pipes', type=int, default=None, help='Parallel raster pipelines (1/2/4)')
     parser.add_argument('--storamic-chans', type=int, default=None, help='Storamic memory channels (1/2/4/8)')
     parser.add_argument('--clock-mhz', type=int, default=None, help='Target clock frequency in MHz')
     parser.add_argument('--print-skus', action='store_true', help='Print Pareto FLOPs/area & Storamic Roofline table for all SKUs and exit')
     args = parser.parse_args()
     if args.print_skus:
+        print('# Analytical SKU projections (lanes>8 or sub-256 residency are not implementable Venus geometries)')
         for name in ('fpga128m', 'emb512m', 'x11_2g', 'desktop4g', 'max16g'):
             m = apply_sku_cfg({}, sku_name=name)
             c = m['cfg']
@@ -2921,12 +2971,15 @@ def main():
     profile_path = args.profile or TOOLS / 'vn_device_profile.toml'
     profile = tomllib.loads(profile_path.read_text(encoding='utf-8'))
     sku_info = apply_sku_cfg(profile, args.sku, args.mem_mib, args.shader_cores,
-                             args.shader_lanes, args.rast_pipes, args.storamic_chans, args.clock_mhz)
+                             args.shader_lanes, args.rast_pipes, args.storamic_chans,
+                             args.clock_mhz, waves=args.max_waves)
+    result = audit_profile(profile, waves=sku_info['cfg']['waves'])
     if args.audit_profile:
-        result = audit_profile(profile)
         result['skuMetrics'] = sku_info
         print(json.dumps(result, indent=2))
         return 1 if result['findings'] else 0
+    if result['findings']:
+        parser.error('unsupported Venus profile: ' + ', '.join(f['rule'] for f in result['findings']))
     model = Model(profile)
     names = model.read_command_set(TOOLS / 'vn_command_set.txt')
     unfit = model.run(names)

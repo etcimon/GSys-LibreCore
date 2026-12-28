@@ -204,11 +204,12 @@ module tb_g6lc_apu_tex_shared;
       if (rsp_valid[c]) begin
         cap_rgba[c] = rsp_rgba[c];
         cap_fp16[c] = rsp_f16[c];
-        cyc        = t;
+        cap_cyc[c]  = t;
+        cyc         = t;
         break;
       end
       if (t > WATCH) begin
-        $display("FAIL c%0d rsp_valid timeout", c); errors++; cyc=0; return;
+        $display("FAIL c%0d rsp_valid timeout", c); errors++; cap_cyc[c]=0; cyc=0; return;
       end
     end
     repeat (4) @(negedge clk);         // drain FSM-equivalent idle gap
@@ -326,6 +327,7 @@ module tb_g6lc_apu_tex_shared;
         send_req(1, 4'b0001, 1'b1, 4'd0,  5'd1,
                  {64'h0,64'h0,64'h0,64'hB000}, tx_v[1], ty_v[1], c1c);
       join
+      c0c = cap_cyc[0]; c1c = cap_cyc[1];
       chk(c0c > 0 && c1c > 0, "c2 concurrent request(s) timed out (deadlock)");
       // client0 -> BC7 EXP[10], client1 -> BC1_RGB EXP[0]; swapped = cross-talk
       chk(cap_rgba[0][0] === 64'h00CC003A00780054, "c2 c0 got wrong/crossed data");

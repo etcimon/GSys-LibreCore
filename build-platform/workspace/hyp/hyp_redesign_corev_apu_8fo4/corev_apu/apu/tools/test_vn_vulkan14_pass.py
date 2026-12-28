@@ -2,6 +2,7 @@
 # Copyright 2026 Etienne Cimon
 # SPDX-License-Identifier: MIT
 """Regression checks for the Vulkan 1.4 large-pass grouped simplifications."""
+import copy
 import sys
 import tomllib
 import unittest
@@ -135,6 +136,23 @@ class Vulkan14LargePassTests(unittest.TestCase):
             bad[bad.index(before)] = after
             with self.subTest(before=before, after=after), self.assertRaises(spirv_scan.Fault):
                 spirv_scan.Scanner(bad, ordered_quads=True).scan()
+
+    def test_shader_geometry_and_profile_rom(self):
+        sv = (TOOLS.parent / 'include/g6lc_apu_vn_pkg.sv').read_text(encoding='utf-8')
+        self.assertEqual(gvt.emit_sv(self.model, self.asm, self.profile), sv)
+        for lanes, waves, cap, valid in ((4, 8, 32, False), (8, 16, 128, False),
+                                         (4, 64, 256, True), (8, 32, 256, True),
+                                         (8, 64, 256, True), (16, 32, 256, False)):
+            with self.subTest(lanes=lanes, waves=waves):
+                p = copy.deepcopy(self.profile)
+                gvt.apply_sku_cfg(p, lanes=lanes, waves=waves)
+                self.assertEqual(p['memory'], self.profile['memory'])
+                self.assertEqual(p['limits']['maxComputeWorkGroupInvocations'], cap)
+                self.assertEqual(p['limits']['maxComputeWorkGroupSize'], [cap, cap, min(cap, 64)])
+                self.assertEqual(gvt.audit_profile(p, waves=waves)['status'] == 'pass', valid)
+        p = copy.deepcopy(self.profile)
+        p['limits']['maxComputeWorkGroupInvocations'] = 512
+        self.assertEqual(gvt.audit_profile(p, waves=64)['status'], 'fail')
 
     def test_shader_opcodes_capabilities_and_mirror_clamp_to_edge(self):
         for opc in (113, 114, 117, 120, 333, 339, 345, 349, 4431, 5630, 5631):

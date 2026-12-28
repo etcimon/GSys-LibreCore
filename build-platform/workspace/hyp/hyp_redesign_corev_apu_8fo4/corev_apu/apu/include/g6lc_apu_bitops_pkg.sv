@@ -82,4 +82,50 @@ package g6lc_apu_bitops_pkg;
     if (m == 64'h0) return 7'd64;
     return {1'b0, f_msb64(m)};
   endfunction
+  // Width-matched 16-bit and 32-bit CTZ + 32-bit 4-LUT popcount (H-PT6: avoids
+  // 64-bit tree overhead on <=32-bit masks and serial $countones chains).
+  function automatic logic [4:0] f_ctz16(input logic [15:0] v);
+    logic [7:0] v8; logic [3:0] v4; logic [1:0] v2;
+    logic [3:0] idx;
+    if (v == 16'h0) return 5'd16;
+    idx[3] = (v[7:0]  == 8'h0); v8 = idx[3] ? v[15:8] : v[7:0];
+    idx[2] = (v8[3:0] == 4'h0); v4 = idx[2] ? v8[7:4] : v8[3:0];
+    idx[1] = (v4[1:0] == 2'h0); v2 = idx[1] ? v4[3:2] : v4[1:0];
+    idx[0] = !v2[0];
+    return {1'b0, idx};
+  endfunction
+
+  function automatic logic [5:0] f_ctz32(input logic [31:0] v);
+    logic [15:0] v16; logic [7:0] v8; logic [3:0] v4; logic [1:0] v2;
+    logic [4:0]  idx;
+    if (v == 32'h0) return 6'd32;
+    idx[4] = (v[15:0]  == 16'h0); v16 = idx[4] ? v[31:16] : v[15:0];
+    idx[3] = (v16[7:0] == 8'h0);  v8  = idx[3] ? v16[15:8] : v16[7:0];
+    idx[2] = (v8[3:0]  == 4'h0);  v4  = idx[2] ? v8[7:4]   : v8[3:0];
+    idx[1] = (v4[1:0]  == 2'h0);  v2  = idx[1] ? v4[3:2]   : v4[1:0];
+    idx[0] = !v2[0];
+    return {1'b0, idx};
+  endfunction
+
+  function automatic logic [2:0] f_pop4(input logic [3:0] x);
+    unique case (x)
+      4'h0: return 3'd0;
+      4'h1, 4'h2, 4'h4, 4'h8: return 3'd1;
+      4'h3, 4'h5, 4'h6, 4'h9, 4'hA, 4'hC: return 3'd2;
+      4'h7, 4'hB, 4'hD, 4'hE: return 3'd3;
+      default: return 3'd4;
+    endcase
+  endfunction
+
+  function automatic logic [5:0] f_pop32(input logic [31:0] v);
+    logic [3:0] s0, s1, s2, s3;
+    logic [4:0] q0, q1;
+    s0 = {1'b0, f_pop4(v[3:0])}   + {1'b0, f_pop4(v[7:4])};
+    s1 = {1'b0, f_pop4(v[11:8])}  + {1'b0, f_pop4(v[15:12])};
+    s2 = {1'b0, f_pop4(v[19:16])} + {1'b0, f_pop4(v[23:20])};
+    s3 = {1'b0, f_pop4(v[27:24])} + {1'b0, f_pop4(v[31:28])};
+    q0 = {1'b0, s0} + {1'b0, s1};
+    q1 = {1'b0, s2} + {1'b0, s3};
+    return {1'b0, q0} + {1'b0, q1};
+  endfunction
 endpackage

@@ -33,6 +33,13 @@ package g6lc_apu_mp_pkg;
     logic        err;
   } apu_mp_rsp_t;
 
+  // The record SRAM covers only the first 64 KiB of raster scratch.
+  // Vertex entries follow the whole allocation, including DRAM-backed rings.
+  localparam int unsigned APU_MP_RAST_SCRATCH_BYTES = 128 * 1024;
+  function automatic logic [63:0] apu_mp_vtx_base(input logic [31:0] scratch);
+    return {32'b0, scratch} + 64'(APU_MP_RAST_SCRATCH_BYTES);
+  endfunction
+
   localparam int unsigned
     APU_MP_PUB  = 0,
     APU_MP_VQ   = 1,
