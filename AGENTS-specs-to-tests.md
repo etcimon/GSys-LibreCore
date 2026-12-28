@@ -279,6 +279,41 @@ No aggregate/compliance, DFT, physical protection, native FLASH_RSP=16,
 CPU/DMA/atomic/Linux or optional DAX/virtio-pmem/virtio-mem qualification is
 inferred from this evidence. The completion plan retains these as open gates.
 
+## Hyp8 part7m - HPDcache replay and uncached fence drain
+
+`verif/tb/core/tb_g6lc_hpd_fence_hyp8.sv` and
+`verif/regress/remote/hyp8/run_hpd_fence_leaf.sh` connect the real MC8
+`g6lc_hpdcache_wrapper` (adapter, PE, directory, RTAB, WBUF and uncached FSM)
+to `commit_stage` on port 0 under delayed memory `R`/`B` responses (`#insns-fence`,
+`#zifencei`). Pre-fix untouched RTL (`hyp8-w16-part7m-fence-base-a1/output/reqd`)
+and the wrapper mutant in `hyp8-w16-part7m-fence-a1/output/leaf-06` fail
+independently with `HPD_RTAB_EARLY_FENCE` (linked and `+direct`) and
+`HPD_UC_EARLY_FENCE` (`+uncached`); fixed RTL passes `rtab`, `+direct` and
+`+uncached`, and `+oracle_negative` fails `HPD_FENCE_ORACLE_NEGATIVE` on the
+first `%Error` line. Bounded sequential SAT proofs (`formal-05`, `formal-07`)
+check `hpdcache_uncached` and `hpdcache_rtab` store-pending ownership and
+reject a `head_q`-only RTAB mutant; MC8/scalar/SMT2 lint stays at zero
+errors/latches (`73/75/76` UNOPTFLAT). Component/seam evidence only, not full
+multicore RVWMO, RVFI or Linux boot qualification.
+
+## Hyp8 - boot topology
+
+`verif/regress/remote/hyp8/check_boot_dts.py` checks the compiled scalar,
+SMT2 and four-core SMT2 trees, with and without Linux overlays. Local thread
+numbers restart per core; CPU phandles and interrupt contexts follow global
+hart order. Non-ISA evidence only, not an eight-hart Linux boot verdict.
+
+## Hyp8 - ordered dual-store retirement
+
+`verif/tb/core/tb_g6lc_stq_zicclsm_hyp8.sv` S8/S9 cover the Part I
+RV64 store and Zicclsm misaligned-access implementation boundary. A split
+second store vetoes a dual pop; a present but wrong second TID stalls;
+two ordered plain stores survive a coincident flush. Check the number,
+order, addresses, byte enables and data of accepted writes. The isolated
+MC8 runner `verif/regress/remote/hyp8/run_stq_zicclsm_leaf.sh` also
+removes the second split veto as a negative control (`STQ_SECOND_SPLIT`).
+These are store-buffer checks, not full RVWMO, RVFI or OS qualification.
+
 ## Hyp8 r114 - SC backoff response ownership
 
 The existing D-cache bench adds controlled atomic replies with unrelated
@@ -2888,6 +2923,7 @@ Groups: `smoke`, `arch`, `directed`, `benchmark`, `uvm`, `generated`, `pk`, `lin
 
 | Suite id | Group | Backing test list(s) | Spec area exercised |
 |---|---|---|---|
+| Trace DB (standalone) | host | `verif/regress/remote/hyp8/tracedb/test_ingest.py` | Non-ISA: MC8 core/hart attribution, RVFI boundaries and clock calibration, gap evidence, peer versus ELF verdicts and sampled counter intervals |
 | `smoke-cv64a6` | smoke | compliance/tests/arch subset (`-cv64a6_imafdc_sv39`) | Part I base + M/A/F/D/C sanity on rv64 |
 | `smoke-cv32a6` | smoke | subset (`-cv32a6_imac_sv32`) | Part I base + M/A/C sanity on rv32 |
 | `smoke-cv32a65x` | smoke | hello-world | bring-up sanity (embedded target) |
@@ -3047,6 +3083,7 @@ Groups: `smoke`, `arch`, `directed`, `benchmark`, `uvm`, `generated`, `pk`, `lin
 
 | Spec chapter / feature | Suites that exercise it |
 |---|---|
+| MC8 trace tooling (non-ISA) | Trace DB (standalone); no ISA coverage change |
 | Part I base RV32I / RV64I | `riscv-tests`, `riscv-arch-test`, `riscv-compliance`, `smoke-*`, `generated` |
 | M (mul/div) | `riscv-tests` (`*um*`), `riscv-arch-test`, `generated` |
 | A / Zalrsc (atomics, LR/SC) | `riscv-tests` (`*ua*`), `riscv-arch-test`, `linux`, **`soft-ladder-di`** (DI AMO/LRSC minis under smt2) |

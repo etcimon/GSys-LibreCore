@@ -217,6 +217,24 @@ configuration, PMA/PMP/CSR/DTS capability, clock/reset, timing/PPA, DFT/PMU
 feature or native provider. Earlier fixtures and CPU source/model identities
 are unchanged; native checkpoint authority remains unbound.
 
+## Hyp8 part7m - HPDcache pending-store drain ownership
+
+`#insns-fence` and `#zifencei` require older stores accepted from the core
+commit drain to complete before `commit_stage` retires `FENCE` or `FENCE.I`.
+Under the Hyp8 `HPDCACHE_WT` path, `build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/cache_subsystem/hpdcache/rtl/src/hpdcache_rtab.sv`
+(`store_pending_o = |(valid_q & store_bv)`), `hpdcache_ctrl.sv`
+(`rtab_store_pending_o`), `hpdcache_uncached.sv`
+(`store_pending_o = ~req_ready_o & req_op_q.is_st`), `hpdcache.sv`
+(`rtab_empty_o`, `rtab_store_pending_o`, `uc_store_pending_o`) and
+`g6lc_hpdcache_wrapper.sv` extend the core-facing `wbuffer_empty_o` gate to
+cover stores parked in the replay table (direct or linked, including pop
+attempts before `pop_commit_i`) and active uncached stores, while keeping raw
+internal `wbuf_empty_o` unchanged inside the cache so replay/UC progress cannot
+self-deadlock. Read-only replay entries leave `wbuffer_empty_o` open and close
+only `stores_quiet_o` (`wbuffer_empty_o & rtab_empty`). No new state, CSR,
+encoding or DTS capability is added. Evidence and remaining gates:
+`build-platform/workspace/hyp/hyp_redesign_core_8fo4/analysis/part7l-mc8.md`.
+
 ## Hyp8 r114 - SC retry verdict owns the returned result
 
 The hyp8 `core/cache_subsystem/wt_dcache_missunit.sv` now updates LR/SC
@@ -1276,7 +1294,7 @@ field; one new MMU→LSU wire; all probes `translate_off`. Evidence:
 | Ziccif fetch atomicity (4.9) | **implemented (config)** | `g6lc_icache` whole-line refill + 32-bit aligned `cl_sel`; `g6lc_pma_zi.sv` extract leaf | `RVZiccif` |
 | Ziccid I/D coherence (4.10) | implemented | `core/controller.sv` (FENCE.I), cache flush policy | `DcacheFlushOnFenceI` |
 | Ziccrse RsrvEventual (4.11) | **implemented (config)** | aligned W/D LR/SC on cacheable DRAM (`g6lc_axi_lrsc`); `g6lc_pma_zi.sv` | `RVZiccrse` (⇒ `RVA`) |
-| Zicclsm misaligned (4.14) | **implemented (config)** | `g6lc_zicclsm.sv` two-beat wrap split; intra-word uses existing BE/shift; AMOs still trap | `RVZicclsm` |
+| Zicclsm misaligned (4.14) | **implemented (config)** | `g6lc_zicclsm.sv` two-beat wrap split; intra-word uses existing BE/shift; AMOs still trap; Hyp8 redesign `core/store_buffer.sv` rejects a two-beat head in either dual-commit slot and enforces ordered OoO TID matching (no new cycle) | `RVZicclsm` |
 | Zic64b 64-byte blocks (4.15) | config | `core/cache_subsystem/*` | `Dcache*LineWidth`/`Icache*LineWidth` |
 | CFI — Zicfilp/Zicfiss (4.17, `#unpriv-cfi`) | absent | — | — |
 | Zihintntl (4.18) | **implemented (config)** | `core/decoder.sv` OpcodeOp ADD: `ntl.{p,pall,s,all}` (`add x0,x0,x2..x5`) drop rs2 so OoO does not wait on a dummy source. Architectural NOP with `rd=x0` either way. | `RVZihintntl` |

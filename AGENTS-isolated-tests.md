@@ -163,6 +163,34 @@ for per-hart `retired`/`last_pc` freeze points and the `stall` rows for the
 named blocker → *then* write the leaf test. The DB is the index; the witness log
 is the evidence.
 
+`timeline -r TAG -b N` prefers an exact tag over historical path aliases.
+Event counts use local cycle buckets `(from, from+N]` (including zero in the
+first); they are not globally synchronized. IPC is core 0 hart 0. Memory
+counters are shared by core 0, not the hart row carrying the `mem:` fields.
+Read the spans: sparse counters cover the time since the previous sample;
+blank is not zero. `top -r TAG -e replay.lu` shows `+lu_replay_trace` PCs.
+An unscoped replay has no proven core/hart owner.
+
+`threads` labels core-wide gap/WFI records `core` in the hart column;
+`retirecheck` compares only real hart rows. Group `hangs` by core and local
+hart even at identical PCs. An empty or unissued head is `gap.no_head`
+(unknown, inspect fetch/wakeup) unless explicitly halted and empty. IQ samples
+with `since_ack < 2000` do not alone turn a cycle cap into `wedged`.
+A missing allocation bit or missing/invalid head PC is also `gap.no_head`.
+`runs` reports `mc_peers` independently of the ELF verdict. A directed
+`pass` with `held` qualifies the program only. `retired` means every physical
+core retired, not every SMT hart: verify the eight `(core, hart)` counts.
+
+`around` uses retained anchors only. `event.cycle` stays raw. For a single
+run with a measured, constant offset, pass `--rvfi-offset CORE:DELTA` to
+`ingest.py` on a fresh DB. DELTA is RVFI stamp minus local edge for that
+physical core's `[cycprog]`, `[hang]` and `[lu-replay]` samples. The join
+stamp is in `event.detail.rvfi_anchor_cycle`. Without calibration the marker
+says `unaligned`; do not infer ordering from it. Use `unscoped:N` only when
+all relevant unscoped events share a proven offset. It never assigns a hart.
+Recalibrate after reset, gating or a model change; no single delta spans a
+clock stop. RVFI header hart IDs are global, unlike the local census IDs.
+
 ---
 
 ## 7. hyp8 OpenWrt-witness specifics

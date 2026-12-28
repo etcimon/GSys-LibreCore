@@ -100,8 +100,11 @@ chapter statuses remain unchanged; MSHR timing experimentation is rejected.
 
 The hypothetical redesign has additional directed coverage for load
 publication identity, partial-byte forwarding and snapshot retention,
-LSQ winner/event alignment at small queue geometries, and held
-integer/FP operand classification. Selected leaves and scalar/SMT2/L3
+LSQ winner/event alignment at small queue geometries, held
+integer/FP operand classification, dual-store split-veto retirement, and
+write-through cache replay-table/uncached pending-store fence drain gating
+(with bounded sequential formal checks on the replay and uncached store
+owners). Selected leaves and MC8/scalar/SMT2/L3
 lint pass. The single-cycle D-cache PMU check remains failing on its
 pre-change baseline, and same-lane issue pop/take coincidence was not
 observed. These checks do not promote integer/FP ISA compliance, complete
@@ -708,7 +711,7 @@ Cluster AMOCAS and SMT cookie soaks remain the named-package controls.
 | Ziccif — fetch atomicity (4.9) | Implemented (config; isolated PMA leaf) |
 | Ziccid — I/D coherence (4.10) | Implemented & tested |
 | Ziccrse — RsrvEventual (4.11) | Implemented (config; isolated PMA leaf) |
-| Zicclsm — misaligned access (4.14) | Implemented (config; isolated leaf) |
+| Zicclsm — misaligned access (4.14) | Implemented (config; isolated leaf, including split second-store veto and ordered drain) |
 | Zic64b — 64-byte blocks (4.15) | Implemented (limited test) |
 | Control-Flow Integrity — Zicfilp/Zicfiss (4.17) | Not implemented |
 | Zihintntl — non-temporal hints (4.18) | Implemented (config; isolated leaf) |

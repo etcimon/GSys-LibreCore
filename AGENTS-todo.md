@@ -3,6 +3,58 @@
 
 
 
+- [ ] **MC8 part7e replay regression:** qualify the 64-slot mitigation with
+  `hyp8-w16-part7j-sb64-mc` against `part7c` and `part7e` (core 0 hart 0 at
+  1.9M cycles, load replays, and the three IPC probes). At cycle 36679 the
+  `part7e` load at `0x80011214` hit `WAIT_PAGE_OFFSET` with `wpo=64` and
+  `poso=1`. Keep the bounded replay escape intact. The 64-slot limit reduces
+  in-flight capacity and transaction IDs from seven bits to six; the 128-entry
+  ROB, clocking, ISA, and device tree are unchanged. Recheck timing and area
+  before sign-off; the older control does not include later IQ changes.
+  Matched `part7c / part7e / part7j` results: 50k load replays `0 / 27 / 0`;
+  boot-hart retirement at 1.4M `418815 / 281735 / 420455`. `part7j` restored
+  baseline boot progress but gave up the short-probe gains: ALU/NOP matched
+  `part7c` cycles, load-hit took 35668 vs 35660. All three probes held
+  secondary cores (125); only `mc_all_harts_present` confirmed eight-hart
+  retirement. Compare `hyp8-w16-part7k-sb64-iq-mc` with the later IQ,
+  credit and trace changes against this control before closing.
+  At 1.6M the same three tags retired `486074 / 320363 / 487133` on C0H0.
+  The isolated `hyp8-w16-part7-mc-tracedb-r1` audit matched all 48 heartbeat
+  checkpoints through 1.6M. Use exact tags: an older absolute-path `part7c`
+  alias stops at 4M. Core-wide replay counts are not per-hart counts.
+  [Final control, part7k probes and frozen part7l gates](build-platform/workspace/hyp/hyp_redesign_core_8fo4/analysis/part7l-mc8.md):
+  at local 1999986, part7j retired 619415 on the boot hart vs 398185 on
+  part7e, with 3 vs 1638 core-0 load replays. Part7k passed eight-hart
+  presence and recovered short IPC with no 50k load replay; its live 2M
+  witness has all eight `(core, hart)` pairs retiring and reached 297462 /
+  399164 on C0H0 at 1.0M / 1.3M cycles. `part7m` also closed a separate
+  HPDcache FENCE/FENCE.I drain escape across RTAB-parked and uncached stores
+  (`hyp8-w16-part7m-fence-a1/output/leaf-06` + `formal-01/05/07`, zero new
+  over-budget paths on the 653-file MC8 `sv-timing` board, 7.38 adjusted FO4
+  mapped drain cone) and is staged as `hyp8-w16-part7m-fence-mc` behind
+  `part7l-stq-mc` (`part7l-stq-mc` has since passed its 50k RVFI check and
+  entered the 400M corrected-map OpenWrt run, and `part7m-fence-mc` has built
+  and entered its 2M OpenWrt run). Follow-on `part7n` structural timing rework
+  closed **104** modules below `< 20.0 FO4` across the 653-file MC8 hierarchy
+  (`build-platform/workspace/build/sv-timing/part7n-mc8-a1/mc8/board.json`,
+  SHA-256 `ef49eb8ae018016819e0836ecf5352e3fbb0a490ade0077dabace91c0a0684c7`,
+  active `>= 20 FO4` paths `1206 -> 109`, `0` remaining first-party `core/` or
+  cluster/L2/L3/coherence/write-combiner/DRAM execution-path modules `>= 20 FO4`,
+  `mc`/`scalar`/`smt2` lints `0` errors/`0` latches with `mc` UNOPTFLAT `75 -> 0`,
+  `18` Yosys SAT equivalence proofs + `4` leaf/mutation suites passing). Follow-on
+  `part7o` domain-adapted `ALGORITHMS-EXPERTS.md` rework across **50** Storamic
+  and uncore peripheral modules (`hyp_redesign_storamic_8fo4` +
+  `hyp_redesign_corev_apu_8fo4/{storamic,corev_apu/{net,pcie,usb,can,hdmi,dp}}`)
+  closed all **8** subsystem groups (`169` synthesizable files) to **`0` paths
+  `>= 20.0 FO4` (`126 -> 0`)** and updated the 653-file MC8 board
+  (`build-platform/workspace/build/sv-timing/part7o-mc8-periph/mc8/board.json`,
+  SHA-256 `8d0d76d652da418bab38b3c72e0290100e2fa4492c568b946eb04812c6dabc4d`,
+  `mods_gt20: 176 -> 72 -> 59` with `0` `g6lc_net_*` modules `>= 20 FO4`;
+  `110/110` Icarus + strict Verilator `+oracle_negative` benches, `20/20` formal
+  equivalence proofs, and `mc`/`scalar`/`smt2` full-SoC lints passing). Full
+  `part7k`/`part7l`/`part7m`/`part7n`/`part7o` 2M & corrected-map 400M Linux boot,
+  whole-core 8-FO4 closure, and physical STA/compliance sign-off remain required.
+
 - [ ] **Canonical `core/` & `corev_apu/` deferred backport of `hyp` Waves 1–4 IPC/contention upgrades
   (2026-12-17, `hyp/` implemented & verified, canonical backport deferred).** Full module-by-module
   backport map, stage-difference notes, and remaining multi-module canonical redesigns (split Load/Store
