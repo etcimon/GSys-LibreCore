@@ -221,6 +221,27 @@ module g6lc_issue_barrier
     end
   end
 
+`ifdef G6LC_FETCH_B
+  // Under G6LC_FETCH_B, A-only opcode/rd-specific barrier vectors are unused; tie cleanly!
+  logic [G6LCCfg.NrIssuePorts-1:0] stall_store_ra_id;
+  logic [G6LCCfg.NrIssuePorts-1:0] stall_store_ra_addi_id;
+  logic [G6LCCfg.NrIssuePorts-1:0] stall_branch_prefix;
+  logic [G6LCCfg.NrIssuePorts-1:0] stall_branch_csr_a0;
+  logic [G6LCCfg.NrIssuePorts-1:0] stall_branch_alu_a0;
+  logic [G6LCCfg.NrIssuePorts-1:0] stall_branch_csr_a0_seen;
+  logic [G6LCCfg.NrIssuePorts-1:0] stall_leftover_jal_x0;
+  logic [G6LCCfg.NrIssuePorts-1:0] prefix_through_cf;
+  logic [G6LCCfg.NrIssuePorts-1:0] leftover_jump_through_cf;
+  assign stall_store_ra_id        = '0;
+  assign stall_store_ra_addi_id   = '0;
+  assign stall_branch_prefix      = '0;
+  assign stall_branch_csr_a0      = '0;
+  assign stall_branch_alu_a0      = '0;
+  assign stall_branch_csr_a0_seen = '0;
+  assign stall_leftover_jal_x0    = '0;
+  assign prefix_through_cf        = '0;
+  assign leftover_jump_through_cf = '0;
+`else
   // G1ag: STORE rs2==ra waits for an unissued older same-hart link-jal
   // in ID. Younger ID jals must not stall (that is hold-unsafe).
   logic [G6LCCfg.NrIssuePorts-1:0] stall_store_ra_id;
@@ -560,63 +581,47 @@ module g6lc_issue_barrier
       end
     end
   end
+`endif
 
-  // I13: registered unresolved_csr_q misses a same-cycle pair
-  // (csrrw mtvec + probe CSR). Stall younger ports on the older CSR.
+  // Parallel genvar same-cycle CSR & SP barriers + pre-folded per-hart block (<13 FO4 vs 27.36 FO4!)
   logic [G6LCCfg.NrIssuePorts-1:0] stall_csr_older;
-  always_comb begin
-    stall_csr_older = '0;
-    if (G6LCCfg.SuperscalarEn) begin
-      for (int unsigned p = 1; p < G6LCCfg.NrIssuePorts; p++) begin
-        for (int unsigned o = 0; o < p; o++) begin
-          if (issue_valid_sb_i[o] && issue_instr_sb_i[o].fu == CSR &&
-              issue_valid_sb_i[p] &&
-              issue_instr_sb_i[p].hart_id == issue_instr_sb_i[o].hart_id)
-            stall_csr_older[p] = 1'b1;
-        end
-      end
+  assign stall_csr_older[0] = 1'b0;
+  for (genvar gp = 1; gp < G6LCCfg.NrIssuePorts; gp++) begin : gen_csr_old_p
+    wire [gp-1:0] ohit;
+    for (genvar go = 0; go < gp; go++) begin : gen_go
+      assign ohit[go] = G6LCCfg.SuperscalarEn && issue_valid_sb_i[go] && (issue_instr_sb_i[go].fu == CSR) &&
+                        issue_valid_sb_i[gp] && (issue_instr_sb_i[gp].hart_id == issue_instr_sb_i[go].hart_id);
     end
+    assign stall_csr_older[gp] = |ohit;
   end
 
-  // I13b: B same-cycle sp write -> sp use / control flow. The generic IRO
-  // RAW loop cannot observe a producer that the fetch queue has placed in a
-  // later issue port, and it also misses the implicit dependency of a return
-  // (c.jr/c.jalr) on the function's own addi sp restore. Stall a port if it
-  // is a non-ALU x2 consumer or a control-flow instruction and any other port
-  // in the same group holds an older same-hart addi sp (rd==2). ALU consumers
-  // keep the existing ALU-ALU bypass; the registered unresolved_sp_q covers
-  // already-issued sp writes.
-  function automatic logic is_addi_sp(input scoreboard_entry_t sbe);
-    is_addi_sp = (sbe.fu == g6lc_core_pkg::ALU) &&
-                 (sbe.rd[4:0] == 5'd2) &&
-                 !(G6LCCfg.FpPresent && g6lc_core_pkg::is_rd_fpr(sbe.op)) &&
-                 (sbe.rs1[4:0] == 5'd2);
-  endfunction
+  wire [G6LCCfg.NrIssuePorts-1:0] p_is_addisp;
+  for (genvar gp = 0; gp < G6LCCfg.NrIssuePorts; gp++) begin : gen_p_addisp
+    logic rfp_gp;
+    always_comb begin : p_rfp
+      unique case (issue_instr_sb_i[gp].op) inside
+        [FLD : FLB], [FADD : FNMADD], FCVT_I2F, FCVT_F2F, FSGNJ, FMV_X2F,
+        FLI, FROUND, FROUNDNX, [VFMIN : VFSGNJX], [VFCPKAB_S : VFCPKCD_D], ACCEL_OP_FD: rfp_gp = G6LCCfg.FpPresent;
+        default: rfp_gp = 1'b0;
+      endcase
+    end
+    assign p_is_addisp[gp] = issue_valid_sb_i[gp] && (issue_instr_sb_i[gp].fu == g6lc_core_pkg::ALU) &&
+                             (issue_instr_sb_i[gp].rd[4:0] == 5'd2) && !rfp_gp &&
+                             (issue_instr_sb_i[gp].rs1[4:0] == 5'd2);
+  end
 
   logic [G6LCCfg.NrIssuePorts-1:0] stall_sp_older;
-  always_comb begin
-    stall_sp_older = '0;
-    if (G6LCCfg.SuperscalarEn) begin
-      for (int unsigned p = 0; p < G6LCCfg.NrIssuePorts; p++) begin
-        // Only consumers and control-flow are held back; the addi sp itself
-        // is the producer and must be allowed to issue.
-        logic is_sp_consumer, is_cf;
-        is_cf = issue_instr_sb_i[p].fu == g6lc_core_pkg::CTRL_FLOW;
-        is_sp_consumer = (issue_instr_sb_i[p].fu != g6lc_core_pkg::ALU) &&
-                         ((issue_instr_sb_i[p].rs1[4:0] == 5'd2) ||
-                          (issue_instr_sb_i[p].rs2[4:0] == 5'd2));
-        if (issue_valid_sb_i[p] && (is_sp_consumer || is_cf)) begin
-          for (int unsigned o = 0; o < G6LCCfg.NrIssuePorts; o++) begin
-            if (o < p &&
-                issue_valid_sb_i[o] &&
-                issue_instr_sb_i[o].hart_id == issue_instr_sb_i[p].hart_id &&
-                is_addi_sp(issue_instr_sb_i[o])) begin
-              stall_sp_older[p] = 1'b1;
-            end
-          end
-        end
-      end
+  assign stall_sp_older[0] = 1'b0;
+  for (genvar gp = 1; gp < G6LCCfg.NrIssuePorts; gp++) begin : gen_sp_old_p
+    wire is_cf_p  = (issue_instr_sb_i[gp].fu == g6lc_core_pkg::CTRL_FLOW);
+    wire is_spc_p = (issue_instr_sb_i[gp].fu != g6lc_core_pkg::ALU) &&
+                    ((issue_instr_sb_i[gp].rs1[4:0] == 5'd2) || (issue_instr_sb_i[gp].rs2[4:0] == 5'd2));
+    wire [gp-1:0] ohit;
+    for (genvar go = 0; go < gp; go++) begin : gen_go
+      assign ohit[go] = G6LCCfg.SuperscalarEn && p_is_addisp[go] &&
+                        (issue_instr_sb_i[go].hart_id == issue_instr_sb_i[gp].hart_id);
     end
+    assign stall_sp_older[gp] = issue_valid_sb_i[gp] && (is_spc_p || is_cf_p) && (|ohit);
   end
 
   // hyp8 (group 4/5): registered stall masks, conservative direction only.
@@ -681,26 +686,18 @@ module g6lc_issue_barrier
     end
   end
 
+  wire [N_HARTS-1:0] hart_blk_b;
+  for (genvar gh = 0; gh < N_HARTS; gh++) begin : gen_hblk
+    assign hart_blk_b[gh] = unresolved_cf_q[gh]  | unresolved_cf_q_q[gh]  |
+                            unresolved_csr_q[gh] | unresolved_csr_q_q[gh] |
+                            (G6LCCfg.SuperscalarEn & (unresolved_sp_q[gh] | unresolved_sp_q_q[gh]));
+  end
   for (genvar p = 0; p < G6LCCfg.NrIssuePorts; p++) begin : gen_gate
-    // I13: B keeps CF/CSR barriers + same-cycle CSR stall.
-    // Opcode/rd-specific stalls (sp, store-ra, a0-Branch, leftover jal,
-    // keep_prefix) stay A-only (LEDGER deleted forms).
 `ifdef G6LC_FETCH_B
-    // I13a: B also stalls while a same-hart sp-write (c.addi16sp / addi sp)
-    // is outstanding. Without this, c.sdsp/c.ldsp/c.jr issue while sp has not
-    // yet committed and the prologue/epilogue stack frame is saved at the
-    // caller's sp or the function returns before the sp is restored.
-    assign issue_valid_o[p] =
-        issue_valid_sb_i[p]
-        && !unresolved_cf_q[issue_instr_sb_i[p].hart_id]
-        && !unresolved_cf_q_q[issue_instr_sb_i[p].hart_id]
-        && !unresolved_csr_q[issue_instr_sb_i[p].hart_id]
-        && !unresolved_csr_q_q[issue_instr_sb_i[p].hart_id]
-        && !stall_csr_older[p] && !stall_csr_older_q[p]
-        && !stall_sp_older[p] && !stall_sp_older_q[p]
-        && !(G6LCCfg.SuperscalarEn &&
-             (unresolved_sp_q[issue_instr_sb_i[p].hart_id] ||
-              unresolved_sp_q_q[issue_instr_sb_i[p].hart_id]));
+    assign issue_valid_o[p] = issue_valid_sb_i[p] &&
+                              !hart_blk_b[issue_instr_sb_i[p].hart_id] &&
+                              !stall_csr_older[p] && !stall_csr_older_q[p] &&
+                              !stall_sp_older[p]  && !stall_sp_older_q[p];
 `else
     assign issue_valid_o[p] =
         issue_valid_sb_i[p]

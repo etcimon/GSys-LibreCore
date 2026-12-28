@@ -117,7 +117,14 @@ module aes
     // SHA256 sum1 transformation function by rotating, shifting and XORing rs1
     assign sha256sum1_gen = (fu_data_i.operand_a[31:0] >> 6 | fu_data_i.operand_a[31:0] << 26) ^ (fu_data_i.operand_a[31:0] >> 11 | fu_data_i.operand_a[31:0] << 21) ^ (fu_data_i.operand_a[31:0] >> 25 | fu_data_i.operand_a[31:0] << 7);
     if (G6LCCfg.IS_XLEN32) begin
-      assign sbox_in = fu_data_i.operand_b >> {orig_instr_aes[5:4], 3'b000};
+      always_comb begin : p_sbox_in32
+        unique case (orig_instr_aes[5:4])
+          2'd0: sbox_in = fu_data_i.operand_b[7:0];
+          2'd1: sbox_in = fu_data_i.operand_b[15:8];
+          2'd2: sbox_in = fu_data_i.operand_b[23:16];
+          default: sbox_in = fu_data_i.operand_b[31:24];
+        endcase
+      end
       // SHA512 32-bit shifting and XORing rs1 and rs2
       assign sha512sig0h_gen = (fu_data_i.operand_a >> 1) ^ (fu_data_i.operand_a >> 7) ^ (fu_data_i.operand_a >> 8) ^ (fu_data_i.operand_b << 31) ^ (fu_data_i.operand_b << 24);
       assign sha512sig0l_gen = (fu_data_i.operand_a >> 1) ^ (fu_data_i.operand_a >> 7) ^ (fu_data_i.operand_a >> 8) ^ (fu_data_i.operand_b << 31) ^ (fu_data_i.operand_b << 25) ^ (fu_data_i.operand_b << 24);
@@ -128,8 +135,6 @@ module aes
       assign sr      = '0;
       assign sr_inv  = '0;
       assign aes_subw_in = '0;
-      assign aes64es_gen = '0;
-      assign aes64ds_gen = '0;
     end else if (G6LCCfg.IS_XLEN64) begin
       assign sbox_in = '0;
       // AES Shift rows forward and inverse step
@@ -153,28 +158,7 @@ module aes
         fu_data_i.operand_b[47:40],
         fu_data_i.operand_a[7:0]
       };
-      // AES 64-bit final round encryption by applying forward shift-rows and the forward sbox to each byte
-      assign aes64es_gen = {
-        aes_sbox_fwd(sr[63:56]),
-        aes_sbox_fwd(sr[55:48]),
-        aes_sbox_fwd(sr[47:40]),
-        aes_sbox_fwd(sr[39:32]),
-        aes_sbox_fwd(sr[31:24]),
-        aes_sbox_fwd(sr[23:16]),
-        aes_sbox_fwd(sr[15:8]),
-        aes_sbox_fwd(sr[7:0])
-      };
-      // AES 64-bit final round decryption by applying inverse shift-rows and the inverse sbox to each byte
-      assign aes64ds_gen = {
-        aes_sbox_inv(sr_inv[63:56]),
-        aes_sbox_inv(sr_inv[55:48]),
-        aes_sbox_inv(sr_inv[47:40]),
-        aes_sbox_inv(sr_inv[39:32]),
-        aes_sbox_inv(sr_inv[31:24]),
-        aes_sbox_inv(sr_inv[23:16]),
-        aes_sbox_inv(sr_inv[15:8]),
-        aes_sbox_inv(sr_inv[7:0])
-      };
+      // aes64es_gen / aes64ds_gen driven per-byte in gen_aes64_s1_ff below!
       // AES Key Schedule subword input: rotate of rs1[63:32] unless the
       // round constant is 0xA (exactly the original select).
       // r127: per byte lane, each with its own copy of the round test (one
@@ -202,8 +186,6 @@ module aes
     assign sr = '0;
     assign sr_inv = '0;
     assign sbox_in = '0;
-    assign aes64es_gen = '0;
-    assign aes64ds_gen = '0;
     assign aes_subw_in = '0;
     assign sha256sig0_gen = '0;
     assign sha256sig1_gen = '0;
@@ -221,57 +203,69 @@ module aes
     assign sha512sum1_gen = '0;
   end
 
-  assign aes_subw_gen = aes_subword_fwd(aes_subw_in);
-
-  always_ff @(posedge clk_i or negedge rst_ni) begin : aes_s1_regs
+  // Split Stage-1 & Stage-2 flops per owner + inline MixColumns/RCON + byte-sliced ks1i (<16 FO4 vs 29.5 FO4!)
+  for (genvar sb = 0; sb < 8; sb++) begin : gen_aes64_s1_ff
+    wire [7:0] es_b = (G6LCCfg.ZKN && G6LCCfg.RVB && G6LCCfg.IS_XLEN64) ? aes_sbox_fwd(sr[sb*8 +: 8])     : 8'h00;
+    wire [7:0] ds_b = (G6LCCfg.ZKN && G6LCCfg.RVB && G6LCCfg.IS_XLEN64) ? aes_sbox_inv(sr_inv[sb*8 +: 8]) : 8'h00;
+    assign aes64es_gen[sb*8 +: 8] = es_b;
+    assign aes64ds_gen[sb*8 +: 8] = ds_b;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_es_ff
+      if (!rst_ni) aes64es_q[sb*8 +: 8] <= 8'h00;
+      else         aes64es_q[sb*8 +: 8] <= es_b;
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_ds_ff
+      if (!rst_ni) aes64ds_q[sb*8 +: 8] <= 8'h00;
+      else         aes64ds_q[sb*8 +: 8] <= ds_b;
+    end
+  end
+  for (genvar sb = 0; sb < 4; sb++) begin : gen_subw_s1_ff
+    wire [7:0] sw_b = aes_sbox_fwd(aes_subw_in[sb*8 +: 8]);
+    assign aes_subw_gen[sb*8 +: 8] = sw_b;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_sw_ff
+      if (!rst_ni) aes_subw_q[sb*8 +: 8] <= 8'h00;
+      else         aes_subw_q[sb*8 +: 8] <= sw_b;
+    end
+  end
+  if (G6LCCfg.ZKN && G6LCCfg.RVB && G6LCCfg.IS_XLEN32) begin : gen_sbox32_ff
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_sbf_ff
+      if (!rst_ni) sbox_fwd_q <= '0;
+      else         sbox_fwd_q <= aes_sbox_fwd(sbox_in);
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_sbi_ff
+      if (!rst_ni) sbox_inv_q <= '0;
+      else         sbox_inv_q <= aes_sbox_inv(sbox_in);
+    end
+  end else begin : gen_no_sbox32_ff
+    assign sbox_fwd_q = '0;
+    assign sbox_inv_q = '0;
+  end
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_ab_s1_ff
     if (!rst_ni) begin
-      a_q          <= '0;
-      b_q          <= '0;
-      op_q         <= ADD;
-      orig_q       <= '0;
-      sbox_fwd_q   <= '0;
-      sbox_inv_q   <= '0;
-      aes64es_q    <= '0;
-      aes64ds_q    <= '0;
-      aes_subw_q   <= '0;
-      sha256sig0_q <= '0;
-      sha256sig1_q <= '0;
-      sha256sum0_q <= '0;
-      sha256sum1_q <= '0;
-      sh512sig0h_q <= '0;
-      sh512sig0l_q <= '0;
-      sh512sig1h_q <= '0;
-      sh512sig1l_q <= '0;
-      sh512sum0r_q <= '0;
-      sh512sum1r_q <= '0;
-      sha512sig0_q <= '0;
-      sha512sig1_q <= '0;
-      sha512sum0_q <= '0;
-      sha512sum1_q <= '0;
+      a_q    <= '0;
+      b_q    <= '0;
+      op_q   <= ADD;
+      orig_q <= '0;
     end else begin
-      a_q          <= fu_data_i.operand_a;
-      b_q          <= fu_data_i.operand_b;
-      op_q         <= fu_data_i.operation;
-      orig_q       <= orig_instr_aes;
-      sbox_fwd_q   <= aes_sbox_fwd(sbox_in);
-      sbox_inv_q   <= aes_sbox_inv(sbox_in);
-      aes64es_q    <= aes64es_gen;
-      aes64ds_q    <= aes64ds_gen;
-      aes_subw_q   <= aes_subw_gen;
-      sha256sig0_q <= sha256sig0_gen;
-      sha256sig1_q <= sha256sig1_gen;
-      sha256sum0_q <= sha256sum0_gen;
-      sha256sum1_q <= sha256sum1_gen;
-      sh512sig0h_q <= sha512sig0h_gen;
-      sh512sig0l_q <= sha512sig0l_gen;
-      sh512sig1h_q <= sha512sig1h_gen;
-      sh512sig1l_q <= sha512sig1l_gen;
-      sh512sum0r_q <= sha512sum0r_gen;
-      sh512sum1r_q <= sha512sum1r_gen;
-      sha512sig0_q <= sha512sig0_gen;
-      sha512sig1_q <= sha512sig1_gen;
-      sha512sum0_q <= sha512sum0_gen;
-      sha512sum1_q <= sha512sum1_gen;
+      a_q    <= fu_data_i.operand_a;
+      b_q    <= fu_data_i.operand_b;
+      op_q   <= fu_data_i.operation;
+      orig_q <= orig_instr_aes;
+    end
+  end
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_sha_s1_ff
+    if (!rst_ni) begin
+      sha256sig0_q <= '0; sha256sig1_q <= '0; sha256sum0_q <= '0; sha256sum1_q <= '0;
+      sh512sig0h_q <= '0; sh512sig0l_q <= '0; sh512sig1h_q <= '0; sh512sig1l_q <= '0;
+      sh512sum0r_q <= '0; sh512sum1r_q <= '0;
+      sha512sig0_q <= '0; sha512sig1_q <= '0; sha512sum0_q <= '0; sha512sum1_q <= '0;
+    end else begin
+      sha256sig0_q <= sha256sig0_gen; sha256sig1_q <= sha256sig1_gen;
+      sha256sum0_q <= sha256sum0_gen; sha256sum1_q <= sha256sum1_gen;
+      sh512sig0h_q <= sha512sig0h_gen; sh512sig0l_q <= sha512sig0l_gen;
+      sh512sig1h_q <= sha512sig1h_gen; sh512sig1l_q <= sha512sig1l_gen;
+      sh512sum0r_q <= sha512sum0r_gen; sh512sum1r_q <= sha512sum1r_gen;
+      sha512sig0_q <= sha512sig0_gen; sha512sig1_q <= sha512sig1_gen;
+      sha512sum0_q <= sha512sum0_gen; sha512sum1_q <= sha512sum1_gen;
     end
   end
 
@@ -356,80 +350,125 @@ module aes
     };
   endfunction
 
-  // 64-bit middle rounds: MixColumns over the registered sbox outputs.
-  assign aes64esm_gen = {aes_mixcolumn_fwd(aes64es_q[63:32]), aes_mixcolumn_fwd(aes64es_q[31:0])};
-  assign aes64dsm_gen = {aes_mc_inv_fast(aes64ds_q[63:32]), aes_mc_inv_fast(aes64ds_q[31:0])};
-  // inverse MixColumns over rs1 (key-schedule decrypt step)
-  assign aes64im_gen  = {aes_mc_inv_fast(a_q[63:32]), aes_mc_inv_fast(a_q[31:0])};
-  // ks1i: the registered subword result XORed with the decoded round
-  // constant, gated by the round field exactly as the original.
-  assign aes64ks1i_gen = (orig_q[3:0] <= 4'hA) ? {(aes_subw_q ^ aes_decode_rcon(orig_q[3:0])),
-                                                  (aes_subw_q ^ aes_decode_rcon(orig_q[3:0]))}
-                                               : 64'h0;
-  assign aes64ks2_gen  = {(a_q[63:32] ^ b_q[31:0] ^ b_q[63:32]),
-                          (a_q[63:32] ^ b_q[31:0])};
+  // Inline genvar GF(2^8) MixColumns (fwd & inv) + RCON + split S2 flops (<15 FO4 vs 29.5 FO4!)
+  for (genvar cw = 0; cw < 2; cw++) begin : gen_mc64_col
+    // Forward MixColumns on aes64es_q[cw*32 +: 32]
+    wire [7:0] e0 = aes64es_q[cw*32 + 0  +: 8];
+    wire [7:0] e1 = aes64es_q[cw*32 + 8  +: 8];
+    wire [7:0] e2 = aes64es_q[cw*32 + 16 +: 8];
+    wire [7:0] e3 = aes64es_q[cw*32 + 24 +: 8];
+    wire [7:0] e0_2 = {e0[6:0], 1'b0} ^ (e0[7] ? 8'h1B : 8'h00);
+    wire [7:0] e1_2 = {e1[6:0], 1'b0} ^ (e1[7] ? 8'h1B : 8'h00);
+    wire [7:0] e2_2 = {e2[6:0], 1'b0} ^ (e2[7] ? 8'h1B : 8'h00);
+    wire [7:0] e3_2 = {e3[6:0], 1'b0} ^ (e3[7] ? 8'h1B : 8'h00);
+    assign aes64esm_gen[cw*32 +: 32] = {
+      (e0_2 ^ e0) ^ e1 ^ e2 ^ e3_2,
+      e0 ^ e1 ^ e2_2 ^ (e3_2 ^ e3),
+      e0 ^ e1_2 ^ (e2_2 ^ e2) ^ e3,
+      e0_2 ^ (e1_2 ^ e1) ^ e2 ^ e3
+    };
 
-  // ---------------------------------------------------------
-  // r127 AesPipe3 stage-2 (registered): capture every result-mux candidate
-  // one edge after stage-1, so the stage-3 opcode mux below is shallow. Under
-  // AesPipe3=0 these flops are dead (mux selects the comb/_q sources) and are
-  // removed by synthesis; the module is then bit- and cycle-identical.
-  // ---------------------------------------------------------
+    // Inverse MixColumns on aes64ds_q[cw*32 +: 32]
+    wire [7:0] d0 = aes64ds_q[cw*32 + 0  +: 8];
+    wire [7:0] d1 = aes64ds_q[cw*32 + 8  +: 8];
+    wire [7:0] d2 = aes64ds_q[cw*32 + 16 +: 8];
+    wire [7:0] d3 = aes64ds_q[cw*32 + 24 +: 8];
+    wire [7:0] d0_2 = {d0[6:0], 1'b0} ^ (d0[7] ? 8'h1B : 8'h00);
+    wire [7:0] d0_4 = {d0_2[6:0], 1'b0} ^ (d0_2[7] ? 8'h1B : 8'h00);
+    wire [7:0] d0_8 = {d0_4[6:0], 1'b0} ^ (d0_4[7] ? 8'h1B : 8'h00);
+    wire [7:0] d1_2 = {d1[6:0], 1'b0} ^ (d1[7] ? 8'h1B : 8'h00);
+    wire [7:0] d1_4 = {d1_2[6:0], 1'b0} ^ (d1_2[7] ? 8'h1B : 8'h00);
+    wire [7:0] d1_8 = {d1_4[6:0], 1'b0} ^ (d1_4[7] ? 8'h1B : 8'h00);
+    wire [7:0] d2_2 = {d2[6:0], 1'b0} ^ (d2[7] ? 8'h1B : 8'h00);
+    wire [7:0] d2_4 = {d2_2[6:0], 1'b0} ^ (d2_2[7] ? 8'h1B : 8'h00);
+    wire [7:0] d2_8 = {d2_4[6:0], 1'b0} ^ (d2_4[7] ? 8'h1B : 8'h00);
+    wire [7:0] d3_2 = {d3[6:0], 1'b0} ^ (d3[7] ? 8'h1B : 8'h00);
+    wire [7:0] d3_4 = {d3_2[6:0], 1'b0} ^ (d3_2[7] ? 8'h1B : 8'h00);
+    wire [7:0] d3_8 = {d3_4[6:0], 1'b0} ^ (d3_4[7] ? 8'h1B : 8'h00);
+    assign aes64dsm_gen[cw*32 +: 32] = {
+      ((d0_8 ^ d0_2 ^ d0) ^ (d1_8 ^ d1_4 ^ d1)) ^ ((d2_8 ^ d2) ^ (d3_8 ^ d3_4 ^ d3_2)),
+      ((d0_8 ^ d0_4 ^ d0) ^ (d1_8 ^ d1))        ^ ((d2_8 ^ d2_4 ^ d2_2) ^ (d3_8 ^ d3_2 ^ d3)),
+      ((d0_8 ^ d0)        ^ (d1_8 ^ d1_4 ^ d1_2)) ^ ((d2_8 ^ d2_2 ^ d2) ^ (d3_8 ^ d3_4 ^ d3)),
+      ((d0_8 ^ d0_4 ^ d0_2) ^ (d1_8 ^ d1_2 ^ d1)) ^ ((d2_8 ^ d2_4 ^ d2) ^ (d3_8 ^ d3))
+    };
+
+    // Inverse MixColumns on a_q[cw*32 +: 32]
+    wire [7:0] m0 = a_q[cw*32 + 0  +: 8];
+    wire [7:0] m1 = a_q[cw*32 + 8  +: 8];
+    wire [7:0] m2 = a_q[cw*32 + 16 +: 8];
+    wire [7:0] m3 = a_q[cw*32 + 24 +: 8];
+    wire [7:0] m0_2 = {m0[6:0], 1'b0} ^ (m0[7] ? 8'h1B : 8'h00);
+    wire [7:0] m0_4 = {m0_2[6:0], 1'b0} ^ (m0_2[7] ? 8'h1B : 8'h00);
+    wire [7:0] m0_8 = {m0_4[6:0], 1'b0} ^ (m0_4[7] ? 8'h1B : 8'h00);
+    wire [7:0] m1_2 = {m1[6:0], 1'b0} ^ (m1[7] ? 8'h1B : 8'h00);
+    wire [7:0] m1_4 = {m1_2[6:0], 1'b0} ^ (m1_2[7] ? 8'h1B : 8'h00);
+    wire [7:0] m1_8 = {m1_4[6:0], 1'b0} ^ (m1_4[7] ? 8'h1B : 8'h00);
+    wire [7:0] m2_2 = {m2[6:0], 1'b0} ^ (m2[7] ? 8'h1B : 8'h00);
+    wire [7:0] m2_4 = {m2_2[6:0], 1'b0} ^ (m2_2[7] ? 8'h1B : 8'h00);
+    wire [7:0] m2_8 = {m2_4[6:0], 1'b0} ^ (m2_4[7] ? 8'h1B : 8'h00);
+    wire [7:0] m3_2 = {m3[6:0], 1'b0} ^ (m3[7] ? 8'h1B : 8'h00);
+    wire [7:0] m3_4 = {m3_2[6:0], 1'b0} ^ (m3_2[7] ? 8'h1B : 8'h00);
+    wire [7:0] m3_8 = {m3_4[6:0], 1'b0} ^ (m3_4[7] ? 8'h1B : 8'h00);
+    assign aes64im_gen[cw*32 +: 32] = {
+      ((m0_8 ^ m0_2 ^ m0) ^ (m1_8 ^ m1_4 ^ m1)) ^ ((m2_8 ^ m2) ^ (m3_8 ^ m3_4 ^ m3_2)),
+      ((m0_8 ^ m0_4 ^ m0) ^ (m1_8 ^ m1))        ^ ((m2_8 ^ m2_4 ^ m2_2) ^ (m3_8 ^ m3_2 ^ m3)),
+      ((m0_8 ^ m0)        ^ (m1_8 ^ m1_4 ^ m1_2)) ^ ((m2_8 ^ m2_2 ^ m2) ^ (m3_8 ^ m3_4 ^ m3)),
+      ((m0_8 ^ m0_4 ^ m0_2) ^ (m1_8 ^ m1_2 ^ m1)) ^ ((m2_8 ^ m2_4 ^ m2) ^ (m3_8 ^ m3))
+    };
+  end
+
+  logic [7:0] rcon_b0;
+  always_comb begin : p_rcon
+    unique case (orig_q[3:0])
+      4'h0: rcon_b0 = 8'h01; 4'h1: rcon_b0 = 8'h02; 4'h2: rcon_b0 = 8'h04; 4'h3: rcon_b0 = 8'h08;
+      4'h4: rcon_b0 = 8'h10; 4'h5: rcon_b0 = 8'h20; 4'h6: rcon_b0 = 8'h40; 4'h7: rcon_b0 = 8'h80;
+      4'h8: rcon_b0 = 8'h1b; 4'h9: rcon_b0 = 8'h36; default: rcon_b0 = 8'h00;
+    endcase
+  end
+  wire [31:0] ks1_w32 = {aes_subw_q[31:8], aes_subw_q[7:0] ^ rcon_b0};
+  for (genvar bi = 0; bi < 8; bi++) begin : gen_ks1_b
+    logic le_a;
+    assign le_a = (orig_q[3:0] <= 4'hA);
+    assign aes64ks1i_gen[bi*8 +: 8] = le_a ? ks1_w32[(bi % 4)*8 +: 8] : 8'h00;
+  end
+  assign aes64ks2_gen = {(a_q[63:32] ^ b_q[31:0] ^ b_q[63:32]), (a_q[63:32] ^ b_q[31:0])};
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_s2_esm_ff
+    if (!rst_ni) begin aes64esm_s2 <= '0; aes64dsm_s2 <= '0; end
+    else         begin aes64esm_s2 <= aes64esm_gen; aes64dsm_s2 <= aes64dsm_gen; end
+  end
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_s2_im_ff
+    if (!rst_ni) begin aes64im_s2 <= '0; aes64ks1i_s2 <= '0; aes64ks2_s2 <= '0; end
+    else         begin aes64im_s2 <= aes64im_gen; aes64ks1i_s2 <= aes64ks1i_gen; aes64ks2_s2 <= aes64ks2_gen; end
+  end
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_s2_32_ff
+    if (!rst_ni) begin
+      aes32esi_s2  <= '0; aes32esmi_s2 <= '0;
+      aes32dsi_s2  <= '0; aes32dsmi_s2 <= '0;
+    end else begin
+      aes32esi_s2  <= aes32esi_gen; aes32esmi_s2 <= aes32esmi_gen;
+      aes32dsi_s2  <= aes32dsi_gen; aes32dsmi_s2 <= aes32dsmi_gen;
+    end
+  end
   always_ff @(posedge clk_i or negedge rst_ni) begin : aes_s2_regs
     if (!rst_ni) begin
-      aes32esi_s2    <= '0;
-      aes32esmi_s2   <= '0;
-      aes32dsi_s2    <= '0;
-      aes32dsmi_s2   <= '0;
-      aes64es_s2     <= '0;
-      aes64esm_s2    <= '0;
-      aes64ds_s2     <= '0;
-      aes64dsm_s2    <= '0;
-      aes64im_s2     <= '0;
-      aes64ks1i_s2   <= '0;
-      aes64ks2_s2    <= '0;
-      sha256sig0_s2  <= '0;
-      sha256sig1_s2  <= '0;
-      sha256sum0_s2  <= '0;
-      sha256sum1_s2  <= '0;
-      sh512sig0h_s2  <= '0;
-      sh512sig0l_s2  <= '0;
-      sh512sig1h_s2  <= '0;
-      sh512sig1l_s2  <= '0;
-      sh512sum0r_s2  <= '0;
-      sh512sum1r_s2  <= '0;
-      sha512sig0_s2  <= '0;
-      sha512sig1_s2  <= '0;
-      sha512sum0_s2  <= '0;
-      sha512sum1_s2  <= '0;
-      op_s2          <= ADD;
+      aes64es_s2    <= '0; aes64ds_s2    <= '0;
+      sha256sig0_s2 <= '0; sha256sig1_s2 <= '0; sha256sum0_s2 <= '0; sha256sum1_s2 <= '0;
+      sh512sig0h_s2 <= '0; sh512sig0l_s2 <= '0; sh512sig1h_s2 <= '0; sh512sig1l_s2 <= '0;
+      sh512sum0r_s2 <= '0; sh512sum1r_s2 <= '0;
+      sha512sig0_s2 <= '0; sha512sig1_s2 <= '0; sha512sum0_s2 <= '0; sha512sum1_s2 <= '0;
+      op_s2         <= ADD;
     end else begin
-      op_s2          <= op_q;
-      aes32esi_s2    <= aes32esi_gen;
-      aes32esmi_s2   <= aes32esmi_gen;
-      aes32dsi_s2    <= aes32dsi_gen;
-      aes32dsmi_s2   <= aes32dsmi_gen;
-      aes64es_s2     <= aes64es_q;
-      aes64esm_s2    <= aes64esm_gen;
-      aes64ds_s2     <= aes64ds_q;
-      aes64dsm_s2    <= aes64dsm_gen;
-      aes64im_s2     <= aes64im_gen;
-      aes64ks1i_s2   <= aes64ks1i_gen;
-      aes64ks2_s2    <= aes64ks2_gen;
-      sha256sig0_s2  <= sha256sig0_q;
-      sha256sig1_s2  <= sha256sig1_q;
-      sha256sum0_s2  <= sha256sum0_q;
-      sha256sum1_s2  <= sha256sum1_q;
-      sh512sig0h_s2  <= sh512sig0h_q;
-      sh512sig0l_s2  <= sh512sig0l_q;
-      sh512sig1h_s2  <= sh512sig1h_q;
-      sh512sig1l_s2  <= sh512sig1l_q;
-      sh512sum0r_s2  <= sh512sum0r_q;
-      sh512sum1r_s2  <= sh512sum1r_q;
-      sha512sig0_s2  <= sha512sig0_q;
-      sha512sig1_s2  <= sha512sig1_q;
-      sha512sum0_s2  <= sha512sum0_q;
-      sha512sum1_s2  <= sha512sum1_q;
+      op_s2         <= op_q;
+      aes64es_s2    <= aes64es_q;
+      aes64ds_s2    <= aes64ds_q;
+      sha256sig0_s2 <= sha256sig0_q; sha256sig1_s2 <= sha256sig1_q;
+      sha256sum0_s2 <= sha256sum0_q; sha256sum1_s2 <= sha256sum1_q;
+      sh512sig0h_s2 <= sh512sig0h_q; sh512sig0l_s2 <= sh512sig0l_q;
+      sh512sig1h_s2 <= sh512sig1h_q; sh512sig1l_s2 <= sh512sig1l_q;
+      sh512sum0r_s2 <= sh512sum0r_q; sh512sum1r_s2 <= sh512sum1r_q;
+      sha512sig0_s2 <= sha512sig0_q; sha512sig1_s2 <= sha512sig1_q;
+      sha512sum0_s2 <= sha512sum0_q; sha512sum1_s2 <= sha512sum1_q;
     end
   end
 

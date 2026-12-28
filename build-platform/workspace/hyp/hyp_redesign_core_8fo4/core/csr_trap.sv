@@ -52,32 +52,17 @@ module csr_trap
   // ----------------------
   // CSR Exception Control
   // ----------------------
-  always_comb begin : exception_ctrl
-    csr_exception_o = {
-      {G6LCCfg.XLEN{1'b0}}, {G6LCCfg.XLEN{1'b0}}, {G6LCCfg.GPLEN{1'b0}}, {32{1'b0}}, 1'b0, 1'b0
-    };
-    // ----------------------------------
-    // Illegal Access (decode exception)
-    // ----------------------------------
-    // we got an exception in one of the processes above
-    // throw an illegal instruction exception
-    if (update_access_exception_i || read_access_exception_i) begin
-      csr_exception_o.cause = riscv::ILLEGAL_INSTR;
-      // we don't set the tval field as this will be set by the commit stage
-      // this spares the extra wiring from commit to CSR and back to commit
-      csr_exception_o.valid = 1'b1;
-    end
-
-    if (privilege_violation_i) begin
-      csr_exception_o.cause = riscv::ILLEGAL_INSTR;
-      csr_exception_o.valid = 1'b1;
-    end
-
-    if (G6LCCfg.RVH && (virtual_update_access_exception_i || virtual_read_access_exception_i || virtual_privilege_violation_i)) begin
-      csr_exception_o.cause = riscv::VIRTUAL_INSTRUCTION;
-      csr_exception_o.valid = 1'b1;
-    end
-  end
+  // Independent continuous assigns for csr_exception_o eliminate 200-bit struct bundle!
+  wire v_ex_hit = G6LCCfg.RVH &&
+                  (virtual_update_access_exception_i || virtual_read_access_exception_i || virtual_privilege_violation_i);
+  wire m_ex_hit = update_access_exception_i || read_access_exception_i || privilege_violation_i;
+  assign csr_exception_o.valid = m_ex_hit | v_ex_hit;
+  assign csr_exception_o.cause = v_ex_hit ? riscv::VIRTUAL_INSTRUCTION
+                               : (m_ex_hit ? riscv::ILLEGAL_INSTR : '0);
+  assign csr_exception_o.tval  = '0;
+  assign csr_exception_o.tval2 = '0;
+  assign csr_exception_o.tinst = '0;
+  assign csr_exception_o.gva   = 1'b0;
 
   // output assignments dependent on privilege mode (split per output family +
   // per-byte flat one-hot selects so trap_vector_base_o and epc_o do not chain

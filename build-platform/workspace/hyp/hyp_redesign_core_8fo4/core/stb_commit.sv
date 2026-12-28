@@ -75,84 +75,92 @@ module stb_commit
     end
   end
 
-  always_comb begin
-    head_entry_o = '0;
-    for (int unsigned i = 0; i < DEPTH_SPEC; i++)
-      if (head_oh_o[i]) head_entry_o = head_entry_o | spec_entries_i[i];
+  localparam int unsigned ENT_W  = $bits(entry_t);
+  localparam int unsigned GPAD   = 1 << $clog2(DEPTH_SPEC > 1 ? DEPTH_SPEC : 2);
+  localparam int unsigned GLVL   = $clog2(GPAD);
+
+  // Parallel balanced binary OR-gather for head_entry_o, head2_entry_o, beat1_entry
+  logic [GLVL:0][GPAD-1:0][ENT_W-1:0] h1_tree, h2_tree, b1_tree;
+  logic [DEPTH_SPEC-1:0]              beat1_oh;
+  entry_t                             beat1_entry;
+  logic                               beat1_valid;
+
+  // Stationary per-slot Zicclsm companion matrix computed directly from flops (H-PT2)
+  logic [DEPTH_SPEC-1:0][DEPTH_SPEC-1:0] pair_mat;
+  logic [DEPTH_SPEC-1:0]                 slot_has_pair;
+  for (genvar r = 0; r < DEPTH_SPEC; r++) begin : gen_pair_r
+    for (genvar c = 0; c < DEPTH_SPEC; c++) begin : gen_pair_c
+      if (r == c) begin : gen_diag
+        assign pair_mat[r][c] = 1'b0;
+      end else begin : gen_off
+        assign pair_mat[r][c] = spec_valid_i[r] && spec_valid_i[c] &&
+                                (spec_entries_i[r].trans_id == spec_entries_i[c].trans_id);
+      end
+    end
+    assign slot_has_pair[r] = |pair_mat[r];
+`ifdef G6LC_MUT_STQ_ZICCLSM_SINGLE_BEAT
+    assign beat1_oh[r] = 1'b0;
+`else
+    assign beat1_oh[r] = G6LCCfg.RVZicclsm ? |(pair_mat[r] & head_oh_o) : 1'b0;
+`endif
   end
 
-  // hyp8 DualStoreCommit: head2 is the oldest live entry EXCLUDING the
-  // head — the second store in program order. The age contest runs only
-  // among the non-head candidates (spec_valid & ~head_oh), so the head's
-  // own seniority cannot mask the runner-up. One-hot by construction.
-  always_comb begin
-    for (int unsigned i = 0; i < DEPTH_SPEC; i++) begin
-      automatic logic any_older2;
-      any_older2 = 1'b0;
-      for (int unsigned j = 0; j < DEPTH_SPEC; j++)
-        any_older2 |= (spec_valid_i[j] && !head_oh_o[j]) && spec_older_i[j][i];
-      head2_oh_o[i] = spec_valid_i[i] && !head_oh_o[i] && !any_older2;
+  // hyp8 DualStoreCommit: head2 is the oldest live entry EXCLUDING the head
+  for (genvar i = 0; i < DEPTH_SPEC; i++) begin : gen_head2_oh
+    logic [DEPTH_SPEC-1:0] older2_vec;
+    for (genvar j = 0; j < DEPTH_SPEC; j++) begin : gen_older2_j
+      assign older2_vec[j] = spec_valid_i[j] && !head_oh_o[j] && spec_older_i[j][i];
+    end
+    assign head2_oh_o[i] = spec_valid_i[i] && !head_oh_o[i] && !(|older2_vec);
+  end
+
+  for (genvar g = 0; g < GPAD; g++) begin : gen_gather_leaf
+    if (g < DEPTH_SPEC) begin : gen_real
+      assign h1_tree[0][g] = head_oh_o[g]  ? spec_entries_i[g] : '0;
+      assign h2_tree[0][g] = head2_oh_o[g] ? spec_entries_i[g] : '0;
+      assign b1_tree[0][g] = beat1_oh[g]   ? spec_entries_i[g] : '0;
+    end else begin : gen_pad
+      assign h1_tree[0][g] = '0;
+      assign h2_tree[0][g] = '0;
+      assign b1_tree[0][g] = '0;
+    end
+  end
+  for (genvar l = 0; l < GLVL; l++) begin : gen_gather_lvl
+    for (genvar g = 0; g < (GPAD >> (l + 1)); g++) begin : gen_node
+      assign h1_tree[l+1][g] = h1_tree[l][2*g] | h1_tree[l][2*g+1];
+      assign h2_tree[l+1][g] = h2_tree[l][2*g] | h2_tree[l][2*g+1];
+      assign b1_tree[l+1][g] = b1_tree[l][2*g] | b1_tree[l][2*g+1];
+    end
+    for (genvar g = (GPAD >> (l + 1)); g < GPAD; g++) begin : gen_pad_lvl
+      assign h1_tree[l+1][g] = '0;
+      assign h2_tree[l+1][g] = '0;
+      assign b1_tree[l+1][g] = '0;
     end
   end
 
-  always_comb begin
-    head2_entry_o = '0;
-    for (int unsigned i = 0; i < DEPTH_SPEC; i++)
-      if (head2_oh_o[i]) head2_entry_o = head2_entry_o | spec_entries_i[i];
-  end
-
+  assign head_entry_o  = h1_tree[GLVL][0];
+  assign head2_entry_o = h2_tree[GLVL][0];
+  assign beat1_entry   = b1_tree[GLVL][0];
+  assign head_valid_o  = |head_oh_o;
   assign head2_valid_o = |head2_oh_o;
+  assign beat1_valid   = |beat1_oh;
 
-  // Zicclsm two-beat store: both beats share head_entry_o.trans_id. Pop beat1
-  // atomically with beat0 into architectural pend2_q so both survive flush_i
-  // and beat1 drains into commit_queue immediately after beat0.
-  logic [DEPTH_SPEC-1:0] beat1_oh;
-  entry_t                beat1_entry;
-  logic                  beat1_valid;
-  always_comb begin
-    beat1_oh    = '0;
-    beat1_entry = '0;
-`ifndef G6LC_MUT_STQ_ZICCLSM_SINGLE_BEAT
-    if (G6LCCfg.RVZicclsm && head_valid_o) begin
-      for (int unsigned i = 0; i < DEPTH_SPEC; i++) begin
-        if (spec_valid_i[i] && !head_oh_o[i] &&
-            (spec_entries_i[i].trans_id == head_entry_o.trans_id)) begin
-          beat1_oh[i] = 1'b1;
-          beat1_entry = beat1_entry | spec_entries_i[i];
-        end
-      end
-    end
-`endif
+  logic [DEPTH_SPEC-1:0] cmt1_match_vec, cmt2_match_vec;
+  for (genvar i = 0; i < DEPTH_SPEC; i++) begin : gen_cmt_mismatch
+    assign cmt1_match_vec[i] = head_oh_o[i]  && (spec_entries_i[i].trans_id != commit_trans_id_i);
+    assign cmt2_match_vec[i] = head2_oh_o[i] && (spec_entries_i[i].trans_id != commit2_trans_id_i);
   end
-  assign beat1_valid = |beat1_oh;
+  assign head_mismatch_o  = MIX_COMMIT && (|cmt1_match_vec);
+  assign head2_mismatch_o = MIX_COMMIT && (|cmt2_match_vec);
 
-  assign head_valid_o   = |head_oh_o;
-  assign head_mismatch_o = MIX_COMMIT && head_valid_o &&
-                           (head_entry_o.trans_id != commit_trans_id_i);
-
-  // hyp8 DualStoreCommit qualifiers. head_is_2beat_o exposes the head's
-  // Zicclsm beat1 companion (the store_buffer refuses a dual commit while
-  // either side is two-beat). head2_is_2beat_o mirrors the beat1 detect for
-  // the runner-up: any other live entry sharing head2's trans_id is its
-  // beat1 companion. head2_mismatch_o is the head-match gate for the
-  // second committing tid.
   logic head2_is_2beat_raw;
-  always_comb begin
-    head2_is_2beat_raw = 1'b0;
-`ifndef G6LC_MUT_STQ_ZICCLSM_SINGLE_BEAT
-    if (G6LCCfg.RVZicclsm && head2_valid_o) begin
-      for (int unsigned i = 0; i < DEPTH_SPEC; i++) begin
-        if (spec_valid_i[i] && !head2_oh_o[i] &&
-            (spec_entries_i[i].trans_id == head2_entry_o.trans_id))
-          head2_is_2beat_raw = 1'b1;
-      end
-    end
+`ifdef G6LC_MUT_STQ_ZICCLSM_SINGLE_BEAT
+  assign head2_is_2beat_raw = 1'b0;
+`else
+  assign head2_is_2beat_raw = G6LCCfg.RVZicclsm ? |(head2_oh_o & slot_has_pair) : 1'b0;
 `endif
-  end
   assign head_is_2beat_o  = beat1_valid;
   assign head2_is_2beat_o = head2_is_2beat_raw;
-  assign head2_mismatch_o = MIX_COMMIT && head2_valid_o &&
-                            (head2_entry_o.trans_id != commit2_trans_id_i);
 
   // The pop itself is same-cycle (the entry's slot frees as today); the
   // payload is captured into the pend record and pushed to the commit

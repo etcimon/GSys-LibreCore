@@ -45,47 +45,28 @@ module csr_read
 );
   // svt-stage: begin C2
 
-  always_comb begin : csr_op_logic
-    csr_wdata_o  = req_wdata_i;
-    csr_we_o     = 1'b1;
-    csr_rd_en_o  = 1'b1;
-    mret_o       = 1'b0;
-    sret_o       = 1'b0;
-    dret_o       = 1'b0;
+  // Independent per-port continuous assigns + A146 byte-sliced csr_wdata_o (eliminates false rdata_i -> csr_we_o cone!)
+  wire is_wr  = (req_op_i == CSR_WRITE);
+  wire is_set = (req_op_i == CSR_SET);
+  wire is_clr = (req_op_i == CSR_CLEAR);
+  wire is_rd  = (req_op_i == CSR_READ);
+  wire is_mr  = (req_op_i == MRET);
+  wire is_sr  = G6LCCfg.RVS     && (req_op_i == SRET);
+  wire is_dr  = G6LCCfg.DebugEn && (req_op_i == DRET);
 
-    unique case (req_op_i)
-      CSR_WRITE: csr_wdata_o = req_wdata_i;
-      CSR_SET:   csr_wdata_o = req_wdata_i | rdata_i;
-      CSR_CLEAR: csr_wdata_o = (~req_wdata_i) & rdata_i;
-      CSR_READ:  csr_we_o = 1'b0;
-      MRET: begin
-        // the return should not have any write or read side-effects
-        csr_we_o    = 1'b0;
-        csr_rd_en_o = 1'b0;
-        mret_o      = 1'b1;  // signal a return from machine mode
-      end
-      default: begin
-        if (G6LCCfg.RVS && req_op_i == SRET) begin
-          // the return should not have any write or read side-effects
-          csr_we_o    = 1'b0;
-          csr_rd_en_o = 1'b0;
-          sret_o      = 1'b1;  // signal a return from supervisor mode
-        end else if (G6LCCfg.DebugEn && req_op_i == DRET) begin
-          // the return should not have any write or read side-effects
-          csr_we_o    = 1'b0;
-          csr_rd_en_o = 1'b0;
-          dret_o      = 1'b1;  // signal a return from debug mode
-        end else begin
-          csr_we_o    = 1'b0;
-          csr_rd_en_o = 1'b0;
-        end
-      end
-    endcase
-    // if we are violating our privilges do not update the architectural state
-    if (privilege_violation_i) begin
-      csr_we_o    = 1'b0;
-      csr_rd_en_o = 1'b0;
-    end
+  assign csr_we_o    = (is_wr | is_set | is_clr) & ~privilege_violation_i;
+  assign csr_rd_en_o = (is_wr | is_set | is_clr | is_rd) & ~privilege_violation_i;
+  assign mret_o      = is_mr;
+  assign sret_o      = ~is_mr & is_sr;
+  assign dret_o      = ~is_mr & ~is_sr & is_dr;
+
+  for (genvar bi = 0; bi < (G6LCCfg.XLEN / 8); bi++) begin : gen_csrw_b
+    logic st_b, cl_b;
+    assign st_b = is_set;
+    assign cl_b = is_clr;
+    assign csr_wdata_o[bi*8 +: 8] =
+        st_b ? (req_wdata_i[bi*8 +: 8] | rdata_i[bi*8 +: 8]) :
+        cl_b ? ((~req_wdata_i[bi*8 +: 8]) & rdata_i[bi*8 +: 8]) : req_wdata_i[bi*8 +: 8];
   end
 
   // completion is request validity, not read-production: a system

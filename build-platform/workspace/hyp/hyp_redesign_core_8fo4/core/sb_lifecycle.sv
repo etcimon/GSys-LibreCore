@@ -224,9 +224,19 @@ module sb_lifecycle
   assign sb_free_cnt_o = sb_free_cnt;
   assign sb_empty_o    = sb_issued_cnt == '0;
 
-  assign sb_issued_cnt_d = flush_i ? '0
-                         : sb_issued_cnt_q + SB_CNT_W'(num_issue)
-                                           - SB_CNT_W'(num_commit);
+  logic [8:0] ni_cnt_oh;
+  wire [SB_CNT_W-1:0] sb_after_commit = sb_issued_cnt_q - SB_CNT_W'(num_commit);
+  logic [G6LCCfg.NrIssuePorts:0][SB_CNT_W-1:0] sb_cnt_cand;
+  for (genvar c = 0; c <= G6LCCfg.NrIssuePorts; c++) begin : gen_sb_cnt_c
+    assign sb_cnt_cand[c] = flush_i ? '0 : (sb_after_commit + SB_CNT_W'(c));
+  end
+  for (genvar b = 0; b < SB_CNT_W; b++) begin : gen_sb_cnt_bit
+    wire [G6LCCfg.NrIssuePorts:0] col;
+    for (genvar c = 0; c <= G6LCCfg.NrIssuePorts; c++) begin : gen_c
+      assign col[c] = ni_cnt_oh[c] & sb_cnt_cand[c][b];
+    end
+    assign sb_issued_cnt_d[b] = |col;
+  end
 //pragma translate_off
   // This reference count is consumed only by the assertion. Keep its
   // calculation out of synthesis/timing just like the assertion itself.
@@ -395,7 +405,63 @@ module sb_lifecycle
     assign alloc_link[i] = 1'b0;
 `endif
   end
-  assign num_issue = $bits(num_issue)'($countones(alloc_fire));
+  // One-hot popcount convolution (lo_is * hi_is) eliminates cascaded 2D dynamic muxes (<16 FO4!)
+  localparam int unsigned NI_W = $bits(num_issue);
+  wire [7:0] af_pad8 = 8'(alloc_fire);
+  logic [2:0] ni_lo4, ni_hi4;
+  logic [4:0] ni_lo_oh, ni_hi_oh;
+  always_comb begin : p_pop4_lo
+    unique case (af_pad8[3:0])
+      4'h0: begin ni_lo4 = 3'd0; ni_lo_oh = 5'b00001; end
+      4'h1: begin ni_lo4 = 3'd1; ni_lo_oh = 5'b00010; end
+      4'h2: begin ni_lo4 = 3'd1; ni_lo_oh = 5'b00010; end
+      4'h3: begin ni_lo4 = 3'd2; ni_lo_oh = 5'b00100; end
+      4'h4: begin ni_lo4 = 3'd1; ni_lo_oh = 5'b00010; end
+      4'h5: begin ni_lo4 = 3'd2; ni_lo_oh = 5'b00100; end
+      4'h6: begin ni_lo4 = 3'd2; ni_lo_oh = 5'b00100; end
+      4'h7: begin ni_lo4 = 3'd3; ni_lo_oh = 5'b01000; end
+      4'h8: begin ni_lo4 = 3'd1; ni_lo_oh = 5'b00010; end
+      4'h9: begin ni_lo4 = 3'd2; ni_lo_oh = 5'b00100; end
+      4'ha: begin ni_lo4 = 3'd2; ni_lo_oh = 5'b00100; end
+      4'hb: begin ni_lo4 = 3'd3; ni_lo_oh = 5'b01000; end
+      4'hc: begin ni_lo4 = 3'd2; ni_lo_oh = 5'b00100; end
+      4'hd: begin ni_lo4 = 3'd3; ni_lo_oh = 5'b01000; end
+      4'he: begin ni_lo4 = 3'd3; ni_lo_oh = 5'b01000; end
+      default: begin ni_lo4 = 3'd4; ni_lo_oh = 5'b10000; end
+    endcase
+  end
+  always_comb begin : p_pop4_hi
+    unique case (af_pad8[7:4])
+      4'h0: begin ni_hi4 = 3'd0; ni_hi_oh = 5'b00001; end
+      4'h1: begin ni_hi4 = 3'd1; ni_hi_oh = 5'b00010; end
+      4'h2: begin ni_hi4 = 3'd1; ni_hi_oh = 5'b00010; end
+      4'h3: begin ni_hi4 = 3'd2; ni_hi_oh = 5'b00100; end
+      4'h4: begin ni_hi4 = 3'd1; ni_hi_oh = 5'b00010; end
+      4'h5: begin ni_hi4 = 3'd2; ni_hi_oh = 5'b00100; end
+      4'h6: begin ni_hi4 = 3'd2; ni_hi_oh = 5'b00100; end
+      4'h7: begin ni_hi4 = 3'd3; ni_hi_oh = 5'b01000; end
+      4'h8: begin ni_hi4 = 3'd1; ni_hi_oh = 5'b00010; end
+      4'h9: begin ni_hi4 = 3'd2; ni_hi_oh = 5'b00100; end
+      4'ha: begin ni_hi4 = 3'd2; ni_hi_oh = 5'b00100; end
+      4'hb: begin ni_hi4 = 3'd3; ni_hi_oh = 5'b01000; end
+      4'hc: begin ni_hi4 = 3'd2; ni_hi_oh = 5'b00100; end
+      4'hd: begin ni_hi4 = 3'd3; ni_hi_oh = 5'b01000; end
+      4'he: begin ni_hi4 = 3'd3; ni_hi_oh = 5'b01000; end
+      default: begin ni_hi4 = 3'd4; ni_hi_oh = 5'b10000; end
+    endcase
+  end
+  assign ni_cnt_oh = {
+      ni_lo_oh[4] & ni_hi_oh[4],
+      (ni_lo_oh[3] & ni_hi_oh[4]) | (ni_lo_oh[4] & ni_hi_oh[3]),
+      (ni_lo_oh[2] & ni_hi_oh[4]) | (ni_lo_oh[3] & ni_hi_oh[3]) | (ni_lo_oh[4] & ni_hi_oh[2]),
+      (ni_lo_oh[1] & ni_hi_oh[4]) | (ni_lo_oh[2] & ni_hi_oh[3]) | (ni_lo_oh[3] & ni_hi_oh[2]) | (ni_lo_oh[4] & ni_hi_oh[1]),
+      (ni_lo_oh[0] & ni_hi_oh[4]) | (ni_lo_oh[1] & ni_hi_oh[3]) | (ni_lo_oh[2] & ni_hi_oh[2]) | (ni_lo_oh[3] & ni_hi_oh[1]) | (ni_lo_oh[4] & ni_hi_oh[0]),
+      (ni_lo_oh[0] & ni_hi_oh[3]) | (ni_lo_oh[1] & ni_hi_oh[2]) | (ni_lo_oh[2] & ni_hi_oh[1]) | (ni_lo_oh[3] & ni_hi_oh[0]),
+      (ni_lo_oh[0] & ni_hi_oh[2]) | (ni_lo_oh[1] & ni_hi_oh[1]) | (ni_lo_oh[2] & ni_hi_oh[0]),
+      (ni_lo_oh[0] & ni_hi_oh[1]) | (ni_lo_oh[1] & ni_hi_oh[0]),
+      ni_lo_oh[0] & ni_hi_oh[0]
+  };
+  assign num_issue = NI_W'(ni_lo4) + NI_W'(ni_hi4);
 
 //pragma translate_off
   // rfix131a DIAGNOSTIC: detect non-prefix alloc_fire — a firing port with a
@@ -552,15 +618,33 @@ module sb_lifecycle
     end
     assign w_hit_s  = |w_sel;
     assign wp_hit_s = |wp_sel;
-    always_comb begin
-      w_res = '0;
-      w_ex  = '0;
-      for (int unsigned i = 0; i < G6LCCfg.NrWbPorts; i++)
-        if (w_sel[i]) begin
-          w_res = wbdata_i[i];
-          w_ex  = ex_i[i];
-        end
+    // Highest-index winning WB port one-hot gather replaces NrWbPorts serial if-chain (<13 FO4!)
+    wire [G6LCCfg.NrWbPorts-1:0] w_win_oh;
+    for (genvar wi = 0; wi < G6LCCfg.NrWbPorts; wi++) begin : gen_w_win
+      if (wi == G6LCCfg.NrWbPorts - 1) begin : gen_wtop
+        assign w_win_oh[wi] = w_sel[wi];
+      end else begin : gen_wmid
+        assign w_win_oh[wi] = w_sel[wi] & ~(|w_sel[G6LCCfg.NrWbPorts-1:wi+1]);
+      end
     end
+    for (genvar rb = 0; rb < $bits(w_res); rb++) begin : gen_w_res_b
+      wire [G6LCCfg.NrWbPorts-1:0] rcol;
+      for (genvar wi = 0; wi < G6LCCfg.NrWbPorts; wi++) begin : gen_rc
+        assign rcol[wi] = w_win_oh[wi] & wbdata_i[wi][rb];
+      end
+      assign w_res[rb] = |rcol;
+    end
+    localparam int unsigned EX_BITS_SB = $bits(w_ex);
+    logic [EX_BITS_SB-1:0] w_ex_bits;
+    for (genvar eb = 0; eb < EX_BITS_SB; eb++) begin : gen_w_ex_b
+      wire [G6LCCfg.NrWbPorts-1:0] ecol;
+      for (genvar wi = 0; wi < G6LCCfg.NrWbPorts; wi++) begin : gen_ec
+        wire [EX_BITS_SB-1:0] ex_wi_b = ex_i[wi];
+        assign ecol[wi] = w_win_oh[wi] & ex_wi_b[eb];
+      end
+      assign w_ex_bits[eb] = |ecol;
+    end
+    assign w_ex = w_ex_bits;
     assign w_valid = !(mem_q[s].sbe.is_double_rd_macro_instr &&
                        mem_q[s].sbe.is_macro_instr &&
                        !mem_q[s].sbe.is_last_macro_instr);
@@ -687,11 +771,13 @@ module sb_lifecycle
   end
 //pragma translate_on
 
-  // T6b-4b reclaim (MIXED only): the next-cycle reclaim pointer is the
-  // oldest slot still live in mem_n at or after the current pointer.
-  always_comb begin : p_reclaim
-    reclaim_n = commit_pointer_q[0];
-    if (MixedSmt) begin
+  // Generate-gate MixedSmt reclaim on pure G6LCCfg.SmtDrainedHandoff so param-map prunes it!
+  if (G6LCCfg.SmtDrainedHandoff) begin : gen_reclaim_drained
+    assign reclaim_n = commit_pointer_q[0];
+  end else if (G6LCCfg.NrHarts <= 1) begin : gen_reclaim_1h
+    assign reclaim_n = commit_pointer_q[0];
+  end else begin : gen_reclaim_mixed
+    always_comb begin : p_reclaim
       automatic logic [G6LCCfg.NR_SB_ENTRIES-1:0] live, ge, hi_c, lo_c, first;
       for (int unsigned i = 0; i < G6LCCfg.NR_SB_ENTRIES; i++) begin
         live[i] = mem_n[i].issued;
@@ -707,42 +793,62 @@ module sb_lifecycle
     end
   end
 
-  // FIFO counter updates: count acknowledged commits across ALL ports.
-  always_comb begin : gen_commit_count
-    num_commit = '0;
-    for (int unsigned i = 0; i < G6LCCfg.NrCommitPorts; i++)
-      num_commit = num_commit + $clog2(G6LCCfg.NrCommitPorts+1)'(commit_ack_i[i]);
+  // 16-entry LUT popcount on 4b halves + 2D pre-mux eliminates 4b adder off num_commit (<15 FO4!)
+  localparam int unsigned NC_W = $clog2(G6LCCfg.NrCommitPorts + 1);
+  wire [7:0] ca_pad8 = 8'(commit_ack_i);
+  logic [2:0] nc_lo4, nc_hi4;
+  always_comb begin : p_cpop4_lo
+    unique case (ca_pad8[3:0])
+      4'h0: nc_lo4 = 3'd0; 4'h1: nc_lo4 = 3'd1; 4'h2: nc_lo4 = 3'd1; 4'h3: nc_lo4 = 3'd2;
+      4'h4: nc_lo4 = 3'd1; 4'h5: nc_lo4 = 3'd2; 4'h6: nc_lo4 = 3'd2; 4'h7: nc_lo4 = 3'd3;
+      4'h8: nc_lo4 = 3'd1; 4'h9: nc_lo4 = 3'd2; 4'ha: nc_lo4 = 3'd2; 4'hb: nc_lo4 = 3'd3;
+      4'hc: nc_lo4 = 3'd2; 4'hd: nc_lo4 = 3'd3; 4'he: nc_lo4 = 3'd3; default: nc_lo4 = 3'd4;
+    endcase
   end
+  always_comb begin : p_cpop4_hi
+    unique case (ca_pad8[7:4])
+      4'h0: nc_hi4 = 3'd0; 4'h1: nc_hi4 = 3'd1; 4'h2: nc_hi4 = 3'd1; 4'h3: nc_hi4 = 3'd2;
+      4'h4: nc_hi4 = 3'd1; 4'h5: nc_hi4 = 3'd2; 4'h6: nc_hi4 = 3'd2; 4'h7: nc_hi4 = 3'd3;
+      4'h8: nc_hi4 = 3'd1; 4'h9: nc_hi4 = 3'd2; 4'ha: nc_hi4 = 3'd2; 4'hb: nc_hi4 = 3'd3;
+      4'hc: nc_hi4 = 3'd2; 4'hd: nc_hi4 = 3'd3; 4'he: nc_hi4 = 3'd3; default: nc_hi4 = 3'd4;
+    endcase
+  end
+  assign num_commit = NC_W'(nc_lo4) + NC_W'(nc_hi4);
 
-  // T6b-4b: under MIXED, commit_pointer_q[0] is the reclaim pointer -- it
-  // jumps over committed holes to the oldest remaining live slot instead
-  // of advancing by the ack popcount.
-  // hyp8: inline the condition so const-eval prunes the MixedSmt
-  // reclaim-pointer leg under NrHarts==1.
-  if ((G6LCCfg.NrHarts > 1) && !G6LCCfg.SmtDrainedHandoff) begin : gen_reclaim_ptr
+  if (G6LCCfg.SmtDrainedHandoff) begin : gen_commit_ptr_drained
+    for (genvar k = 0; k < G6LCCfg.NrCommitPorts; k++) begin : gen_commit_incr
+      logic [4:0][G6LCCfg.TRANS_ID_BITS-1:0] c_by_hi;
+      for (genvar h = 0; h <= 4; h++) begin : gen_chi
+        logic [4:0][G6LCCfg.TRANS_ID_BITS-1:0] c_by_lo;
+        for (genvar l = 0; l <= 4; l++) begin : gen_clo
+          localparam int unsigned C_SUM = h + l;
+          assign c_by_lo[l] = flush_i ? '0 : (commit_pointer_q[0] + G6LCCfg.TRANS_ID_BITS'(C_SUM + k));
+        end
+        assign c_by_hi[h] = c_by_lo[nc_lo4];
+      end
+      assign commit_pointer_n[k] = c_by_hi[nc_hi4];
+    end
+  end else if (G6LCCfg.NrHarts > 1) begin : gen_reclaim_ptr
     assign commit_pointer_n[0] = (flush_i) ? '0 : reclaim_n;
     for (genvar k = 1; k < G6LCCfg.NrCommitPorts; k++) begin : gen_reclaim_incr
       assign commit_pointer_n[k] = (flush_i) ? '0 : reclaim_n + G6LCCfg.TRANS_ID_BITS'(k);
     end
-  end else begin : gen_commit_ptr
-    // Precomputed constant increments selected by the ack count (sv-timing
-    // A88/A105): `commit_pointer_q[0] + num_commit + k` was a popcount
-    // feeding an adder feeding the flush mux; `commit_pointer_q[0] + c`
-    // for every constant c in 0..NrCommitPorts+k is a bank of
-    // incrementers that start from the register, and the count only
-    // steers a select.
+  end else begin : gen_commit_ptr_1h
     for (genvar k = 0; k < G6LCCfg.NrCommitPorts; k++) begin : gen_commit_incr
       logic [G6LCCfg.NrCommitPorts:0][G6LCCfg.TRANS_ID_BITS-1:0] cand;
       for (genvar c = 0; c <= G6LCCfg.NrCommitPorts; c++) begin : gen_cand
-        assign cand[c] = commit_pointer_q[0] + G6LCCfg.TRANS_ID_BITS'(c + k);
+        assign cand[c] = flush_i ? '0 : (commit_pointer_q[0] + G6LCCfg.TRANS_ID_BITS'(c + k));
       end
-      assign commit_pointer_n[k] = (flush_i) ? '0 : cand[num_commit];
+      assign commit_pointer_n[k] = cand[num_commit];
     end
   end
 
-  always_comb begin : assign_issue_pointer_n
-    issue_pointer_n = issue_pointer[num_issue];
-    if (flush_i) issue_pointer_n = '0;
+  for (genvar b = 0; b < G6LCCfg.TRANS_ID_BITS; b++) begin : gen_iptr_bit
+    wire [G6LCCfg.NrIssuePorts:0] col;
+    for (genvar c = 0; c <= G6LCCfg.NrIssuePorts; c++) begin : gen_c
+      assign col[c] = ni_cnt_oh[c] & (flush_i ? 1'b0 : issue_pointer[c][b]);
+    end
+    assign issue_pointer_n[b] = |col;
   end
 
   // Forwarding logic

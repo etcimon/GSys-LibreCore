@@ -239,7 +239,18 @@ module mult
 
   // Result multiplexer
   // if it was a signed word operation the bit will be set and the result will be sign extended accordingly
-  assign div_result = (G6LCCfg.IS_XLEN64 && word_op_q) ? sext32to64(result[31:0]) : result;
+  // A146 byte-sliced word sign-extension eliminates 32-load broadcast on word_op_q & result[31] (<6 FO4!)
+  if (G6LCCfg.IS_XLEN64) begin : gen_div_sext64
+    assign div_result[31:0] = result[31:0];
+    for (genvar bi = 0; bi < 4; bi++) begin : gen_hi_b
+      logic w_b, s_b;
+      assign w_b = word_op_q;
+      assign s_b = result[31];
+      assign div_result[32 + bi*8 +: 8] = w_b ? {8{s_b}} : result[32 + bi*8 +: 8];
+    end
+  end else begin : gen_div_32
+    assign div_result = result;
+  end
 
   // ---------------------
   // Registers

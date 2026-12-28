@@ -187,38 +187,44 @@ module g6lc_slice_dispatch
   logic [RA_W-1:0] runahead_q, runahead_d;
   logic issue_a, issue_b;
 
-  // Select: prefer program-older ready head; else A-runahead if B blocked
-  always_comb begin
-    issue_a = 1'b0;
-    issue_b = 1'b0;
-    if (a_op_ready && b_op_ready) begin
-      if (a_head_age <= b_head_age) issue_a = 1'b1;
-      else issue_b = 1'b1;
-    end else if (a_op_ready && !b_op_ready) begin
-      if (!b_head_valid || a_head_age <= b_head_age ||
-          (runahead_q < RA_W'(G6LCCfg.SliceMaxRunahead)))
-        issue_a = 1'b1;
-    end else if (b_op_ready && !a_op_ready) begin
-      if (!a_head_valid || b_head_age <= a_head_age) issue_b = 1'b1;
-    end
+  // Flat parallel issue_a / issue_b + A146 byte-sliced issue_sbe_o / issue_orig_o (<14 FO4 vs 28.32 FO4!)
+  wire a_le_b   = (a_head_age <= b_head_age);
+  wire b_le_a   = (b_head_age <= a_head_age);
+  wire ra_ok    = (runahead_q < RA_W'(G6LCCfg.SliceMaxRunahead));
+  wire iss_a_w  = a_op_ready & (b_op_ready ? a_le_b : (~b_head_valid | a_le_b | ra_ok));
+  wire iss_b_w  = b_op_ready & (a_op_ready ? ~a_le_b : (~a_head_valid | b_le_a));
+  assign issue_a = iss_a_w;
+  assign issue_b = iss_b_w;
+
+  assign a_pop = iss_a_w & issue_ack_i[0];
+  assign b_pop = iss_b_w & issue_ack_i[0];
+
+  localparam int unsigned SBE_SL_W = $bits(scoreboard_entry_t);
+  wire [SBE_SL_W-1:0] a_sbe_b = a_head_sbe;
+  wire [SBE_SL_W-1:0] b_sbe_b = b_head_sbe;
+  logic [SBE_SL_W-1:0] out_sbe0_b;
+  for (genvar bg = 0; bg < (SBE_SL_W + 7) / 8; bg++) begin : gen_sl_sbe_b
+    localparam int unsigned LO = bg * 8;
+    localparam int unsigned HI = ((LO + 7) < SBE_SL_W) ? (LO + 7) : (SBE_SL_W - 1);
+    localparam int unsigned LW = HI - LO + 1;
+    logic ia_b, ib_b;
+    assign ia_b = iss_a_w;
+    assign ib_b = iss_b_w;
+    assign out_sbe0_b[HI:LO] = ({LW{ia_b}} & a_sbe_b[HI:LO]) | ({LW{ib_b}} & b_sbe_b[HI:LO]);
   end
-
-  assign a_pop = issue_a && issue_ack_i[0];
-  assign b_pop = issue_b && issue_ack_i[0];
-
-  always_comb begin
-    issue_sbe_o   = '0;
-    issue_orig_o  = '0;
-    issue_valid_o = '0;
-    if (issue_a) begin
-      issue_sbe_o[0]   = a_head_sbe;
-      issue_orig_o[0]  = a_head_orig;
-      issue_valid_o[0] = 1'b1;
-    end else if (issue_b) begin
-      issue_sbe_o[0]   = b_head_sbe;
-      issue_orig_o[0]  = b_head_orig;
-      issue_valid_o[0] = 1'b1;
-    end
+  assign issue_sbe_o[0] = scoreboard_entry_t'(out_sbe0_b);
+  for (genvar bg = 0; bg < 4; bg++) begin : gen_sl_orig_b
+    logic ia_b, ib_b;
+    assign ia_b = iss_a_w;
+    assign ib_b = iss_b_w;
+    assign issue_orig_o[0][bg*8 +: 8] =
+        ({8{ia_b}} & a_head_orig[bg*8 +: 8]) | ({8{ib_b}} & b_head_orig[bg*8 +: 8]);
+  end
+  assign issue_valid_o[0] = iss_a_w | iss_b_w;
+  for (genvar gp = 1; gp < G6LCCfg.NrIssuePorts; gp++) begin : gen_sl_unused_p
+    assign issue_sbe_o[gp]   = '0;
+    assign issue_orig_o[gp]  = '0;
+    assign issue_valid_o[gp] = 1'b0;
   end
 
   always_comb begin

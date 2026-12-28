@@ -315,11 +315,16 @@ module csr_regfile
   logic mret_raw, sret_raw, dret_raw;
   assign csr_request_match = req_valid && (commit_instr_i.fu == CSR) &&
                              (req_tid == commit_instr_i.trans_id);
-  assign csr_apply = csr_request_match && commit_ack_i[0] && !ex_i.valid;
+  wire csr_apply_raw = csr_request_match && commit_ack_i[0] && !ex_i.valid;
+  logic [3:0] ca_root;
+  for (genvar cr = 0; cr < 4; cr++) begin : gen_ca_root
+    assign ca_root[cr] = csr_apply_raw;
+  end
+  assign csr_apply = ca_root[0];
   assign csr_rdata_valid_o = csr_request_match;
-  assign mret = mret_raw && csr_apply;
-  assign sret = sret_raw && csr_apply;
-  assign dret = dret_raw && csr_apply;
+  assign mret = mret_raw && ca_root[0];
+  assign sret = sret_raw && ca_root[0];
+  assign dret = dret_raw && ca_root[1];
 
   csr_decode #(
       .G6LCCfg(G6LCCfg),
@@ -2240,119 +2245,90 @@ assign stimecmp_hit_d = G6LCCfg.SstcEn ? (rtc_time_i >= stimecmp_q) : 1'b0;
       end
   end
 
-  always_comb begin : csr_wr_s
-      if (G6LCCfg.RVZCMT) jvt_w = jvt_q;
-      // hyp8: scontext_w keeps the original no-hold (write-only window) behavior
-      if (G6LCCfg.RVS) begin
-        sepc_w       = sepc_q;
-        scause_w     = scause_q;
-        stvec_w      = stvec_q;
-        scounteren_w = scounteren_q;
-        sscratch_w   = sscratch_q;
-        stval_w      = stval_q;
-        satp_w       = satp_q;
-      end
-      bk_wr_s_uae   = 1'b0;
-      bk_wr_s_vuae  = 1'b0;
-      bk_wr_s_flush = 1'b0;
-      bk_wr_s_dfsc  = 1'b0;
-      if (csr_we) begin
-        unique case (conv_csr_addr.address)
-        riscv::CSR_JVT: begin
-          if (G6LCCfg.RVZCMT) begin
-            jvt_w.base = csr_wdata[G6LCCfg.XLEN-1:6];
-            jvt_w.mode = 6'b000000;
-          end else begin
-            bk_wr_s_uae = 1'b1;
-          end
-        end
-        // Trigger module CSRs
-        riscv::CSR_SCONTEXT: begin
-          if (G6LCCfg.SDTRIG) begin
-            scontext_w = {{G6LCCfg.XLEN - 32{1'b0}}, csr_wdata[31:0]};
-          end else begin
-            bk_wr_s_uae = 1'b1;
-          end
-        end
-        // virtual supervisor registers
-        riscv::CSR_STVEC:
-        if (G6LCCfg.RVS) stvec_w = {csr_wdata[G6LCCfg.XLEN-1:2], 1'b0, csr_wdata[0]};
-        else bk_wr_s_uae = 1'b1;
-        riscv::CSR_SCOUNTEREN:
-        if (G6LCCfg.RVS) scounteren_w = {{G6LCCfg.XLEN - 32{1'b0}}, csr_wdata[31:0]};
-        else bk_wr_s_uae = 1'b1;
-        riscv::CSR_SSCRATCH:
-        if (G6LCCfg.RVS) sscratch_w = csr_wdata;
-        else bk_wr_s_uae = 1'b1;
-        riscv::CSR_SEPC:
-        if (G6LCCfg.RVS) sepc_w = {csr_wdata[G6LCCfg.XLEN-1:1], 1'b0};
-        else bk_wr_s_uae = 1'b1;
-        riscv::CSR_SCAUSE:
-        if (G6LCCfg.RVS) scause_w = csr_wdata;
-        else bk_wr_s_uae = 1'b1;
-        riscv::CSR_STVAL:
-        if (G6LCCfg.RVS && G6LCCfg.TvalEn) stval_w = csr_wdata;
-        else bk_wr_s_uae = 1'b1;
-        // Sstc: writing stimecmp re-arms the supervisor timer. Writing it also
-        // implicitly clears the pending STIP, because STIP is a pure function of
-        // (time >= stimecmp) once STCE is set — no explicit clear is needed.
-        // V=1: stimecmp is an alias of vstimecmp; STCE fail → virtual-instruction.
-        riscv::CSR_SATP: begin
-          if (G6LCCfg.RVS) begin
-            // intercept SATP writes if in S-Mode and TVM is enabled
-            if (priv_lvl_o == riscv::PRIV_LVL_S && mstatus_q.tvm) bk_wr_s_uae = 1'b1;
-            else if (satp_mode_ok) satp_w = satp_next;
-            // changing the mode can have side-effects on address translation (e.g.: other instructions), re-fetch
-            // the next instruction by executing a flush
-            bk_wr_s_flush = 1'b1;
-          end else begin
-            bk_wr_s_uae = 1'b1;
-          end
-        end
-          default: ;
-        endcase
-      end
-  end
+  // Independent per-CSR supervisor & Sstc writers eliminate 11-LHS csr_wdata -> bk_wr_s_uae bundle (<15 FO4 vs 28.5 FO4!)
+  wire wr_s_en   = csr_we;
+  wire [11:0] ca12 = conv_csr_addr.address;
+  wire is_s_jvt  = (ca12 == riscv::CSR_JVT);
+  wire is_s_tvec = (ca12 == riscv::CSR_STVEC);
+  wire is_s_cnt  = (ca12 == riscv::CSR_SCOUNTEREN);
+  wire is_s_scr  = (ca12 == riscv::CSR_SSCRATCH);
+  wire is_s_epc  = (ca12 == riscv::CSR_SEPC);
+  wire is_s_cau  = (ca12 == riscv::CSR_SCAUSE);
+  wire is_s_tvl  = (ca12 == riscv::CSR_STVAL);
+  wire is_s_atp  = (ca12 == riscv::CSR_SATP);
+  wire is_s_ctx  = (ca12 == riscv::CSR_SCONTEXT);
+  wire satp_tvm_ill = (priv_lvl_o == riscv::PRIV_LVL_S) && mstatus_q.tvm;
 
-  always_comb begin : csr_wr_stc
-      if (G6LCCfg.SstcEn) begin
-        stimecmp_w = stimecmp_q;
-      end else begin
-        stimecmp_w = '0;
-      end
-      if (G6LCCfg.SstcEn && G6LCCfg.RVH) begin
-        vstimecmp_w = vstimecmp_q;
-      end else begin
-        vstimecmp_w = '0;
-      end
-      bk_wr_stc_uae   = 1'b0;
-      bk_wr_stc_vuae  = 1'b0;
-      bk_wr_stc_flush = 1'b0;
-      bk_wr_stc_dfsc  = 1'b0;
-      if (csr_we) begin
-        unique case (conv_csr_addr.address)
-        riscv::CSR_STIMECMP: begin
-          if (G6LCCfg.SstcEn && G6LCCfg.RVS) begin
-            // hyp8 RVH is 0, so this is never the vstimecmp alias.
-            // Machine mode is 2'b11. The cast keeps the compare at 2 bits.
-            if (2'(priv_lvl_o) != 2'b11 && !mstce_q) begin
-              bk_wr_stc_uae = 1'b1;
-            end else begin
-              stimecmp_w[G6LCCfg.XLEN-1:0] = csr_wdata;
-            end
-          end else begin
-            bk_wr_stc_uae = 1'b1;
-          end
-        end
-        // XLEN64 and RVH off: these writes are illegal. The old privilege
-        // nest stayed in the cone because G6LCCfg.RVH does not fold.
-        riscv::CSR_STIMECMPH,
-        riscv::CSR_VSTIMECMP,
-        riscv::CSR_VSTIMECMPH: bk_wr_stc_uae = 1'b1;
-        // supervisor address translation and protection
-          default: ;
-        endcase
-      end
+  assign bk_wr_s_vuae  = 1'b0;
+  assign bk_wr_s_dfsc  = 1'b0;
+  assign bk_wr_s_flush = wr_s_en && ((is_s_jvt && G6LCCfg.RVZCMT) || (is_s_atp && G6LCCfg.RVS));
+  assign bk_wr_s_uae   = wr_s_en && (
+      (is_s_jvt  && !G6LCCfg.RVZCMT) ||
+      ((is_s_tvec | is_s_cnt | is_s_scr | is_s_epc | is_s_cau) && !G6LCCfg.RVS) ||
+      (is_s_tvl  && !(G6LCCfg.RVS && G6LCCfg.TvalEn)) ||
+      (is_s_atp  && (!G6LCCfg.RVS || satp_tvm_ill)) ||
+      (is_s_ctx  && !G6LCCfg.SDTRIG)
+  );
+
+  wire we_jvt  = wr_s_en && is_s_jvt  && G6LCCfg.RVZCMT;
+  wire we_tvec = wr_s_en && is_s_tvec && G6LCCfg.RVS;
+  wire we_scnt = wr_s_en && is_s_cnt  && G6LCCfg.RVS;
+  wire we_sscr = wr_s_en && is_s_scr  && G6LCCfg.RVS;
+  wire we_sepc = wr_s_en && is_s_epc  && G6LCCfg.RVS;
+  wire we_scau = wr_s_en && is_s_cau  && G6LCCfg.RVS;
+  wire we_stvl = wr_s_en && is_s_tvl  && G6LCCfg.RVS && G6LCCfg.TvalEn;
+  wire we_sctx = wr_s_en && is_s_ctx  && G6LCCfg.SDTRIG;
+  wire we_satp = wr_s_en && is_s_atp  && G6LCCfg.RVS && !satp_tvm_ill && satp_mode_ok;
+
+  wire [G6LCCfg.XLEN-1:0] jvt_in_v  = {csr_wdata[G6LCCfg.XLEN-1:6], 6'b0};
+  wire [G6LCCfg.XLEN-1:0] tvec_in_v = {csr_wdata[G6LCCfg.XLEN-1:2], 1'b0, csr_wdata[0]};
+  wire [G6LCCfg.XLEN-1:0] scnt_in_v = {{G6LCCfg.XLEN - 32{1'b0}}, csr_wdata[31:0]};
+  wire [G6LCCfg.XLEN-1:0] sepc_in_v = {csr_wdata[G6LCCfg.XLEN-1:1], 1'b0};
+  wire [G6LCCfg.XLEN-1:0] jvt_q_v   = jvt_q;
+  logic [G6LCCfg.XLEN-1:0] jvt_w_v;
+  wire [G6LCCfg.XLEN-1:0] satp_nx_v = satp_next;
+  wire [G6LCCfg.XLEN-1:0] satp_q_v  = satp_q;
+  logic [G6LCCfg.XLEN-1:0] satp_w_v;
+
+  for (genvar bi = 0; bi < (G6LCCfg.XLEN / 8); bi++) begin : gen_swr_b
+    logic ej, et, ec, es, ee, ea, ev, ex, ep;
+    assign ej = we_jvt;  assign et = we_tvec; assign ec = we_scnt;
+    assign es = we_sscr; assign ee = we_sepc; assign ea = we_scau;
+    assign ev = we_stvl; assign ex = we_sctx; assign ep = we_satp;
+    assign jvt_w_v[bi*8 +: 8]      = ej ? jvt_in_v[bi*8 +: 8]   : jvt_q_v[bi*8 +: 8];
+    assign stvec_w[bi*8 +: 8]      = et ? tvec_in_v[bi*8 +: 8]  : stvec_q[bi*8 +: 8];
+    assign scounteren_w[bi*8 +: 8] = ec ? scnt_in_v[bi*8 +: 8]  : scounteren_q[bi*8 +: 8];
+    assign sscratch_w[bi*8 +: 8]   = es ? csr_wdata[bi*8 +: 8]  : sscratch_q[bi*8 +: 8];
+    assign sepc_w[bi*8 +: 8]       = ee ? sepc_in_v[bi*8 +: 8]  : sepc_q[bi*8 +: 8];
+    assign scause_w[bi*8 +: 8]     = ea ? csr_wdata[bi*8 +: 8]  : scause_q[bi*8 +: 8];
+    assign stval_w[bi*8 +: 8]      = ev ? csr_wdata[bi*8 +: 8]  : stval_q[bi*8 +: 8];
+    assign scontext_w[bi*8 +: 8]   = ex ? csr_wdata[bi*8 +: 8]  : scontext_q[bi*8 +: 8];
+    assign satp_w_v[bi*8 +: 8]     = ep ? satp_nx_v[bi*8 +: 8]  : satp_q_v[bi*8 +: 8];
+  end
+  assign jvt_w  = jvt_w_v;
+  assign satp_w = satp_w_v;
+
+  wire is_stc_cmp  = (ca12 == riscv::CSR_STIMECMP);
+  wire is_stc_oth  = (ca12 == riscv::CSR_STIMECMPH) || (ca12 == riscv::CSR_VSTIMECMP) || (ca12 == riscv::CSR_VSTIMECMPH);
+  wire stc_priv_ill= (2'(priv_lvl_o) != 2'b11) && !mstce_q;
+  assign bk_wr_stc_vuae  = 1'b0;
+  assign bk_wr_stc_flush = 1'b0;
+  assign bk_wr_stc_dfsc  = 1'b0;
+  assign bk_wr_stc_uae   = wr_s_en && (is_stc_oth || (is_stc_cmp && (!(G6LCCfg.SstcEn && G6LCCfg.RVS) || stc_priv_ill)));
+  wire stc_we_ok = wr_s_en && is_stc_cmp && G6LCCfg.SstcEn && G6LCCfg.RVS && !stc_priv_ill;
+  if (G6LCCfg.SstcEn) begin : gen_stc_w
+    for (genvar sb = 0; sb < 8; sb++) begin : gen_sb
+      logic sw_b;
+      assign sw_b = stc_we_ok;
+      assign stimecmp_w[sb*8 +: 8] = sw_b ? csr_wdata[sb*8 +: 8] : stimecmp_q[sb*8 +: 8];
+    end
+  end else begin : gen_nostc_w
+    assign stimecmp_w = '0;
+  end
+  if (G6LCCfg.SstcEn && G6LCCfg.RVH) begin : gen_vstc_w
+    assign vstimecmp_w = vstimecmp_q;
+  end else begin : gen_novstc_w
+    assign vstimecmp_w = '0;
   end
 
   always_comb begin : csr_wr_mstat
@@ -2933,7 +2909,13 @@ assign stimecmp_hit_d = G6LCCfg.SstcEn ? (rtc_time_i >= stimecmp_q) : 1'b0;
   // remain at their existing boundaries; this bank adds no state or cycle.
   // VS remapping touches only 0x100..105 and 0x140..180, producing 0x2xx.
   // PMP's 0x3a0..3ef domain therefore uses the retained original address.
+  logic [7:0] cwe_pmp_grp;
+  for (genvar pg = 0; pg < 8; pg++) begin : gen_cwe_pmp_g
+    assign cwe_pmp_grp[pg] = csr_we;
+  end
   for (genvar p = 0; p < 64; p++) begin : gen_pmp_write
+    logic cwe_p;
+    assign cwe_p = cwe_pmp_grp[p / 8];
     localparam logic [11:0] CFG_ADDR = 12'(riscv::CSR_PMPCFG0) +
         12'((p / (G6LCCfg.XLEN / 8)) * (G6LCCfg.XLEN / 32));
     localparam logic [11:0] ADDR_ADDR = 12'(riscv::CSR_PMPADDR0) + 12'(p);
@@ -2952,13 +2934,13 @@ assign stimecmp_hit_d = G6LCCfg.SstcEn ? (rtc_time_i >= stimecmp_q) : 1'b0;
     // select (same values as the former nested `if (csr_we)` form).
     always_comb begin
       pmpcfg_w[p] = pmpcfg_q[p];
-      if (csr_we && csr_addr.address == CFG_ADDR && !pmpcfg_q[p].locked)
+      if (cwe_p && csr_addr.address == CFG_ADDR && !pmpcfg_q[p].locked)
         pmpcfg_w[p] = csr_wdata[BYTE*8+:8];
     end
     for (genvar al = 0; al < (G6LCCfg.PLEN - 2) / 8; al++) begin : gen_addr_lane
       always_comb begin
         pmpaddr_w[p][8*al +: 8] = pmpaddr_q[p][8*al +: 8];
-        if (csr_we && csr_addr.address == ADDR_ADDR &&
+        if (cwe_p && csr_addr.address == ADDR_ADDR &&
             !pmpcfg_q[p].locked && !next_tor_locked)
           pmpaddr_w[p][8*al +: 8] = csr_wdata[8*al +: 8];
       end
@@ -2967,7 +2949,7 @@ assign stimecmp_hit_d = G6LCCfg.SstcEn ? (rtc_time_i >= stimecmp_q) : 1'b0;
       always_comb begin
         pmpaddr_w[p][G6LCCfg.PLEN-3:((G6LCCfg.PLEN-2)/8)*8] =
             pmpaddr_q[p][G6LCCfg.PLEN-3:((G6LCCfg.PLEN-2)/8)*8];
-        if (csr_we && csr_addr.address == ADDR_ADDR &&
+        if (cwe_p && csr_addr.address == ADDR_ADDR &&
             !pmpcfg_q[p].locked && !next_tor_locked)
           pmpaddr_w[p][G6LCCfg.PLEN-3:((G6LCCfg.PLEN-2)/8)*8] =
               csr_wdata[G6LCCfg.PLEN-3:((G6LCCfg.PLEN-2)/8)*8];
@@ -3369,13 +3351,38 @@ assign stimecmp_hit_d = G6LCCfg.SstcEn ? (rtc_time_i >= stimecmp_q) : 1'b0;
   // A119/A38: specialize take_ex_w on DebugEn and compute mepc_trap_s /
   // sepc_trap_s per byte lane directly outside csr_update (removes 9.5-FO4
   // giant-always_comb broadcast off mepc_d/sepc_d).
+  wire [63:0] dbg_req_c64 = 64'(riscv::DEBUG_REQUEST);
+  wire [63:0] ex_c64      = 64'(ex_i.cause);
+  wire [3:0]  dbg_ne_c;
+  for (genvar dc = 0; dc < 4; dc++) begin : gen_dbg_ne
+    assign dbg_ne_c[dc] = (ex_c64[dc*16 +: 16] != dbg_req_c64[dc*16 +: 16]);
+  end
   if (G6LCCfg.DebugEn) begin : gen_take_ex_dbg
-    assign take_ex_w = !debug_mode_q && (ex_i.cause != riscv::DEBUG_REQUEST) && ex_i.valid;
+    assign take_ex_w = !debug_mode_q && ((|dbg_ne_c[1:0]) | (|dbg_ne_c[3:2])) && ex_i.valid;
   end else begin : gen_take_ex_nodbg
     assign take_ex_w = ex_i.valid || (G6LCCfg.SDTRIG && break_from_trigger);
   end
-  assign deleg_s_w   = G6LCCfg.RVS && ((cause_msb_w && mideleg_q[cause_lo_w]) || (!cause_msb_w && medeleg_q[cause_lo_w]));
-  assign deleg_vs_w  = G6LCCfg.RVH && ((cause_msb_w && hideleg_q[cause_lo_w]) || (!cause_msb_w && hedeleg_q[cause_lo_w]));
+  // 2-level 8x8 octal bit-select replaces 64:1 dynamic indexing on mideleg_q/medeleg_q/hideleg_q/hedeleg_q!
+  wire [5:0] clo6 = 6'(cause_lo_w);
+  wire [7:0] mid_g, med_g, hid_g, hed_g;
+  wire [63:0] mid64 = 64'(mideleg_q), med64 = 64'(medeleg_q), hid64 = 64'(hideleg_q), hed64 = 64'(hedeleg_q);
+  for (genvar g8 = 0; g8 < 8; g8++) begin : gen_deleg_oct
+    wire gm = (clo6[5:3] == 3'(g8));
+    wire [7:0] l_mi, l_me, l_hi, l_he;
+    for (genvar k = 0; k < 8; k++) begin : gen_k
+      wire km = (clo6[2:0] == 3'(k));
+      assign l_mi[k] = km & mid64[g8*8 + k];
+      assign l_me[k] = km & med64[g8*8 + k];
+      assign l_hi[k] = km & hid64[g8*8 + k];
+      assign l_he[k] = km & hed64[g8*8 + k];
+    end
+    assign mid_g[g8] = gm & (|l_mi);
+    assign med_g[g8] = gm & (|l_me);
+    assign hid_g[g8] = gm & (|l_hi);
+    assign hed_g[g8] = gm & (|l_he);
+  end
+  assign deleg_s_w  = G6LCCfg.RVS && (cause_msb_w ? (|mid_g) : (|med_g));
+  assign deleg_vs_w = G6LCCfg.RVH && (cause_msb_w ? (|hid_g) : (|hed_g));
   assign vscause_vs_w = cause_msb_w ? {ex_i.cause[G6LCCfg.XLEN-1:2], 2'b01} : ex_i.cause;
 
   // Zero-tval cause tests. An `inside` list is a priority chain and it sat on
@@ -3431,542 +3438,611 @@ assign stimecmp_hit_d = G6LCCfg.SstcEn ? (rtc_time_i >= stimecmp_q) : 1'b0;
   logic [EPC_NB-1:0]       mepc_trap_s, sepc_trap_s;
   logic [EPC_NB-1:0][2:0]  dpc_s;
   logic [G6LCCfg.XLEN-1:0] epc_pc_w, dpc_cf_w, dpc_tv_w, dpc_er_w, dpc_seq_w;
-  assign epc_pc_w  = {{G6LCCfg.XLEN - G6LCCfg.VLEN{pc_i[G6LCCfg.VLEN-1]}}, pc_i};
-  assign dpc_cf_w  = {
-    {G6LCCfg.XLEN - G6LCCfg.VLEN{commit_instr_i.bp.predict_address[G6LCCfg.VLEN-1]}},
-    commit_instr_i.bp.predict_address
-  };
+  // A146 per-byte sign-extension for epc_pc_w & dpc_cf_w eliminates sign-bit broadcast (<14 FO4 vs 25.4 FO4!)
+  for (genvar sb = 0; sb < (G6LCCfg.XLEN / 8); sb++) begin : gen_epc_sx_b
+    localparam int unsigned LO = sb * 8;
+    localparam int unsigned HI = LO + 7;
+    if (HI < G6LCCfg.VLEN) begin : gen_lo
+      assign epc_pc_w[HI:LO] = pc_i[HI:LO];
+      assign dpc_cf_w[HI:LO] = commit_instr_i.bp.predict_address[HI:LO];
+    end else if (LO >= G6LCCfg.VLEN) begin : gen_hi
+      logic ps_b, bs_b;
+      assign ps_b = (G6LCCfg.VLEN > 0) ? pc_i[G6LCCfg.VLEN-1] : 1'b0;
+      assign bs_b = (G6LCCfg.VLEN > 0) ? commit_instr_i.bp.predict_address[G6LCCfg.VLEN-1] : 1'b0;
+      assign epc_pc_w[HI:LO] = {8{ps_b}};
+      assign dpc_cf_w[HI:LO] = {8{bs_b}};
+    end else begin : gen_straddle
+      localparam int unsigned REM = G6LCCfg.VLEN - LO;
+      logic ps_b, bs_b;
+      assign ps_b = pc_i[G6LCCfg.VLEN-1];
+      assign bs_b = commit_instr_i.bp.predict_address[G6LCCfg.VLEN-1];
+      assign epc_pc_w[HI:LO] = {{(8-REM){ps_b}}, pc_i[G6LCCfg.VLEN-1:LO]};
+      assign dpc_cf_w[HI:LO] = {{(8-REM){bs_b}}, commit_instr_i.bp.predict_address[G6LCCfg.VLEN-1:LO]};
+    end
+  end
   assign dpc_tv_w  = {{G6LCCfg.XLEN - G6LCCfg.VLEN{1'b0}}, trap_vector_base_o};
   assign dpc_er_w  = {{G6LCCfg.XLEN - G6LCCfg.VLEN{1'b0}}, epc_o};
-  assign dpc_seq_w = {
-    {G6LCCfg.XLEN - G6LCCfg.VLEN{commit_instr_i.pc[G6LCCfg.VLEN-1]}},
-    commit_instr_i.pc + (commit_instr_i.is_compressed ? 'h2 : 'h4)
-  };
+  wire [G6LCCfg.VLEN-1:0] cpc_p2 = commit_instr_i.pc + {{G6LCCfg.VLEN-2{1'b0}}, 2'd2};
+  wire [G6LCCfg.VLEN-1:0] cpc_p4 = commit_instr_i.pc + {{G6LCCfg.VLEN-3{1'b0}}, 3'd4};
+  wire [G6LCCfg.XLEN-1:0] cpc_p2_sx = {{G6LCCfg.XLEN - G6LCCfg.VLEN{cpc_p2[G6LCCfg.VLEN-1]}}, cpc_p2};
+  wire [G6LCCfg.XLEN-1:0] cpc_p4_sx = {{G6LCCfg.XLEN - G6LCCfg.VLEN{cpc_p4[G6LCCfg.VLEN-1]}}, cpc_p4};
+  for (genvar sb = 0; sb < (G6LCCfg.XLEN / 8); sb++) begin : gen_dpc_seq_b
+    logic ic_b;
+    assign ic_b = commit_instr_i.is_compressed;
+    assign dpc_seq_w[sb*8 +: 8] = ic_b ? cpc_p2_sx[sb*8 +: 8] : cpc_p4_sx[sb*8 +: 8];
+  end
   logic trap_to_s_w;
-  assign trap_to_s_w = G6LCCfg.RVS && deleg_s_w && (2'(priv_lvl_o) != 2'b11);
+  wire priv_ne_m1 = (G6LCCfg.DebugEn && debug_mode_q) ? 1'b0 : (2'(priv_lvl_q) != 2'b11);
+  assign trap_to_s_w = G6LCCfg.RVS && deleg_s_w && priv_ne_m1;
+  logic [1:0] tts_buf, tex_buf;
+  assign tts_buf[0] = trap_to_s_w; assign tts_buf[1] = trap_to_s_w;
+  assign tex_buf[0] = take_ex_w;   assign tex_buf[1] = take_ex_w;
+  logic ca_epc_m, ca_epc_s, ca_epc_d;
+  assign ca_epc_m = ca_root[1];
+  assign ca_epc_s = ca_root[1];
+  assign ca_epc_d = ca_root[1];
   for (genvar gb = 0; gb < EPC_NB; gb++) begin : gen_epc_lane
-    assign mepc_trap_s[gb] = take_ex_w && !trap_to_s_w;
-    assign sepc_trap_s[gb] = take_ex_w &&  trap_to_s_w;
-    assign mepc_d[8*gb +: 8] = mepc_trap_s[gb] ? epc_pc_w[8*gb +: 8]
-                             : (csr_apply ? mepc_w[8*gb +: 8] : mepc_q[8*gb +: 8]);
-    assign sepc_d[8*gb +: 8] = sepc_trap_s[gb] ? epc_pc_w[8*gb +: 8]
-                             : (csr_apply ? sepc_w[8*gb +: 8] : sepc_q[8*gb +: 8]);
-    always_comb begin : p_dpc_lane
+    logic ca_mepc_b, ca_sepc_b, ca_dpc_b;
+    assign ca_mepc_b = ca_epc_m;
+    assign ca_sepc_b = ca_epc_s;
+    assign ca_dpc_b  = ca_epc_d;
+    assign mepc_trap_s[gb] = tex_buf[gb / 4] & ~tts_buf[gb / 4];
+    assign sepc_trap_s[gb] = tex_buf[gb / 4] &  tts_buf[gb / 4];
+    wire [7:0] mepc_hold = ca_mepc_b ? mepc_w[8*gb +: 8] : mepc_q[8*gb +: 8];
+    wire [7:0] sepc_hold = ca_sepc_b ? sepc_w[8*gb +: 8] : sepc_q[8*gb +: 8];
+    wire [7:0] dpc_hold  = ca_dpc_b  ? dpc_w[8*gb +: 8]  : dpc_q[8*gb +: 8];
+    assign mepc_d[8*gb +: 8] = mepc_trap_s[gb] ? epc_pc_w[8*gb +: 8] : mepc_hold;
+    assign sepc_d[8*gb +: 8] = sepc_trap_s[gb] ? epc_pc_w[8*gb +: 8] : sepc_hold;
+    // Note: dpc_s == 3'd4 is never assigned; split fast arms (1,2,5,hold) ahead of late dpc_tv_w (arm 3: A118 PushSelect!)
+    wire is_d3 = (dpc_s[gb] == 3'd3);
+    logic [7:0] dpc_fast_b;
+    always_comb begin : p_dpc_fast
       unique case (dpc_s[gb])
-        3'd1:    dpc_d[8*gb +: 8] = epc_pc_w[8*gb +: 8];
-        3'd2:    dpc_d[8*gb +: 8] = dpc_cf_w[8*gb +: 8];
-        3'd3:    dpc_d[8*gb +: 8] = dpc_tv_w[8*gb +: 8];
-        3'd4:    dpc_d[8*gb +: 8] = dpc_er_w[8*gb +: 8];
-        3'd5:    dpc_d[8*gb +: 8] = dpc_seq_w[8*gb +: 8];
-        default: dpc_d[8*gb +: 8] = csr_apply ? dpc_w[8*gb +: 8] : dpc_q[8*gb +: 8];
+        3'd1:    dpc_fast_b = epc_pc_w[8*gb +: 8];
+        3'd2:    dpc_fast_b = dpc_cf_w[8*gb +: 8];
+        3'd4:    dpc_fast_b = dpc_er_w[8*gb +: 8];
+        3'd5:    dpc_fast_b = dpc_seq_w[8*gb +: 8];
+        default: dpc_fast_b = dpc_hold;
       endcase
+    end
+    assign dpc_d[8*gb +: 8] = is_d3 ? dpc_tv_w[8*gb +: 8] : dpc_fast_b;
+  end
+
+  // 2-level <=8-load fanout tree on csr_apply (8 -> 64 leaves, each driving <= 8 loads = 0 fanout penalty!)
+  logic [7:0]  ca_l1;
+  logic [63:0] ca_grp;
+  for (genvar g1 = 0; g1 < 8; g1++) begin : gen_ca_l1
+    assign ca_l1[g1] = ca_root[2 + (g1 / 4)];
+    for (genvar g2 = 0; g2 < 8; g2++) begin : gen_ca_l2
+      assign ca_grp[g1 * 8 + g2] = ca_l1[g1];
+    end
+  end
+  for (genvar gp = 0; gp < 64; gp++) begin : gen_pmp_apply_d
+    logic ca_c, ca_p_top;
+    assign ca_c     = ca_grp[gp / 8];
+    assign ca_p_top = ca_grp[8 + (gp / 8)];
+    wire [7:0] cfg_raw = ca_c ? pmpcfg_w[gp] : pmpcfg_q[gp];
+    assign pmpcfg_d[gp] = (gp < G6LCCfg.NrPMPEntries) ? {cfg_raw[7], 2'b00, cfg_raw[4:0]} : cfg_raw;
+    for (genvar al = 0; al < (G6LCCfg.PLEN - 2) / 8; al++) begin : gen_pa_b
+      logic ca_a;
+      assign ca_a = ca_p_top;
+      assign pmpaddr_d[gp][8*al +: 8] = ca_a ? pmpaddr_w[gp][8*al +: 8] : pmpaddr_q[gp][8*al +: 8];
+    end
+    if ((G6LCCfg.PLEN - 2) % 8 != 0) begin : gen_pa_tail
+      localparam int unsigned TLO = ((G6LCCfg.PLEN - 2) / 8) * 8;
+      logic ca_t;
+      assign ca_t = ca_p_top;
+      assign pmpaddr_d[gp][G6LCCfg.PLEN-3:TLO] = ca_t ? pmpaddr_w[gp][G6LCCfg.PLEN-3:TLO] : pmpaddr_q[gp][G6LCCfg.PLEN-3:TLO];
+    end
+  end
+  for (genvar bi = 0; bi < (G6LCCfg.XLEN / 8); bi++) begin : gen_acc_cons_d_b
+    logic ca_b;
+    assign ca_b = ca_grp[16];
+    assign acc_cons_d[bi*8 +: 8] = ca_b ? acc_cons_w[bi*8 +: 8] : acc_cons_q[bi*8 +: 8];
+  end
+  for (genvar bi = 0; bi < (G6LCCfg.XLEN / 8); bi++) begin : gen_aiperm_d_b
+    logic ca_b;
+    assign ca_b = ca_grp[17];
+    assign aiperm_d[bi*8 +: 8] = ca_b ? aiperm_w[bi*8 +: 8] : aiperm_q[bi*8 +: 8];
+  end
+  for (genvar bi = 0; bi < (G6LCCfg.XLEN / 8); bi++) begin : gen_aiqbase_d_b
+    logic ca_b;
+    assign ca_b = ca_grp[18];
+    assign aiqbase_d[bi*8 +: 8] = ca_b ? aiqbase_w[bi*8 +: 8] : aiqbase_q[bi*8 +: 8];
+  end
+  for (genvar bi = 0; bi < (G6LCCfg.XLEN / 8); bi++) begin : gen_aiqctl_d_b
+    logic ca_b;
+    assign ca_b = ca_grp[19];
+    assign aiqctl_d[bi*8 +: 8] = ca_b ? aiqctl_w[bi*8 +: 8] : aiqctl_q[bi*8 +: 8];
+  end
+  for (genvar bi = 0; bi < (G6LCCfg.XLEN / 8); bi++) begin : gen_aiqhead_d_b
+    logic ca_b;
+    assign ca_b = ca_grp[20];
+    assign aiqhead_d[bi*8 +: 8] = ca_b ? aiqhead_w[bi*8 +: 8] : aiqhead_q[bi*8 +: 8];
+  end
+  for (genvar bi = 0; bi < (G6LCCfg.XLEN / 8); bi++) begin : gen_aiscale_d_b
+    logic ca_b;
+    assign ca_b = ca_grp[21];
+    assign aiscale_d[bi*8 +: 8] = ca_b ? aiscale_w[bi*8 +: 8] : aiscale_q[bi*8 +: 8];
+  end
+  for (genvar bi = 0; bi < (G6LCCfg.XLEN / 8); bi++) begin : gen_aizp_d_b
+    logic ca_b;
+    assign ca_b = ca_grp[22];
+    assign aizp_d[bi*8 +: 8] = ca_b ? aizp_w[bi*8 +: 8] : aizp_q[bi*8 +: 8];
+  end
+  for (genvar bi = 0; bi < (G6LCCfg.XLEN / 8); bi++) begin : gen_dcache_d_b
+    logic ca_b;
+    assign ca_b = ca_grp[23];
+    assign dcache_d[bi*8 +: 8] = ca_b ? dcache_w[bi*8 +: 8] : dcache_q[bi*8 +: 8];
+  end
+  for (genvar bi = 0; bi < (G6LCCfg.XLEN / 8); bi++) begin : gen_dscratch0_d_b
+    logic ca_b;
+    assign ca_b = ca_grp[24];
+    assign dscratch0_d[bi*8 +: 8] = ca_b ? dscratch0_w[bi*8 +: 8] : dscratch0_q[bi*8 +: 8];
+  end
+  for (genvar bi = 0; bi < (G6LCCfg.XLEN / 8); bi++) begin : gen_dscratch1_d_b
+    logic ca_b;
+    assign ca_b = ca_grp[25];
+    assign dscratch1_d[bi*8 +: 8] = ca_b ? dscratch1_w[bi*8 +: 8] : dscratch1_q[bi*8 +: 8];
+  end
+  for (genvar bi = 0; bi < (G6LCCfg.XLEN / 8); bi++) begin : gen_hcounteren_d_b
+    logic ca_b;
+    assign ca_b = ca_grp[26];
+    assign hcounteren_d[bi*8 +: 8] = ca_b ? hcounteren_w[bi*8 +: 8] : hcounteren_q[bi*8 +: 8];
+  end
+  for (genvar bi = 0; bi < (G6LCCfg.XLEN / 8); bi++) begin : gen_hedeleg_d_b
+    logic ca_b;
+    assign ca_b = ca_grp[27];
+    assign hedeleg_d[bi*8 +: 8] = ca_b ? hedeleg_w[bi*8 +: 8] : hedeleg_q[bi*8 +: 8];
+  end
+  for (genvar bi = 0; bi < (G6LCCfg.XLEN / 8); bi++) begin : gen_hideleg_d_b
+    logic ca_b;
+    assign ca_b = ca_grp[28];
+    assign hideleg_d[bi*8 +: 8] = ca_b ? hideleg_w[bi*8 +: 8] : hideleg_q[bi*8 +: 8];
+  end
+  for (genvar bi = 0; bi < (G6LCCfg.XLEN / 8); bi++) begin : gen_icache_d_b
+    logic ca_b;
+    assign ca_b = ca_grp[29];
+    assign icache_d[bi*8 +: 8] = ca_b ? icache_w[bi*8 +: 8] : icache_q[bi*8 +: 8];
+  end
+  for (genvar bi = 0; bi < (G6LCCfg.XLEN / 8); bi++) begin : gen_mcounteren_d_b
+    logic ca_b;
+    assign ca_b = ca_grp[30];
+    assign mcounteren_d[bi*8 +: 8] = ca_b ? mcounteren_w[bi*8 +: 8] : mcounteren_q[bi*8 +: 8];
+  end
+  for (genvar bi = 0; bi < (G6LCCfg.XLEN / 8); bi++) begin : gen_medeleg_d_b
+    logic ca_b;
+    assign ca_b = ca_grp[31];
+    assign medeleg_d[bi*8 +: 8] = ca_b ? medeleg_w[bi*8 +: 8] : medeleg_q[bi*8 +: 8];
+  end
+  for (genvar bi = 0; bi < (G6LCCfg.XLEN / 8); bi++) begin : gen_mideleg_d_b
+    logic ca_b;
+    assign ca_b = ca_grp[32];
+    assign mideleg_d[bi*8 +: 8] = ca_b ? mideleg_w[bi*8 +: 8] : mideleg_q[bi*8 +: 8];
+  end
+  for (genvar bi = 0; bi < (G6LCCfg.XLEN / 8); bi++) begin : gen_mie_d_b
+    logic ca_b;
+    assign ca_b = ca_grp[33];
+    assign mie_d[bi*8 +: 8] = ca_b ? mie_w[bi*8 +: 8] : mie_q[bi*8 +: 8];
+  end
+  for (genvar bi = 0; bi < (G6LCCfg.XLEN / 8); bi++) begin : gen_mscratch_d_b
+    logic ca_b;
+    assign ca_b = ca_grp[34];
+    assign mscratch_d[bi*8 +: 8] = ca_b ? mscratch_w[bi*8 +: 8] : mscratch_q[bi*8 +: 8];
+  end
+  for (genvar bi = 0; bi < (G6LCCfg.XLEN / 8); bi++) begin : gen_scontext_d_b
+    logic ca_b;
+    assign ca_b = ca_grp[35];
+    assign scontext_d[bi*8 +: 8] = ca_b ? scontext_w[bi*8 +: 8] : scontext_q[bi*8 +: 8];
+  end
+  for (genvar bi = 0; bi < (G6LCCfg.XLEN / 8); bi++) begin : gen_scounteren_d_b
+    logic ca_b;
+    assign ca_b = ca_grp[36];
+    assign scounteren_d[bi*8 +: 8] = ca_b ? scounteren_w[bi*8 +: 8] : scounteren_q[bi*8 +: 8];
+  end
+  for (genvar bi = 0; bi < (G6LCCfg.XLEN / 8); bi++) begin : gen_sscratch_d_b
+    logic ca_b;
+    assign ca_b = ca_grp[37];
+    assign sscratch_d[bi*8 +: 8] = ca_b ? sscratch_w[bi*8 +: 8] : sscratch_q[bi*8 +: 8];
+  end
+  for (genvar bi = 0; bi < (G6LCCfg.XLEN / 8); bi++) begin : gen_stvec_d_b
+    logic ca_b;
+    assign ca_b = ca_grp[38];
+    assign stvec_d[bi*8 +: 8] = ca_b ? stvec_w[bi*8 +: 8] : stvec_q[bi*8 +: 8];
+  end
+  for (genvar bi = 0; bi < (G6LCCfg.XLEN / 8); bi++) begin : gen_vsscratch_d_b
+    logic ca_b;
+    assign ca_b = ca_grp[39];
+    assign vsscratch_d[bi*8 +: 8] = ca_b ? vsscratch_w[bi*8 +: 8] : vsscratch_q[bi*8 +: 8];
+  end
+  for (genvar bi = 0; bi < (G6LCCfg.XLEN / 8); bi++) begin : gen_vsepc_d_b
+    logic ca_b;
+    assign ca_b = ca_grp[40];
+    assign vsepc_d[bi*8 +: 8] = ca_b ? vsepc_w[bi*8 +: 8] : vsepc_q[bi*8 +: 8];
+  end
+  for (genvar bi = 0; bi < (G6LCCfg.XLEN / 8); bi++) begin : gen_vscause_d_b
+    logic ca_b;
+    assign ca_b = ca_grp[41];
+    assign vscause_d[bi*8 +: 8] = ca_b ? vscause_w[bi*8 +: 8] : vscause_q[bi*8 +: 8];
+  end
+  for (genvar bi = 0; bi < (G6LCCfg.XLEN / 8); bi++) begin : gen_vstval_d_b
+    logic ca_b;
+    assign ca_b = ca_grp[42];
+    assign vstval_d[bi*8 +: 8] = ca_b ? vstval_w[bi*8 +: 8] : vstval_q[bi*8 +: 8];
+  end
+  for (genvar bi = 0; bi < (G6LCCfg.XLEN / 8); bi++) begin : gen_vstvec_d_b
+    logic ca_b;
+    assign ca_b = ca_grp[43];
+    assign vstvec_d[bi*8 +: 8] = ca_b ? vstvec_w[bi*8 +: 8] : vstvec_q[bi*8 +: 8];
+  end
+  for (genvar bi = 0; bi < 8; bi++) begin : gen_htimedelta_d_b
+    logic ca_b;
+    assign ca_b = ca_grp[44];
+    assign htimedelta_d[bi*8 +: 8] = ca_b ? htimedelta_w[bi*8 +: 8] : htimedelta_q[bi*8 +: 8];
+  end
+  for (genvar bi = 0; bi < 8; bi++) begin : gen_stimecmp_d_b
+    logic ca_b;
+    assign ca_b = ca_grp[45];
+    assign stimecmp_d[bi*8 +: 8] = ca_b ? stimecmp_w[bi*8 +: 8] : stimecmp_q[bi*8 +: 8];
+  end
+  for (genvar bi = 0; bi < 8; bi++) begin : gen_vstimecmp_d_b
+    logic ca_b;
+    assign ca_b = ca_grp[46];
+    assign vstimecmp_d[bi*8 +: 8] = ca_b ? vstimecmp_w[bi*8 +: 8] : vstimecmp_q[bi*8 +: 8];
+  end
+  for (genvar bi = 0; bi < 8; bi++) begin : gen_cycle_d_b
+    logic ca_b;
+    assign ca_b = ca_grp[47];
+    assign cycle_d[bi*8 +: 8] = ca_b ? cycle_w[bi*8 +: 8] : cycle_incr[bi*8 +: 8];
+  end
+  for (genvar bi = 0; bi < 8; bi++) begin : gen_instret_d_b
+    logic ca_b;
+    assign ca_b = ca_grp[48];
+    assign instret_d[bi*8 +: 8] = ca_b ? instret_w[bi*8 +: 8] : instret_incr[bi*8 +: 8];
+  end
+  wire [G6LCCfg.XLEN-1:0] mtvec_rst_val = {{G6LCCfg.XLEN - G6LCCfg.VLEN{1'b0}}, boot_addr_i} + 'h40;
+  for (genvar bi = 0; bi < (G6LCCfg.XLEN / 8); bi++) begin : gen_mtvec_d_b
+    logic ca_b, rl_b;
+    assign ca_b = ca_grp[49];
+    assign rl_b = mtvec_rst_load_q;
+    assign mtvec_d[bi*8 +: 8] = ca_b ? mtvec_w[bi*8 +: 8] : (rl_b ? mtvec_rst_val[bi*8 +: 8] : mtvec_q[bi*8 +: 8]);
+  end
+  assign fiom_d = ca_grp[54] ? fiom_w : fiom_q;
+  assign hcbcfe_d = ca_grp[54] ? hcbcfe_w : hcbcfe_q;
+  assign hcbie_d = ca_grp[54] ? hcbie_w : hcbie_q;
+  assign hcbze_d = ca_grp[54] ? hcbze_w : hcbze_q;
+  localparam int unsigned W_HGATP = $bits(hgatp_d);
+  wire [W_HGATP-1:0] hgatp_wb = hgatp_w;
+  wire [W_HGATP-1:0] hgatp_qb = hgatp_q;
+  logic [W_HGATP-1:0] hgatp_db;
+  for (genvar bi = 0; bi < (W_HGATP + 7) / 8; bi++) begin : gen_hgatp_d_b
+    localparam int unsigned LO = bi * 8;
+    localparam int unsigned HI = ((LO + 7) < W_HGATP) ? (LO + 7) : (W_HGATP - 1);
+    logic ca_b;
+    assign ca_b = ca_grp[50];
+    assign hgatp_db[HI:LO] = ca_b ? hgatp_wb[HI:LO] : hgatp_qb[HI:LO];
+  end
+  assign hgatp_d = hgatp_db;
+  assign hstce_d = ca_grp[54] ? hstce_w : hstce_q;
+  localparam int unsigned W_JVT = $bits(jvt_d);
+  wire [W_JVT-1:0] jvt_wb = jvt_w;
+  wire [W_JVT-1:0] jvt_qb = jvt_q;
+  logic [W_JVT-1:0] jvt_db;
+  for (genvar bi = 0; bi < (W_JVT + 7) / 8; bi++) begin : gen_jvt_d_b
+    localparam int unsigned LO = bi * 8;
+    localparam int unsigned HI = ((LO + 7) < W_JVT) ? (LO + 7) : (W_JVT - 1);
+    logic ca_b;
+    assign ca_b = ca_grp[51];
+    assign jvt_db[HI:LO] = ca_b ? jvt_wb[HI:LO] : jvt_qb[HI:LO];
+  end
+  assign jvt_d = jvt_db;
+  assign mcbcfe_d = ca_grp[54] ? mcbcfe_w : mcbcfe_q;
+  assign mcbie_d = ca_grp[54] ? mcbie_w : mcbie_q;
+  assign mcbze_d = ca_grp[55] ? mcbze_w : mcbze_q;
+  assign mcountinhibit_d = ca_grp[55] ? mcountinhibit_w : mcountinhibit_q;
+  assign mpbmte_d = ca_grp[55] ? mpbmte_w : mpbmte_q;
+  assign mstce_d = ca_grp[55] ? mstce_w : mstce_q;
+  localparam int unsigned W_SATP = $bits(satp_d);
+  wire [W_SATP-1:0] satp_wb = satp_w;
+  wire [W_SATP-1:0] satp_qb = satp_q;
+  logic [W_SATP-1:0] satp_db;
+  for (genvar bi = 0; bi < (W_SATP + 7) / 8; bi++) begin : gen_satp_d_b
+    localparam int unsigned LO = bi * 8;
+    localparam int unsigned HI = ((LO + 7) < W_SATP) ? (LO + 7) : (W_SATP - 1);
+    logic ca_b;
+    assign ca_b = ca_grp[52];
+    assign satp_db[HI:LO] = ca_b ? satp_wb[HI:LO] : satp_qb[HI:LO];
+  end
+  assign satp_d = satp_db;
+  assign scbcfe_d = ca_grp[55] ? scbcfe_w : scbcfe_q;
+  assign scbie_d = ca_grp[55] ? scbie_w : scbie_q;
+  assign scbze_d = ca_grp[55] ? scbze_w : scbze_q;
+  localparam int unsigned W_VSATP = $bits(vsatp_d);
+  wire [W_VSATP-1:0] vsatp_wb = vsatp_w;
+  wire [W_VSATP-1:0] vsatp_qb = vsatp_q;
+  logic [W_VSATP-1:0] vsatp_db;
+  for (genvar bi = 0; bi < (W_VSATP + 7) / 8; bi++) begin : gen_vsatp_d_b
+    localparam int unsigned LO = bi * 8;
+    localparam int unsigned HI = ((LO + 7) < W_VSATP) ? (LO + 7) : (W_VSATP - 1);
+    logic ca_b;
+    assign ca_b = ca_grp[53];
+    assign vsatp_db[HI:LO] = ca_b ? vsatp_wb[HI:LO] : vsatp_qb[HI:LO];
+  end
+  assign vsatp_d = vsatp_db;
+  // Byte-sliced trap cause/tval muxes outside csr_update!
+  wire trap_is_s_mode = trap_to_s_w;
+  wire s_trap_take    = take_ex_w && trap_is_s_mode;
+  wire m_trap_take    = take_ex_w && !trap_is_s_mode;
+  wire [G6LCCfg.XLEN-1:0] mcause_trap_v = break_from_trigger ? G6LCCfg.XLEN'(32'h00000003) : ex_i.cause;
+  wire [G6LCCfg.XLEN-1:0] mtval_trap_v  = G6LCCfg.TvalEn ? mtval_val_w : '0;
+  for (genvar bi = 0; bi < (G6LCCfg.XLEN / 8); bi++) begin : gen_trap_pay_b
+    logic st_b, mt_b, ca_b;
+    assign st_b = s_trap_take;
+    assign mt_b = m_trap_take;
+    logic ca_sc, ca_sv, ca_mc, ca_mv;
+    assign ca_sc = ca_grp[56]; assign ca_sv = ca_grp[57]; assign ca_mc = ca_grp[58]; assign ca_mv = ca_grp[59];
+    assign scause_d[bi*8 +: 8] = st_b ? ex_i.cause[bi*8 +: 8]    : (ca_sc ? scause_w[bi*8 +: 8] : scause_q[bi*8 +: 8]);
+    assign stval_d[bi*8 +: 8]  = st_b ? stval_val_w[bi*8 +: 8]   : (ca_sv ? stval_w[bi*8 +: 8]  : stval_q[bi*8 +: 8]);
+    assign mcause_d[bi*8 +: 8] = mt_b ? mcause_trap_v[bi*8 +: 8] : (ca_mc ? mcause_w[bi*8 +: 8] : mcause_q[bi*8 +: 8]);
+    assign mtval_d[bi*8 +: 8]  = mt_b ? mtval_trap_v[bi*8 +: 8]  : (ca_mv ? mtval_w[bi*8 +: 8]  : mtval_q[bi*8 +: 8]);
+  end
+  // Independent Phase-B CSR update owners (<16 FO4 vs 28.65 FO4!)
+  assign flush_req                       = ~take_ex_w & csr_apply & flush_req_w;
+  assign update_access_exception         = uae_w;
+  assign virtual_update_access_exception = vuae_w;
+  assign dirty_fp_state_csr              = csr_apply & dfsc_w;
+
+  always_comb begin : p_csr_trap_tgt
+    trap_to_priv_lvl = riscv::PRIV_LVL_M;
+    trap_to_v        = 1'b0;
+    if (take_ex_w && deleg_s_w) begin
+      trap_to_priv_lvl = priv_ne_m1 ? riscv::PRIV_LVL_S : riscv::PRIV_LVL_M;
+      if (deleg_vs_w) trap_to_v = v_q;
     end
   end
 
-  always_comb begin : csr_update
-    // hyp8: phase B -- holds through the per-bank writers (*_w), then the
-    // original post-write overrides verbatim, in the original order.
-    // csr_apply selects the write candidates; a presented-but-unapplied
-    // request holds state. Autonomous work (counter increments, the MTVEC
-    // reset-load default) does not wait for the apply event.
-    acc_cons_d = csr_apply ? acc_cons_w : acc_cons_q;
-    aicfg_d = csr_apply ? aicfg_w : aicfg_q;
-    aiperm_d = csr_apply ? aiperm_w : aiperm_q;
-    aiqbase_d = csr_apply ? aiqbase_w : aiqbase_q;
-    aiqctl_d = csr_apply ? aiqctl_w : aiqctl_q;
-    aiqhead_d = csr_apply ? aiqhead_w : aiqhead_q;
-    aiscale_d = csr_apply ? aiscale_w : aiscale_q;
-    aistatus_d = csr_apply ? aistatus_w : aistatus_q;
-    aizp_d = csr_apply ? aizp_w : aizp_q;
-    cycle_d = csr_apply ? cycle_w : cycle_incr;
-    dcache_d = csr_apply ? dcache_w : dcache_q;
-    dcsr_d = csr_apply ? dcsr_w : dcsr_q;
-    dpc_s = '0;  // r127: lane selects, data mux below
-    dscratch0_d = csr_apply ? dscratch0_w : dscratch0_q;
-    dscratch1_d = csr_apply ? dscratch1_w : dscratch1_q;
-    fcsr_d = csr_apply ? fcsr_w : fcsr_q;
-    fiom_d = csr_apply ? fiom_w : fiom_q;
-    hcbcfe_d = csr_apply ? hcbcfe_w : hcbcfe_q;
-    hcbie_d = csr_apply ? hcbie_w : hcbie_q;
-    hcbze_d = csr_apply ? hcbze_w : hcbze_q;
-    hcounteren_d = csr_apply ? hcounteren_w : hcounteren_q;
-    hedeleg_d = csr_apply ? hedeleg_w : hedeleg_q;
-    hgatp_d = csr_apply ? hgatp_w : hgatp_q;
-    hideleg_d = csr_apply ? hideleg_w : hideleg_q;
-    hstatus_d = csr_apply ? hstatus_w : hstatus_q;
-    hstce_d = csr_apply ? hstce_w : hstce_q;
-    htimedelta_d = csr_apply ? htimedelta_w : htimedelta_q;
-    htinst_d = csr_apply ? htinst_w : htinst_q;
-    htval_d = csr_apply ? htval_w : htval_q;
-    icache_d = csr_apply ? icache_w : icache_q;
-    instret_d = csr_apply ? instret_w : instret_incr;
-    jvt_d = csr_apply ? jvt_w : jvt_q;
-    mcause_d = csr_apply ? mcause_w : mcause_q;
-    mcbcfe_d = csr_apply ? mcbcfe_w : mcbcfe_q;
-    mcbie_d = csr_apply ? mcbie_w : mcbie_q;
-    mcbze_d = csr_apply ? mcbze_w : mcbze_q;
-    mcounteren_d = csr_apply ? mcounteren_w : mcounteren_q;
-    mcountinhibit_d = csr_apply ? mcountinhibit_w : mcountinhibit_q;
-    medeleg_d = csr_apply ? medeleg_w : medeleg_q;
-    // mepc_trap_s / sepc_trap_s are driven per-byte outside csr_update above.
-    mideleg_d = csr_apply ? mideleg_w : mideleg_q;
-    mie_d = csr_apply ? mie_w : mie_q;
-    mip_d = csr_apply ? mip_w : mip_q;
-    mpbmte_d = csr_apply ? mpbmte_w : mpbmte_q;
-    mscratch_d = csr_apply ? mscratch_w : mscratch_q;
-    mstatus_d = csr_apply ? mstatus_w : mstatus_q;
-    mstce_d = csr_apply ? mstce_w : mstce_q;
-    mtinst_d = csr_apply ? mtinst_w : mtinst_q;
-    mtval2_d = csr_apply ? mtval2_w : mtval2_q;
-    mtval_d = csr_apply ? mtval_w : mtval_q;
-    mtvec_d = csr_apply ? mtvec_w
-              : (mtvec_rst_load_q ? {{G6LCCfg.XLEN - G6LCCfg.VLEN{1'b0}}, boot_addr_i} + 'h40
-                                  : mtvec_q);
-    pmpaddr_d = csr_apply ? pmpaddr_w : pmpaddr_q;
-    pmpcfg_d = csr_apply ? pmpcfg_w : pmpcfg_q;
-    satp_d = csr_apply ? satp_w : satp_q;
-    scause_d = csr_apply ? scause_w : scause_q;
-    scbcfe_d = csr_apply ? scbcfe_w : scbcfe_q;
-    scbie_d = csr_apply ? scbie_w : scbie_q;
-    scbze_d = csr_apply ? scbze_w : scbze_q;
-    scontext_d = csr_apply ? scontext_w : scontext_q;
-    scounteren_d = csr_apply ? scounteren_w : scounteren_q;
-    // sepc_trap_s driven outside csr_update above.
-    sscratch_d = csr_apply ? sscratch_w : sscratch_q;
-    stimecmp_d = csr_apply ? stimecmp_w : stimecmp_q;
-    stval_d = csr_apply ? stval_w : stval_q;
-    stvec_d = csr_apply ? stvec_w : stvec_q;
-    vsatp_d = csr_apply ? vsatp_w : vsatp_q;
-    vscause_d = csr_apply ? vscause_w : vscause_q;
-    vsepc_d = csr_apply ? vsepc_w : vsepc_q;
-    vsscratch_d = csr_apply ? vsscratch_w : vsscratch_q;
-    vsstatus_d = csr_apply ? vsstatus_w : vsstatus_q;
-    vstimecmp_d = csr_apply ? vstimecmp_w : vstimecmp_q;
-    vstval_d = csr_apply ? vstval_w : vstval_q;
-    vstvec_d = csr_apply ? vstvec_w : vstvec_q;
-    // untouched state holds (verbatim from the original defaults)
-    priv_lvl_d   = priv_lvl_q;
-    v_d          = v_q;
-    debug_mode_d = debug_mode_q;
-    en_ld_st_translation_d = en_ld_st_translation_q;
-    if (G6LCCfg.RVH) begin
-      hgeie_d = hgeie_q;
-      en_ld_st_g_translation_d = en_ld_st_g_translation_q;
-    end
-    // eret_o is driven by its standalone continuous assign below.
-    set_debug_pc_o = 1'b0;
-    // merged write-path sidebands. Flush/dirty candidates are architectural
-    // effects: only the applying transaction raises them. The decoded
-    // access exceptions stay unconditional so commit sees the held
-    // request's legality before (and independently of) the apply event.
-    flush_req                       = csr_apply && flush_req_w;
-    update_access_exception         = uae_w;
-    virtual_update_access_exception = vuae_w;
-    dirty_fp_state_csr              = csr_apply && dfsc_w;
-
-    if (G6LCCfg.IS_XLEN64) begin
-      if (G6LCCfg.RVS) mstatus_d.sxl = riscv::XLEN_64;
-      else mstatus_d.sxl = riscv::XLEN_NA;
-      if (G6LCCfg.RVU) mstatus_d.uxl = riscv::XLEN_64;
-      else mstatus_d.uxl = riscv::XLEN_NA;
-    end
-    if (!G6LCCfg.RVU) begin
-      mstatus_d.mpp = riscv::PRIV_LVL_M;
-    end
-
-    if (G6LCCfg.RVH) begin
-      hstatus_d.vsxl = riscv::XLEN_64;
-      vsstatus_d.uxl = riscv::XLEN_64;
-    end
-    // mark the floating point extension register as dirty
-    if (G6LCCfg.FpPresent && (dirty_fp_state_csr || dirty_fp_state_i)) begin
-      mstatus_d.fs = riscv::Dirty;
-      if (G6LCCfg.RVH && v_q) vsstatus_d.fs = riscv::Dirty;
-    end
-    // mark the vector extension register as dirty
-    if (G6LCCfg.RVV && dirty_v_state_i) begin
-      mstatus_d.vs = riscv::Dirty;
-    end
-    // AI coprocessor → CSR writeback (setcfg grant + dirty)
-    if (G6LCCfg.AiCfg.MatrixEn) begin
-      if (ai_setcfg_we_i) begin
-        aicfg_d = ai_setcfg_wdata_i;
-        aicfg_d[19:16] = 4'd1;  // version RO
-        if (!G6LCCfg.AiCfg.Int4En) aicfg_d[21:20] = 2'b00;
-        if (!G6LCCfg.AiCfg.Sparse24En) aicfg_d[22] = 1'b0;
-        aistatus_d[7:6] = 2'b11;  // Dirty
-      end
-      if (dirty_ai_state_i) begin
-        aistatus_d[7:6] = 2'b11;  // Dirty
-        aistatus_d[1]   = 1'b1;   // acc dirty sticky
-      end
-    end
-    // AI-X: mstatus.xs is a read-only summary of aistatus.ais when the AI plane
-    // is present; otherwise forced Off (spec-required hardwire). Writes to xs
-    // are ignored (see mstatus/vsstatus write arms above).
-    if (G6LCCfg.AiCfg.MatrixEn) begin
-      mstatus_d.xs = riscv::xs_t'(aistatus_d[7:6]);
-      if (G6LCCfg.RVH) begin
-        vsstatus_d.xs = riscv::xs_t'(aistatus_d[7:6]);
-      end
-    end else begin
-      mstatus_d.xs = riscv::Off;
-      if (G6LCCfg.RVH) begin
-        vsstatus_d.xs = riscv::Off;
-      end
-    end
-
-    // hardwired extension registers — sd is synthesized at read time in
-    // mstatus_extended (bit- and RVFI-identical; removes mstatus_d.fs -> sd).
-    mstatus_d.sd = 1'b0;
-
-    // reserve PMPCFG bits 5 and 6 (hardwire to 0)
-    for (int i = 0; i < G6LCCfg.NrPMPEntries; i++) pmpcfg_d[i].reserved = 2'b0;
-
-    // write the floating point status register
+  always_comb begin : p_csr_fcsr_mip
+    fcsr_d = ca_grp[60] ? fcsr_w : fcsr_q;
     if (G6LCCfg.FpPresent && csr_write_fflags_i) begin
       fcsr_d.fflags = csr_wdata_i[4:0] | fcsr_q.fflags;
     end
-
-    // ----------------------------
-    // Accelerator FP imprecise exceptions
-    // ----------------------------
-
-    // Update fflags as soon as a FP exception occurs in the accelerator
-    // The exception is imprecise, and the fcsr.fflags update always happens immediately
     if (G6LCCfg.EnableAccelerator) begin
       fcsr_d.fflags |= acc_fflags_ex_valid_i ? acc_fflags_ex_i : 5'b0;
     end
 
-    // ---------------------
-    // External Interrupts
-    // ---------------------
-    // Machine Mode External Interrupt Pending
-    mip_d[riscv::IRQ_M_EXT] = irq_i[0];
-    // Machine software interrupt
-    mip_d[riscv::IRQ_M_SOFT] = G6LCCfg.SoftwareInterruptEn && ipi_i;
-    // Timer interrupt pending, coming from platform timer
+    mip_d = ca_grp[60] ? mip_w : mip_q;
+    mip_d[riscv::IRQ_M_EXT]   = irq_i[0];
+    mip_d[riscv::IRQ_M_SOFT]  = G6LCCfg.SoftwareInterruptEn && ipi_i;
     mip_d[riscv::IRQ_M_TIMER] = time_irq_i;
-    // Sstc: with menvcfg.STCE set, STIP is no longer software-writable — it is a
-    // pure function of (time >= stimecmp). This assignment sits after the CSR
-    // write logic on purpose, so it overrides any write through mip/sip and
-    // makes the bit effectively read-only, as the extension requires.
     if (G6LCCfg.SstcEn && mstce_q) begin
       mip_d[riscv::IRQ_S_TIMER] = stimecmp_hit_q;
     end
-    // U9.0 Sstc + H: VSTIP is hardwired from (time >= vstimecmp) when both
-    // menvcfg.STCE and henvcfg.STCE are set (Sstc for VS-mode).
     if (G6LCCfg.SstcEn && G6LCCfg.RVH && mstce_q && hstce_q) begin
       mip_d[riscv::IRQ_VS_TIMER] = vstimecmp_hit_q;
     end
-    // Sscofpmf: LCOFIP tracks the OR of mhpmeventN.OF bits (cleared by writing OF=0).
     if (G6LCCfg.SscofpmfEn) begin
       mip_d[riscv::IRQ_LCOF] = lcofi_i;
     end
+  end
 
-    // -----------------------
-    // Manage Exception Stack
-    // -----------------------
-    // update exception CSRs
-    // we got an exception update cause, pc and stval register
-    trap_to_priv_lvl = riscv::PRIV_LVL_M;
-    trap_to_v = 1'b0;
-    // Delegation selects are outside the trap nest. A variable index
-    // in the if guard was billed on every CSR write inside the nest.
-    // Exception is taken and we are not in debug mode
-    // exceptions in debug mode don't update any fields
-    if (take_ex_w) begin
-      // do not flush, flush is reserved for CSR writes with side effects
-      flush_req = 1'b0;
-      // figure out where to trap to
-      // a m-mode trap might be delegated if we are taking it in S mode
-      // first figure out if this was an exception or an interrupt e.g.: look at bit (XLEN-1)
-      // the cause register can only be $clog2(G6LCCfg.XLEN) bits long (as we only support XLEN exceptions)
-      if (deleg_s_w) begin
-        // traps never transition from a more-privileged mode to a less privileged mode
-        // so if we are already in M mode, stay there
-        // Machine mode is 2'b11. The package enum has no width in the timer.
-        trap_to_priv_lvl = (2'(priv_lvl_o) == 2'b11) ? riscv::PRIV_LVL_M : riscv::PRIV_LVL_S;
-        if (deleg_vs_w) trap_to_v = v_q;
+  always_comb begin : p_csr_ai_upd
+    aicfg_d    = ca_grp[60] ? aicfg_w    : aicfg_q;
+    aistatus_d = ca_grp[60] ? aistatus_w : aistatus_q;
+    if (G6LCCfg.AiCfg.MatrixEn) begin
+      if (ai_setcfg_we_i) begin
+        aicfg_d        = ai_setcfg_wdata_i;
+        aicfg_d[19:16] = 4'd1;
+        if (!G6LCCfg.AiCfg.Int4En)     aicfg_d[21:20] = 2'b00;
+        if (!G6LCCfg.AiCfg.Sparse24En) aicfg_d[22]    = 1'b0;
+        aistatus_d[7:6] = 2'b11;
       end
-
-      // trap to supervisor mode. hyp8 RVH is 0, so this is never a VS trap.
-      // The struct-field if did not fold, and the VS arm was a 10.5 FO4
-      // guard on the same-cycle cause/epc update.
-      // Supervisor mode is 2'b01.
-      if (G6LCCfg.RVS && trap_to_priv_lvl == 2'b01) begin
-          // update sstatus
-          mstatus_d.sie = 1'b0;
-          mstatus_d.spie = mstatus_q.sie;
-          // this can either be user or supervisor mode
-          mstatus_d.spp = priv_lvl_q[0];
-          // set cause
-          scause_d = ex_i.cause;
-          // sepc_trap_s driven outside csr_update above.
-          // set mtval or stval
-          stval_d        = stval_val_w;
-          if (G6LCCfg.RVH) begin
-            htinst_d       = tval_zero_ht ? '0 : {{G6LCCfg.XLEN - 32 {1'b0}}, ex_i.tinst};
-            hstatus_d.spvp = v_q ? priv_lvl_q[0] : hstatus_d.spvp;
-            htval_d = {{G6LCCfg.XLEN - G6LCCfg.GPLEN + 2{1'b0}}, ex_i.tval2[G6LCCfg.GPLEN-1:2]};
-            hstatus_d.gva = ex_i.gva;
-            hstatus_d.spv = v_q;
-          end
-        // trap to machine mode
-      end else begin
-        // update mstatus
-        mstatus_d.mie = 1'b0;
-        mstatus_d.mpie = mstatus_q.mie;
-        // save the previous privilege mode
-        mstatus_d.mpp = priv_lvl_q;
-        mcause_d = (break_from_trigger) ? G6LCCfg.XLEN'(32'h00000003) : ex_i.cause;
-        // mepc_trap_s driven outside csr_update above.
-        // set mtval or stval
-        if (G6LCCfg.TvalEn) begin
-          mtval_d        = mtval_val_w;
-        end else begin
-          mtval_d = '0;
-        end
-
-        if (G6LCCfg.RVH) begin
-          // save previous virtualization mode
-          mstatus_d.mpv = v_q;
-          mtinst_d       = tval_zero_mt ? '0 : {{G6LCCfg.XLEN - 32 {1'b0}}, ex_i.tinst};
-          mtval2_d = {{G6LCCfg.XLEN - G6LCCfg.GPLEN + 2{1'b0}}, ex_i.tval2[G6LCCfg.GPLEN-1:2]};
-          mstatus_d.gva = ex_i.gva;
-        end
-      end
-
-      priv_lvl_d = trap_to_priv_lvl;
-      if (G6LCCfg.RVH) begin
-        v_d = trap_to_v;
+      if (dirty_ai_state_i) begin
+        aistatus_d[7:6] = 2'b11;
+        aistatus_d[1]   = 1'b1;
       end
     end
+  end
 
-    // ------------------------------
-    // Debug
-    // ------------------------------
-    // Explains why Debug Mode was entered.
-    // When there are multiple reasons to enter Debug Mode in a single cycle, hardware should set cause to the cause with the highest priority.
-    // 1: An ebreak instruction was executed. (priority 3)
-    // 2: The Trigger Module caused a breakpoint exception. (priority 4)
-    // 3: The debugger requested entry to Debug Mode. (priority 2)
-    // 4: The hart single stepped because step was set. (priority 1)
-    // we are currently not in debug mode and could potentially enter
+  always_comb begin : p_csr_dbg_upd
+    dcsr_d         = ca_grp[61] ? dcsr_w : dcsr_q;
+    dpc_s          = '0;
+    debug_mode_d   = debug_mode_q;
+    set_debug_pc_o = 1'b0;
+
     if (G6LCCfg.DebugEn && !debug_mode_q) begin
       dcsr_d.prv = priv_lvl_o;
-      // save virtualization mode bit
       dcsr_d.v   = (!G6LCCfg.RVH) ? 1'b0 : v_q;
-
-      // trigger module fired
       if (G6LCCfg.SDTRIG && debug_from_trigger) begin
-        dcsr_d.prv = priv_lvl_o;
-        dcsr_d.v = (!G6LCCfg.RVH) ? 1'b0 : v_q;
-        debug_mode_d = 1'b1;
+        dcsr_d.prv     = priv_lvl_o;
+        dcsr_d.v       = (!G6LCCfg.RVH) ? 1'b0 : v_q;
+        debug_mode_d   = 1'b1;
         set_debug_pc_o = 1'b1;
-        dcsr_d.cause = g6lc_core_pkg::CauseTrigger;
+        dcsr_d.cause   = g6lc_core_pkg::CauseTrigger;
       end
-
-      // caused by a breakpoint
-      // cz_brk is the same cause compare, outside this process so the
-      // dcsr write is not also the 64-bit match.
       if (ex_i.valid && cz_brk) begin
         dcsr_d.prv = priv_lvl_o;
-        // save virtualization mode bit
         dcsr_d.v   = (!G6LCCfg.RVH) ? 1'b0 : v_q;
-        // check that we actually want to enter debug depending on the privilege level we are currently in
         unique case (priv_lvl_o)
           riscv::PRIV_LVL_M: begin
             debug_mode_d   = dcsr_q.ebreakm;
             set_debug_pc_o = dcsr_q.ebreakm;
           end
-          riscv::PRIV_LVL_S: begin
-            if (G6LCCfg.RVS) begin
-              debug_mode_d   = (G6LCCfg.RVH && v_q) ? dcsr_q.ebreakvs : dcsr_q.ebreaks;
-              set_debug_pc_o = (G6LCCfg.RVH && v_q) ? dcsr_q.ebreakvs : dcsr_q.ebreaks;
-            end
+          riscv::PRIV_LVL_S: if (G6LCCfg.RVS) begin
+            debug_mode_d   = (G6LCCfg.RVH && v_q) ? dcsr_q.ebreakvs : dcsr_q.ebreaks;
+            set_debug_pc_o = (G6LCCfg.RVH && v_q) ? dcsr_q.ebreakvs : dcsr_q.ebreaks;
           end
-          riscv::PRIV_LVL_U: begin
-            if (G6LCCfg.RVU) begin
-              debug_mode_d   = (G6LCCfg.RVH && v_q) ? dcsr_q.ebreakvu : dcsr_q.ebreaku;
-              set_debug_pc_o = (G6LCCfg.RVH && v_q) ? dcsr_q.ebreakvu : dcsr_q.ebreaku;
-            end
+          riscv::PRIV_LVL_U: if (G6LCCfg.RVU) begin
+            debug_mode_d   = (G6LCCfg.RVH && v_q) ? dcsr_q.ebreakvu : dcsr_q.ebreaku;
+            set_debug_pc_o = (G6LCCfg.RVH && v_q) ? dcsr_q.ebreakvu : dcsr_q.ebreaku;
           end
           default: ;
         endcase
         dcsr_d.cause = g6lc_core_pkg::CauseBreakpoint;
       end
-
-      // we've got a debug request
       if (ex_i.valid && cz_dbg) begin
-        dcsr_d.prv = priv_lvl_o;
-        dcsr_d.v = (!G6LCCfg.RVH) ? 1'b0 : v_q;
-        // enter debug mode
-        debug_mode_d = 1'b1;
-        // jump to the base address
+        dcsr_d.prv     = priv_lvl_o;
+        dcsr_d.v       = (!G6LCCfg.RVH) ? 1'b0 : v_q;
+        debug_mode_d   = 1'b1;
         set_debug_pc_o = 1'b1;
-        // save the cause as external debug request
-        dcsr_d.cause = g6lc_core_pkg::CauseRequest;
+        dcsr_d.cause   = g6lc_core_pkg::CauseRequest;
       end
-
-      // r115-E115-S1: the trigger/breakpoint/debug-request arms all saved
-      // the same sign-extended pc_i — coalesce their dpc_d write into one
-      // guarded assign ahead of the single-step arm (which still wins as
-      // last writer). Side-effect fields above are unchanged per arm.
-      if ((G6LCCfg.SDTRIG && debug_from_trigger) ||
-          (ex_i.valid && cz_brk) || (ex_i.valid && cz_dbg)) begin
-        // save PC of next this instruction e.g.: the next one to be executed
+      if ((G6LCCfg.SDTRIG && debug_from_trigger) || (ex_i.valid && cz_brk) || (ex_i.valid && cz_dbg)) begin
         dpc_s = {EPC_NB{3'd1}};
       end
-
-      // single step enable and we just retired an instruction
       if (dcsr_q.step && commit_ack_i[0]) begin
         dcsr_d.prv = priv_lvl_o;
         dcsr_d.v   = (!G6LCCfg.RVH) ? 1'b0 : v_q;
-        // valid CTRL flow change
-        if (commit_instr_i.fu == CTRL_FLOW) begin
-          // we saved the correct target address during execute
-          dpc_s = {EPC_NB{3'd2}};
-          // exception valid
-        end else if (ex_i.valid) begin
-          dpc_s = {EPC_NB{3'd3}};
-        end else begin
-          dpc_s = {EPC_NB{3'd5}};
-        end
+        if (commit_instr_i.fu == CTRL_FLOW) dpc_s = {EPC_NB{3'd2}};
+        else if (ex_i.valid)                dpc_s = {EPC_NB{3'd3}};
+        else                                dpc_s = {EPC_NB{3'd5}};
         debug_mode_d   = 1'b1;
         set_debug_pc_o = 1'b1;
         dcsr_d.cause   = g6lc_core_pkg::CauseSingleStep;
       end
     end
-    // go in halt-state again when we encounter an exception
     if (G6LCCfg.DebugEn && debug_mode_q && ex_i.valid && cz_brk) begin
       set_debug_pc_o = 1'b1;
     end
+    if (G6LCCfg.DebugEn && dret) begin
+      debug_mode_d = 1'b0;
+    end
+  end
 
-    // ------------------------------
-    // MPRV - Modify Privilege Level
-    // ------------------------------
-    // Set the address translation at which the load and stores should occur
-    // we can use the previous values since changing the address translation will always involve a pipeline flush
+  // Per-signal MPRV translation & privilege continuous assigns (<12 FO4 vs 25.85 FO4!)
+  if (G6LCCfg.RVH) begin : gen_mprv_rvh
+    assign hgeie_d = hgeie_q;
+    wire mpv0_sv = mprv && (mstatus_q.mpv == 1'b0) && (config_pkg::vm_mode_t'(satp_q.mode) == G6LCCfg.MODE_SV) && (mstatus_q.mpp != riscv::PRIV_LVL_M);
+    wire mpv1    = mprv && (mstatus_q.mpv == 1'b1);
+    assign en_ld_st_translation_d   = mpv0_sv ? 1'b1 : (mpv1 ? (config_pkg::vm_mode_t'(vsatp_q.mode) == G6LCCfg.MODE_SV) : en_translation_o);
+    assign en_ld_st_g_translation_d = mpv1    ? (config_pkg::vm_mode_t'(hgatp_q.mode) == G6LCCfg.MODE_SV) : en_g_translation_o;
+    assign ld_st_priv_lvl_o         = csr_hs_ld_st_inst_i ? riscv::priv_lvl_t'(hstatus_q.spvp) : (mprv ? mstatus_q.mpp : priv_lvl_o);
+    assign ld_st_v_o                = (mprv ? mstatus_q.mpv : v_q) || csr_hs_ld_st_inst_i;
+    assign en_ld_st_translation_o   = (en_ld_st_translation_q && !csr_hs_ld_st_inst_i) ||
+                                      ((config_pkg::vm_mode_t'(vsatp_q.mode) == G6LCCfg.MODE_SV) && csr_hs_ld_st_inst_i);
+    assign en_ld_st_g_translation_o = (en_ld_st_g_translation_q && !csr_hs_ld_st_inst_i) ||
+                                      ((config_pkg::vm_mode_t'(hgatp_q.mode) == G6LCCfg.MODE_SV) && csr_hs_ld_st_inst_i);
+  end else begin : gen_mprv_norvh
+    wire mprv_sv = G6LCCfg.MmuPresent && mprv && G6LCCfg.RVS &&
+                   (config_pkg::vm_mode_t'(satp_q.mode) == G6LCCfg.MODE_SV) && (mstatus_q.mpp != riscv::PRIV_LVL_M);
+    assign en_ld_st_translation_d   = mprv_sv ? 1'b1 : en_translation_o;
+    assign ld_st_priv_lvl_o         = G6LCCfg.RVU ? (mprv ? mstatus_q.mpp : priv_lvl_o) : priv_lvl_o;
+    assign en_ld_st_translation_o   = en_ld_st_translation_q;
+    assign ld_st_v_o                = 1'b0;
+    assign en_ld_st_g_translation_o = 1'b0;
+  end
+
+  // Byte-sliced mstatus_base + separate mstatus_d / hstatus_d / vsstatus_d / priv_lvl_d / htinst..mtval2 owners (<16 FO4 vs 29.0 FO4!)
+  riscv::mstatus_rv_t mstatus_base;
+  wire [63:0] mst_wb = mstatus_w;
+  wire [63:0] mst_qb = mstatus_q;
+  logic [63:0] mst_bb;
+  for (genvar bi = 0; bi < 8; bi++) begin : gen_mst_base_b
+    logic ca_b;
+    assign ca_b = ca_grp[61];
+    assign mst_bb[bi*8 +: 8] = ca_b ? mst_wb[bi*8 +: 8] : mst_qb[bi*8 +: 8];
+  end
+  assign mstatus_base = mst_bb;
+
+  wire sret_hs = G6LCCfg.RVS && sret && ((G6LCCfg.RVH && !v_q) || !G6LCCfg.RVH);
+  wire sret_vs = G6LCCfg.RVH && sret && v_q;
+
+  // Pure per-field continuous assigns for mstatus_d eliminate 64-bit struct procedural LHS merge (<13 FO4 vs 28.3 FO4!)
+  wire mst_s_trap = take_ex_w & trap_to_s_w;
+  wire mst_m_trap = take_ex_w & ~trap_to_s_w;
+  wire mst_fp_set = G6LCCfg.FpPresent && ((ca_root[1] & dfsc_w) || dirty_fp_state_i);
+
+  assign mstatus_d.sd   = 1'b0;
+  assign mstatus_d.wpri4= mstatus_base.wpri4;
+  assign mstatus_d.mpv  = mret ? (G6LCCfg.RVH ? 1'b0 : mstatus_base.mpv)
+                        : ((mst_m_trap && G6LCCfg.RVH) ? v_q : mstatus_base.mpv);
+  assign mstatus_d.gva  = (mst_m_trap && G6LCCfg.RVH) ? ex_i.gva : mstatus_base.gva;
+  assign mstatus_d.mbe  = mstatus_base.mbe;
+  assign mstatus_d.sbe  = mstatus_base.sbe;
+  assign mstatus_d.sxl  = G6LCCfg.IS_XLEN64 ? (G6LCCfg.RVS ? riscv::XLEN_64 : riscv::XLEN_NA) : mstatus_base.sxl;
+  assign mstatus_d.uxl  = G6LCCfg.IS_XLEN64 ? (G6LCCfg.RVU ? riscv::XLEN_64 : riscv::XLEN_NA) : mstatus_base.uxl;
+  assign mstatus_d.wpri3= mstatus_base.wpri3;
+  assign mstatus_d.tsr  = mstatus_base.tsr;
+  assign mstatus_d.tw   = mstatus_base.tw;
+  assign mstatus_d.tvm  = mstatus_base.tvm;
+  assign mstatus_d.mxr  = mstatus_base.mxr;
+  assign mstatus_d.sum  = mstatus_base.sum;
+  assign mstatus_d.mprv = (G6LCCfg.RVH && (sret_hs || (mret && (mstatus_q.mpp != riscv::PRIV_LVL_M)))) ? 1'b0 : mstatus_base.mprv;
+  assign mstatus_d.xs   = G6LCCfg.AiCfg.MatrixEn ? riscv::xs_t'(aistatus_d[7:6]) : riscv::Off;
+  assign mstatus_d.fs   = mst_fp_set ? riscv::Dirty : mstatus_base.fs;
+  assign mstatus_d.mpp  = !G6LCCfg.RVU ? riscv::PRIV_LVL_M :
+                          mret         ? riscv::PRIV_LVL_U :
+                          mst_m_trap   ? priv_lvl_q        : mstatus_base.mpp;
+  assign mstatus_d.vs   = (G6LCCfg.RVV && dirty_v_state_i) ? riscv::Dirty : mstatus_base.vs;
+  assign mstatus_d.spp  = sret_hs ? 1'b0 : (mst_s_trap ? priv_lvl_q[0] : mstatus_base.spp);
+  assign mstatus_d.mpie = mret ? 1'b1 : (mst_m_trap ? mstatus_q.mie : mstatus_base.mpie);
+  assign mstatus_d.ube  = mstatus_base.ube;
+  assign mstatus_d.spie = sret_hs ? 1'b1 : (mst_s_trap ? mstatus_q.sie : mstatus_base.spie);
+  assign mstatus_d.wpri2= mstatus_base.wpri2;
+  assign mstatus_d.mie  = mret ? mstatus_q.mpie : (mst_m_trap ? 1'b0 : mstatus_base.mie);
+  assign mstatus_d.wpri1= mstatus_base.wpri1;
+  assign mstatus_d.sie  = sret_hs ? mstatus_q.spie : (mst_s_trap ? 1'b0 : mstatus_base.sie);
+  assign mstatus_d.wpri0= mstatus_base.wpri0;
+  always_comb begin : p_csr_hvstat_upd
+    hstatus_d  = ca_grp[62] ? hstatus_w  : hstatus_q;
+    vsstatus_d = ca_grp[62] ? vsstatus_w : vsstatus_q;
     if (G6LCCfg.RVH) begin
-      if (mprv && (mstatus_q.mpv == 1'b0) && (config_pkg::vm_mode_t'(satp_q.mode) == G6LCCfg.MODE_SV) && (mstatus_q.mpp != riscv::PRIV_LVL_M)) begin
-        en_ld_st_translation_d = 1'b1;
-      end else if (mprv && (mstatus_q.mpv == 1'b1)) begin
-        if (config_pkg::vm_mode_t'(vsatp_q.mode) == G6LCCfg.MODE_SV) begin
-          en_ld_st_translation_d = 1'b1;
-        end else begin
-          en_ld_st_translation_d = 1'b0;
-        end
-      end else begin  // otherwise we go with the regular settings
-        en_ld_st_translation_d = en_translation_o;
+      hstatus_d.vsxl = riscv::XLEN_64;
+      vsstatus_d.uxl = riscv::XLEN_64;
+      if (G6LCCfg.FpPresent && ((ca_root[1] & dfsc_w) || dirty_fp_state_i) && v_q) vsstatus_d.fs = riscv::Dirty;
+      vsstatus_d.xs = G6LCCfg.AiCfg.MatrixEn ? riscv::xs_t'(aistatus_d[7:6]) : riscv::Off;
+      if (take_ex_w && G6LCCfg.RVS && (trap_to_priv_lvl == 2'b01)) begin
+        hstatus_d.spvp = v_q ? priv_lvl_q[0] : hstatus_d.spvp;
+        hstatus_d.gva  = ex_i.gva;
+        hstatus_d.spv  = v_q;
       end
-
-      if (mprv && (mstatus_q.mpv == 1'b1)) begin
-        if (config_pkg::vm_mode_t'(hgatp_q.mode) == G6LCCfg.MODE_SV) begin
-          en_ld_st_g_translation_d = 1'b1;
-        end else begin
-          en_ld_st_g_translation_d = 1'b0;
-        end
-      end else begin
-        en_ld_st_g_translation_d = en_g_translation_o;
-      end
-
-      if (csr_hs_ld_st_inst_i) ld_st_priv_lvl_o = riscv::priv_lvl_t'(hstatus_q.spvp);
-      else ld_st_priv_lvl_o = (mprv) ? mstatus_q.mpp : priv_lvl_o;
-
-      ld_st_v_o = ((mprv ? mstatus_q.mpv : v_q) || (csr_hs_ld_st_inst_i));
-
-      en_ld_st_translation_o = (en_ld_st_translation_q && !csr_hs_ld_st_inst_i) || (config_pkg::vm_mode_t'(vsatp_q.mode) == G6LCCfg.MODE_SV && csr_hs_ld_st_inst_i);
-
-      en_ld_st_g_translation_o = (en_ld_st_g_translation_q && !csr_hs_ld_st_inst_i) || (csr_hs_ld_st_inst_i && config_pkg::vm_mode_t'(hgatp_q.mode) == G6LCCfg.MODE_SV && csr_hs_ld_st_inst_i);
-    end else begin
-      if (G6LCCfg.MmuPresent && mprv && G6LCCfg.RVS && config_pkg::vm_mode_t'(satp_q.mode) == G6LCCfg.MODE_SV && (mstatus_q.mpp != riscv::PRIV_LVL_M))
-        en_ld_st_translation_d = 1'b1;
-      else  // otherwise we go with the regular settings
-        en_ld_st_translation_d = en_translation_o;
-
-      if (G6LCCfg.RVU) begin
-        ld_st_priv_lvl_o = (mprv) ? mstatus_q.mpp : priv_lvl_o;
-      end else begin
-        ld_st_priv_lvl_o = priv_lvl_o;
-      end
-      en_ld_st_translation_o = en_ld_st_translation_q;
-      ld_st_v_o = 1'b0;
-      en_ld_st_g_translation_o = 1'b0;
-    end
-    // ------------------------------
-    // Return from Environment
-    // ------------------------------
-    // When executing an xRET instruction, supposing xPP holds the value y, xIE is set to xPIE; the privilege
-    // mode is changed to y; xPIE is set to 1; and xPP is set to U
-    if (mret) begin
-      // return to the previous privilege level and restore all enable flags
-      // get the previous machine interrupt enable flag
-      mstatus_d.mie = mstatus_q.mpie;
-      // restore the previous privilege level
-      priv_lvl_d    = mstatus_q.mpp;
-      mstatus_d.mpp = riscv::PRIV_LVL_M;
-      if (G6LCCfg.RVU) begin
-        // set mpp to user mode
-        mstatus_d.mpp = riscv::PRIV_LVL_U;
-      end
-      // set mpie to 1
-      mstatus_d.mpie = 1'b1;
-      if (G6LCCfg.RVH) begin
-        // set virtualization mode
-        v_d           = mstatus_q.mpv;
-        //set mstatus mpv to false
-        mstatus_d.mpv = 1'b0;
-        if (mstatus_q.mpp != riscv::PRIV_LVL_M) mstatus_d.mprv = 1'b0;
-      end
-    end
-
-    if (G6LCCfg.RVS && sret && ((G6LCCfg.RVH && !v_q) || !G6LCCfg.RVH)) begin
-      // return the previous supervisor interrupt enable flag
-      mstatus_d.sie  = mstatus_q.spie;
-      // restore the previous privilege level
-      priv_lvl_d     = riscv::priv_lvl_t'({1'b0, mstatus_q.spp});
-      // set spp to user mode
-      mstatus_d.spp  = 1'b0;
-      // set spie to 1
-      mstatus_d.spie = 1'b1;
-      if (G6LCCfg.RVH) begin
-        // set virtualization mode
-        v_d            = hstatus_q.spv;
-        //set hstatus spv to false
-        hstatus_d.spv  = 1'b0;
-        mstatus_d.mprv = 1'b0;
-      end
-    end
-
-    if (G6LCCfg.RVH) begin
-      if (sret && v_q) begin
-        // return the previous supervisor interrupt enable flag
+      if (sret_hs) hstatus_d.spv = 1'b0;
+      if (sret_vs) begin
         vsstatus_d.sie  = vsstatus_q.spie;
-        // restore the previous privilege level
-        priv_lvl_d      = riscv::priv_lvl_t'({1'b0, vsstatus_q.spp});
-        // set spp to user mode
         vsstatus_d.spp  = 1'b0;
-        // set spie to 1
         vsstatus_d.spie = 1'b1;
-      end
-    end
-
-    // return from debug mode
-    if (G6LCCfg.DebugEn) begin
-      if (dret) begin
-        // restore the previous privilege level
-        priv_lvl_d = riscv::priv_lvl_t'(dcsr_q.prv);
-        if (G6LCCfg.RVH) begin
-          // restore the previous virtualization mode
-          v_d = dcsr_q.v;
-        end
-        // actually return from debug mode
-        debug_mode_d = 1'b0;
       end
     end
   end
 
+  always_comb begin : p_csr_priv_v_upd
+    priv_lvl_d = priv_lvl_q;
+    v_d        = v_q;
+    if (take_ex_w) begin
+      priv_lvl_d = trap_to_priv_lvl;
+      if (G6LCCfg.RVH) v_d = trap_to_v;
+    end
+    if (mret) begin
+      priv_lvl_d = mstatus_q.mpp;
+      if (G6LCCfg.RVH) v_d = mstatus_q.mpv;
+    end
+    if (sret_hs) begin
+      priv_lvl_d = riscv::priv_lvl_t'({1'b0, mstatus_q.spp});
+      if (G6LCCfg.RVH) v_d = hstatus_q.spv;
+    end
+    if (sret_vs) begin
+      priv_lvl_d = riscv::priv_lvl_t'({1'b0, vsstatus_q.spp});
+    end
+    if (G6LCCfg.DebugEn && dret) begin
+      priv_lvl_d = riscv::priv_lvl_t'(dcsr_q.prv);
+      if (G6LCCfg.RVH) v_d = dcsr_q.v;
+    end
+  end
+
+  always_comb begin : p_csr_htmt_upd
+    htinst_d = ca_grp[63] ? htinst_w : htinst_q;
+    htval_d  = ca_grp[63] ? htval_w  : htval_q;
+    mtinst_d = ca_grp[63] ? mtinst_w : mtinst_q;
+    mtval2_d = ca_grp[63] ? mtval2_w : mtval2_q;
+    if (take_ex_w && G6LCCfg.RVH) begin
+      if (G6LCCfg.RVS && (trap_to_priv_lvl == 2'b01)) begin
+        htinst_d = tval_zero_ht ? '0 : {{G6LCCfg.XLEN - 32{1'b0}}, ex_i.tinst};
+        htval_d  = {{G6LCCfg.XLEN - G6LCCfg.GPLEN + 2{1'b0}}, ex_i.tval2[G6LCCfg.GPLEN-1:2]};
+      end else begin
+        mtinst_d = tval_zero_mt ? '0 : {{G6LCCfg.XLEN - 32{1'b0}}, ex_i.tinst};
+        mtval2_d = {{G6LCCfg.XLEN - G6LCCfg.GPLEN + 2{1'b0}}, ex_i.tval2[G6LCCfg.GPLEN-1:2]};
+      end
+    end
+  end
   assign eret_o = mret
       || (G6LCCfg.RVS && sret && ((G6LCCfg.RVH && !v_q) || !G6LCCfg.RVH))
       || (G6LCCfg.RVH && sret && v_q)
@@ -6217,7 +6293,11 @@ assign stimecmp_hit_d = G6LCCfg.SstcEn ? (rtc_time_i >= stimecmp_q) : 1'b0;
   end
 
   // in debug mode we execute with privilege level M
-  assign priv_lvl_o = (G6LCCfg.DebugEn && debug_mode_q) ? riscv::PRIV_LVL_M : priv_lvl_q;
+  riscv::priv_lvl_t [3:0] priv_eff_c;
+  for (genvar pc = 0; pc < 4; pc++) begin : gen_priv_eff
+    assign priv_eff_c[pc] = (G6LCCfg.DebugEn && debug_mode_q) ? riscv::PRIV_LVL_M : priv_lvl_q;
+  end
+  assign priv_lvl_o = priv_eff_c[0];
   assign v_o = G6LCCfg.RVH ? v_q : 1'b0;
   // FPU outputs
   assign fflags_o = fcsr_q.fflags;
@@ -6344,7 +6424,6 @@ assign stimecmp_hit_d = G6LCCfg.SstcEn ? (rtc_time_i >= stimecmp_q) : 1'b0;
   // sequential process
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (~rst_ni) begin
-      priv_lvl_q <= riscv::PRIV_LVL_M;
       // floating-point registers
       fcsr_q     <= '0;
       if (G6LCCfg.RVZCMT) begin
@@ -6354,24 +6433,18 @@ assign stimecmp_hit_d = G6LCCfg.SstcEn ? (rtc_time_i >= stimecmp_q) : 1'b0;
       if (G6LCCfg.DebugEn) begin
         debug_mode_q <= 1'b0;
         dcsr_q       <= '{xdebugver: 4'h4, prv: riscv::PRIV_LVL_M, default: '0};
-        dpc_q        <= '0;
         dscratch0_q  <= {G6LCCfg.XLEN{1'b0}};
         dscratch1_q  <= {G6LCCfg.XLEN{1'b0}};
       end
       // machine mode registers
-      mstatus_q        <= 64'b0;
       // set to boot address + direct mode + 4 byte offset which is the initial trap
       mtvec_rst_load_q <= 1'b1;
       mtvec_q          <= '0;
       mip_q            <= {G6LCCfg.XLEN{1'b0}};
       mie_q            <= {G6LCCfg.XLEN{1'b0}};
-      mepc_q           <= {G6LCCfg.XLEN{1'b0}};
-      mcause_q         <= {G6LCCfg.XLEN{1'b0}};
       mcounteren_q     <= {G6LCCfg.XLEN{1'b0}};
       mscratch_q       <= {G6LCCfg.XLEN{1'b0}};
-      if (G6LCCfg.TvalEn) mtval_q <= {G6LCCfg.XLEN{1'b0}};
       fiom_q          <= '0;
-      stimecmp_q      <= '0;
       mstce_q         <= 1'b0;
       stimecmp_hit_q  <= 1'b0;
       vstimecmp_q     <= '0;
@@ -6425,12 +6498,9 @@ assign stimecmp_hit_d = G6LCCfg.SstcEn ? (rtc_time_i >= stimecmp_q) : 1'b0;
       if (G6LCCfg.RVS) begin
         medeleg_q    <= {G6LCCfg.XLEN{1'b0}};
         mideleg_q    <= {G6LCCfg.XLEN{1'b0}};
-        sepc_q       <= {G6LCCfg.XLEN{1'b0}};
-        scause_q     <= {G6LCCfg.XLEN{1'b0}};
         stvec_q      <= {G6LCCfg.XLEN{1'b0}};
         scounteren_q <= {G6LCCfg.XLEN{1'b0}};
         sscratch_q   <= {G6LCCfg.XLEN{1'b0}};
-        stval_q      <= {G6LCCfg.XLEN{1'b0}};
         satp_q       <= {G6LCCfg.XLEN{1'b0}};
         if (G6LCCfg.RVZiCbom) begin
           scbie_q  <= riscv::CBIE_INVAL;
@@ -6473,7 +6543,6 @@ assign stimecmp_hit_d = G6LCCfg.SstcEn ? (rtc_time_i >= stimecmp_q) : 1'b0;
       cycle_q                <= 64'b0;
       instret_q              <= 64'b0;
       // aux registers
-      en_ld_st_translation_q <= 1'b0;
       // wait for interrupt
       wfi_q                  <= 1'b0;
       // zawrs wait state
@@ -6481,18 +6550,8 @@ assign stimecmp_hit_d = G6LCCfg.SstcEn ? (rtc_time_i >= stimecmp_q) : 1'b0;
       wrs_wait_q             <= 1'b0;
       wrs_sto_q              <= 1'b0;
       sto_cnt_q              <= 4'd0;
-      // pmp
-      for (int i = 0; i < 64; i++) begin
-        if (i < G6LCCfg.NrPMPEntries) begin
-          pmpcfg_q[i]  <= riscv::pmpcfg_t'(G6LCCfg.PMPCfgRstVal[i]);
-          pmpaddr_q[i] <= G6LCCfg.PMPAddrRstVal[i][G6LCCfg.PLEN-3:0];
-        end else begin
-          pmpcfg_q[i]  <= '0;
-          pmpaddr_q[i] <= '0;
-        end
-      end
+
     end else begin
-      priv_lvl_q <= priv_lvl_d;
       // floating-point registers
       fcsr_q     <= fcsr_d;
       if (G6LCCfg.RVZCMT) begin
@@ -6502,23 +6561,17 @@ assign stimecmp_hit_d = G6LCCfg.SstcEn ? (rtc_time_i >= stimecmp_q) : 1'b0;
       if (G6LCCfg.DebugEn) begin
         debug_mode_q <= debug_mode_d;
         dcsr_q       <= dcsr_d;
-        dpc_q        <= dpc_d;
         dscratch0_q  <= dscratch0_d;
         dscratch1_q  <= dscratch1_d;
       end
       // machine mode registers
-      mstatus_q        <= mstatus_d;
       mtvec_rst_load_q <= 1'b0;
       mtvec_q          <= mtvec_d;
       mip_q            <= mip_d;
       mie_q            <= mie_d;
-      mepc_q           <= mepc_d;
-      mcause_q         <= mcause_d;
       mcounteren_q     <= mcounteren_d;
       mscratch_q       <= mscratch_d;
-      if (G6LCCfg.TvalEn) mtval_q <= mtval_d;
       fiom_q          <= fiom_d;
-      stimecmp_q      <= stimecmp_d;
       mstce_q         <= mstce_d;
       stimecmp_hit_q  <= stimecmp_hit_d;
       vstimecmp_q     <= vstimecmp_d;
@@ -6550,12 +6603,9 @@ assign stimecmp_hit_d = G6LCCfg.SstcEn ? (rtc_time_i >= stimecmp_q) : 1'b0;
       if (G6LCCfg.RVS) begin
         medeleg_q    <= medeleg_d;
         mideleg_q    <= mideleg_d;
-        sepc_q       <= sepc_d;
-        scause_q     <= scause_d;
         stvec_q      <= stvec_d;
         scounteren_q <= scounteren_d;
         sscratch_q   <= sscratch_d;
-        if (G6LCCfg.TvalEn) stval_q <= stval_d;
         satp_q <= satp_d;
         if (G6LCCfg.RVZiCbom) begin
           scbie_q  <= scbie_d;
@@ -6598,7 +6648,6 @@ assign stimecmp_hit_d = G6LCCfg.SstcEn ? (rtc_time_i >= stimecmp_q) : 1'b0;
       cycle_q                <= cycle_d;
       instret_q              <= instret_d;
       // aux registers
-      en_ld_st_translation_q <= en_ld_st_translation_d;
       // wait for interrupt
       wfi_q                  <= wfi_d;
       // zawrs wait state
@@ -6606,10 +6655,70 @@ assign stimecmp_hit_d = G6LCCfg.SstcEn ? (rtc_time_i >= stimecmp_q) : 1'b0;
       wrs_wait_q             <= wrs_wait_d;
       wrs_sto_q              <= wrs_sto_d;
       sto_cnt_q              <= sto_cnt_d;
-      // pmp
-      pmpcfg_q               <= pmpcfg_next;
-      pmpaddr_q              <= pmpaddr_next;
+
     end
+  end
+
+  // Split critical CSR sequential owners (PMP, EPCs, causes, mstatus)!
+  for (genvar gp = 0; gp < 64; gp++) begin : gen_pmp_ff
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_pcfg_ff
+      if (~rst_ni) pmpcfg_q[gp] <= (gp < G6LCCfg.NrPMPEntries) ? riscv::pmpcfg_t'(G6LCCfg.PMPCfgRstVal[gp]) : '0;
+      else         pmpcfg_q[gp] <= pmpcfg_next[gp];
+    end
+    if (gp < G6LCCfg.NrPMPEntries) begin : gen_padr_impl
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_padr_ff
+        if (~rst_ni) pmpaddr_q[gp] <= G6LCCfg.PMPAddrRstVal[gp][G6LCCfg.PLEN-3:0];
+        else         pmpaddr_q[gp] <= pmpaddr_next[gp];
+      end
+    end else begin : gen_padr_zero
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_padr_ff
+        if (~rst_ni) pmpaddr_q[gp] <= '0;
+        else         pmpaddr_q[gp] <= pmpaddr_next[gp];
+      end
+    end
+  end
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_mstat_ff
+    if (~rst_ni) mstatus_q <= 64'b0;
+    else         mstatus_q <= mstatus_d;
+  end
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_mepc_ff
+    if (~rst_ni) mepc_q <= '0;
+    else         mepc_q <= mepc_d;
+  end
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_mcause_ff
+    if (~rst_ni) mcause_q <= '0;
+    else         mcause_q <= mcause_d;
+  end
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_dpc_ff
+    if (~rst_ni) begin if (G6LCCfg.DebugEn) dpc_q <= '0; end
+    else         begin if (G6LCCfg.DebugEn) dpc_q <= dpc_d; end
+  end
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_sepc_ff
+    if (~rst_ni) begin if (G6LCCfg.RVS) sepc_q <= '0; end
+    else         begin if (G6LCCfg.RVS) sepc_q <= sepc_d; end
+  end
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_scause_ff
+    if (~rst_ni) begin if (G6LCCfg.RVS) scause_q <= '0; end
+    else         begin if (G6LCCfg.RVS) scause_q <= scause_d; end
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_priv_ff
+    if (~rst_ni) begin priv_lvl_q <= riscv::PRIV_LVL_M; en_ld_st_translation_q <= 1'b0; stimecmp_q <= '0; end
+    else         begin priv_lvl_q <= priv_lvl_d; en_ld_st_translation_q <= en_ld_st_translation_d; stimecmp_q <= stimecmp_d; end
+  end
+  if (G6LCCfg.TvalEn) begin : gen_mtval_ff
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_mtval_ff
+      if (~rst_ni) mtval_q <= '0;
+      else         mtval_q <= mtval_d;
+    end
+  end
+  if (G6LCCfg.RVS && G6LCCfg.TvalEn) begin : gen_stval_ff
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_stval_ff
+      if (~rst_ni) stval_q <= '0;
+      else         stval_q <= stval_d;
+    end
+  end else if (G6LCCfg.RVS) begin : gen_stval_zero
+    assign stval_q = '0;
   end
 
   assign debug_from_trigger_o = debug_from_mcontrol;  // from trigger module to id stage

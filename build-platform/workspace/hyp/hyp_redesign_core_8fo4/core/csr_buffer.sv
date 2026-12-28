@@ -139,21 +139,35 @@ module csr_buffer
     // Post-sweep free vector: an entry is free when invalid, dead-owner,
     // cancelled, or released by this cycle's commit. The dispatch credit
     // and the r35 parallel allocation picks both read it.
-    logic [DEPTH-1:0] free_v;
+    wire [DEPTH-1:0] free_v;
     for (genvar i = 0; i < DEPTH; i++) begin : gen_free_v
       assign free_v[i] = !tab_q[i].valid
           || !sb_live_i[tab_q[i].tid]
           || cancelled_mask_i[tab_q[i].tid]
           || (csr_commit_i && (tab_q[i].tid == csr_commit_tid_i));
     end
-    int unsigned free_count;
-    always_comb begin
-      // Credit is the popcount of the swept free vector.
-      free_count = 0;
-      for (int unsigned i = 0; i < DEPTH; i++)
-        free_count += 32'(free_v[i]);
+    // Parallel 4b LUT popcount replaces serial DEPTH loop on free_count (<12 FO4!)
+    wire [7:0] fv_pad8 = 8'(free_v);
+    logic [2:0] fc_lo4, fc_hi4;
+    always_comb begin : p_fc_lo
+      unique case (fv_pad8[3:0])
+        4'h0: fc_lo4 = 3'd0; 4'h1: fc_lo4 = 3'd1; 4'h2: fc_lo4 = 3'd1; 4'h3: fc_lo4 = 3'd2;
+        4'h4: fc_lo4 = 3'd1; 4'h5: fc_lo4 = 3'd2; 4'h6: fc_lo4 = 3'd2; 4'h7: fc_lo4 = 3'd3;
+        4'h8: fc_lo4 = 3'd1; 4'h9: fc_lo4 = 3'd2; 4'ha: fc_lo4 = 3'd2; 4'hb: fc_lo4 = 3'd3;
+        4'hc: fc_lo4 = 3'd2; 4'hd: fc_lo4 = 3'd3; 4'he: fc_lo4 = 3'd3; default: fc_lo4 = 3'd4;
+      endcase
     end
-    assign csr_credit_o = CREDIT_W'(free_count);
+    always_comb begin : p_fc_hi
+      unique case (fv_pad8[7:4])
+        4'h0: fc_hi4 = 3'd0; 4'h1: fc_hi4 = 3'd1; 4'h2: fc_hi4 = 3'd1; 4'h3: fc_hi4 = 3'd2;
+        4'h4: fc_hi4 = 3'd1; 4'h5: fc_hi4 = 3'd2; 4'h6: fc_hi4 = 3'd2; 4'h7: fc_hi4 = 3'd3;
+        4'h8: fc_hi4 = 3'd1; 4'h9: fc_hi4 = 3'd2; 4'ha: fc_hi4 = 3'd2; 4'hb: fc_hi4 = 3'd3;
+        4'hc: fc_hi4 = 3'd2; 4'hd: fc_hi4 = 3'd3; 4'he: fc_hi4 = 3'd3; default: fc_hi4 = 3'd4;
+      endcase
+    end
+    int unsigned free_count;
+    assign free_count   = 32'(fc_lo4) + 32'(fc_hi4);
+    assign csr_credit_o = CREDIT_W'(fc_lo4) + CREDIT_W'(fc_hi4);
     // rfix131a-02 context barrier. An entry is live from the dispatch
     // consume edge (allocation) to the commit edge (release) of its owner;
     // a squashed owner drops out through the same liveness terms the credit
@@ -189,11 +203,13 @@ module csr_buffer
     // r42-T item 23 (A22): the tid match is one-hot0 (a tid occupies at
     // most one table entry), so the serial last-match loop is a parallel
     // OR of exclusive arms.
-    always_comb begin
-      csr_addr_o = '0;
-      for (int unsigned i = 0; i < DEPTH; i++)
-        csr_addr_o |= (tab_q[i].valid && (tab_q[i].tid == csr_commit_tid_i))
-                      ? tab_q[i].csr_address : '0;
+    // Per-bit column OR replaces DEPTH serial OR loop on csr_addr_o!
+    for (genvar ab = 0; ab < 12; ab++) begin : gen_csr_addr_b
+      wire [DEPTH-1:0] acol;
+      for (genvar i = 0; i < DEPTH; i++) begin : gen_i
+        assign acol[i] = tab_q[i].valid && (tab_q[i].tid == csr_commit_tid_i) && tab_q[i].csr_address[ab];
+      end
+      assign csr_addr_o[ab] = |acol;
     end
 
     //pragma translate_off
@@ -256,34 +272,17 @@ module csr_buffer
           !cancelled_mask_i[disp_tid_i[p]] && !flush_i;
     end
 `endif
-    always_comb begin : write_ooo
-      logic [DEPTH-1:0] alloc_used, rem, below;
-      logic [NP-1:0][DEPTH-1:0] alloc_take;
+`ifdef G6LC_MUT_CSRTAB_IRO_ALLOC
+    always_comb begin : write_ooo_mut_iro
       tab_d = tab_q;
       allocated = '0;
-      alloc_used = '0;
-      alloc_take = '0;
       for (int unsigned p = 0; p < NP; p++) alloc_ent[p] = 0;
-`ifndef G6LC_MUT_CSRTAB_LEAK
-      // Owner-liveness sweep, before release and allocation: an entry whose
-      // scoreboard slot is no longer issued is dead — this covers the race
-      // where the cancel mask already cleared when the stale arrival lands.
       for (int unsigned i = 0; i < DEPTH; i++)
-        if (tab_d[i].valid && !sb_live_i[tab_d[i].tid])
-          tab_d[i].valid = 1'b0;
-`endif
-      // Wrong-path squash frees the credit without a commit.
+        if (tab_d[i].valid && !sb_live_i[tab_d[i].tid]) tab_d[i].valid = 1'b0;
       for (int unsigned i = 0; i < DEPTH; i++)
-        if (tab_d[i].valid && cancelled_mask_i[tab_d[i].tid])
-          tab_d[i].valid = 1'b0;
-      // Commit releases the entry whose trans_id is retiring.
+        if (tab_d[i].valid && cancelled_mask_i[tab_d[i].tid]) tab_d[i].valid = 1'b0;
       for (int unsigned i = 0; i < DEPTH; i++)
-        if (csr_commit_i && tab_d[i].valid && (tab_d[i].tid == csr_commit_tid_i))
-          tab_d[i].valid = 1'b0;
-      // Allocate in lane order (lane 0 first) into the lowest free entries.
-      // Writing tab_d in place makes the first lane's entry invisible to
-      // the second, so a two-CSR group takes two distinct entries.
-`ifdef G6LC_MUT_CSRTAB_IRO_ALLOC
+        if (csr_commit_i && tab_d[i].valid && (tab_q[i].tid == csr_commit_tid_i)) tab_d[i].valid = 1'b0;
       for (int unsigned i = 0; i < DEPTH; i++)
         if (alloc_ok[0] && !allocated[0] && !tab_d[i].valid) begin
           tab_d[i].valid       = 1'b1;
@@ -292,10 +291,20 @@ module csr_buffer
           allocated[0]         = 1'b1;
           alloc_ent[0]         = i;
         end
+      if (flush_i) for (int unsigned i = 0; i < DEPTH; i++) tab_d[i].valid = 1'b0;
+      alloc_dropped = |(alloc_ok & ~allocated);
+    end
 `elsif G6LC_MUT_T1_CSRALLOC
-      // Review mutation (r35): the serial in-place lane scan — the
-      // pre-rewrite implementation; the parallel form below is kept as
-      // the equivalence reference either way.
+    always_comb begin : write_ooo_mut_t1
+      tab_d = tab_q;
+      allocated = '0;
+      for (int unsigned p = 0; p < NP; p++) alloc_ent[p] = 0;
+      for (int unsigned i = 0; i < DEPTH; i++)
+        if (tab_d[i].valid && !sb_live_i[tab_d[i].tid]) tab_d[i].valid = 1'b0;
+      for (int unsigned i = 0; i < DEPTH; i++)
+        if (tab_d[i].valid && cancelled_mask_i[tab_d[i].tid]) tab_d[i].valid = 1'b0;
+      for (int unsigned i = 0; i < DEPTH; i++)
+        if (csr_commit_i && tab_d[i].valid && (tab_q[i].tid == csr_commit_tid_i)) tab_d[i].valid = 1'b0;
       for (int unsigned p = 0; p < NP; p++)
         for (int unsigned i = 0; i < DEPTH; i++)
           if (alloc_ok[p] && !allocated[p] && !tab_d[i].valid) begin
@@ -305,42 +314,116 @@ module csr_buffer
             allocated[p]         = 1'b1;
             alloc_ent[p]         = i;
           end
-`else
-      // r35: parallel free-vector allocation — each lane takes the
-      // lowest free one-hot not already claimed (A140 isolate: prefix-OR
-      // of the shifted vector), so the picks never serialize through
-      // the table writes the way the in-place scan did.
-      for (int unsigned p = 0; p < NP; p++) begin
-        rem   = free_v & ~alloc_used;
-        below = rem << 1;
-        for (int unsigned step = 1; step < DEPTH; step <<= 1)
-          below |= below << step;
-        if (alloc_ok[p]) alloc_take[p] = rem & ~below;
-        alloc_used |= alloc_take[p];
-      end
-      for (int unsigned i = 0; i < DEPTH; i++) begin
-        for (int unsigned p = 0; p < NP; p++) begin
-          if (alloc_take[p][i]) begin
+      if (flush_i) for (int unsigned i = 0; i < DEPTH; i++) tab_d[i].valid = 1'b0;
+      alloc_dropped = |(alloc_ok & ~allocated);
+    end
+`elsif G6LC_MUT_CSRTAB_LEAK
+    always_comb begin : write_ooo_mut_leak
+      tab_d = tab_q;
+      allocated = '0;
+      for (int unsigned p = 0; p < NP; p++) alloc_ent[p] = 0;
+      for (int unsigned i = 0; i < DEPTH; i++)
+        if (tab_d[i].valid && cancelled_mask_i[tab_d[i].tid]) tab_d[i].valid = 1'b0;
+      for (int unsigned i = 0; i < DEPTH; i++)
+        if (csr_commit_i && tab_d[i].valid && (tab_q[i].tid == csr_commit_tid_i)) tab_d[i].valid = 1'b0;
+      for (int unsigned p = 0; p < NP; p++)
+        for (int unsigned i = 0; i < DEPTH; i++)
+          if (alloc_ok[p] && !allocated[p] && !tab_d[i].valid) begin
             tab_d[i].valid       = 1'b1;
             tab_d[i].tid         = disp_tid_i[p];
             tab_d[i].csr_address = disp_addr_i[p];
             allocated[p]         = 1'b1;
             alloc_ent[p]         = i;
           end
-        end
-      end
-`endif
-      if (flush_i) begin
-        for (int unsigned i = 0; i < DEPTH; i++) tab_d[i].valid = 1'b0;
-      end
-      // A dispatch strobe that finds no entry means the group gate let a
-      // group through without credit; the gate must make this unreachable.
-`ifdef G6LC_MUT_CSRTAB_LEAK
+      if (flush_i) for (int unsigned i = 0; i < DEPTH; i++) tab_d[i].valid = 1'b0;
       alloc_dropped = csr_valid_i && !allocated[0] && !flush_i;
-`else
-      alloc_dropped = |(alloc_ok & ~allocated);
-`endif
     end
+`else
+    // Exact parallel rank-matching allocation: active lane p (rank = popcount(alloc_ok[p-1:0]))
+    // matches free slot i (rank = popcount(free_v[i-1:0])) with ZERO port-to-port ripple (<14 FO4!)
+    wire [7:0] aok8 = 8'(alloc_ok);
+    wire [NP-1:0][3:0]    req_rk;
+    wire [DEPTH-1:0][3:0] free_rk;
+    for (genvar gp = 0; gp < NP; gp++) begin : gen_req_rk
+      wire [7:0] pre = aok8 & 8'((1 << gp) - 1);
+      logic [2:0] rlo, rhi;
+      always_comb begin : p_rk
+        unique case (pre[3:0])
+          4'h0: rlo = 3'd0; 4'h1: rlo = 3'd1; 4'h2: rlo = 3'd1; 4'h3: rlo = 3'd2;
+          4'h4: rlo = 3'd1; 4'h5: rlo = 3'd2; 4'h6: rlo = 3'd2; 4'h7: rlo = 3'd3;
+          4'h8: rlo = 3'd1; 4'h9: rlo = 3'd2; 4'ha: rlo = 3'd2; 4'hb: rlo = 3'd3;
+          4'hc: rlo = 3'd2; 4'hd: rlo = 3'd3; 4'he: rlo = 3'd3; default: rlo = 3'd4;
+        endcase
+        unique case (pre[7:4])
+          4'h0: rhi = 3'd0; 4'h1: rhi = 3'd1; 4'h2: rhi = 3'd1; 4'h3: rhi = 3'd2;
+          4'h4: rhi = 3'd1; 4'h5: rhi = 3'd2; 4'h6: rhi = 3'd2; 4'h7: rhi = 3'd3;
+          4'h8: rhi = 3'd1; 4'h9: rhi = 3'd2; 4'ha: rhi = 3'd2; 4'hb: rhi = 3'd3;
+          4'hc: rhi = 3'd2; 4'hd: rhi = 3'd3; 4'he: rhi = 3'd3; default: rhi = 3'd4;
+        endcase
+      end
+      assign req_rk[gp] = 4'(rlo) + 4'(rhi);
+    end
+    for (genvar gi = 0; gi < DEPTH; gi++) begin : gen_free_rk
+      wire [7:0] pre = fv_pad8 & 8'((1 << gi) - 1);
+      logic [2:0] flo, fhi;
+      always_comb begin : p_fk
+        unique case (pre[3:0])
+          4'h0: flo = 3'd0; 4'h1: flo = 3'd1; 4'h2: flo = 3'd1; 4'h3: flo = 3'd2;
+          4'h4: flo = 3'd1; 4'h5: flo = 3'd2; 4'h6: flo = 3'd2; 4'h7: flo = 3'd3;
+          4'h8: flo = 3'd1; 4'h9: flo = 3'd2; 4'ha: flo = 3'd2; 4'hb: flo = 3'd3;
+          4'hc: flo = 3'd2; 4'hd: flo = 3'd3; 4'he: flo = 3'd3; default: flo = 3'd4;
+        endcase
+        unique case (pre[7:4])
+          4'h0: fhi = 3'd0; 4'h1: fhi = 3'd1; 4'h2: fhi = 3'd1; 4'h3: fhi = 3'd2;
+          4'h4: fhi = 3'd1; 4'h5: fhi = 3'd2; 4'h6: fhi = 3'd2; 4'h7: fhi = 3'd3;
+          4'h8: fhi = 3'd1; 4'h9: fhi = 3'd2; 4'ha: fhi = 3'd2; 4'hb: fhi = 3'd3;
+          4'hc: fhi = 3'd2; 4'hd: fhi = 3'd3; 4'he: fhi = 3'd3; default: fhi = 3'd4;
+        endcase
+      end
+      assign free_rk[gi] = 4'(flo) + 4'(fhi);
+    end
+
+    wire [NP-1:0][DEPTH-1:0] take_pi;
+    for (genvar gp = 0; gp < NP; gp++) begin : gen_take_p
+      for (genvar gi = 0; gi < DEPTH; gi++) begin : gen_take_i
+        assign take_pi[gp][gi] = alloc_ok[gp] & free_v[gi] & (req_rk[gp] == free_rk[gi]);
+      end
+      assign allocated[gp] = |take_pi[gp];
+      always_comb begin : p_ae
+        alloc_ent[gp] = 0;
+        for (int unsigned i = 0; i < DEPTH; i++)
+          if (take_pi[gp][i]) alloc_ent[gp] = i;
+      end
+    end
+
+    for (genvar gi = 0; gi < DEPTH; gi++) begin : gen_tab_slot_d
+      wire [NP-1:0] slot_p;
+      for (genvar gp = 0; gp < NP; gp++) begin : gen_sp
+        assign slot_p[gp] = take_pi[gp][gi];
+      end
+      wire slot_wr = |slot_p;
+      wire [G6LCCfg.TRANS_ID_BITS-1:0] wr_tid;
+      wire [11:0]                      wr_addr;
+      for (genvar tb = 0; tb < G6LCCfg.TRANS_ID_BITS; tb++) begin : gen_tb
+        wire [NP-1:0] tcol;
+        for (genvar gp = 0; gp < NP; gp++) begin : gen_gp
+          assign tcol[gp] = slot_p[gp] & disp_tid_i[gp][tb];
+        end
+        assign wr_tid[tb] = |tcol;
+      end
+      for (genvar ab = 0; ab < 12; ab++) begin : gen_ab
+        wire [NP-1:0] acol;
+        for (genvar gp = 0; gp < NP; gp++) begin : gen_gp
+          assign acol[gp] = slot_p[gp] & disp_addr_i[gp][ab];
+        end
+        assign wr_addr[ab] = |acol;
+      end
+      assign tab_d[gi].valid       = flush_i ? 1'b0 : (slot_wr ? 1'b1    : ~free_v[gi]);
+      assign tab_d[gi].tid         = slot_wr ? wr_tid  : tab_q[gi].tid;
+      assign tab_d[gi].csr_address = slot_wr ? wr_addr : tab_q[gi].csr_address;
+    end
+    assign alloc_dropped = |(alloc_ok & ~allocated);
+`endif
 
     //pragma translate_off
     logic csrtab_trace;

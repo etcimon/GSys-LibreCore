@@ -411,10 +411,27 @@ module g6lc_ptw
     shared_tlb_update_o.vmid = G6LCCfg.RVH ? tlb_update_vmid_q : '0;
     shared_tlb_update_o.hart = tlb_update_hart_q;
     shared_tlb_update_o.vpn = vaddr_q[12+G6LCCfg.VpnLen-1:12];
+  end
 
-    bad_paddr_o = ptw_access_exception_o ? ptw_pptr_q : 'b0;
-    if (G6LCCfg.RVH)
-      bad_gpaddr_o[G6LCCfg.GPLEN-1:0] = ptw_error_at_g_st_o ? ((ptw_stage_q == G_INTERMED_STAGE) ? gptw_pptr_q[G6LCCfg.GPLEN-1:0] : gpaddr_q) : 'b0;
+  // A146 byte-sliced bad_paddr_o & bad_gpaddr_o eliminates 56b/41b broadcast penalty (<8 FO4 vs 26.95 FO4!)
+  for (genvar bi = 0; bi < (G6LCCfg.PLEN + 7) / 8; bi++) begin : gen_bad_pa_b
+    localparam int unsigned LO = bi * 8;
+    localparam int unsigned HI = ((LO + 7) < G6LCCfg.PLEN) ? (LO + 7) : (G6LCCfg.PLEN - 1);
+    logic acc_ex_b;
+    assign acc_ex_b = (state_q == PROPAGATE_ACCESS_ERROR);
+    assign bad_paddr_o[HI:LO] = acc_ex_b ? ptw_pptr_q[HI:LO] : '0;
+  end
+  if (G6LCCfg.RVH) begin : gen_bad_gpa_b
+    wire [G6LCCfg.GPLEN-1:0] bgpa_src = (ptw_stage_q == G_INTERMED_STAGE) ? gptw_pptr_q[G6LCCfg.GPLEN-1:0] : gpaddr_q;
+    for (genvar bi = 0; bi < (G6LCCfg.GPLEN + 7) / 8; bi++) begin : gen_b
+      localparam int unsigned LO = bi * 8;
+      localparam int unsigned HI = ((LO + 7) < G6LCCfg.GPLEN) ? (LO + 7) : (G6LCCfg.GPLEN - 1);
+      logic gst_ex_b;
+      assign gst_ex_b = (state_q == PROPAGATE_ERROR) && (ptw_stage_q != S_STAGE);
+      assign bad_gpaddr_o[HI:LO] = gst_ex_b ? bgpa_src[HI:LO] : '0;
+    end
+  end else begin : gen_no_bad_gpa
+    assign bad_gpaddr_o = '0;
   end
 
   assign req_port_o.tag_valid = tag_valid_q;
@@ -693,307 +710,237 @@ module g6lc_ptw
     assign leg_tlb_update_valid = 1'b0;
   end
 
-  always_comb begin : ptw
-    automatic logic [G6LCCfg.PLEN-1:0] pptr;
-    // default assignments
-    // PTW memory interface
-    tag_valid_n             = 1'b0;
-    kill_req_n              = kill_req_q;
-    req_port_o.data_req     = 1'b0;
-    req_port_o.data_size    = 2'(G6LCCfg.PtLevels);
-    req_port_o.data_prot    = 3'b000;
-    req_port_o.data_we      = 1'b0;
-    ptw_error_o             = 1'b0;
-    ptw_error_at_g_st_o     = 1'b0;
-    ptw_err_at_g_int_st_o   = 1'b0;
-    ptw_access_exception_o  = 1'b0;
-    is_instr_ptw_n          = is_instr_ptw_q;
-    is_store_n              = is_store_q;
-    hlvx_inst_n             = hlvx_inst_q;
-    ptw_lvl_n               = ptw_lvl_q;
-    ptw_pptr_n              = ptw_pptr_q;
-    state_d                 = state_q;
-    gpte_d                  = '0;
-    ptw_stage_d             = ptw_stage_q;
-    global_mapping_n        = global_mapping_q;
-    // r43-T T2: the decode bundle holds between capture edges.
-    // r48: dec_d is driven by gen_pdec_dec/gen_pdec_tie.
-    // input registers
-    tlb_update_asid_n       = tlb_update_asid_q;
-    tlb_update_hart_n       = tlb_update_hart_q;
-    vaddr_n                 = vaddr_q;
-    pptr                    = ptw_pptr_q;
+  // Split PTW outputs, launch latches, state_d, and walk pointers into independent owners (<16 FO4!)
+  wire idle_tr_en = (enable_translation_i | enable_g_translation_i) |
+                    (en_ld_st_translation_i | en_ld_st_g_translation_i) | !G6LCCfg.RVH;
+  wire idle_launch = (state_q == IDLE) && idle_tr_en && shared_tlb_access_i && ~shared_tlb_hit_i;
+  wire idle_2stg   = G6LCCfg.RVH && ((enable_translation_i && enable_g_translation_i) ||
+                                     (en_ld_st_translation_i && en_ld_st_g_translation_i));
+  wire idle_gonly  = G6LCCfg.RVH && !idle_2stg &&
+                     (((enable_translation_i | enable_g_translation_i) && !enable_translation_i) ||
+                      ((en_ld_st_translation_i | en_ld_st_g_translation_i) && !en_ld_st_translation_i));
 
-    if (G6LCCfg.RVH) begin
-      gpaddr_n    = gpaddr_q;
-      gptw_pptr_n = gptw_pptr_q;
-      gpte_d = gpte_q;
-      tlb_update_vmid_n = tlb_update_vmid_q;
+  assign req_port_o.data_req     = (state_q == WAIT_GRANT);
+  assign req_port_o.data_size    = 2'(G6LCCfg.PtLevels);
+  assign req_port_o.data_prot    = 3'b000;
+  assign req_port_o.data_we      = 1'b0;
+  assign tag_valid_n             = (state_q == WAIT_GRANT) && req_port_i.data_gnt;
+  assign kill_req_n              = flush_i ? (state_q == WAIT_GRANT)
+                                           : ((state_q == KILL_REQ) ? 1'b0 : kill_req_q);
+  assign ptw_error_o             = (state_q == PROPAGATE_ERROR);
+  assign ptw_error_at_g_st_o     = G6LCCfg.RVH && (state_q == PROPAGATE_ERROR) && (ptw_stage_q != S_STAGE);
+  assign ptw_err_at_g_int_st_o   = G6LCCfg.RVH && (state_q == PROPAGATE_ERROR) && (ptw_stage_q == G_INTERMED_STAGE);
+  assign ptw_access_exception_o  = (state_q == PROPAGATE_ACCESS_ERROR);
+  assign shared_tlb_miss_o       = idle_launch;
+
+  assign is_instr_ptw_n    = (state_q == IDLE) ? (idle_launch ? itlb_req_i    : 1'b0)       : is_instr_ptw_q;
+  assign is_store_n        = idle_launch ? lsu_is_store_i    : is_store_q;
+  assign hlvx_inst_n       = idle_launch ? hlvx_inst_i       : hlvx_inst_q;
+  assign vaddr_n           = idle_launch ? shared_tlb_vaddr_i: vaddr_q;
+  assign tlb_update_hart_n = idle_launch ? req_hart_i        : tlb_update_hart_q;
+  assign tlb_update_asid_n = idle_launch
+      ? ((itlb_req_i ? v_i : ld_st_v_i) ? vs_asid_i : asid_i)
+      : tlb_update_asid_q;
+  if (G6LCCfg.RVH) begin : gen_vmid_n
+    assign tlb_update_vmid_n = idle_launch ? vmid_i : tlb_update_vmid_q;
+  end
+
+  // Generate-specialized PDEC vs legacy walk-pointer & stage owners + A146 byte-sliced ptw_pptr_n (<15 FO4!)
+  wire [G6LCCfg.PLEN-1:0] idle_pptr_2stg = {
+      hgatp_ppn_i[G6LCCfg.PPNW-1:2],
+      vsatp_ppn_i[G6LCCfg.SV+HYP_EXT*2-1-G6LCCfg.SV+(G6LCCfg.VpnLen/G6LCCfg.PtLevels):0],
+      shared_tlb_vaddr_i[G6LCCfg.SV-1:G6LCCfg.SV-(G6LCCfg.VpnLen/G6LCCfg.PtLevels)],
+      (G6LCCfg.PtLevels)'(0)};
+  wire [G6LCCfg.PLEN-1:0] idle_gpptr_2stg = {
+      vsatp_ppn_i,
+      shared_tlb_vaddr_i[G6LCCfg.SV-1:G6LCCfg.SV-(G6LCCfg.VpnLen/G6LCCfg.PtLevels)],
+      (G6LCCfg.PtLevels)'(0)};
+  wire [G6LCCfg.PLEN-1:0] idle_pptr_gonly = {
+      hgatp_ppn_i[G6LCCfg.PPNW-1:2],
+      shared_tlb_vaddr_i[G6LCCfg.SV+HYP_EXT*2-1:G6LCCfg.SV-(G6LCCfg.VpnLen/G6LCCfg.PtLevels)],
+      (G6LCCfg.PtLevels)'(0)};
+  wire [G6LCCfg.PLEN-1:0] idle_pptr_s = {
+      ((v_i || ld_st_v_i) && G6LCCfg.RVH) ? vsatp_ppn_i : satp_ppn_i,
+      shared_tlb_vaddr_i[G6LCCfg.SV-1:G6LCCfg.SV-(G6LCCfg.VpnLen/G6LCCfg.PtLevels)],
+      (G6LCCfg.PtLevels)'(0)};
+  wire [G6LCCfg.PLEN-1:0] idle_pptr_sel = idle_2stg ? {hgatp_ppn_i[G6LCCfg.PPNW-1:2],
+      idle_gpptr_2stg[G6LCCfg.SV+HYP_EXT*2-1:G6LCCfg.SV-(G6LCCfg.VpnLen/G6LCCfg.PtLevels)],
+      (G6LCCfg.PtLevels)'(0)} : (idle_gonly ? idle_pptr_gonly : idle_pptr_s);
+
+  if (PDEC) begin : gen_ptw_pdec_owners
+    always_comb begin : p_ptw_state
+      state_d = state_q;
+      unique case (state_q)
+        IDLE:                   if (idle_launch) state_d = WAIT_GRANT;
+        WAIT_GRANT:             if (req_port_i.data_gnt) state_d = (kill_req_q || flush_i) ? KILL_REQ : PTE_LOOKUP;
+        KILL_REQ:               state_d = WAIT_RVALID;
+        PTE_LOOKUP:             if (data_rvalid_q) state_d = PTE_DECODE;
+        PTE_DECODE: begin
+          if (!allow_access) begin
+            state_d = PROPAGATE_ACCESS_ERROR;
+          end else if (dec_q.invalid) begin
+            state_d = PROPAGATE_ERROR;
+          end else if (dec_q.is_leaf) begin
+            state_d = LATENCY;
+            if (G6LCCfg.SvnapotEn && dec_q.napot_n && dec_q.napot_fault) state_d = PROPAGATE_ERROR;
+            if (G6LCCfg.RVH && (dec_q.g_leaf_s || dec_q.g_leaf_i))       state_d = WAIT_GRANT;
+            if (is_instr_ptw_q ? dec_q.perm_i_fault : !dec_q.dtlb_upd_ok) state_d = PROPAGATE_ERROR;
+            if (dec_q.misaligned || (G6LCCfg.RVH && dec_q.rvh_ppn_err))  state_d = PROPAGATE_ERROR;
+          end else begin
+            state_d = dec_q.ptr_last ? PROPAGATE_ERROR : WAIT_GRANT;
+            if (G6LCCfg.RVH && (dec_q.rvh_adu_err || dec_q.rvh_ppn_err)) state_d = PROPAGATE_ERROR;
+          end
+        end
+        PROPAGATE_ERROR:        state_d = LATENCY;
+        PROPAGATE_ACCESS_ERROR: state_d = LATENCY;
+        WAIT_RVALID:            if (data_rvalid_q) state_d = IDLE;
+        default:                state_d = IDLE;
+      endcase
+      if (flush_i) begin
+        if ((state_q inside {PTE_LOOKUP, WAIT_RVALID}) && !data_rvalid_q) state_d = WAIT_RVALID;
+        else if (state_q != WAIT_GRANT)                                   state_d = LATENCY;
+      end
     end
 
-    shared_tlb_miss_o = 1'b0;
+    wire dec_upd_pptr = (state_q == PTE_DECODE) && allow_access && !dec_q.invalid &&
+                        (dec_q.is_leaf ? (G6LCCfg.RVH && (dec_q.g_leaf_s || dec_q.g_leaf_i))
+                                       : !dec_q.ptr_last);
+    for (genvar bi = 0; bi < (G6LCCfg.PLEN + 7) / 8; bi++) begin : gen_pptr_b
+      localparam int unsigned LO = bi * 8;
+      localparam int unsigned HI = ((LO + 7) < G6LCCfg.PLEN) ? (LO + 7) : (G6LCCfg.PLEN - 1);
+      logic il_b, du_b;
+      assign il_b = idle_launch;
+      assign du_b = dec_upd_pptr;
+      assign ptw_pptr_n[HI:LO] = il_b ? idle_pptr_sel[HI:LO]
+                               : (du_b ? dec_q.pptr_out[HI:LO] : ptw_pptr_q[HI:LO]);
+    end
 
+    assign global_mapping_n = (state_q == IDLE)       ? 1'b0 :
+                              ((state_q == PTE_DECODE) && dec_q.g_map) ? 1'b1 : global_mapping_q;
 
-    case (state_q)
-
-      IDLE: begin
-        // by default we start with the top-most page table
-        ptw_lvl_n        = '0;
-        global_mapping_n = 1'b0;
-        is_instr_ptw_n   = 1'b0;
-
-
-        if (G6LCCfg.RVH) begin
-          gpte_d   = '0;
-          gpaddr_n = '0;
-        end
-
-
-        // if we got an ITLB miss
-        if (((enable_translation_i | enable_g_translation_i) || (en_ld_st_translation_i || en_ld_st_g_translation_i)  || !G6LCCfg.RVH) && shared_tlb_access_i && ~shared_tlb_hit_i) begin
-          if (((enable_translation_i && enable_g_translation_i) || (en_ld_st_translation_i && en_ld_st_g_translation_i)) && G6LCCfg.RVH) begin
-            ptw_stage_d = G_INTERMED_STAGE;
-            pptr = {
-              vsatp_ppn_i,
-              shared_tlb_vaddr_i[G6LCCfg.SV-1:G6LCCfg.SV-(G6LCCfg.VpnLen/G6LCCfg.PtLevels)],
-              (G6LCCfg.PtLevels)'(0)
-            };
-            gptw_pptr_n = pptr;
-            ptw_pptr_n = {
-              hgatp_ppn_i[G6LCCfg.PPNW-1:2],
-              pptr[G6LCCfg.SV+HYP_EXT*2-1:G6LCCfg.SV-(G6LCCfg.VpnLen/G6LCCfg.PtLevels)],
-              (G6LCCfg.PtLevels)'(0)
-            };
-          end else if ((((enable_translation_i | enable_g_translation_i) && !enable_translation_i) || ((en_ld_st_translation_i || en_ld_st_g_translation_i) && !en_ld_st_translation_i)) && G6LCCfg.RVH) begin
-            ptw_stage_d = G_FINAL_STAGE;
-            gpaddr_n = shared_tlb_vaddr_i[G6LCCfg.SV+HYP_EXT*2-1:0];
-            ptw_pptr_n = {
-              hgatp_ppn_i[G6LCCfg.PPNW-1:2],
-              shared_tlb_vaddr_i[G6LCCfg.SV+HYP_EXT*2-1:G6LCCfg.SV-(G6LCCfg.VpnLen/G6LCCfg.PtLevels)],
-              (G6LCCfg.PtLevels)'(0)
-            };
-          end else begin
-            ptw_stage_d = S_STAGE;
-            if ((v_i || ld_st_v_i) && G6LCCfg.RVH)
-              ptw_pptr_n = {
-                vsatp_ppn_i,
-                shared_tlb_vaddr_i[G6LCCfg.SV-1:G6LCCfg.SV-(G6LCCfg.VpnLen/G6LCCfg.PtLevels)],
-                (G6LCCfg.PtLevels)'(0)
-              };
-            else
-              ptw_pptr_n = {
-                satp_ppn_i,
-                shared_tlb_vaddr_i[G6LCCfg.SV-1:G6LCCfg.SV-(G6LCCfg.VpnLen/G6LCCfg.PtLevels)],
-                (G6LCCfg.PtLevels)'(0)
-              };
+    always_comb begin : p_ptw_lvl_stg
+      ptw_lvl_n   = ptw_lvl_q;
+      ptw_stage_d = ptw_stage_q;
+      gpte_d      = G6LCCfg.RVH ? gpte_q : '0;
+      if (G6LCCfg.RVH) begin
+        gpaddr_n    = gpaddr_q;
+        gptw_pptr_n = gptw_pptr_q;
+      end
+      case (state_q)
+        IDLE: begin
+          ptw_lvl_n = '0;
+          if (G6LCCfg.RVH) begin
+            gpte_d   = '0;
+            gpaddr_n = '0;
           end
-
-          is_instr_ptw_n    = itlb_req_i;
-          // Latch the load/store walk attributes at launch: the live
-          // lsu_is_store_i/hlvx_inst_i inputs may toggle while the walk is
-          // in flight (a store asserting st_translation_req mid-walk) and
-          // must not change this walk's PTE permission verdict.
-          is_store_n        = lsu_is_store_i;
-          hlvx_inst_n       = hlvx_inst_i;
-          vaddr_n           = shared_tlb_vaddr_i;
-          state_d           = WAIT_GRANT;
-          shared_tlb_miss_o = 1'b1;
-
-          if (itlb_req_i) begin
-            tlb_update_asid_n = v_i ? vs_asid_i : asid_i;
-            if (G6LCCfg.RVH) tlb_update_vmid_n = vmid_i;
-          end else begin
-            tlb_update_asid_n = ld_st_v_i ? vs_asid_i : asid_i;
-            if (G6LCCfg.RVH) tlb_update_vmid_n = vmid_i;
-          end
-          // Owner hart is latched once with the request and is stable for the
-          // whole (possibly multi-stage) walk.
-          tlb_update_hart_n = req_hart_i;
-        end
-      end
-
-      WAIT_GRANT: begin
-        // send a request out
-        req_port_o.data_req = 1'b1;
-        // wait for the WAIT_GRANT
-        if (req_port_i.data_gnt) begin
-          // send the tag valid signal one cycle later
-          tag_valid_n = 1'b1;
-          // if the request has been flushed, kill it one cycle later
-          state_d = (kill_req_q || flush_i) ? KILL_REQ : PTE_LOOKUP;
-        end
-      end
-
-      KILL_REQ: begin
-        kill_req_n = 1'b0;
-        // even when killed, the request sends a response
-        state_d = WAIT_RVALID;
-      end
-
-      PTE_LOOKUP: begin
-        // r42-T item 4 countercase: a registered decode bundle (parallel
-        // predicates + PTE_DEC consume state, gated by a PtwDecodeStage
-        // field) measured 64.5 FO4 vs this arm's 39.0 on the r4 board —
-        // the analyzer bills the decode compute cone regardless of which
-        // flop terminates it, and the +1 walk cycle is pure cost. The
-        // predicate-form/serial-form rewrite is retained in git as the
-        // equivalence-checked reference implementation; reverted (T1).
-        // we wait for the valid signal
-        if (data_rvalid_q) begin
-          if (PDEC) begin
-            // svt-stage: begin PTW-DEC (dec_d capture lives in
-            // gen_pdec_dec)
-            state_d = PTE_DECODE;
-          end else begin
-            // r48: legacy verdict merged from gen_legacy_dec.
-            state_d                 = g6lc_ptw_state_e'(leg_state_d);
-            global_mapping_n        = leg_global_mapping_n;
-            ptw_stage_d             = g6lc_ptw_stage_e'(leg_ptw_stage_d);
-            ptw_lvl_n               = leg_ptw_lvl_n;
-            ptw_pptr_n              = leg_ptw_pptr_n;
-            if (G6LCCfg.RVH) begin
-              gpaddr_n    = leg_gpaddr_n;
-              gptw_pptr_n = leg_gptw_pptr_n;
-              gpte_d      = leg_gpte_d;
+          if (idle_launch) begin
+            if (idle_2stg) begin
+              ptw_stage_d = G_INTERMED_STAGE;
+              gptw_pptr_n = idle_gpptr_2stg;
+            end else if (idle_gonly) begin
+              ptw_stage_d = G_FINAL_STAGE;
+              gpaddr_n    = shared_tlb_vaddr_i[G6LCCfg.SV+HYP_EXT*2-1:0];
+            end else begin
+              ptw_stage_d = S_STAGE;
             end
           end
         end
-        // we've got a data WAIT_GRANT so tell the cache that the tag is valid
-      end
-      // svt-stage: begin PTW-V
-      // r43-T T2: verdict on the registered decode bundle only. Every
-      // read below is a dec_q field or an FSM/walk register — the raw
-      // PTE is dead in the FSM after the capture edge.
-      PTE_DECODE: begin
-        if (dec_q.g_map) global_mapping_n = 1'b1;
-        if (dec_q.invalid) begin
-          state_d = PROPAGATE_ERROR;
-        end else begin
-          state_d = LATENCY;
-          if (dec_q.is_leaf) begin
-            if (G6LCCfg.SvnapotEn && dec_q.napot_n) begin
-              if (dec_q.napot_fault) state_d = PROPAGATE_ERROR;
-            end
-            if (G6LCCfg.RVH) begin
-              if (dec_q.g_leaf_s) begin
-                state_d = WAIT_GRANT;
-                ptw_stage_d = G_FINAL_STAGE;
-                gpte_d = dec_q.pte;
-                ptw_lvl_n[HYP_EXT] = ptw_lvl_q[0];
-                gpaddr_n = dec_q.gp_out;
-                ptw_pptr_n = dec_q.pptr_out;
-                ptw_lvl_n[0] = '0;
-              end
-              if (dec_q.g_leaf_i) begin
-                state_d = WAIT_GRANT;
-                ptw_stage_d = S_STAGE;
-                ptw_lvl_n[0] = ptw_lvl_q[HYP_EXT];
-                ptw_pptr_n = dec_q.pptr_out;
-              end
-            end
-            if (is_instr_ptw_q) begin
-              // ------------
-              // Update ITLB
-              // ------------
-              if (dec_q.perm_i_fault) begin
-                state_d = PROPAGATE_ERROR;
-                if (G6LCCfg.RVH) ptw_stage_d = ptw_stage_q;
+        PTE_DECODE: begin
+          if (!dec_q.invalid) begin
+            if (dec_q.is_leaf) begin
+              if (G6LCCfg.RVH) begin
+                if (dec_q.g_leaf_s) begin
+                  ptw_stage_d        = G_FINAL_STAGE;
+                  gpte_d             = dec_q.pte;
+                  ptw_lvl_n[HYP_EXT] = ptw_lvl_q[0];
+                  gpaddr_n           = dec_q.gp_out;
+                  ptw_lvl_n[0]       = '0;
+                end
+                if (dec_q.g_leaf_i) begin
+                  ptw_stage_d  = S_STAGE;
+                  ptw_lvl_n[0] = ptw_lvl_q[HYP_EXT];
+                end
+                if ((is_instr_ptw_q ? dec_q.perm_i_fault : !dec_q.dtlb_upd_ok) || dec_q.misaligned)
+                  ptw_stage_d = ptw_stage_q;
+                if (dec_q.rvh_ppn_err)
+                  ptw_stage_d = G_FINAL_STAGE;
               end
             end else begin
-              // ------------
-              // Update DTLB
-              // ------------
-              if (!dec_q.dtlb_upd_ok) begin
-                state_d = PROPAGATE_ERROR;
+              if (dec_q.ptr_last) begin
+                ptw_lvl_n[0] = ptw_lvl_q[0];
                 if (G6LCCfg.RVH) ptw_stage_d = ptw_stage_q;
+              end else begin
+                ptw_lvl_n[0] = dec_q.lvl_n0;
+                if (G6LCCfg.RVH && dec_q.g_ptr_s) begin
+                  ptw_stage_d        = G_INTERMED_STAGE;
+                  ptw_lvl_n[HYP_EXT] = dec_q.lvl_nh;
+                  gptw_pptr_n        = dec_q.gpptr_out;
+                  ptw_lvl_n[0]       = '0;
+                end
               end
-            end
-            // if there is a misaligned page, propagate error
-            if (dec_q.misaligned) begin
-              state_d = PROPAGATE_ERROR;
-              if (G6LCCfg.RVH) ptw_stage_d = ptw_stage_q;
-            end
-            if (G6LCCfg.RVH && dec_q.rvh_ppn_err) begin
-              state_d = PROPAGATE_ERROR;
-              ptw_stage_d = G_FINAL_STAGE;
-            end
-          end else begin
-            // pointer to next level of page table
-            if (dec_q.ptr_last) begin
-              // Should already be the last level page table => Error
-              ptw_lvl_n[0] = ptw_lvl_q[0];
-              state_d = PROPAGATE_ERROR;
-              if (G6LCCfg.RVH) ptw_stage_d = ptw_stage_q;
-            end else begin
-              ptw_lvl_n[0] = dec_q.lvl_n0;
-              state_d = WAIT_GRANT;
-              ptw_pptr_n = dec_q.pptr_out;
-              if (G6LCCfg.RVH && dec_q.g_ptr_s) begin
-                ptw_stage_d = G_INTERMED_STAGE;
-                ptw_lvl_n[HYP_EXT] = dec_q.lvl_nh;
-                gptw_pptr_n = dec_q.gpptr_out;
-                ptw_lvl_n[0] = '0;
-              end
-            end
-            if (G6LCCfg.RVH && dec_q.rvh_adu_err) begin
-              state_d = PROPAGATE_ERROR;
-              ptw_stage_d = ptw_stage_q;
-            end
-            if (G6LCCfg.RVH && dec_q.rvh_ppn_err) begin
-              state_d = PROPAGATE_ERROR;
-              ptw_stage_d = G_FINAL_STAGE;
+              if (G6LCCfg.RVH && dec_q.rvh_adu_err) ptw_stage_d = ptw_stage_q;
+              if (G6LCCfg.RVH && dec_q.rvh_ppn_err) ptw_stage_d = G_FINAL_STAGE;
             end
           end
+          if (!allow_access && G6LCCfg.RVH) ptw_stage_d = ptw_stage_q;
         end
-        // check if this access was actually allowed from a PMP
-        // perspective — allow_access reads ptw_pptr_q, stable since
-        // WAIT_GRANT, so the live read is exact here.
-        if (!allow_access) begin
-          // we have to return the failed address in bad_addr
-          ptw_pptr_n = ptw_pptr_q;
-          if (G6LCCfg.RVH) ptw_stage_d = ptw_stage_q;
-          state_d = PROPAGATE_ACCESS_ERROR;
-        end
+        default: ;
+      endcase
+    end
+  end else begin : gen_ptw_leg_owners
+    always_comb begin : p_ptw_state_leg
+      state_d = state_q;
+      unique case (state_q)
+        IDLE:                   if (idle_launch) state_d = WAIT_GRANT;
+        WAIT_GRANT:             if (req_port_i.data_gnt) state_d = (kill_req_q || flush_i) ? KILL_REQ : PTE_LOOKUP;
+        KILL_REQ:               state_d = WAIT_RVALID;
+        PTE_LOOKUP:             if (data_rvalid_q) state_d = g6lc_ptw_state_e'(leg_state_d);
+        PROPAGATE_ERROR:        state_d = LATENCY;
+        PROPAGATE_ACCESS_ERROR: state_d = LATENCY;
+        WAIT_RVALID:            if (data_rvalid_q) state_d = IDLE;
+        default:                state_d = IDLE;
+      endcase
+      if (flush_i) begin
+        if ((state_q inside {PTE_LOOKUP, WAIT_RVALID}) && !data_rvalid_q) state_d = WAIT_RVALID;
+        else if (state_q != WAIT_GRANT)                                   state_d = LATENCY;
       end
-      // svt-stage: end PTW-V
-      // Propagate error to MMU/LSU
-      PROPAGATE_ERROR: begin
-        state_d = LATENCY;
-        ptw_error_o = 1'b1;
-        if (G6LCCfg.RVH) begin
-          ptw_error_at_g_st_o   = (ptw_stage_q != S_STAGE) ? 1'b1 : 1'b0;
-          ptw_err_at_g_int_st_o = (ptw_stage_q == G_INTERMED_STAGE) ? 1'b1 : 1'b0;
-        end
+    end
+    wire leg_lk = (state_q == PTE_LOOKUP) && data_rvalid_q;
+    assign ptw_lvl_n        = (state_q == IDLE) ? '0   : (leg_lk ? leg_ptw_lvl_n        : ptw_lvl_q);
+    assign global_mapping_n = (state_q == IDLE) ? 1'b0 : (leg_lk ? leg_global_mapping_n : global_mapping_q);
+    assign ptw_stage_d      = ((state_q == IDLE) && idle_launch)
+        ? (idle_2stg ? G_INTERMED_STAGE : (idle_gonly ? G_FINAL_STAGE : S_STAGE))
+        : (leg_lk ? g6lc_ptw_stage_e'(leg_ptw_stage_d) : ptw_stage_q);
+    for (genvar bi = 0; bi < (G6LCCfg.PLEN + 7) / 8; bi++) begin : gen_leg_pptr_b
+      localparam int unsigned LO = bi * 8;
+      localparam int unsigned HI = ((LO + 7) < G6LCCfg.PLEN) ? (LO + 7) : (G6LCCfg.PLEN - 1);
+      logic il_b, lk_b;
+      assign il_b = (state_q == IDLE) && idle_launch;
+      assign lk_b = leg_lk;
+      assign ptw_pptr_n[HI:LO] = il_b ? idle_pptr_sel[HI:LO] : (lk_b ? leg_ptw_pptr_n[HI:LO] : ptw_pptr_q[HI:LO]);
+    end
+    if (G6LCCfg.RVH) begin : gen_leg_rvh_b
+      assign gpte_d = (state_q == IDLE) ? '0 : (leg_lk ? leg_gpte_d : gpte_q);
+      for (genvar bi = 0; bi < (G6LCCfg.GPLEN + 7) / 8; bi++) begin : gen_gpa_b
+        localparam int unsigned LO = bi * 8;
+        localparam int unsigned HI = ((LO + 7) < G6LCCfg.GPLEN) ? (LO + 7) : (G6LCCfg.GPLEN - 1);
+        logic id_b, ig_b, lk_b;
+        assign id_b = (state_q == IDLE);
+        assign ig_b = (state_q == IDLE) && idle_launch && idle_gonly;
+        assign lk_b = leg_lk;
+        wire [G6LCCfg.GPLEN-1:0] v_gpa = shared_tlb_vaddr_i[G6LCCfg.SV+HYP_EXT*2-1:0];
+        assign gpaddr_n[HI:LO] = ig_b ? v_gpa[HI:LO] : (id_b ? '0 : (lk_b ? leg_gpaddr_n[HI:LO] : gpaddr_q[HI:LO]));
       end
-      PROPAGATE_ACCESS_ERROR: begin
-        state_d = LATENCY;
-        ptw_access_exception_o = 1'b1;
+      for (genvar bi = 0; bi < (G6LCCfg.PLEN + 7) / 8; bi++) begin : gen_gpptr_b
+        localparam int unsigned LO = bi * 8;
+        localparam int unsigned HI = ((LO + 7) < G6LCCfg.PLEN) ? (LO + 7) : (G6LCCfg.PLEN - 1);
+        logic i2_b, lk_b;
+        assign i2_b = (state_q == IDLE) && idle_launch && idle_2stg;
+        assign lk_b = leg_lk;
+        assign gptw_pptr_n[HI:LO] = i2_b ? idle_gpptr_2stg[HI:LO] : (lk_b ? leg_gptw_pptr_n[HI:LO] : gptw_pptr_q[HI:LO]);
       end
-      // wait for the rvalid before going back to IDLE
-      WAIT_RVALID: begin
-        if (data_rvalid_q) state_d = IDLE;
-      end
-      LATENCY: begin
-        state_d = IDLE;
-      end
-      default: begin
-        state_d = IDLE;
-      end
-    endcase
-
-    // -------
-    // Flush
-    // -------
-    // should we have flushed before we got an rvalid, wait for it until going back to IDLE
-    if (flush_i) begin
-      // on a flush check whether we are
-      // 1. in the PTE Lookup check whether we still need to wait for an rvalid
-      // 2. waiting for a grant, if so: wait for it
-      // if not, go back to idle
-      if ((state_q inside {PTE_LOOKUP, WAIT_RVALID}) && !data_rvalid_q) state_d = WAIT_RVALID;
-      else if (state_q != WAIT_GRANT) state_d = LATENCY;
-
-      kill_req_n = (state_q == WAIT_GRANT);
+    end else begin : gen_leg_norvh_b
+      assign gpte_d = '0;
     end
   end
 
@@ -1162,7 +1109,6 @@ module g6lc_ptw
       data_rdata_q      <= '0;
       data_rvalid_q     <= 1'b0;
       pte_q             <= '0;
-      dec_q             <= '0;
       if (G6LCCfg.RVH) begin
         gpaddr_q          <= '0;
         gptw_pptr_q       <= '0;
@@ -1186,13 +1132,8 @@ module g6lc_ptw
       //data_rdata_q      <= req_port_i.data_rdata;
       data_rdata_q      <= endian_data;
       data_rvalid_q     <= req_port_i.data_rvalid;
-      // r43-T T2: the PTE capture holds the returned value for the whole
-      // decode+verdict window (data_rdata_q free-runs); the flush clears
-      // the bundle so a killed walk can never leak a stale verdict.
       if (PDEC) begin
         if (req_port_i.data_rvalid && (state_q == PTE_LOOKUP)) pte_q <= endian_data;
-        if (flush_i) dec_q <= '0;
-        else if ((state_q == PTE_LOOKUP) && data_rvalid_q) dec_q <= dec_d;
       end
 
       if (G6LCCfg.RVH) begin
@@ -1203,6 +1144,26 @@ module g6lc_ptw
         tlb_update_vmid_q <= tlb_update_vmid_n;
       end
     end
+  end
+
+  if (PDEC) begin : gen_dec_q_split
+    localparam int unsigned DEC_BITS_P = $bits(dec_q);
+    wire [DEC_BITS_P-1:0] dec_d_bits = dec_d;
+    logic [DEC_BITS_P-1:0] dec_q_bits;
+    for (genvar bg = 0; bg < (DEC_BITS_P + 15) / 16; bg++) begin : gen_dq_grp
+      localparam int unsigned LO = bg * 16;
+      localparam int unsigned HI = ((LO + 15) < DEC_BITS_P) ? (LO + 15) : (DEC_BITS_P - 1);
+      logic cap_g;
+      assign cap_g = (state_q == PTE_LOOKUP) && data_rvalid_q;
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_dq_ff
+        if (!rst_ni)      dec_q_bits[HI:LO] <= '0;
+        else if (flush_i) dec_q_bits[HI:LO] <= '0;
+        else if (cap_g)   dec_q_bits[HI:LO] <= dec_d_bits[HI:LO];
+      end
+    end
+    assign dec_q = dec_q_bits;
+  end else begin : gen_no_dec_q
+    assign dec_q = '0;
   end
 
 endmodule

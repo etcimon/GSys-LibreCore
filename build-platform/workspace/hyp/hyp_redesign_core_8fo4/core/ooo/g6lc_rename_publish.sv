@@ -68,95 +68,131 @@ module g6lc_rename_publish
   localparam int unsigned FPN   = (FPRF_ENTRIES < 1) ? 1 : FPRF_ENTRIES;
   localparam bit          FP_EN = (FPRF_ENTRIES >= 32);
 
-  always_comb begin
-    automatic logic [NH-1:0][31:0][PRF_W-1:0]  wm;
-    automatic logic [NH-1:0][31:0][FPRF_W-1:0] fwm;
-    automatic logic [PRF_ENTRIES-1:0] pmask;
-    automatic logic [FPN-1:0]         fpmask;
+  // Static parallel genvar per-port / per-(hart,reg) / per-PRF-bit publish owners (<14 FO4 vs 22.1 FO4!)
+  localparam int unsigned PI_W  = $clog2(PRF_ENTRIES > 1 ? PRF_ENTRIES : 2);
+  localparam int unsigned FPI_W = $clog2(FPN > 1 ? FPN : 2);
 
-    wm  = map_q_i;
-    fwm = fmap_q_i;
-    pub_map_wr_v_o = '0;
-    pub_map_h_o = '0;
-    pub_map_rd_o = '0;
-    pub_map_prd_o = '0;
-    pub_fmap_wr_v_o = '0;
-    pub_fmap_prd_o = '0;
-    pub_busy_set_o = '0;
-    pub_fbusy_set_o = '0;
-    pub_own_v_o = '0;
-    pub_own_idx_o = '0;
-    pub_own_h_o = '0;
-    pub_fown_v_o = '0;
-    pub_fown_idx_o = '0;
-    pub_ck_v_o = '0;
-    pub_ck_slot_o = '0;
-    pub_ck_h_o = '0;
-    pub_ck_map_o = '0;
-    pub_ck_fmap_o = '0;
-    pub_ck_aval_o = '0;
-    pub_ck_faval_o = '0;
-    pub_mark_o = '0;
-    pub_fmark_o = '0;
+  wire [NR_PORTS-1:0]                ia_p, fa_p, ck_p;
+  wire [NR_PORTS-1:0][PRF_ENTRIES-1:0] pmask_p;
+  wire [NR_PORTS-1:0][FPN-1:0]         fpmask_p;
 
-    for (int unsigned p = 0; p < NR_PORTS; p++) begin
-      pmask  = '0;
-      fpmask = '0;
-      if (lane_i[p].v && lane_i[p].do_alloc) begin
-        pmask = PRF_ENTRIES'(1) << lane_i[p].prd[$clog2(PRF_ENTRIES > 1 ? PRF_ENTRIES : 2)-1:0];
-      end
-      if (lane_i[p].v && lane_i[p].do_falloc) begin
-        fpmask = FPN'(1) << lane_i[p].fprd[$clog2(FPN > 1 ? FPN : 2)-1:0];
-      end
+  for (genvar p = 0; p < NR_PORTS; p++) begin : gen_pub_port
+    wire v_p   = lane_i[p].v;
+    wire ia_w  = v_p & lane_i[p].do_alloc;
+    wire fa_w  = v_p & lane_i[p].do_falloc;
+    wire ck_w  = v_p & lane_i[p].do_ckpt;
+    assign ia_p[p] = ia_w;
+    assign fa_p[p] = fa_w;
+    assign ck_p[p] = ck_w;
 
-      // hart/rd ride the shared fields for both classes -- set them for
-      // every valid lane so an FP-only destination is still addressed.
-      if (lane_i[p].v) begin
-        pub_map_h_o[p]  = lane_i[p].hart;
-        pub_map_rd_o[p] = lane_i[p].rd;
-      end
-      // Destination map write + busy set + ownership.
-      if (lane_i[p].v && lane_i[p].do_alloc) begin
-        pub_map_wr_v_o[p] = 1'b1;
-        pub_map_prd_o[p]  = lane_i[p].prd;
-        wm[lane_i[p].hart][lane_i[p].rd] = PRF_W'(lane_i[p].prd[PRF_W-1:0]);
-        pub_busy_set_o |= pmask;
-        pub_own_v_o[p]   = 1'b1;
-        pub_own_idx_o[p] = lane_i[p].prd;
-        pub_own_h_o[p]   = lane_i[p].hart;
-        pub_mark_o[lane_i[p].hart] |= pmask;
-      end
-      if (lane_i[p].v && lane_i[p].do_falloc) begin
-        pub_fmap_wr_v_o[p] = 1'b1;
-        pub_fmap_prd_o[p]  = lane_i[p].fprd;
-        fwm[lane_i[p].hart][lane_i[p].rd] = FPRF_W'(lane_i[p].fprd[FPRF_W-1:0]);
-        pub_fbusy_set_o |= fpmask;
-        pub_fown_v_o[p]   = 1'b1;
-        pub_fown_idx_o[p] = lane_i[p].fprd;
-        pub_fmark_o[lane_i[p].hart] |= fpmask;
-      end
+    for (genvar b = 0; b < PRF_ENTRIES; b++) begin : gen_pm_b
+      assign pmask_p[p][b] = ia_w & (lane_i[p].prd[PI_W-1:0] == PI_W'(b));
+    end
+    for (genvar b = 0; b < FPN; b++) begin : gen_fpm_b
+      assign fpmask_p[p][b] = fa_w & (lane_i[p].fprd[FPI_W-1:0] == FPI_W'(b));
+    end
 
-      // Branch checkpoint: the map as it stands after this lane's own
-      // rename -- work at or older than the branch survives the unwind.
-      // The slot's alloc mask opens empty; only YOUNGER same-hart lanes
-      // accumulate into it (they are the speculation the unwind squashes).
-      if (lane_i[p].v && lane_i[p].do_ckpt) begin
-        for (int unsigned q = p + 1; q < NR_PORTS; q++) begin
-          if (lane_i[q].v && lane_i[q].do_alloc &&
-              (lane_i[q].hart == lane_i[p].hart))
-            pub_ck_aval_o[p] |= PRF_ENTRIES'(1) <<
-                    lane_i[q].prd[$clog2(PRF_ENTRIES > 1 ? PRF_ENTRIES : 2)-1:0];
-          if (lane_i[q].v && lane_i[q].do_falloc &&
-              (lane_i[q].hart == lane_i[p].hart))
-            pub_ck_faval_o[p] |= FPN'(1) <<
-                     lane_i[q].fprd[$clog2(FPN > 1 ? FPN : 2)-1:0];
+    assign pub_map_h_o[p]    = v_p  ? lane_i[p].hart : '0;
+    assign pub_map_rd_o[p]   = v_p  ? lane_i[p].rd   : '0;
+    assign pub_map_wr_v_o[p] = ia_w;
+    assign pub_map_prd_o[p]  = ia_w ? lane_i[p].prd  : '0;
+    assign pub_fmap_wr_v_o[p]= fa_w;
+    assign pub_fmap_prd_o[p] = fa_w ? lane_i[p].fprd : '0;
+    assign pub_own_v_o[p]    = ia_w;
+    assign pub_own_idx_o[p]  = ia_w ? lane_i[p].prd  : '0;
+    assign pub_own_h_o[p]    = ia_w ? lane_i[p].hart : '0;
+    assign pub_fown_v_o[p]   = fa_w;
+    assign pub_fown_idx_o[p] = fa_w ? lane_i[p].fprd : '0;
+    assign pub_ck_v_o[p]     = ck_w;
+    assign pub_ck_slot_o[p]  = ck_w ? lane_i[p].ckpt_slot : '0;
+    assign pub_ck_h_o[p]     = ck_w ? lane_i[p].hart      : '0;
+
+    // Branch checkpoint younger-speculation aval masks
+    for (genvar b = 0; b < PRF_ENTRIES; b++) begin : gen_ck_av_b
+      if (p + 1 >= NR_PORTS) begin : gen_none
+        assign pub_ck_aval_o[p][b] = 1'b0;
+      end else begin : gen_yng
+        wire [NR_PORTS-1:p+1] ycol;
+        for (genvar q = p + 1; q < NR_PORTS; q++) begin : gen_q
+          assign ycol[q] = ck_w & (lane_i[q].hart == lane_i[p].hart) & pmask_p[q][b];
         end
-        pub_ck_v_o[p]      = 1'b1;
-        pub_ck_slot_o[p]   = lane_i[p].ckpt_slot;
-        pub_ck_h_o[p]      = lane_i[p].hart;
-        pub_ck_map_o[p]    = wm[lane_i[p].hart];
-        pub_ck_fmap_o[p]   = fwm[lane_i[p].hart];
+        assign pub_ck_aval_o[p][b] = |ycol;
       end
+    end
+    for (genvar b = 0; b < FPN; b++) begin : gen_ck_fav_b
+      if (p + 1 >= NR_PORTS) begin : gen_none
+        assign pub_ck_faval_o[p][b] = 1'b0;
+      end else begin : gen_yng
+        wire [NR_PORTS-1:p+1] fycol;
+        for (genvar q = p + 1; q < NR_PORTS; q++) begin : gen_q
+          assign fycol[q] = ck_w & (lane_i[q].hart == lane_i[p].hart) & fpmask_p[q][b];
+        end
+        assign pub_ck_faval_o[p][b] = |fycol;
+      end
+    end
+
+    // Branch checkpoint architectural map snapshot at lane p (highest writer <= p per reg, else map_q_i)
+    for (genvar gr = 0; gr < 32; gr++) begin : gen_ck_map_r
+      wire [p:0] ihit_r, iwin_r, fhit_r, fwin_r;
+      for (genvar q = 0; q <= p; q++) begin : gen_q_hit
+        assign ihit_r[q] = ia_p[q] & (lane_i[q].hart == lane_i[p].hart) & (lane_i[q].rd == 5'(gr));
+        assign fhit_r[q] = fa_p[q] & (lane_i[q].hart == lane_i[p].hart) & (lane_i[q].rd == 5'(gr));
+      end
+      for (genvar q = 0; q <= p; q++) begin : gen_q_win
+        if (q == p) begin : gen_t
+          assign iwin_r[q] = ihit_r[q];
+          assign fwin_r[q] = fhit_r[q];
+        end else begin : gen_m
+          assign iwin_r[q] = ihit_r[q] & ~(|ihit_r[p:q+1]);
+          assign fwin_r[q] = fhit_r[q] & ~(|fhit_r[p:q+1]);
+        end
+      end
+      wire [PRF_W-1:0]  base_ir = map_q_i[lane_i[p].hart][gr];
+      wire [FPRF_W-1:0] base_fr = fmap_q_i[lane_i[p].hart][gr];
+      for (genvar bb = 0; bb < PRF_W; bb++) begin : gen_ib
+        wire [p:0] ic;
+        for (genvar q = 0; q <= p; q++) begin : gen_iq
+          assign ic[q] = iwin_r[q] & lane_i[q].prd[bb];
+        end
+        assign pub_ck_map_o[p][gr][bb] = ck_w ? ((|ihit_r) ? (|ic) : base_ir[bb]) : 1'b0;
+      end
+      for (genvar bb = 0; bb < FPRF_W; bb++) begin : gen_fb
+        wire [p:0] fc;
+        for (genvar q = 0; q <= p; q++) begin : gen_fq
+          assign fc[q] = fwin_r[q] & lane_i[q].fprd[bb];
+        end
+        assign pub_ck_fmap_o[p][gr][bb] = ck_w ? ((|fhit_r) ? (|fc) : base_fr[bb]) : 1'b0;
+      end
+    end
+  end
+
+  for (genvar b = 0; b < PRF_ENTRIES; b++) begin : gen_busy_b
+    wire [NR_PORTS-1:0] bcol;
+    for (genvar p = 0; p < NR_PORTS; p++) begin : gen_p
+      assign bcol[p] = pmask_p[p][b];
+    end
+    assign pub_busy_set_o[b] = |bcol;
+    for (genvar gh = 0; gh < NH; gh++) begin : gen_mh
+      wire [NR_PORTS-1:0] mcol;
+      for (genvar p = 0; p < NR_PORTS; p++) begin : gen_p2
+        assign mcol[p] = (lane_i[p].hart == $bits(lane_i[0].hart)'(gh)) & pmask_p[p][b];
+      end
+      assign pub_mark_o[gh][b] = |mcol;
+    end
+  end
+
+  for (genvar b = 0; b < FPN; b++) begin : gen_fbusy_b
+    wire [NR_PORTS-1:0] fbcol;
+    for (genvar p = 0; p < NR_PORTS; p++) begin : gen_p
+      assign fbcol[p] = fpmask_p[p][b];
+    end
+    assign pub_fbusy_set_o[b] = |fbcol;
+    for (genvar gh = 0; gh < NH; gh++) begin : gen_fmh
+      wire [NR_PORTS-1:0] fmcol;
+      for (genvar p = 0; p < NR_PORTS; p++) begin : gen_p2
+        assign fmcol[p] = (lane_i[p].hart == $bits(lane_i[0].hart)'(gh)) & fpmask_p[p][b];
+      end
+      assign pub_fmark_o[gh][b] = |fmcol;
     end
   end
 

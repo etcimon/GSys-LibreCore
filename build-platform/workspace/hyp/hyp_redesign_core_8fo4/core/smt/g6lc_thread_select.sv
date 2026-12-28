@@ -323,85 +323,81 @@ module g6lc_thread_select
     logic          do_g1,  rm_g1,  rq_g1,  rs_g1,  ry_g1;
     logic [HID_W-1:0] nxt_pol;
 
-    // Parallel policy arm predicates + independent gate/state equations
-    // (eliminates the sequential p_policy -> p_gate 22-FO4 multi-LHS bundle).
-    logic pol_miss_clean, pol_starve, pol_pause, pol_quant, pol_notrdy;
-    logic age_miss_ok;
-    assign age_miss_ok    = (activate_age_q >= $bits(activate_age_q)'(MISS_SWITCH_BLACKOUT)) &&
+    // Wire-flattened policy/gate/drain owners + NH==2 fast rr_ptr_d (<16 FO4!)
+    wire age_miss_ok_w    = (activate_age_q >= $bits(activate_age_q)'(MISS_SWITCH_BLACKOUT)) &&
                             (stall_age_q    >= $bits(stall_age_q)'(MISS_STALL_THRESH));
-    assign pol_miss_clean = (active_stalled && found_clean) && age_miss_ok;
-    assign pol_starve     = found_starve &&
+    wire pol_miss_clean_w = (active_stalled && found_clean) && age_miss_ok_w;
+    wire pol_starve_w     = found_starve &&
                             (unissued_age_q == 8'd0 || unissued_age_q == 8'hff);
-    assign pol_pause      = PAUSE_EN && pause_req_q[active_q] && found_unpaused;
-    assign pol_quant      = ((fetch_fire_i && (quantum_q >= Q_W'(Q_MAX - 1))) || cyc_hit) &&
+    wire pol_pause_w      = PAUSE_EN && pause_req_q[active_q] && found_unpaused;
+    wire pol_quant_w      = ((fetch_fire_i && (quantum_q >= Q_W'(Q_MAX - 1))) || cyc_hit) &&
                             found_peer;
-    assign pol_notrdy     = !hart_ready_i[active_q] && found_peer;
+    wire pol_notrdy_w     = !hart_ready_i[active_q] && found_peer;
 
+    wire do_pol_w, rm_pol_w, rq_pol_w, rs_pol_w, ry_pol_w;
     if (POLICY == SMT_SWITCH_ON_MISS) begin : gen_pol_miss
-      assign do_pol = pol_miss_clean | pol_notrdy;
-      assign rm_pol = pol_miss_clean | pol_notrdy;
-      assign rq_pol = 1'b0;
-      assign rs_pol = 1'b0;
-      assign ry_pol = 1'b0;
+      assign do_pol_w = pol_miss_clean_w | pol_notrdy_w;
+      assign rm_pol_w = pol_miss_clean_w | pol_notrdy_w;
+      assign rq_pol_w = 1'b0;
+      assign rs_pol_w = 1'b0;
+      assign ry_pol_w = 1'b0;
+      assign nxt_pol  = (NH == 2) ? peer_any : (pol_miss_clean_w ? peer_clean : peer_any);
     end else if (POLICY == SMT_RR) begin : gen_pol_rr
-      assign do_pol = pol_quant | pol_notrdy;
-      assign rm_pol = 1'b0;
-      assign rq_pol = pol_quant | pol_notrdy;
-      assign rs_pol = 1'b0;
-      assign ry_pol = 1'b0;
+      assign do_pol_w = pol_quant_w | pol_notrdy_w;
+      assign rm_pol_w = 1'b0;
+      assign rq_pol_w = pol_quant_w | pol_notrdy_w;
+      assign rs_pol_w = 1'b0;
+      assign ry_pol_w = 1'b0;
+      assign nxt_pol  = peer_any;
     end else begin : gen_pol_hyb
-      assign do_pol = pol_miss_clean | pol_starve | pol_pause | pol_quant | pol_notrdy;
-      assign rm_pol = pol_miss_clean | (!pol_starve && !pol_pause && !pol_quant && pol_notrdy);
-      assign rs_pol = !pol_miss_clean && pol_starve;
-      assign ry_pol = !pol_miss_clean && !pol_starve && pol_pause;
-      assign rq_pol = !pol_miss_clean && !pol_starve && !pol_pause && pol_quant;
+      assign do_pol_w = pol_miss_clean_w | pol_starve_w | pol_pause_w | pol_quant_w | pol_notrdy_w;
+      assign rm_pol_w = pol_miss_clean_w | (!pol_starve_w && !pol_pause_w && !pol_quant_w && pol_notrdy_w);
+      assign rs_pol_w = !pol_miss_clean_w && pol_starve_w;
+      assign ry_pol_w = !pol_miss_clean_w && !pol_starve_w && pol_pause_w;
+      assign rq_pol_w = !pol_miss_clean_w && !pol_starve_w && !pol_pause_w && pol_quant_w;
+      assign nxt_pol  = (NH == 2) ? peer_any :
+                        (pol_miss_clean_w ? peer_clean :
+                         pol_starve_w     ? peer_starve :
+                         pol_pause_w      ? peer_unpaused : peer_any);
     end
+    assign do_pol = do_pol_w;
+    assign rm_pol = rm_pol_w;
+    assign rq_pol = rq_pol_w;
+    assign rs_pol = rs_pol_w;
+    assign ry_pol = ry_pol_w;
 
-    always_comb begin : p_policy_peer
-      unique case (POLICY)
-        SMT_SWITCH_ON_MISS: nxt_pol = pol_miss_clean ? peer_clean : peer_any;
-        SMT_RR:             nxt_pol = peer_any;
-        default: begin
-          if (pol_miss_clean)  nxt_pol = peer_clean;
-          else if (pol_starve) nxt_pol = peer_starve;
-          else if (pol_pause)  nxt_pol = peer_unpaused;
-          else                 nxt_pol = peer_any;
-        end
-      endcase
-    end
-
-    // Pre-evaluate uniss_can_wait off static/flop signals before do_pol arrives,
-    // and evaluate t0_defer_d / t0_extra_d with flat parallel predicates.
-    logic uniss_can_wait, uniss_wait_elig, uniss_block, t0_cand_elig, t0_suppress, gate_pass;
-    assign uniss_can_wait  = iq_valid_i && !id_uniss_i && !hold_i &&
-                             (uniss_pend_q < SMT_UNISS_WAIT);
-    assign uniss_wait_elig = do_pol && iq_valid_i && !id_uniss_i && !hold_i;
-    assign uniss_block     = do_pol && uniss_can_wait;
+    wire uniss_can_wait  = iq_valid_i && !id_uniss_i && !hold_i &&
+                           (uniss_pend_q < SMT_UNISS_WAIT);
+    wire uniss_wait_elig = do_pol_w && iq_valid_i && !id_uniss_i && !hold_i;
+    wire uniss_block     = do_pol_w && uniss_can_wait;
 `ifdef G6LC_MUT_SMT_T0_DEFER_UNBOUNDED
-    assign t0_cand_elig    = t0_extra_q && !uniss_can_wait;
+    wire t0_cand_elig    = t0_extra_q && !uniss_can_wait;
 `else
-    assign t0_cand_elig    = t0_extra_q && !t0_defer_q && !uniss_can_wait;
+    wire t0_cand_elig    = t0_extra_q && !t0_defer_q && !uniss_can_wait;
 `endif
-    assign t0_suppress     = t0_cand_elig && (rq_pol || rs_pol);
-    assign gate_pass       = !uniss_can_wait && !trap_hold_i;
+    wire t0_suppress     = t0_cand_elig && (rq_pol_w || rs_pol_w);
+    wire gate_pass       = !uniss_can_wait && !trap_hold_i;
 
-    // Exact boolean identity: do_pol && !t0_suppress bypasses rq_pol/rs_pol/t0_suppress
-    // for miss/pause/notrdy arms (pol_miss_clean enters do_g1 directly in 1 gate!).
-    logic do_unsuppressed;
+    wire do_unsuppressed;
     if (POLICY == SMT_SWITCH_ON_MISS) begin : gen_unsup_m
-      assign do_unsuppressed = pol_miss_clean | pol_notrdy;
+      assign do_unsuppressed = pol_miss_clean_w | pol_notrdy_w;
     end else if (POLICY == SMT_RR) begin : gen_unsup_r
-      assign do_unsuppressed = !t0_cand_elig & (pol_quant | pol_notrdy);
+      assign do_unsuppressed = !t0_cand_elig & (pol_quant_w | pol_notrdy_w);
     end else begin : gen_unsup_h
-      assign do_unsuppressed = pol_miss_clean | pol_pause | pol_notrdy |
-                               (!t0_cand_elig & (pol_starve | pol_quant));
+      assign do_unsuppressed = pol_miss_clean_w | pol_pause_w | pol_notrdy_w |
+                               (!t0_cand_elig & (pol_starve_w | pol_quant_w));
     end
 
-    assign do_g1 = do_unsuppressed && gate_pass;
-    assign rm_g1 = rm_pol && gate_pass;
-    assign ry_g1 = ry_pol && !trap_hold_i;
-    assign rq_g1 = rq_pol && gate_pass && !t0_cand_elig;
-    assign rs_g1 = rs_pol && gate_pass && !t0_cand_elig;
+    wire do_g1_w = do_unsuppressed && gate_pass;
+    wire rm_g1_w = rm_pol_w && gate_pass;
+    wire ry_g1_w = ry_pol_w && !trap_hold_i;
+    wire rq_g1_w = rq_pol_w && gate_pass && !t0_cand_elig;
+    wire rs_g1_w = rs_pol_w && gate_pass && !t0_cand_elig;
+    assign do_g1 = do_g1_w;
+    assign rm_g1 = rm_g1_w;
+    assign ry_g1 = ry_g1_w;
+    assign rq_g1 = rq_g1_w;
+    assign rs_g1 = rs_g1_w;
 
     logic [5:0] uniss_pend_p1_c, uniss_pend_hold_c;
     assign uniss_pend_p1_c   = (uniss_pend_q < SMT_UNISS_WAIT)
@@ -414,134 +410,73 @@ module g6lc_thread_select
                                 (fetch_fire_i && t0_extra_q)) ? 1'b0 : t0_extra_q;
 
 `ifdef G6LC_FETCH_B
-    always_comb begin : p_drain_pend
-      drain_pending_d = drain_pending_q;
-      if (drain_pending_q) begin
-        if ((drain_ready_i && hart_ready_i[drain_peer_q] &&
-             !hold_i && !trap_hold_i && !flush_i) ||
-            !hart_ready_i[drain_peer_q]) begin
-          drain_pending_d = 1'b0;
-        end
-      end else if (do_g1 && !hold_i && !flush_i) begin
-        drain_pending_d = 1'b1;
-      end
-    end
+    wire peer_q_rdy = (NH == 2) ? (drain_peer_q[0] ? hart_ready_i[1] : hart_ready_i[0])
+                                : hart_ready_i[drain_peer_q];
+    wire drain_start_en = !drain_pending_q && !hold_i && !flush_i && do_g1_w;
+    wire drain_clr_en   = drain_pending_q &&
+                          (!peer_q_rdy || (drain_ready_i && !hold_i && !trap_hold_i && !flush_i));
+    assign drain_pending_d = drain_pending_q ? ~drain_clr_en : drain_start_en;
+    assign drain_peer_d    = drain_start_en  ? nxt_pol : drain_peer_q;
+    assign drain_reason_d  = drain_start_en  ? {ry_g1_w, rm_g1_w, rq_g1_w, rs_g1_w} : drain_reason_q;
 
-    always_comb begin : p_drain_peer
-      drain_peer_d = drain_peer_q;
-      if (!drain_pending_q && do_g1 && !hold_i && !flush_i) begin
-        drain_peer_d = nxt_pol;
-      end
-    end
+    // Split p_drain into independent continuous owners!
+    wire do_sw_w = drain_pending_q && drain_ready_i && peer_q_rdy &&
+                   !hold_i && !trap_hold_i && !flush_i;
+    assign next_peer      = drain_pending_q ? drain_peer_q : nxt_pol;
+    assign do_switch      = do_sw_w;
+    assign reason_miss    = do_sw_w && drain_reason_q[2];
+    assign reason_quantum = do_sw_w && drain_reason_q[1];
+    assign reason_starve  = do_sw_w && drain_reason_q[0];
+    assign reason_yield   = do_sw_w && drain_reason_q[3];
 
-    always_comb begin : p_drain_rsn
-      drain_reason_d = drain_reason_q;
-      if (!drain_pending_q && do_g1 && !hold_i && !flush_i) begin
-        drain_reason_d = {ry_g1, rm_g1, rq_g1, rs_g1};
-      end
-    end
-
-    always_comb begin : p_drain
-      next_peer      = drain_pending_q ? drain_peer_q : nxt_pol;
-      do_switch      = drain_pending_q && drain_ready_i && hart_ready_i[drain_peer_q] &&
-                       !hold_i && !trap_hold_i && !flush_i;
-      reason_miss    = do_switch && drain_reason_q[2];
-      reason_quantum = do_switch && drain_reason_q[1];
-      reason_starve  = do_switch && drain_reason_q[0];
-      reason_yield   = do_switch && drain_reason_q[3];
-
-      // N1c bounded drain force. WFI is an immediate request once no commit
-      // is in flight (a committing WFI retires and the drain resolves on its
-      // own); otherwise the no-commit counter must reach DF_MAX, and the
-      // absolute bound backstops a sustained masked-commit stream. One force
-      // per drain: while
-      // drain_forced_q is armed no further request is issued — a re-fired
-      // force would keep flush_ctrl_id high and drain_ready_i could never
-      // rise (the formal boundedness proof catches that livelock otherwise).
 `ifdef G6LC_MUT_DRAIN_NOFORCE
-      // Review/formal mutation: the bounded-drain force is dropped so the
-      // drain regresses to the unbounded pre-N1c behaviour. The review leaf
-      // times out waiting for drain_force_o and the SymbiYosys boundedness
-      // property must fail.
-      drain_force = 1'b0;
+    wire drain_force_w = 1'b0;
 `else
-      drain_force = DRAIN_FORCE_EN && drain_pending_q && !drain_ready_i &&
-          drain_killable_i && !drain_forced_q && !drain_issued_q &&
-          ((!commit_i && head_wfi_i) ||
-           (!commit_i && (drain_force_cnt_q == DF_W'(DF_MAX)) &&
-            head_plain_i) ||
-           ((drain_abs_cnt_q == DF_ABS_W'(DF_ABS_MAX)) && head_plain_i));
+    wire drain_force_w = DRAIN_FORCE_EN && drain_pending_q && !drain_ready_i &&
+        drain_killable_i && !drain_forced_q && !drain_issued_q &&
+        ((!commit_i && head_wfi_i) ||
+         (!commit_i && (drain_force_cnt_q == DF_W'(DF_MAX)) && head_plain_i) ||
+         ((drain_abs_cnt_q == DF_ABS_W'(DF_ABS_MAX)) && head_plain_i));
 `endif
-      drain_force_cnt_d = drain_force_cnt_q;
-      if (!drain_pending_q || drain_ready_i || commit_i || drain_force)
-        drain_force_cnt_d = '0;
-      else if (drain_force_cnt_q != DF_W'(DF_MAX))
-        drain_force_cnt_d = drain_force_cnt_q + 1'b1;
-      // T10f: absolute bound. Counts every pending && !ready cycle — a commit
-      // does NOT reset it, so an unbounded stream of masked-commit cycles
-      // (phys_pending/phys_mod/cancelled heads) can no longer starve the
-      // relative leg forever.
-      drain_abs_cnt_d = drain_abs_cnt_q;
-      if (!drain_pending_q || drain_ready_i || drain_force)
-        drain_abs_cnt_d = '0;
-      else if (drain_abs_cnt_q != DF_ABS_W'(DF_ABS_MAX))
-        drain_abs_cnt_d = drain_abs_cnt_q + 1'b1;
-      // Forced state must survive the do_switch cycle into the switch_q pulse
-      // (the outgoing bank reads npc_alt at switch_i) and die with the switch
-      // or with the drain itself. drain_force_q is the registered pulse; the
-      // npc_alt window is anchored on the decision so a flush that resolves
-      // the drain in one cycle cannot outrun it. If the drain resolves
-      // naturally in the pulse cycle itself (drain_ready_i rises or a commit
-      // lands while the force is in flight), the head-PC snapshot is stale —
-      // drop the forced state so the bank takes the normal retire/NPC path
-      // instead of rewinding to a PC that has since committed or drained.
-      drain_forced_d = (drain_forced_q || drain_force) && drain_pending_q &&
-                       !switch_q &&
-                       !(drain_force_q && (drain_ready_i || commit_i));
-      // Once a pulse has been issued it is spent for this drain — the flush
-      // it starts still completes even when the forced bookkeeping above was
-      // dropped by the commit/ready race, and re-firing under a sustained
-      // commit stream would re-pulse flush_ctrl_id forever without ever
-      // letting drain_ready_i rise.
-      drain_issued_d = (drain_issued_q || drain_force) && drain_pending_q &&
-                       !switch_q;
-
-      // Hold wins over policy: no switch.
-      if (hold_i) begin
-        do_switch      = 1'b0;
-        reason_miss    = 1'b0;
-        reason_quantum = 1'b0;
-        reason_starve  = 1'b0;
-        reason_yield   = 1'b0;
-      end
-    end
+    assign drain_force = drain_force_w;
+    assign drain_force_cnt_d = (!drain_pending_q || drain_ready_i || commit_i || drain_force_w) ? '0 :
+                               ((drain_force_cnt_q != DF_W'(DF_MAX)) ? (drain_force_cnt_q + 1'b1) : drain_force_cnt_q);
+    assign drain_abs_cnt_d   = (!drain_pending_q || drain_ready_i || drain_force_w) ? '0 :
+                               ((drain_abs_cnt_q != DF_ABS_W'(DF_ABS_MAX)) ? (drain_abs_cnt_q + 1'b1) : drain_abs_cnt_q);
+    assign drain_forced_d    = (drain_forced_q || drain_force_w) && drain_pending_q &&
+                               !switch_q && !(drain_force_q && (drain_ready_i || commit_i));
+    assign drain_issued_d    = (drain_issued_q || drain_force_w) && drain_pending_q && !switch_q;
 `else
-    always_comb begin : p_sel
-      next_peer      = nxt_pol;
-      do_switch      = do_g1;
-      reason_miss    = rm_g1;
-      reason_quantum = rq_g1;
-      reason_starve  = rs_g1;
-      reason_yield   = ry_g1;
-      if (hold_i) begin
-        do_switch      = 1'b0;
-        reason_miss    = 1'b0;
-        reason_quantum = 1'b0;
-        reason_starve  = 1'b0;
-        reason_yield   = 1'b0;
-      end
-    end
+    wire do_sw_w   = ~hold_i & do_g1_w;
+    assign next_peer      = nxt_pol;
+    assign do_switch      = do_sw_w;
+    assign reason_miss    = ~hold_i & rm_g1_w;
+    assign reason_quantum = ~hold_i & rq_g1_w;
+    assign reason_starve  = ~hold_i & rs_g1_w;
+    assign reason_yield   = ~hold_i & ry_g1_w;
 `endif
 
-    // per-field next-state — independent cones; hold > do_switch > free-run,
-    // quantum additionally cleared by flush (all map to '0, so one select).
     assign pause_req_d = PAUSE_EN ? (pause_req_q | pause_hint_i) : '0;
-    assign active_d    = do_switch ? next_peer : active_q;
-    assign rr_ptr_d    = do_switch
-                           ? ((int'(next_peer) + 1 >= NH)
-                                ? HID_W'(int'(next_peer) + 1 - NH)
-                                : HID_W'(int'(next_peer) + 1))
-                           : rr_ptr_q;
+`ifdef G6LC_FETCH_B
+    // Under G6LC_FETCH_B, do_switch == 1 implies drain_pending_q == 1, so next_peer === drain_peer_q!
+    assign active_d = do_sw_w ? drain_peer_q : active_q;
+    if (NH == 2) begin : gen_rr_ptr_nh2
+      assign rr_ptr_d = do_sw_w ? ~drain_peer_q : rr_ptr_q;
+    end else begin : gen_rr_ptr_nhn
+      wire [HID_W:0] np_p1 = {1'b0, drain_peer_q} + {{HID_W{1'b0}}, 1'b1};
+      wire [HID_W-1:0] np_wrap = (np_p1 >= (HID_W+1)'(NH)) ? HID_W'(np_p1 - (HID_W+1)'(NH)) : HID_W'(np_p1);
+      assign rr_ptr_d = do_sw_w ? np_wrap : rr_ptr_q;
+    end
+`else
+    assign active_d = do_sw_w ? next_peer : active_q;
+    if (NH == 2) begin : gen_rr_ptr_nh2
+      assign rr_ptr_d = do_sw_w ? ~next_peer : rr_ptr_q;
+    end else begin : gen_rr_ptr_nhn
+      wire [HID_W:0] np_p1 = {1'b0, next_peer} + {{HID_W{1'b0}}, 1'b1};
+      wire [HID_W-1:0] np_wrap = (np_p1 >= (HID_W+1)'(NH)) ? HID_W'(np_p1 - (HID_W+1)'(NH)) : HID_W'(np_p1);
+      assign rr_ptr_d = do_sw_w ? np_wrap : rr_ptr_q;
+    end
+`endif
     // quantum additionally cleared by hold/do_switch. flush_i is deliberately
     // NOT a reset: the frontend flushes on routine self-inflicted events
     // (FENCE/FENCE.I/SFENCE/HFENCE/CBO and branch mispredicts) that have nothing
@@ -552,34 +487,41 @@ module g6lc_thread_select
     // hart1 resident=0). During the flush fetch_fire_i is low so the count
     // simply holds; it resumes on the next fetch grant. Only a genuine
     // handoff/hold boundary (do_switch, hold_i) earns a fresh quantum.
-    assign quantum_d   = (hold_i || do_switch) ? '0
-                       : !fetch_fire_i ? quantum_q
-                       : (quantum_q >= Q_W'(Q_MAX - 1)) ? Q_W'(Q_MAX)
-                                                        : quantum_q + 1'b1;
-    // Resident-cycle counter for the cycle-bounded quantum: counts every
-    // cycle the current hart stays resident (fetch or not) and saturates at
-    // CycQuantum. Cleared only on a real handoff/hold boundary; flush_i does
-    // not reset it, the same rule quantum_q follows (see the comment above).
-    assign cyc_d       = (hold_i || do_switch) ? '0
-                       : (cyc_q >= CQ_W'(CycQuantum)) ? CQ_W'(CycQuantum)
-                                                    : cyc_q + 1'b1;
-    assign activate_age_d = hold_i    ? activate_age_q
-                          : do_switch ? '0
-                          : (activate_age_q == 5'h1F) ? 5'h1F
-                                                      : activate_age_q + 5'd1;
-    assign stall_age_d = hold_i        ? stall_age_q
-                       : do_switch     ? '0
-                       : !active_stalled ? '0
-                       : (stall_age_q == 8'hff) ? stall_age_q
-                                                : stall_age_q + 8'd1;
+    // Parallel pre-evaluated counter increments & saturations (A38 SplitAssign <16 FO4!)
+    logic [Q_W-1:0]  q_p1, q_step;
+    logic            q_sat;
+    assign q_p1       = quantum_q + 1'b1;
+    assign q_sat      = (quantum_q >= Q_W'(Q_MAX - 1));
+    assign q_step     = !fetch_fire_i ? quantum_q : (q_sat ? Q_W'(Q_MAX) : q_p1);
+    assign quantum_d  = (hold_i | do_sw_w) ? '0 : q_step;
+
+    logic [CQ_W-1:0] cyc_p1, cyc_step;
+    logic            cyc_sat;
+    assign cyc_p1     = cyc_q + 1'b1;
+    assign cyc_sat    = (cyc_q >= CQ_W'(CycQuantum));
+    assign cyc_step   = cyc_sat ? CQ_W'(CycQuantum) : cyc_p1;
+    assign cyc_d      = (hold_i | do_sw_w) ? '0 : cyc_step;
+
+    logic [4:0]      act_p1, act_step;
+    assign act_p1     = activate_age_q + 5'd1;
+    assign act_step   = (&activate_age_q) ? 5'h1F : act_p1;
+    assign activate_age_d = hold_i ? activate_age_q : (do_sw_w ? '0 : act_step);
+
+    logic [7:0] stl_sat_p1;
+    assign stl_sat_p1  = (&stall_age_q) ? 8'hff : (stall_age_q + 8'd1);
+    wire clr_stl       = ~hold_i & (do_sw_w | ~active_stalled);
+    wire inc_stl       = ~hold_i & ~do_sw_w & active_stalled;
+    assign stall_age_d = clr_stl ? '0 : (inc_stl ? stl_sat_p1 : stall_age_q);
+
     for (genvar gh = 0; gh < NH; gh++) begin : gen_starve_ns
-      assign starve_d[gh] = hold_i    ? starve_q[gh]
-                          : do_switch ? '0
-                          : (HID_W'(gh) == active_q) ? '0
-                          : (hart_ready_i[gh] && (ST_MAX != 0) &&
-                             (starve_q[gh] < ST_MAX[ST_W-1:0]))
-                              ? starve_q[gh] + 1'b1
-                          : starve_q[gh];
+      localparam bit ST_IS_POT = (ST_MAX != 0) && ((ST_MAX & (ST_MAX - 1)) == 0);
+      localparam int unsigned ST_POT_BIT = $clog2(ST_MAX > 0 ? ST_MAX : 1);
+      wire stv_lt_max = (ST_MAX == 0) ? 1'b0 :
+                        (ST_IS_POT ? ~starve_q[gh][ST_POT_BIT] : (starve_q[gh] < ST_MAX[ST_W-1:0]));
+      wire [ST_W-1:0] stv_p1 = starve_q[gh] + 1'b1;
+      wire clr_stv = ~hold_i & (do_sw_w | (HID_W'(gh) == active_q));
+      wire inc_stv = ~hold_i & ~do_sw_w & (HID_W'(gh) != active_q) & hart_ready_i[gh] & stv_lt_max;
+      assign starve_d[gh] = clr_stv ? '0 : (inc_stv ? stv_p1 : starve_q[gh]);
     end
 
     // Delayed switch pulse: fires when active_q already equals the incoming hart.

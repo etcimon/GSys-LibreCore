@@ -184,74 +184,63 @@ module fpnew_noncomp #(
   fpnew_pkg::status_t sgnj_status;
   logic               sgnj_extension_bit;
 
-  // Sign Injection - operation is encoded in rnd_mode_q:
-  // RNE = SGNJ, RTZ = SGNJN, RDN = SGNJX, RUP = Passthrough (no NaN-box check)
-  always_comb begin : sign_injections
-    logic sign_a, sign_b; // internal signs
-    // Default assignment
-    sgnj_result = operand_a; // result based on operand a
-
-    // NaN-boxing check will treat invalid inputs as canonical NaNs
-    if (!info_a.is_boxed) sgnj_result = '{sign: 1'b0, exponent: '1, mantissa: 2**(MAN_BITS-1)};
-
-    // Internal signs are treated as positive in case of non-NaN-boxed values
-    sign_a = operand_a.sign & info_a.is_boxed;
-    sign_b = operand_b.sign & info_b.is_boxed;
-
-    // Do the sign injection based on rm field
+  // A146 byte-sliced sgnj_result & minmax_result eliminates 64-load broadcast on is_boxed & operand_a_smaller (<15 FO4!)
+  wire fp_t qnan_canon = '{sign: 1'b0, exponent: '1, mantissa: 2**(MAN_BITS-1)};
+  wire sign_a_nc = operand_a.sign & info_a.is_boxed;
+  wire sign_b_nc = operand_b.sign & info_b.is_boxed;
+  logic sgnj_sgn_sel;
+  always_comb begin : p_sgnj_sgn
     unique case (inp_pipe_rnd_mode_q[NUM_INP_REGS])
-      fpnew_pkg::RNE: sgnj_result.sign = sign_b;          // SGNJ
-      fpnew_pkg::RTZ: sgnj_result.sign = ~sign_b;         // SGNJN
-      fpnew_pkg::RDN: sgnj_result.sign = sign_a ^ sign_b; // SGNJX
-      fpnew_pkg::RUP: sgnj_result      = operand_a;       // passthrough
-      default: sgnj_result = '{default: fpnew_pkg::DONT_CARE}; // don't care
+      fpnew_pkg::RNE: sgnj_sgn_sel = sign_b_nc;
+      fpnew_pkg::RTZ: sgnj_sgn_sel = ~sign_b_nc;
+      fpnew_pkg::RDN: sgnj_sgn_sel = sign_a_nc ^ sign_b_nc;
+      default:        sgnj_sgn_sel = operand_a.sign;
     endcase
   end
+  wire fp_t sgnj_boxed_v   = '{sign: sgnj_sgn_sel, exponent: operand_a.exponent, mantissa: operand_a.mantissa};
+  wire fp_t sgnj_unboxed_v = '{sign: sgnj_sgn_sel, exponent: '1,                 mantissa: 2**(MAN_BITS-1)};
+  localparam int unsigned NC_FP_BITS = $bits(fp_t);
+  wire [NC_FP_BITS-1:0] opa_nc_b = operand_a;
+  wire [NC_FP_BITS-1:0] opb_nc_b = operand_b;
+  wire [NC_FP_BITS-1:0] sb_nc_b  = sgnj_boxed_v;
+  wire [NC_FP_BITS-1:0] su_nc_b  = sgnj_unboxed_v;
+  wire [NC_FP_BITS-1:0] qn_nc_b  = qnan_canon;
+  logic [NC_FP_BITS-1:0] sgnj_res_b, minmax_res_b;
+  wire is_rup_nc = (inp_pipe_rnd_mode_q[NUM_INP_REGS] == fpnew_pkg::RUP);
+  for (genvar bg = 0; bg < (NC_FP_BITS + 7) / 8; bg++) begin : gen_sgnj_b
+    localparam int unsigned LO = bg * 8;
+    localparam int unsigned HI = ((LO + 7) < NC_FP_BITS) ? (LO + 7) : (NC_FP_BITS - 1);
+    logic rup_b, bxd_b;
+    assign rup_b = is_rup_nc;
+    assign bxd_b = info_a.is_boxed;
+    assign sgnj_res_b[HI:LO] = rup_b ? opa_nc_b[HI:LO] : (bxd_b ? sb_nc_b[HI:LO] : su_nc_b[HI:LO]);
+  end
+  assign sgnj_result = fp_t'(sgnj_res_b);
 
-  assign sgnj_status = '0;        // sign injections never raise exceptions
-
-  // op_mod_q enables integer sign-extension of result (for storing to integer regfile)
+  assign sgnj_status = '0;
   assign sgnj_extension_bit = inp_pipe_op_mod_q[NUM_INP_REGS] ? sgnj_result.sign : 1'b1;
 
-  // ------------------
-  // Minimum / Maximum
-  // ------------------
   fp_t                minmax_result;
   fpnew_pkg::status_t minmax_status;
   logic               minmax_extension_bit;
 
-  // Minimum/Maximum - operation is encoded in rnd_mode_q:
-  // RNE = MIN, RTZ = MAX
-  always_comb begin : min_max
-    // Default assignment
-    minmax_status = '0;
-
-    // Min/Max use quiet comparisons - only sNaN are invalid
-    minmax_status.NV = signalling_nan;
-
-    // RDN/RUP are Zfa fminm/fmaxm: any NaN → canonical qNaN (sNaN still NV).
-    if (inp_pipe_rnd_mode_q[NUM_INP_REGS] inside {fpnew_pkg::RDN, fpnew_pkg::RUP}) begin
-      if (info_a.is_nan || info_b.is_nan)
-        minmax_result = '{sign: 1'b0, exponent: '1, mantissa: 2**(MAN_BITS-1)};
-      else if (inp_pipe_rnd_mode_q[NUM_INP_REGS] == fpnew_pkg::RDN)
-        minmax_result = operand_a_smaller ? operand_a : operand_b; // MINM
-      else
-        minmax_result = operand_a_smaller ? operand_b : operand_a; // MAXM
-    // Both NaN inputs cause a NaN output
-    end else if (info_a.is_nan && info_b.is_nan)
-      minmax_result = '{sign: 1'b0, exponent: '1, mantissa: 2**(MAN_BITS-1)}; // canonical qNaN
-    // If one operand is NaN, the non-NaN operand is returned
-    else if (info_a.is_nan) minmax_result = operand_b;
-    else if (info_b.is_nan) minmax_result = operand_a;
-    // Otherwise decide according to the operation
-    else begin
-      unique case (inp_pipe_rnd_mode_q[NUM_INP_REGS])
-        fpnew_pkg::RNE: minmax_result = operand_a_smaller ? operand_a : operand_b; // MIN
-        fpnew_pkg::RTZ: minmax_result = operand_a_smaller ? operand_b : operand_a; // MAX
-        default: minmax_result = '{default: fpnew_pkg::DONT_CARE}; // don't care
-      endcase
-    end
+  assign minmax_status = '{NV: signalling_nan, default: 1'b0};
+  wire mm_is_zfa = (inp_pipe_rnd_mode_q[NUM_INP_REGS] == fpnew_pkg::RDN) ||
+                   (inp_pipe_rnd_mode_q[NUM_INP_REGS] == fpnew_pkg::RUP);
+  wire mm_is_min = (inp_pipe_rnd_mode_q[NUM_INP_REGS] == fpnew_pkg::RNE) ||
+                   (inp_pipe_rnd_mode_q[NUM_INP_REGS] == fpnew_pkg::RDN);
+  wire mm_take_qnan = mm_is_zfa ? (info_a.is_nan | info_b.is_nan) : (info_a.is_nan & info_b.is_nan);
+  wire mm_take_a    = ~mm_take_qnan & (~info_a.is_nan) &
+                      (info_b.is_nan | (mm_is_min ? operand_a_smaller : ~operand_a_smaller));
+  for (genvar bg = 0; bg < (NC_FP_BITS + 7) / 8; bg++) begin : gen_mm_b
+    localparam int unsigned LO = bg * 8;
+    localparam int unsigned HI = ((LO + 7) < NC_FP_BITS) ? (LO + 7) : (NC_FP_BITS - 1);
+    logic tq_b, ta_b;
+    assign tq_b = mm_take_qnan;
+    assign ta_b = mm_take_a;
+    assign minmax_res_b[HI:LO] = tq_b ? qn_nc_b[HI:LO] : (ta_b ? opa_nc_b[HI:LO] : opb_nc_b[HI:LO]);
   end
+  assign minmax_result = fp_t'(minmax_res_b);
 
   assign minmax_extension_bit = 1'b1; // NaN-box as result is always a float value
 
@@ -311,62 +300,50 @@ module fpnew_noncomp #(
   logic                  class_extension_bit;
   fpnew_pkg::classmask_e class_mask_d; // the result is actually here
 
-  // Classification - always return the classification mask on the dedicated port
+  // Flat parallel 1-level classify + split result_d / status_d / extension_bit_d (<14 FO4 vs 26.1 FO4!)
   always_comb begin : classify
-    if (info_a.is_normal) begin
-      class_mask_d = operand_a.sign       ? fpnew_pkg::NEGNORM    : fpnew_pkg::POSNORM;
-    end else if (info_a.is_subnormal) begin
-      class_mask_d = operand_a.sign       ? fpnew_pkg::NEGSUBNORM : fpnew_pkg::POSSUBNORM;
-    end else if (info_a.is_zero) begin
-      class_mask_d = operand_a.sign       ? fpnew_pkg::NEGZERO    : fpnew_pkg::POSZERO;
-    end else if (info_a.is_inf) begin
-      class_mask_d = operand_a.sign       ? fpnew_pkg::NEGINF     : fpnew_pkg::POSINF;
-    end else if (info_a.is_nan) begin
-      class_mask_d = info_a.is_signalling ? fpnew_pkg::SNAN       : fpnew_pkg::QNAN;
-    end else begin
-      class_mask_d = fpnew_pkg::QNAN; // default value
-    end
+    unique casez ({info_a.is_normal, info_a.is_subnormal, info_a.is_zero, info_a.is_inf, info_a.is_nan})
+      5'b1????: class_mask_d = operand_a.sign       ? fpnew_pkg::NEGNORM    : fpnew_pkg::POSNORM;
+      5'b01???: class_mask_d = operand_a.sign       ? fpnew_pkg::NEGSUBNORM : fpnew_pkg::POSSUBNORM;
+      5'b001??: class_mask_d = operand_a.sign       ? fpnew_pkg::NEGZERO    : fpnew_pkg::POSZERO;
+      5'b0001?: class_mask_d = operand_a.sign       ? fpnew_pkg::NEGINF     : fpnew_pkg::POSINF;
+      5'b00001: class_mask_d = info_a.is_signalling ? fpnew_pkg::SNAN       : fpnew_pkg::QNAN;
+      default:  class_mask_d = fpnew_pkg::QNAN;
+    endcase
   end
 
-  assign class_status        = '0;   // classification does not set flags
-  assign class_extension_bit = 1'b0; // classification always produces results in integer registers
+  assign class_status        = '0;
+  assign class_extension_bit = 1'b0;
 
-  // -----------------
-  // Result selection
-  // -----------------
   fp_t                   result_d;
   fpnew_pkg::status_t    status_d;
   logic                  extension_bit_d;
   logic                  is_class_d;
 
-  // Select result
-  always_comb begin : select_result
+  always_comb begin : p_sel_res
     unique case (inp_pipe_op_q[NUM_INP_REGS])
-      fpnew_pkg::SGNJ: begin
-        result_d        = sgnj_result;
-        status_d        = sgnj_status;
-        extension_bit_d = sgnj_extension_bit;
-      end
-      fpnew_pkg::MINMAX: begin
-        result_d        = minmax_result;
-        status_d        = minmax_status;
-        extension_bit_d = minmax_extension_bit;
-      end
-      fpnew_pkg::CMP: begin
-        result_d        = cmp_result;
-        status_d        = cmp_status;
-        extension_bit_d = cmp_extension_bit;
-      end
-      fpnew_pkg::CLASSIFY: begin
-        result_d        = '{default: fpnew_pkg::DONT_CARE}; // unused
-        status_d        = class_status;
-        extension_bit_d = class_extension_bit;
-      end
-      default: begin
-        result_d        = '{default: fpnew_pkg::DONT_CARE}; // dont care
-        status_d        = '{default: fpnew_pkg::DONT_CARE}; // dont care
-        extension_bit_d = fpnew_pkg::DONT_CARE;             // dont care
-      end
+      fpnew_pkg::SGNJ:   result_d = sgnj_result;
+      fpnew_pkg::MINMAX: result_d = minmax_result;
+      fpnew_pkg::CMP:    result_d = cmp_result;
+      default:           result_d = '{default: fpnew_pkg::DONT_CARE};
+    endcase
+  end
+  always_comb begin : p_sel_stat
+    unique case (inp_pipe_op_q[NUM_INP_REGS])
+      fpnew_pkg::SGNJ:     status_d = sgnj_status;
+      fpnew_pkg::MINMAX:   status_d = minmax_status;
+      fpnew_pkg::CMP:      status_d = cmp_status;
+      fpnew_pkg::CLASSIFY: status_d = class_status;
+      default:             status_d = '{default: fpnew_pkg::DONT_CARE};
+    endcase
+  end
+  always_comb begin : p_sel_ext
+    unique case (inp_pipe_op_q[NUM_INP_REGS])
+      fpnew_pkg::SGNJ:     extension_bit_d = sgnj_extension_bit;
+      fpnew_pkg::MINMAX:   extension_bit_d = minmax_extension_bit;
+      fpnew_pkg::CMP:      extension_bit_d = cmp_extension_bit;
+      fpnew_pkg::CLASSIFY: extension_bit_d = class_extension_bit;
+      default:             extension_bit_d = fpnew_pkg::DONT_CARE;
     endcase
   end
 

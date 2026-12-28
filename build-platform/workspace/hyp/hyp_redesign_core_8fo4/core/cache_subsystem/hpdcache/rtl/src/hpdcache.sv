@@ -13,6 +13,7 @@
  */
 `include "hpdcache_typedef.svh"
 
+// Modified by: Etienne Cimon - expose pending stores to the Hyp8 drain gate.
 module hpdcache
 import hpdcache_pkg::*;
     //  Parameters
@@ -121,6 +122,9 @@ import hpdcache_pkg::*;
 
     //      Status interface
     output logic                          wbuf_empty_o,
+    output logic                          rtab_empty_o,
+    output logic                          rtab_store_pending_o,
+    output logic                          uc_store_pending_o,
 
     //      Configuration interface
     input  logic                          cfg_enable_i,
@@ -340,6 +344,7 @@ import hpdcache_pkg::*;
     hpdcache_way_vector_t  ctrl_flush_alloc_way;
 
     logic                  rtab_empty;
+    assign rtab_empty_o = rtab_empty;
     logic                  ctrl_empty;
 
     logic                  core_rsp_valid;
@@ -651,6 +656,7 @@ import hpdcache_pkg::*;
         .flush_empty_i                      (flush_empty),
 
         .rtab_empty_o                       (rtab_empty),
+        .rtab_store_pending_o               (rtab_store_pending_o),
         .ctrl_empty_o                       (ctrl_empty),
 
         .cfg_enable_i,
@@ -872,6 +878,7 @@ import hpdcache_pkg::*;
 
         .req_valid_i                   (uc_req_valid),
         .req_ready_o                   (uc_ready),
+        .store_pending_o               (uc_store_pending_o),
         .req_op_i                      (uc_req_op),
         .req_addr_i                    (uc_req_addr),
         .req_size_i                    (uc_req_size),

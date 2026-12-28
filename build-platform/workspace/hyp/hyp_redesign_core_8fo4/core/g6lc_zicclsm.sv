@@ -137,17 +137,31 @@ module g6lc_zicclsm
     assign fu_ls    = (ctrl_i.fu == LOAD) || (ctrl_i.fu == STORE);
     always_comb begin : p_op_wraps
       unique case (ctrl_i.operation)
-        LB, LBU, HLV_B, HLV_BU, SB, HSV_B, FLB, FSB,
-        CBO_CLEAN, CBO_FLUSH, CBO_INVAL, CBO_ZERO, CBO_NONE,
-        AMO_LRW, AMO_LRD, AMO_SCW, AMO_SCD,
-        AMO_SWAPW, AMO_ADDW, AMO_ANDW, AMO_ORW, AMO_XORW,
-        AMO_MAXW, AMO_MAXWU, AMO_MINW, AMO_MINWU,
-        AMO_SWAPD, AMO_ADDD, AMO_ANDD, AMO_ORD, AMO_XORD,
-        AMO_MAXD, AMO_MAXDU, AMO_MIND, AMO_MINDU,
-        AMO_CASW, AMO_CASD, AMO_CASQ: op_wraps_fast = 1'b0;
-        LH, LHU, HLV_H, HLV_HU, HLVX_HU, SH, HSV_H, FLH, FSH: op_wraps_fast = wrap_sz1;
-        LW, LWU, HLV_W, HLV_WU, HLVX_WU, SW, HSV_W, FLW, FSW: op_wraps_fast = wrap_sz2;
-        default: op_wraps_fast = wrap_sz3;
+        LH:      op_wraps_fast = wrap_sz1;
+        LHU:     op_wraps_fast = wrap_sz1;
+        HLV_H:   op_wraps_fast = wrap_sz1;
+        HLV_HU:  op_wraps_fast = wrap_sz1;
+        HLVX_HU: op_wraps_fast = wrap_sz1;
+        SH:      op_wraps_fast = wrap_sz1;
+        HSV_H:   op_wraps_fast = wrap_sz1;
+        FLH:     op_wraps_fast = wrap_sz1;
+        FSH:     op_wraps_fast = wrap_sz1;
+        LW:      op_wraps_fast = wrap_sz2;
+        LWU:     op_wraps_fast = wrap_sz2;
+        HLV_W:   op_wraps_fast = wrap_sz2;
+        HLV_WU:  op_wraps_fast = wrap_sz2;
+        HLVX_WU: op_wraps_fast = wrap_sz2;
+        SW:      op_wraps_fast = wrap_sz2;
+        HSV_W:   op_wraps_fast = wrap_sz2;
+        FLW:     op_wraps_fast = wrap_sz2;
+        FSW:     op_wraps_fast = wrap_sz2;
+        LD:      op_wraps_fast = wrap_sz3;
+        HLV_D:   op_wraps_fast = wrap_sz3;
+        SD:      op_wraps_fast = wrap_sz3;
+        HSV_D:   op_wraps_fast = wrap_sz3;
+        FLD:     op_wraps_fast = wrap_sz3;
+        FSD:     op_wraps_fast = wrap_sz3;
+        default: op_wraps_fast = 1'b0;
       endcase
     end
     assign split_now = ctrl_i.valid && fu_ls && !ctrl_i.is_speculative_load_miss && op_wraps_fast;
@@ -171,47 +185,69 @@ module g6lc_zicclsm
     assign st_match_idle = (ctrl_i.fu == STORE) && st_valid_fu_i && (st_tid_fu_i == ctrl_i.trans_id);
 `endif
 
-    // A136 + A10: byte-granular 8:1 muxes replace three 64-bit dynamic shifts
-    // and 64-bit mask subtractors. Beat-0 data is right-aligned by off_q at
-    // capture (1+ cycle early), and beat-1 assembly selects per byte lane.
+    // Pre-split b0_aligned_i (using off) vs b0_aligned_q (using off_q) so beat0_data_d
+    // muxes ready bytes instead of chaining state_q -> off_eff -> 8:1 mux -> b0_ld_hit mux!
     assign b0_in64 = 64'(ld_result_fu_i);
-    logic [63:0] b0_q64, orig_data64;
+    logic [63:0] b0_q64, orig_data64, b0_aligned_i, b0_aligned_q;
     assign b0_q64      = 64'(beat0_data_q);
     assign orig_data64 = 64'(orig_q.data);
+    wire [63:0] rot_i_s0 = off[0]   ? {b0_in64[7:0],   b0_in64[63:8]}   : b0_in64;
+    wire [63:0] rot_i_s1 = off[1]   ? {rot_i_s0[15:0], rot_i_s0[63:16]} : rot_i_s0;
+    assign b0_aligned_i  = off[2]   ? {rot_i_s1[31:0], rot_i_s1[63:32]} : rot_i_s1;
+
+    wire [63:0] rot_q_s0 = off_q[0] ? {b0_in64[7:0],   b0_in64[63:8]}   : b0_in64;
+    wire [63:0] rot_q_s1 = off_q[1] ? {rot_q_s0[15:0], rot_q_s0[63:16]} : rot_q_s0;
+    assign b0_aligned_q  = off_q[2] ? {rot_q_s1[31:0], rot_q_s1[63:32]} : rot_q_s1;
+
     for (genvar b = 0; b < 8; b++) begin : gen_byte_mux
-      logic [2:0] b0_src, b1_src, st_src;
-      assign b0_src = 3'(b) + off_eff;
-      assign b0_aligned[b*8 +: 8] = b0_in64[b0_src*8 +: 8];
-      assign b1_src = 3'(b) - n0_q[2:0];
+      wire [2:0] b1_src = 3'(b) - n0_q[2:0];
+      wire [2:0] st_src = 3'(b) + n0_q[2:0];
       assign b1_assembled[b*8 +: 8] = (4'(b) < n0_q)
           ? b0_q64[b*8 +: 8]
           : b0_in64[b1_src*8 +: 8];
-      assign st_src = 3'(b) + n0_q[2:0];
       assign st_b1_data[b*8 +: 8] = ((4'(b) + n0_q) < 4'd8)
           ? orig_data64[st_src*8 +: 8]
           : 8'h00;
     end
+    assign b0_aligned = (state_q == IDLE) ? b0_aligned_i : b0_aligned_q;
 
-    always_comb begin
-      beat0 = orig_q;
-      beat1 = orig_q;
-      if (orig_q.fu == LOAD) begin
-        beat0.vaddr = {orig_q.vaddr[G6LCCfg.VLEN-1:3], 3'b000};
+    wire [G6LCCfg.VLEN-1:0] b1_ld_vaddr = {orig_q.vaddr[G6LCCfg.VLEN-1:3], 3'b000} + G6LCCfg.VLEN'(W);
+    wire [G6LCCfg.VLEN-1:0] b1_st_vaddr = orig_q.vaddr + G6LCCfg.VLEN'(n0_q);
+    logic [7:0] b0_st_be_q, b1_st_be_q, b0_st_be_i;
+    for (genvar b = 0; b < 8; b++) begin : gen_st_be_masks
+      assign b0_st_be_q[b] = (4'(b) >= {1'b0, orig_q.vaddr[2:0]}) &&
+                             (4'(b) <  ({1'b0, orig_q.vaddr[2:0]} + n0_q));
+      assign b1_st_be_q[b] = (4'(b) < n1_q);
+      assign b0_st_be_i[b] = (b < W) ? (3'(b) >= off) : 1'b0;
+    end
+    wire miss_comb = orig_q.is_speculative_load_miss | ctrl_i.is_speculative_load_miss;
+
+    always_comb begin : p_beat0
+      beat0        = orig_q;
+      beat0.valid  = 1'b1;
+      beat0.is_speculative_load_miss = miss_comb;
+      if (is_load) begin
+        beat0.vaddr     = {orig_q.vaddr[G6LCCfg.VLEN-1:3], 3'b000};
         beat0.operation = G6LCCfg.IS_XLEN64 ? LD : LWU;
-        beat0.be = '1;
-        beat1.vaddr = beat0.vaddr + G6LCCfg.VLEN'(W);
-        beat1.operation = beat0.operation;
-        beat1.be = '1;
+        beat0.be        = '1;
       end else begin
-        beat0.be = ((8'((8'b1 << n0_q) - 1)) << orig_q.vaddr[2:0]);
-        beat1.vaddr = orig_q.vaddr + G6LCCfg.VLEN'(n0_q);
-        beat1.data = G6LCCfg.XLEN'(st_b1_data);
-        beat1.be = 8'((8'b1 << n1_q) - 1);
+        beat0.be = b0_st_be_q;
       end
-      beat0.valid = 1'b1;
-      beat1.valid = 1'b1;
-      beat0.is_speculative_load_miss = orig_q.is_speculative_load_miss | ctrl_i.is_speculative_load_miss;
-      beat1.is_speculative_load_miss = orig_q.is_speculative_load_miss | ctrl_i.is_speculative_load_miss;
+    end
+
+    always_comb begin : p_beat1
+      beat1        = orig_q;
+      beat1.valid  = 1'b1;
+      beat1.is_speculative_load_miss = miss_comb;
+      if (is_load) begin
+        beat1.vaddr     = b1_ld_vaddr;
+        beat1.operation = G6LCCfg.IS_XLEN64 ? LD : LWU;
+        beat1.be        = '1;
+      end else begin
+        beat1.vaddr = b1_st_vaddr;
+        beat1.data  = G6LCCfg.XLEN'(st_b1_data);
+        beat1.be    = b1_st_be_q;
+      end
     end
 
     // Separate `split_orig`, `split_ctrl`, and `split_fsm` strobes isolate the
@@ -222,311 +258,226 @@ module g6lc_zicclsm
 `else
     wire unchk_ld_blk = 1'b0;
 `endif
-    assign split_orig_go  = (state_q == IDLE) && !hold_v_q && !unchk_ld_blk &&
-                            ctrl_i.valid && fu_ls && !ctrl_i.is_speculative_load_miss && op_wraps_fast;
-    assign split_ctrl_go  = (state_q == IDLE) && !hold_v_q && !unchk_ld_blk &&
-                            ctrl_i.valid && fu_ls && !ctrl_i.is_speculative_load_miss && op_wraps_fast;
-    assign split_ctrl_rep = (state_q == IDLE) && !hold_v_q &&  unchk_ld_blk &&
-                            ctrl_i.valid && fu_ls && !ctrl_i.is_speculative_load_miss && op_wraps_fast;
-    assign split_fsm_go   = (state_q == IDLE) && !hold_v_q && !unchk_ld_blk && split_now;
-    assign split_fsm_rep  = (state_q == IDLE) && !hold_v_q &&  unchk_ld_blk && split_now;
+    wire split_base_ok  = (state_q == IDLE) && !hold_v_q && ctrl_i.valid &&
+                          fu_ls && !ctrl_i.is_speculative_load_miss;
+    assign split_orig_go  = split_base_ok && !unchk_ld_blk && op_wraps_fast;
+    assign split_ctrl_go  = split_base_ok && !unchk_ld_blk && op_wraps_fast;
+    assign split_ctrl_rep = split_base_ok &&  unchk_ld_blk && op_wraps_fast;
+    assign split_fsm_go   = split_base_ok && !unchk_ld_blk && op_wraps_fast;
+    assign split_fsm_rep  = split_base_ok &&  unchk_ld_blk && op_wraps_fast;
 
     assign orig_d = split_orig_go ? ctrl_i : orig_q;
     assign off_d  = split_orig_go ? off    : off_q;
     assign n0_d   = split_orig_go ? n0     : n0_q;
     assign n1_d   = split_orig_go ? n1     : n1_q;
 
-    always_comb begin : p_ctrl_out
-      ctrl_o = ctrl_i;
-      unique case (state_q)
-        IDLE: begin
-          if (hold_v_q || split_ctrl_rep) begin
-            ctrl_o.valid = 1'b0;
-          end else if (split_ctrl_go) begin
-            if (ctrl_i.fu == LOAD) begin
-              ctrl_o.vaddr     = {ctrl_i.vaddr[G6LCCfg.VLEN-1:3], 3'b000};
-              ctrl_o.operation = G6LCCfg.IS_XLEN64 ? LD : LWU;
-              ctrl_o.be        = '1;
-            end else begin
-              ctrl_o.be = ((8'((8'b1 << n0) - 1)) << off);
-            end
-          end
-        end
-        B0_ACTIVE: ctrl_o = beat0;
-        B0_WAIT: begin
-          ctrl_o       = orig_q;
-          ctrl_o.valid = 1'b0;
-        end
-        B1_ACTIVE: ctrl_o = beat1;
-        B1_WAIT: begin
-          ctrl_o       = orig_q;
-          ctrl_o.valid = 1'b0;
-        end
-        default: ;
-      endcase
-      if (((state_q == B0_WAIT) || (state_q == B1_WAIT)) &&
-          ctrl_i.is_speculative_load_miss) begin
-        ctrl_o.valid = 1'b0;
+    lsu_ctrl_t ctrl_idle_split;
+    always_comb begin : p_ctrl_idle_split
+      ctrl_idle_split = ctrl_i;
+      if (ctrl_i.fu == LOAD) begin
+        ctrl_idle_split.vaddr     = {ctrl_i.vaddr[G6LCCfg.VLEN-1:3], 3'b000};
+        ctrl_idle_split.operation = G6LCCfg.IS_XLEN64 ? LD : LWU;
+        ctrl_idle_split.be        = '1;
+      end else begin
+        ctrl_idle_split.be = b0_st_be_i;
       end
-      if (flush_i) begin
+    end
+
+    always_comb begin : p_ctrl_out
+      unique case (state_q)
+        IDLE:      ctrl_o = split_ctrl_go ? ctrl_idle_split : ctrl_i;
+        B0_ACTIVE: ctrl_o = beat0;
+        B1_ACTIVE: ctrl_o = beat1;
+        default:   ctrl_o = orig_q;
+      endcase
+      if (flush_i ||
+          ((state_q == IDLE) && (hold_v_q || split_ctrl_rep)) ||
+          (state_q == B0_WAIT) || (state_q == B1_WAIT)) begin
         ctrl_o.valid = 1'b0;
       end
     end
 
-    always_comb begin
-      state_d        = state_q;
-      beat0_data_d   = beat0_data_q;
-      hold_v_d       = hold_v_q;
-      hold_r_d       = hold_r_q;
-      hold_op_d      = hold_op_q;
-      hold_tid_d     = hold_tid_q;
-      pop_ld_byp_o   = pop_ld_fu_i;
-      pop_st_byp_o   = pop_st_fu_i;
-      ld_valid_o     = ld_valid_fu_i;
-      ld_result_o    = ld_result_fu_i;
-      ld_ex_o        = ld_ex_fu_i;
-      ld_tid_o       = ld_tid_fu_i;
-      st_valid_o     = st_valid_fu_i;
-      st_result_o    = st_result_fu_i;
-      st_ex_o        = st_ex_fu_i;
-      st_tid_o       = st_tid_fu_i;
-      ld_replay_o    = 1'b0;
-      ld_replay_id_o = ctrl_i.trans_id;
+    // Direct 2-hop cones off op_wraps_fast (zero multi-assign hop chain!)
+    wire st_idle   = (state_q == IDLE);
+    wire st_b0a    = (state_q == B0_ACTIVE);
+    wire st_b0w    = (state_q == B0_WAIT);
+    wire st_b1a    = (state_q == B1_ACTIVE);
+    wire st_b1w    = (state_q == B1_WAIT);
+    wire wait_miss = (st_b0w | st_b1w) & ctrl_i.is_speculative_load_miss;
 
-      unique case (state_q)
-        IDLE: begin
-          if (hold_v_q) begin
-            pop_ld_byp_o = 1'b0;
-            pop_st_byp_o = 1'b0;
-          end else if (split_fsm_rep) begin
-            state_d        = IDLE;
-            pop_ld_byp_o   = (ctrl_i.fu == LOAD);
-            pop_st_byp_o   = (ctrl_i.fu == STORE);
-            ld_replay_o    = 1'b1;
-            ld_replay_id_o = ctrl_i.trans_id;
-          end else if (split_fsm_go) begin
-            state_d      = B0_ACTIVE;
-            pop_ld_byp_o = 1'b0;
-            pop_st_byp_o = 1'b0;
-            if (ctrl_i.fu == LOAD && lu_replay_fu_i) begin
-              state_d      = IDLE;
-              pop_ld_byp_o = 1'b1;
-            end else if (ld_match_idle) begin
-              if (ld_ex_fu_i.valid) begin
-                ld_valid_o   = 1'b1;
-`ifndef G6LC_MUT_ZICCLSM_B0_ALIGNED_TVAL
-                if (G6LCCfg.TvalEn) ld_ex_o.tval = G6LCCfg.XLEN'(ctrl_i.vaddr);
-`endif
-                pop_ld_byp_o = 1'b1;
-                state_d      = IDLE;
-              end else begin
-                ld_valid_o   = 1'b0;
-                beat0_data_d = G6LCCfg.XLEN'(b0_aligned);
-                state_d      = B1_ACTIVE;
-              end
-            end else if (ctrl_i.fu == LOAD && pop_ld_fu_i) state_d = B0_WAIT;
-            if (st_match_idle) begin
-              if (st_ex_fu_i.valid) begin
-                st_valid_o   = 1'b1;
-                pop_st_byp_o = 1'b1;
-                state_d      = IDLE;
-              end else begin
-                st_valid_o   = 1'b0;
-                state_d      = B1_ACTIVE;
-              end
-            end else if (ctrl_i.fu == STORE && pop_st_fu_i) state_d = B0_WAIT;
-          end
-        end
-        B0_ACTIVE: begin
-          pop_ld_byp_o = 1'b0;
-          pop_st_byp_o = 1'b0;
+    wire idle_ld_pre = split_base_ok & ~unchk_ld_blk & ~lu_replay_fu_i & ld_match_idle;
+    wire idle_st_pre = split_base_ok & ~unchk_ld_blk & st_match_idle;
+    wire b0a_ld_rep  = st_b0a & is_load & lu_replay_fu_i;
+    wire b1a_ld_rep  = st_b1a & is_load & lu_replay_fu_i;
+
+    wire b0_ld_hit_q = ((st_b0a & ~b0a_ld_rep) | st_b0w) & ld_match;
+    wire b0_ld_hit   = (idle_ld_pre & op_wraps_fast) | b0_ld_hit_q;
+    wire b1_ld_hit   = ((st_b1a & ~b1a_ld_rep) | st_b1w) & ld_match;
+    wire b0_st_hit   = (idle_st_pre & op_wraps_fast) | ((st_b0a | st_b0w) & st_match);
+    wire b1_st_hit   = (st_b1a | st_b1w) & st_match;
+
+    // Late-select on op_wraps_fast for beat0_data_d (<16 FO4!)
+    wire [G6LCCfg.XLEN-1:0] b0_q_cand = (b0_ld_hit_q & ~ld_ex_fu_i.valid)
+                                        ? G6LCCfg.XLEN'(b0_aligned_q) : beat0_data_q;
+    wire [G6LCCfg.XLEN-1:0] b0_i_cand = (idle_ld_pre & ~ld_ex_fu_i.valid)
+                                        ? G6LCCfg.XLEN'(b0_aligned_i) : b0_q_cand;
+    assign beat0_data_d = op_wraps_fast ? b0_i_cand : b0_q_cand;
+
+    wire hold_set = b1_ld_hit & ~ld_ex_fu_i.valid;
 `ifdef G6LC_MUT_ZICCLSM_TID_SWALLOW
-          ld_valid_o   = 1'b0;
-          st_valid_o   = 1'b0;
+    wire hold_emit     = hold_v_q;
+    wire hold_wait_clr = 1'b0;
+`else
+    wire hold_emit     = hold_v_q & ~ld_valid_fu_i;
+    wire hold_wait_clr = wait_miss & ld_match;
 `endif
-          if (is_load && lu_replay_fu_i) begin
-            state_d      = IDLE;
-            pop_ld_byp_o = 1'b1;
-          end else if (ld_match) begin
-            if (ld_ex_fu_i.valid) begin
-              ld_valid_o   = 1'b1;
-`ifndef G6LC_MUT_ZICCLSM_B0_ALIGNED_TVAL
-              if (G6LCCfg.TvalEn) ld_ex_o.tval = G6LCCfg.XLEN'(orig_q.vaddr);
-`endif
-              pop_ld_byp_o = 1'b1;
-              state_d      = IDLE;
-            end else begin
-              ld_valid_o   = 1'b0;
-              beat0_data_d = G6LCCfg.XLEN'(b0_aligned);
-              state_d      = B1_ACTIVE;
-            end
-          end else if (is_load && pop_ld_fu_i) state_d = B0_WAIT;
-          if (st_match) begin
-            if (st_ex_fu_i.valid) begin
-              st_valid_o   = 1'b1;
-              pop_st_byp_o = 1'b1;
-              state_d      = IDLE;
-            end else begin
-              st_valid_o   = 1'b0;
-              state_d      = B1_ACTIVE;
-            end
-          end else if (!is_load && pop_st_fu_i) state_d = B0_WAIT;
-        end
-        B0_WAIT: begin
-          pop_ld_byp_o = 1'b0;
-          pop_st_byp_o = 1'b0;
-`ifdef G6LC_MUT_ZICCLSM_TID_SWALLOW
-          ld_valid_o   = 1'b0;
-          st_valid_o   = 1'b0;
-`endif
-          if (ld_match) begin
-            if (ld_ex_fu_i.valid) begin
-              ld_valid_o   = 1'b1;
-`ifndef G6LC_MUT_ZICCLSM_B0_ALIGNED_TVAL
-              if (G6LCCfg.TvalEn) ld_ex_o.tval = G6LCCfg.XLEN'(orig_q.vaddr);
-`endif
-              pop_ld_byp_o = 1'b1;
-              state_d      = IDLE;
-            end else begin
-              ld_valid_o   = 1'b0;
-              beat0_data_d = G6LCCfg.XLEN'(b0_aligned);
-              state_d      = B1_ACTIVE;
-            end
-          end
-          if (st_match) begin
-            if (st_ex_fu_i.valid) begin
-              st_valid_o   = 1'b1;
-              pop_st_byp_o = 1'b1;
-              state_d      = IDLE;
-            end else begin
-              st_valid_o   = 1'b0;
-              state_d      = B1_ACTIVE;
-            end
-          end
-        end
-        B1_ACTIVE: begin
-          pop_ld_byp_o   = 1'b0;
-          pop_st_byp_o   = 1'b0;
-`ifdef G6LC_MUT_ZICCLSM_TID_SWALLOW
-          ld_valid_o     = 1'b0;
-          st_valid_o     = 1'b0;
-`endif
-          if (is_load && lu_replay_fu_i) begin
-            state_d      = IDLE;
-            pop_ld_byp_o = 1'b1;
-          end else if (ld_match) begin
-            if (ld_ex_fu_i.valid) begin
-              ld_valid_o   = 1'b1;
-              pop_ld_byp_o = 1'b1;
-              state_d      = IDLE;
-            end else begin
-              ld_valid_o   = 1'b0;
-              hold_v_d     = 1'b1;
-              hold_r_d     = b1_assembled;
-              hold_op_d    = orig_q.operation;
-              hold_tid_d   = orig_q.trans_id;
-              pop_ld_byp_o = 1'b1;
-              state_d      = IDLE;
-            end
-          end else if (is_load && pop_ld_fu_i) state_d = B1_WAIT;
-          if (st_match) begin
-            st_valid_o   = 1'b1;
-            st_result_o  = orig_q.data;
-            st_ex_o      = st_ex_fu_i;
-            st_tid_o     = orig_q.trans_id;
-            pop_st_byp_o = 1'b1;
-            state_d      = IDLE;
-          end else if (!is_load && pop_st_fu_i) state_d = B1_WAIT;
-        end
-        B1_WAIT: begin
-          pop_ld_byp_o = 1'b0;
-          pop_st_byp_o = 1'b0;
-`ifdef G6LC_MUT_ZICCLSM_TID_SWALLOW
-          ld_valid_o   = 1'b0;
-          st_valid_o   = 1'b0;
-`endif
-          if (ld_match) begin
-            if (ld_ex_fu_i.valid) begin
-              ld_valid_o   = 1'b1;
-              pop_ld_byp_o = 1'b1;
-              state_d      = IDLE;
-            end else begin
-              ld_valid_o   = 1'b0;
-              hold_v_d     = 1'b1;
-              hold_r_d     = b1_assembled;
-              hold_op_d    = orig_q.operation;
-              hold_tid_d   = orig_q.trans_id;
-              pop_ld_byp_o = 1'b1;
-              state_d      = IDLE;
-            end
-          end
-          if (st_match) begin
-            st_valid_o   = 1'b1;
-            st_result_o  = orig_q.data;
-            st_ex_o      = st_ex_fu_i;
-            st_tid_o     = orig_q.trans_id;
-            pop_st_byp_o = 1'b1;
-            state_d      = IDLE;
-          end
-        end
-        default: state_d = IDLE;
+    assign hold_v_d   = ~flush_i & ~hold_wait_clr & (hold_emit ? 1'b0 : (hold_set | hold_v_q));
+    assign hold_r_d   = hold_set ? b1_assembled      : hold_r_q;
+    assign hold_op_d  = hold_set ? orig_q.operation  : hold_op_q;
+    assign hold_tid_d = hold_set ? orig_q.trans_id   : hold_tid_q;
+
+    assign ld_replay_o    = ~flush_i & st_idle & ~hold_v_q & split_fsm_rep;
+    assign ld_replay_id_o = ctrl_i.trans_id;
+
+    // Flop-only precomputed finish_load result (keeps FunctionTiming off hold_emit intoout!)
+    logic [G6LCCfg.XLEN-1:0] hold_finished;
+    always_comb begin : p_hold_finish
+      unique case (hold_op_q)
+        LB:      hold_finished = {{G6LCCfg.XLEN - 8{hold_r_q[7]}},   hold_r_q[7:0]};
+        HLV_B:   hold_finished = {{G6LCCfg.XLEN - 8{hold_r_q[7]}},   hold_r_q[7:0]};
+        LBU:     hold_finished = {{G6LCCfg.XLEN - 8{1'b0}},          hold_r_q[7:0]};
+        HLV_BU:  hold_finished = {{G6LCCfg.XLEN - 8{1'b0}},          hold_r_q[7:0]};
+        LH:      hold_finished = {{G6LCCfg.XLEN - 16{hold_r_q[15]}}, hold_r_q[15:0]};
+        HLV_H:   hold_finished = {{G6LCCfg.XLEN - 16{hold_r_q[15]}}, hold_r_q[15:0]};
+        FLH:     hold_finished = {{G6LCCfg.XLEN - 16{1'b1}},         hold_r_q[15:0]};
+        LHU:     hold_finished = {{G6LCCfg.XLEN - 16{1'b0}},         hold_r_q[15:0]};
+        HLV_HU:  hold_finished = {{G6LCCfg.XLEN - 16{1'b0}},         hold_r_q[15:0]};
+        HLVX_HU: hold_finished = {{G6LCCfg.XLEN - 16{1'b0}},         hold_r_q[15:0]};
+        LW:      hold_finished = {{G6LCCfg.XLEN - 32{hold_r_q[31]}}, hold_r_q[31:0]};
+        HLV_W:   hold_finished = {{G6LCCfg.XLEN - 32{hold_r_q[31]}}, hold_r_q[31:0]};
+        FLW:     hold_finished = {{G6LCCfg.XLEN - 32{1'b1}},         hold_r_q[31:0]};
+        LWU:     hold_finished = {{G6LCCfg.XLEN - 32{1'b0}},         hold_r_q[31:0]};
+        HLV_WU:  hold_finished = {{G6LCCfg.XLEN - 32{1'b0}},         hold_r_q[31:0]};
+        HLVX_WU: hold_finished = {{G6LCCfg.XLEN - 32{1'b0}},         hold_r_q[31:0]};
+        default: hold_finished = hold_r_q[G6LCCfg.XLEN-1:0];
       endcase
+    end
 
-      if (hold_v_q) begin
-`ifndef G6LC_MUT_ZICCLSM_TID_SWALLOW
-        if (!ld_valid_fu_i) begin
-`endif
-          ld_valid_o  = 1'b1;
-          ld_result_o = finish_load(hold_op_q, hold_r_q);
-          ld_tid_o    = hold_tid_q;
-          ld_ex_o     = '0;
-          hold_v_d    = 1'b0;
-`ifndef G6LC_MUT_ZICCLSM_TID_SWALLOW
-        end
+    assign ld_result_o = hold_emit ? hold_finished : ld_result_fu_i;
+    assign ld_tid_o    = hold_emit ? hold_tid_q    : ld_tid_fu_i;
+    always_comb begin : p_ld_ex_out
+      if (hold_emit) begin
+        ld_ex_o = '0;
+      end else begin
+        ld_ex_o = ld_ex_fu_i;
+`ifndef G6LC_MUT_ZICCLSM_B0_ALIGNED_TVAL
+        if (b0_ld_hit && ld_ex_fu_i.valid && G6LCCfg.TvalEn)
+          ld_ex_o.tval = st_idle ? G6LCCfg.XLEN'(ctrl_i.vaddr) : G6LCCfg.XLEN'(orig_q.vaddr);
 `endif
       end
+    end
 
-      // OoO wrong-path recovery for an in-flight split: a cancelled_mask
-      // squash does not raise flush_i, so the held op's beats never produce
-      // the awaited result and the WAIT arms would pin the bypass head
-      // forever (the load/store unit drops the beat on the same mask). In
-      // the WAIT arms every issued beat has already popped (the ACTIVE->WAIT
-      // edge consumed its pop_ld/st_fu_i), so no beat completion is still
-      // outstanding: releasing the head here cannot double-pop. ctrl_i is
-      // still the held op (pop_*_byp_o is 0 while split), so its
-      // is_speculative_load_miss tracks orig_q.trans_id's cancel.
-      if (((state_q == B0_WAIT) || (state_q == B1_WAIT)) &&
-          ctrl_i.is_speculative_load_miss) begin
-        state_d        = IDLE;
+    // Late-select ld_valid_o on op_wraps_fast (<16 FO4!)
+    wire ld_vld_w0 = hold_emit ? 1'b1 :
+                     (wait_miss & ld_match) ? 1'b0 :
+                     (b0_ld_hit_q | b1_ld_hit) ? ld_ex_fu_i.valid :
 `ifdef G6LC_MUT_ZICCLSM_TID_SWALLOW
-        ld_valid_o     = 1'b0;
-        st_valid_o     = 1'b0;
+                     ((st_b0a | st_b0w | st_b1a | st_b1w) ? 1'b0 : ld_valid_fu_i);
 `else
-        if (ld_match) begin
-          ld_valid_o   = 1'b0;
-          hold_v_d     = 1'b0;
-        end
+                     ld_valid_fu_i;
+`endif
+    wire ld_vld_w1 = hold_emit ? 1'b1 :
+                     (wait_miss & ld_match) ? 1'b0 :
+                     (idle_ld_pre | b0_ld_hit_q | b1_ld_hit) ? ld_ex_fu_i.valid :
+`ifdef G6LC_MUT_ZICCLSM_TID_SWALLOW
+                     ((st_b0a | st_b0w | st_b1a | st_b1w) ? 1'b0 : ld_valid_fu_i);
+`else
+                     ld_valid_fu_i;
+`endif
+`ifdef G6LC_MUT_ZICCLSM_TID_SWALLOW
+    assign ld_valid_o = wait_miss ? 1'b0 : (op_wraps_fast ? ld_vld_w1 : ld_vld_w0);
+`else
+    assign ld_valid_o = op_wraps_fast ? ld_vld_w1 : ld_vld_w0;
+`endif
+
+    // Store completion owner
+    always_comb begin : p_st_out
+      st_valid_o  = st_valid_fu_i;
+      st_result_o = st_result_fu_i;
+      st_ex_o     = st_ex_fu_i;
+      st_tid_o    = st_tid_fu_i;
+
+`ifdef G6LC_MUT_ZICCLSM_TID_SWALLOW
+      if (st_b0a || st_b0w || st_b1a || st_b1w) st_valid_o = 1'b0;
+`endif
+      if (b0_st_hit) begin
+        st_valid_o = st_ex_fu_i.valid;
+      end else if (b1_st_hit) begin
+        st_valid_o  = 1'b1;
+        st_result_o = orig_q.data;
+        st_ex_o     = st_ex_fu_i;
+        st_tid_o    = orig_q.trans_id;
+      end
+
+      if (wait_miss) begin
+`ifdef G6LC_MUT_ZICCLSM_TID_SWALLOW
+        st_valid_o = 1'b0;
+`else
         if (st_match) st_valid_o = 1'b0;
 `endif
-        pop_ld_byp_o   = is_load;
-        pop_st_byp_o   = !is_load;
-      end
-
-      if (flush_i) begin
-        state_d      = IDLE;
-        hold_v_d     = 1'b0;
-        ctrl_o.valid = 1'b0;
-        // Do not mask ld_valid_o/st_valid_o here. They are completion facts
-        // for entries already presented to the scoreboard; the exception or
-        // commit event they expose can itself be the same-cycle flush cause.
-        // Masking them closes a zero-delay controller/writeback loop. Dead
-        // speculative state is still killed through ctrl_o.valid, the pop
-        // strobes, replay, hold_v_d and the pipeline/queue flush edges.
-        pop_ld_byp_o = 1'b0;
-        pop_st_byp_o = 1'b0;
-        ld_replay_o  = 1'b0;
       end
     end
+
+    // Compact 2-hop state_d & pop_*_byp_o owner (<16 FO4!)
+    wire idle_go_act = split_fsm_go;
+    wire idle_ld_rep = idle_go_act & (ctrl_i.fu == LOAD) & lu_replay_fu_i;
+    wire state_e idle_when_wrap =
+        (ctrl_i.fu == STORE) ? (st_match_idle ? (st_ex_fu_i.valid ? IDLE : B1_ACTIVE)
+                                              : (pop_st_fu_i ? B0_WAIT : B0_ACTIVE)) :
+        lu_replay_fu_i       ? IDLE :
+        ld_match_idle        ? (ld_ex_fu_i.valid ? IDLE : B1_ACTIVE) :
+        pop_ld_fu_i          ? B0_WAIT : B0_ACTIVE;
+
+    wire state_e b0a_ld_next = lu_replay_fu_i ? IDLE :
+                               ld_match       ? (ld_ex_fu_i.valid ? IDLE : B1_ACTIVE) :
+                               pop_ld_fu_i    ? B0_WAIT : B0_ACTIVE;
+    wire state_e b0a_st_next = st_match       ? (st_ex_fu_i.valid ? IDLE : B1_ACTIVE) :
+                               pop_st_fu_i    ? B0_WAIT : B0_ACTIVE;
+
+    always_comb begin : p_fsm_state
+      unique case (state_q)
+        IDLE:      state_d = (split_base_ok & ~unchk_ld_blk & op_wraps_fast) ? idle_when_wrap : IDLE;
+        B0_ACTIVE: state_d = is_load ? b0a_ld_next : b0a_st_next;
+        B0_WAIT:   state_d = is_load ? (ld_match ? (ld_ex_fu_i.valid ? IDLE : B1_ACTIVE) : B0_WAIT)
+                                     : (st_match ? (st_ex_fu_i.valid ? IDLE : B1_ACTIVE) : B0_WAIT);
+        B1_ACTIVE: state_d = is_load ? ((lu_replay_fu_i | ld_match) ? IDLE : (pop_ld_fu_i ? B1_WAIT : B1_ACTIVE))
+                                     : (st_match ? IDLE : (pop_st_fu_i ? B1_WAIT : B1_ACTIVE));
+        B1_WAIT:   state_d = (st_match | ld_match) ? IDLE : B1_WAIT;
+        default:   state_d = IDLE;
+      endcase
+      if (flush_i || wait_miss) state_d = IDLE;
+    end
+
+    wire idle_pop_ld_wrap = unchk_ld_blk ? (ctrl_i.fu == LOAD)
+                                         : (((ctrl_i.fu == LOAD) & lu_replay_fu_i) |
+                                            (ld_match_idle & ld_ex_fu_i.valid));
+    wire idle_pop_st_wrap = unchk_ld_blk ? (ctrl_i.fu == STORE)
+                                         : (st_match_idle & st_ex_fu_i.valid);
+    wire non_idle_pop_ld = st_b0a ? (b0a_ld_rep | (ld_match & ld_ex_fu_i.valid)) :
+                           st_b0w ? (ld_match & ld_ex_fu_i.valid) :
+                           st_b1a ? (b1a_ld_rep | ld_match) :
+                           st_b1w ? ld_match : pop_ld_fu_i;
+    wire non_idle_pop_st = (st_b0a | st_b0w) ? (st_match & st_ex_fu_i.valid) :
+                           (st_b1a | st_b1w) ? st_match : pop_st_fu_i;
+
+    assign pop_ld_byp_o = flush_i ? 1'b0 :
+                          wait_miss ? is_load :
+                          st_idle ? (~hold_v_q & ((split_base_ok & op_wraps_fast) ? idle_pop_ld_wrap : pop_ld_fu_i)) :
+                                    non_idle_pop_ld;
+    assign pop_st_byp_o = flush_i ? 1'b0 :
+                          wait_miss ? ~is_load :
+                          st_idle ? (~hold_v_q & ((split_base_ok & op_wraps_fast) ? idle_pop_st_wrap : pop_st_fu_i)) :
+                                    non_idle_pop_st;
 
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin

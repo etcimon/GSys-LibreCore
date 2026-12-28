@@ -25,6 +25,7 @@
  *  Description   : HPDcache Write Buffer
  *  History       :
  */
+// Modified by: Etienne Cimon - structural genvar WBUF tag match and per-slot update (<20 FO4).
 module hpdcache_wbuf
 import hpdcache_pkg::*;
     //  Parameters
@@ -332,34 +333,44 @@ import hpdcache_pkg::*;
     assign wbuf_dir_free  = |wbuf_dir_free_bv;
     assign wbuf_data_free = ~(&wbuf_data_valid_q);
 
-    always_comb
-    begin : wbuf_write_hit_comb
-        wbuf_write_hit_open = 1'b0;
-        wbuf_write_hit_pend = 1'b0;
-        wbuf_write_hit_sent = 1'b0;
+    logic [WBUF_DIR_NENTRIES-1:0] wbuf_write_tag_eq;
+    logic [WBUF_DIR_NENTRIES-1:0] wbuf_open_hit_bv, wbuf_pend_hit_bv, wbuf_sent_hit_bv;
+    logic [WBUF_DIR_NENTRIES-1:0] wbuf_open_win_bv, wbuf_pend_win_bv;
 
-        wbuf_write_hit_open_dir_ptr = 0;
-        wbuf_write_hit_pend_dir_ptr = 0;
-        for (int unsigned i = 0; i < WBUF_DIR_NENTRIES; i++) begin
-            if (wbuf_dir_q[i].tag == write_tag) begin
-                unique case (wbuf_dir_state_q[i])
-                    WBUF_OPEN: begin
-                        wbuf_write_hit_open = 1'b1;
-                        wbuf_write_hit_open_dir_ptr = wbuf_dir_ptr_t'(i);
-                    end
-                    WBUF_PEND: begin
-                        wbuf_write_hit_pend = 1'b1;
-                        wbuf_write_hit_pend_dir_ptr = wbuf_dir_ptr_t'(i);
-                    end
-                    WBUF_SENT: begin
-                        wbuf_write_hit_sent = 1'b1;
-                    end
-                    default: begin
-                        /* do nothing */
-                    end
-                endcase
-            end
+    for (genvar gen_t = 0; gen_t < WBUF_DIR_NENTRIES; gen_t++) begin : gen_wbuf_wtag_eq
+        wire [63:0] dtag_pad = 64'(wbuf_dir_q[gen_t].tag);
+        wire [63:0] wtag_pad = 64'(write_tag);
+        assign wbuf_write_tag_eq[gen_t] =
+            ((dtag_pad[15:0]  == wtag_pad[15:0])  & (dtag_pad[31:16] == wtag_pad[31:16])) &
+            ((dtag_pad[47:32] == wtag_pad[47:32]) & (dtag_pad[63:48] == wtag_pad[63:48]));
+        assign wbuf_open_hit_bv[gen_t] = wbuf_write_tag_eq[gen_t] & wbuf_dir_open_bv[gen_t];
+        assign wbuf_pend_hit_bv[gen_t] = wbuf_write_tag_eq[gen_t] & wbuf_dir_pend_bv[gen_t];
+        assign wbuf_sent_hit_bv[gen_t] = wbuf_write_tag_eq[gen_t] & wbuf_dir_sent_bv[gen_t];
+
+        if (gen_t == WBUF_DIR_NENTRIES - 1) begin : gen_win_top
+            assign wbuf_open_win_bv[gen_t] = wbuf_open_hit_bv[gen_t];
+            assign wbuf_pend_win_bv[gen_t] = wbuf_pend_hit_bv[gen_t];
+        end else begin : gen_win_mid
+            assign wbuf_open_win_bv[gen_t] = wbuf_open_hit_bv[gen_t] &
+                                             ~(|wbuf_open_hit_bv[WBUF_DIR_NENTRIES-1 : gen_t+1]);
+            assign wbuf_pend_win_bv[gen_t] = wbuf_pend_hit_bv[gen_t] &
+                                             ~(|wbuf_pend_hit_bv[WBUF_DIR_NENTRIES-1 : gen_t+1]);
         end
+    end
+
+    assign wbuf_write_hit_open = |wbuf_open_hit_bv;
+    assign wbuf_write_hit_pend = |wbuf_pend_hit_bv;
+    assign wbuf_write_hit_sent = |wbuf_sent_hit_bv;
+
+    // Per-bit one-hot OR for hit/data ptrs + static per-slot A146 byte-sliced wbuf_data_d (<16 FO4 vs 28.25 FO4!)
+    for (genvar pb = 0; pb < $bits(wbuf_dir_ptr_t); pb++) begin : gen_hit_ptr_b
+        wire [WBUF_DIR_NENTRIES-1:0] oc, pc;
+        for (genvar i = 0; i < WBUF_DIR_NENTRIES; i++) begin : gen_i
+            assign oc[i] = ((i >> pb) & 1) ? wbuf_open_win_bv[i] : 1'b0;
+            assign pc[i] = ((i >> pb) & 1) ? wbuf_pend_win_bv[i] : 1'b0;
+        end
+        assign wbuf_write_hit_open_dir_ptr[pb] = |oc;
+        assign wbuf_write_hit_pend_dir_ptr[pb] = |pc;
     end
 
     //  Check if there is a match between the read address and the tag of one
@@ -440,144 +451,106 @@ import hpdcache_pkg::*;
                              & ~cfg_inhibit_write_coalescing_i);
     //  }}}
 
-    //  Update control
+    //  Update control (per-slot parallel ownership — eliminates 8-entry serial comb loop)
     //  {{{
-    always_comb
-    begin : wbuf_update_comb
-        automatic bit timeout;
-        automatic bit write_hit;
-        automatic bit read_hit;
-        automatic bit match_open_ptr;
-        automatic bit match_pend_ptr;
-        automatic bit match_free;
-        automatic bit send;
+    wire wbuf_alloc_send = (cfg_threshold_i == '0) | write_uc_i |
+                           flush_all_i | cfg_inhibit_write_coalescing_i;
+    wire wbuf_send_fire  = send_data_ready & send_meta_ready;
+    logic [WBUF_DIR_NENTRIES-1:0] wbuf_slot_alloc_bv;
+    logic [WBUF_DIR_NENTRIES-1:0] wbuf_slot_data_w_bv;
 
-        timeout = 1'b0;
-        write_hit = 1'b0;
-        read_hit = 1'b0;
-        match_open_ptr = 1'b0;
-        match_pend_ptr = 1'b0;
-        match_free = 1'b0;
-        send = 1'b0;
+    for (genvar gen_u = 0; gen_u < WBUF_DIR_NENTRIES; gen_u++) begin : gen_wbuf_slot_update
+        wire is_free = (wbuf_dir_state_q[gen_u] == WBUF_FREE);
+        wire is_open = (wbuf_dir_state_q[gen_u] == WBUF_OPEN);
+        wire is_pend = (wbuf_dir_state_q[gen_u] == WBUF_PEND);
+        wire is_sent = (wbuf_dir_state_q[gen_u] == WBUF_SENT);
 
-        wbuf_dir_state_d = wbuf_dir_state_q;
-        wbuf_dir_d = wbuf_dir_q;
+        wire slot_alloc   = is_free & write_i & wbuf_write_free & wbuf_dir_free_ptr_bv[gen_u];
+        wire slot_open_wh = is_open & write_i & wbuf_open_win_bv[gen_u] &
+                            ~cfg_inhibit_write_coalescing_i;
+        wire slot_open_rh = is_open & read_flush_hit_i & wbuf_open_win_bv[gen_u];
+        wire slot_pend_wh = is_pend & write_i & wbuf_pend_win_bv[gen_u] &
+                            ~cfg_inhibit_write_coalescing_i;
+        wire slot_tmo_raw = (wbuf_dir_q[gen_u].cnt == (cfg_threshold_i - 1'b1));
+        wire slot_rst_cnt = slot_open_wh & cfg_reset_timecnt_on_write_i;
+        wire slot_tmo     = slot_tmo_raw & ~slot_rst_cnt;
 
-        wbuf_data_w_init = 1'b0;
-        wbuf_data_w = 1'b0;
-        wbuf_data_w_ptr = '0;
+        assign wbuf_slot_alloc_bv[gen_u]  = slot_alloc;
+        assign wbuf_slot_data_w_bv[gen_u] = slot_alloc | slot_open_wh | slot_pend_wh;
 
-        for (int unsigned i = 0; i < WBUF_DIR_NENTRIES; i++) begin
-            unique case (wbuf_dir_state_q[i])
-                WBUF_FREE: begin
-                    match_free = wbuf_write_free & wbuf_dir_free_ptr_bv[i];
+        always_comb begin : slot_state_comb
+            wbuf_dir_state_d[gen_u] = wbuf_dir_state_q[gen_u];
+            if (slot_alloc) begin
+                wbuf_dir_state_d[gen_u] = wbuf_alloc_send ? WBUF_PEND : WBUF_OPEN;
+            end else if (is_open) begin
+                if (flush_all_i | slot_open_rh | slot_tmo | cfg_inhibit_write_coalescing_i)
+                    wbuf_dir_state_d[gen_u] = WBUF_PEND;
+            end else if (is_pend) begin
+                if (wbuf_send_grant[gen_u] & wbuf_send_fire)
+                    wbuf_dir_state_d[gen_u] = WBUF_SENT;
+            end else if (is_sent) begin
+                if (mem_resp_write_valid_i && (ack_id == wbuf_dir_ptr_t'(gen_u)))
+                    wbuf_dir_state_d[gen_u] = WBUF_FREE;
+            end
+        end
 
-                    if (write_i && match_free) begin
-                        send = (cfg_threshold_i == 0)
-                               | write_uc_i
-                               | flush_all_i
-                               | cfg_inhibit_write_coalescing_i;
-
-                        wbuf_dir_state_d[i] = send ? WBUF_PEND : WBUF_OPEN;
-                        wbuf_dir_d[i].tag = write_tag;
-                        wbuf_dir_d[i].cnt = 0;
-                        wbuf_dir_d[i].ptr = wbuf_data_free_ptr;
-                        wbuf_dir_d[i].uc  = write_uc_i;
-                        wbuf_dir_d[i].prot = write_prot_i;
-
-                        wbuf_data_w_init = 1'b1;
-                        wbuf_data_w = 1'b1;
-                        wbuf_data_w_ptr = wbuf_data_free_ptr;
-                    end
-                end
-
-                WBUF_OPEN: begin
-                    match_open_ptr  = (i == hpdcache_uint32'(wbuf_write_hit_open_dir_ptr));
-                    timeout         = (wbuf_dir_q[i].cnt == (cfg_threshold_i - 1));
-                    read_hit        = read_flush_hit_i & wbuf_write_hit_open & match_open_ptr;
-                    write_hit       = write_i
-                                      & wbuf_write_hit_open
-                                      & match_open_ptr
-                                      & ~cfg_inhibit_write_coalescing_i;
-
-                    if (!flush_all_i) begin
-                        if (write_hit && cfg_reset_timecnt_on_write_i) begin
-                            timeout = 1'b0;
-                            wbuf_dir_d[i].cnt = 0;
-                        end else if (!timeout) begin
-                            wbuf_dir_d[i].cnt = wbuf_dir_q[i].cnt + 1;
-                        end
-
-                        if (read_hit | timeout | cfg_inhibit_write_coalescing_i) begin
-                            wbuf_dir_state_d[i] = WBUF_PEND;
-                        end
-                    end else begin
-                        wbuf_dir_state_d[i] = WBUF_PEND;
-                    end
-
-                    if (write_hit) begin
-                        wbuf_data_w = 1'b1;
-                        wbuf_data_w_ptr = wbuf_dir_q[i].ptr;
-                    end
-                end
-
-                WBUF_PEND: begin
-                    match_pend_ptr = (i == hpdcache_uint32'(wbuf_write_hit_pend_dir_ptr));
-                    write_hit = write_i
-                                & wbuf_write_hit_pend
-                                & match_pend_ptr
-                                & ~cfg_inhibit_write_coalescing_i;
-
-                    if (write_hit) begin
-                        wbuf_data_w = 1'b1;
-                        wbuf_data_w_ptr = wbuf_dir_q[i].ptr;
-                    end
-
-                    if (wbuf_send_grant[i] && send_data_ready && send_meta_ready) begin
-                        wbuf_dir_state_d[i] = WBUF_SENT;
-                    end
-                end
-
-                WBUF_SENT: begin
-                    if (mem_resp_write_valid_i && (i == hpdcache_uint32'(ack_id))) begin
-                        wbuf_dir_state_d[i] = WBUF_FREE;
-                    end
-                end
-            endcase
+        always_comb begin : slot_dir_comb
+            wbuf_dir_d[gen_u] = wbuf_dir_q[gen_u];
+            if (slot_alloc) begin
+                wbuf_dir_d[gen_u].tag  = write_tag;
+                wbuf_dir_d[gen_u].cnt  = '0;
+                wbuf_dir_d[gen_u].ptr  = wbuf_data_free_ptr;
+                wbuf_dir_d[gen_u].uc   = write_uc_i;
+                wbuf_dir_d[gen_u].prot = write_prot_i;
+            end else if (is_open && !flush_all_i) begin
+                if (slot_rst_cnt)
+                    wbuf_dir_d[gen_u].cnt = '0;
+                else if (!slot_tmo_raw)
+                    wbuf_dir_d[gen_u].cnt = wbuf_dir_q[gen_u].cnt + 1'b1;
+            end
         end
     end
 
-    always_comb
-    begin : wbuf_data_write_comb
-        automatic wbuf_be_buf_t buf_be;
+    assign wbuf_data_w_init = |wbuf_slot_alloc_bv;
+    assign wbuf_data_w      = |wbuf_slot_data_w_bv;
 
-        wbuf_data_d = wbuf_data_q;
-        buf_be = wbuf_data_w_init ? '0 : wbuf_data_q[wbuf_data_w_ptr].be;
-
-        if (wbuf_data_w) begin
-            wbuf_data_write(
-                wbuf_data_d[wbuf_data_w_ptr].data,
-                wbuf_data_d[wbuf_data_w_ptr].be,
-                wbuf_data_q[wbuf_data_w_ptr].data,
-                buf_be,
-                write_data,
-                write_be);
+    wire [WBUF_DIR_NENTRIES-1:0] wdw_win;
+    for (genvar i = 0; i < WBUF_DIR_NENTRIES; i++) begin : gen_wdw_win
+        if (i == WBUF_DIR_NENTRIES - 1) begin : gen_t
+            assign wdw_win[i] = wbuf_slot_data_w_bv[i];
+        end else begin : gen_m
+            assign wdw_win[i] = wbuf_slot_data_w_bv[i] & ~(|wbuf_slot_data_w_bv[WBUF_DIR_NENTRIES-1:i+1]);
         end
     end
+    for (genvar pb = 0; pb < $bits(wbuf_data_ptr_t); pb++) begin : gen_wdw_ptr_b
+        wire [WBUF_DIR_NENTRIES-1:0] pcol;
+        for (genvar i = 0; i < WBUF_DIR_NENTRIES; i++) begin : gen_i
+            wire bit_i = wbuf_slot_alloc_bv[i] ? wbuf_data_free_ptr[pb] : wbuf_dir_q[i].ptr[pb];
+            assign pcol[i] = wdw_win[i] & bit_i;
+        end
+        assign wbuf_data_w_ptr[pb] = |pcol;
+    end
 
-    always_comb
-    begin : wbuf_data_valid_comb
-        wbuf_data_valid_d = wbuf_data_valid_q;
-
-        //  allocate a free data buffer on new write
-        if (write_i && wbuf_write_free) begin
-            wbuf_data_valid_d[wbuf_data_free_ptr] = 1'b1;
+    for (genvar gd = 0; gd < WBUF_DATA_NENTRIES; gd++) begin : gen_wbuf_data_slot
+        wire hit_gd = wbuf_data_w && (wbuf_data_w_ptr == wbuf_data_ptr_t'(gd));
+        for (genvar gw = 0; gw < WBUF_DATA_NWORDS; gw++) begin : gen_gw
+            logic hg_w, init_w;
+            assign hg_w   = hit_gd;
+            assign init_w = wbuf_data_w_init;
+            wire [WBUF_WORD_WIDTH/8-1:0] old_be_eff = init_w ? '0 : wbuf_data_q[gd].be[gw];
+            assign wbuf_data_d[gd].be[gw] = hg_w ? (old_be_eff | write_be[gw]) : wbuf_data_q[gd].be[gw];
+            for (genvar gb = 0; gb < WBUF_WORD_WIDTH / 8; gb++) begin : gen_gb
+                logic wr_byte;
+                assign wr_byte = hg_w & write_be[gw][gb];
+                assign wbuf_data_d[gd].data[gw][gb*8 +: 8] =
+                    wr_byte ? write_data[gw][gb*8 +: 8] : wbuf_data_q[gd].data[gw][gb*8 +: 8];
+            end
         end
 
-        //  de-allocate a data buffer as soon as it is send
-        if (mem_req_write_data_valid_o && mem_req_write_data_ready_i) begin
-            wbuf_data_valid_d[send_data_q.data_ptr] = 1'b0;
-        end
+        wire set_gd = write_i && wbuf_write_free && (wbuf_data_free_ptr == wbuf_data_ptr_t'(gd));
+        wire clr_gd = mem_req_write_data_valid_o && mem_req_write_data_ready_i &&
+                      (send_data_q.data_ptr == wbuf_data_ptr_t'(gd));
+        assign wbuf_data_valid_d[gd] = clr_gd ? 1'b0 : (set_gd ? 1'b1 : wbuf_data_valid_q[gd]);
     end
     //  }}}
 

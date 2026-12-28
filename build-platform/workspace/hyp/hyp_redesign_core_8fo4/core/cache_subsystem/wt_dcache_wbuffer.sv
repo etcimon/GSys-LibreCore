@@ -1826,7 +1826,7 @@ module wt_dcache_wbuffer
                   !rtrn_tx.nc && !rtrn_inv && rtrn_tx.vld && (|ack_be) &&
                   (fixup_match ||
                    (!(rtrn_wb.checked && (|rtrn_wb.hit_oh)) &&
-                    !chk_hit[rtrn_ptr] &&
+                    !(chk_hit[rtrn_ptr] && (|rd_hit_oh_q)) &&
                     !(VoidKeepEn && !rtrn_checked_mid &&
                       (wr_paddr[31:12] == VoidKeepTag)))) &&
                   (!fixup_full || fixup_match);
@@ -2257,7 +2257,12 @@ module wt_dcache_wbuffer
       assign e_nc     = req_nc;
       assign e_is_ni  = is_ni;
       assign wr_ptr   = (|wbuffer_hit_oh) ? hit_ptr : next_ptr;
-      assign rdy      = (|wbuffer_hit_oh) ? !req_nc : (~full);
+      // Do not coalesce into the slot actively driving miss_req_o so
+      // miss_wdata_o/miss_size_o stay stable across the memory handshake
+      // and the new byte is not silently cleared when miss_ack_i fires.
+      assign rdy      = (|wbuffer_hit_oh)
+                            ? (!req_nc && !(miss_req_o && (hit_ptr == dr_ptr)))
+                            : (~full);
       assign e_accept = e_req && rdy && !ni_conflict;
       assign e_hit_any = |wbuffer_hit_oh;
       assign req_port_o.data_gnt = e_accept;

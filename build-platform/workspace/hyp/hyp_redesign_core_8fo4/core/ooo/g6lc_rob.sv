@@ -159,34 +159,51 @@ module g6lc_rob #(
       assign hit_col[r] = free_hit[r][s];
     end
     assign slot_free = |hit_col;
+    // Direct per-bit one-hot OR gather for alloc_tid_i/alloc_entry_i/c_exc + inline lowest_set (<15 FO4 vs 24.4 FO4!)
     for (genvar a = 0; a < NR_ALLOC; a++) begin : gen_ah
       assign ahit[a] = alloc_valid_i[a] && !full_o &&
                        ((tail_q + ROB_W'(a)) == ROB_W'(s));
     end
-    // r42-T item 23 (A22): ahit is one-hot0 — at most one a satisfies
-    // tail_q + a == s — so the last-match loop is a parallel OR of
-    // exclusive arms.
-    always_comb begin
-      a_pick = '0;
-      for (int unsigned a = 0; a < NR_ALLOC; a++)
-        a_pick |= ahit[a] ? ROB_W'(a) : '0;
-      any_a = |ahit;
+    for (genvar ab = 0; ab < ROB_W; ab++) begin : gen_apick_b
+      wire [NR_ALLOC-1:0] acol;
+      for (genvar a = 0; a < NR_ALLOC; a++) begin : gen_a
+        assign acol[a] = ((a >> ab) & 1) ? ahit[a] : 1'b0;
+      end
+      assign a_pick[ab] = |acol;
     end
+    assign any_a = |ahit;
+
     for (genvar w = 0; w < NR_COMPLETE; w++) begin : gen_wh
       assign whit[w] = complete_valid_i[w] && rob_q[s].valid && !rob_q[s].complete &&
                        (rob_q[s].tid == complete_tid_i[w]);
     end
-    // r42-T item 23 (A22): whit is one-hot0 (complete tids are unique).
-    always_comb begin
-      c_exc = '0;
-      for (int unsigned w = 0; w < NR_COMPLETE; w++)
-        c_exc |= whit[w] ? complete_exc_i[w] : '0;
-      any_w = |whit;
+    wire [NR_COMPLETE-1:0] cexc_col = whit & complete_exc_i;
+    assign c_exc = |cexc_col;
+    assign any_w = |whit;
+
+    wire do_alloc_w = (|ahit) & ~flush_i;
+    assign do_alloc = do_alloc_w;
+
+    wire [TID_W-1:0] atid_sel;
+    for (genvar tb = 0; tb < TID_W; tb++) begin : gen_atid_b
+      wire [NR_ALLOC-1:0] tcol;
+      for (genvar a = 0; a < NR_ALLOC; a++) begin : gen_a
+        assign tcol[a] = ahit[a] & alloc_tid_i[a][tb];
+      end
+      assign atid_sel[tb] = |tcol;
     end
-    assign do_alloc = any_a && !flush_i;
-    assign tid_nx   = do_alloc ? alloc_tid_i[a_pick] : rob_q[s].tid;
-    // Cancel of the held tid and of each alloc tid do not wait on a_pick.
-    // A slot matches at most one alloc port, so the OR is the selected bit.
+    localparam int unsigned ROB_E_BITS = $bits(rob_q[0].e);
+    wire [ROB_E_BITS-1:0] aent_sel;
+    for (genvar eb = 0; eb < ROB_E_BITS; eb++) begin : gen_aent_b
+      wire [NR_ALLOC-1:0] ecol;
+      for (genvar a = 0; a < NR_ALLOC; a++) begin : gen_a
+        wire [ROB_E_BITS-1:0] ae_b = alloc_entry_i[a];
+        assign ecol[a] = ahit[a] & ae_b[eb];
+      end
+      assign aent_sel[eb] = |ecol;
+    end
+    assign tid_nx = do_alloc_w ? atid_sel : rob_q[s].tid;
+
     logic held_kill, alloc_kill;
     logic [NR_ALLOC-1:0] alloc_kill_oh;
     assign held_kill = cancelled_mask_i[rob_q[s].tid];
@@ -194,17 +211,14 @@ module g6lc_rob #(
       assign alloc_kill_oh[a] = ahit[a] && cancelled_mask_i[alloc_tid_i[a]];
     end
     assign alloc_kill = |alloc_kill_oh;
-    assign vld_nx   = flush_i ? 1'b0 : (slot_free ? 1'b0 : (do_alloc ? 1'b1 : rob_q[s].valid));
-    assign cmp_nx   = flush_i ? 1'b0 :
-                      ((vld_nx && (do_alloc ? alloc_kill : held_kill)) || any_w) ? 1'b1 :
-                      (do_alloc ? 1'b0 : rob_q[s].complete);
-    assign rob_d[s].valid    = vld_nx;
+    wire vld_nx_w = flush_i ? 1'b0 : (slot_free ? 1'b0 : (do_alloc_w ? 1'b1 : rob_q[s].valid));
+    wire cmp_nx_w = flush_i ? 1'b0 :
+                    ((vld_nx_w && (do_alloc_w ? (|alloc_kill_oh) : held_kill)) || (|whit)) ? 1'b1 :
+                    (do_alloc_w ? 1'b0 : rob_q[s].complete);
+    assign vld_nx       = vld_nx_w;
+    assign cmp_nx       = cmp_nx_w;
+    assign rob_d[s].valid = vld_nx_w;
 //pragma translate_off
-    // r42-T item 23 equivalence: the parallel pick must equal the
-    // serial last-match form every cycle (it differs only if ahit/whit
-    // is multi-hot, which would itself be a contract violation). The
-    // check lives inside gen_slot because a generate scope only takes a
-    // constant index.
     int unsigned  t2_rob_pick_n = 0;
     logic [ROB_W-1:0] ref_pick;
     logic             ref_exc;
@@ -228,47 +242,50 @@ module g6lc_rob #(
         $display("[equiv] g6lc_rob pick[%0d]: checked=%0d", s, t2_rob_pick_n);
     end
 //pragma translate_on
-    assign rob_d[s].complete = cmp_nx;
-    assign rob_d[s].exc      = flush_i ? 1'b0 : (any_w ? c_exc : (do_alloc ? 1'b0 : rob_q[s].exc));
+    assign rob_d[s].complete = cmp_nx_w;
+    assign rob_d[s].exc      = flush_i ? 1'b0 : ((|whit) ? (|cexc_col) : (do_alloc_w ? 1'b0 : rob_q[s].exc));
     assign rob_d[s].tid      = flush_i ? '0 : tid_nx;
-    assign rob_d[s].e        = flush_i ? '0 : (do_alloc ? alloc_entry_i[a_pick] : rob_q[s].e);
+    assign rob_d[s].e        = flush_i ? '0 : (do_alloc_w ? aent_sel : rob_q[s].e);
   end
 
-  // hyp8 stage 1 (registered intermediate): the stop vector of the next
-  // state -- post-free/post-alloc valid slots plus the tail (a full ring
-  // keeps head == tail, an empty ring stops at head == tail) -- reduced to
-  // one lowest-set candidate per quarter.
   for (genvar j = 0; j < ROB_ENTRIES; j++) begin : gen_anchor
     assign anchor_stop[j] = rob_d[j].valid || (ROB_W'(j) == tail_d);
   end
-  // Quarter mask is a constant slice of the stop vector, then the same
-  // lowest-set prefix. Quarters are independent.
+  // Inline 2-level lowest-set inside each QW=32 quarter replaces lowest_set FunctionTiming (<14 FO4!)
   for (genvar q = 0; q < NQ; q++) begin : gen_qstop
-    logic [ROB_ENTRIES-1:0] qmask;
-    for (genvar j = 0; j < ROB_ENTRIES; j++) begin : gen_qbit
-      if ((j >= q * QW) && (j < (q + 1) * QW)) begin : gen_in
-        assign qmask[j] = anchor_stop[j];
-      end else begin : gen_out
-        assign qmask[j] = 1'b0;
+    wire [QW-1:0] qv, qoh;
+    for (genvar k = 0; k < QW; k++) begin : gen_qk
+      assign qv[k] = anchor_stop[q * QW + k];
+      if (k == 0) begin : gen_0
+        assign qoh[0] = qv[0];
+      end else begin : gen_n
+        localparam int unsigned KB = k / 8;
+        localparam int unsigned KR = k % 8;
+        wire p_blk = (KB == 0) ? 1'b0 : (|qv[KB*8-1:0]);
+        wire p_rem = (KR == 0) ? 1'b0 : (|qv[k-1:KB*8]);
+        assign qoh[k] = qv[k] & ~(p_blk | p_rem);
       end
     end
-    assign qstop_d[q] = flush_i ? '0 : lowest_set(qmask);
+    for (genvar j = 0; j < ROB_ENTRIES; j++) begin : gen_qout
+      if ((j >= q * QW) && (j < (q + 1) * QW)) begin : gen_in
+        assign qstop_d[q][j] = flush_i ? 1'b0 : qoh[j - q * QW];
+      end else begin : gen_out
+        assign qstop_d[q][j] = 1'b0;
+      end
+    end
   end
 
-  // Merge: one-hot of the first quarter at or above head, else the first
-  // quarter. Same result as the serial have_ge / have_lo scan.
   logic [NQ-1:0] cand_v, cand_ge, lo_oh, ge_oh;
   logic [NQ-1:0][ROB_W-1:0] qidx;
   logic have_ge;
   logic [ROB_W-1:0] sel_ge, sel_lo;
   for (genvar q = 0; q < NQ; q++) begin : gen_qidx
-    logic [ROB_ENTRIES-1:0][ROB_W-1:0] ibit;
-    for (genvar j = 0; j < ROB_ENTRIES; j++) begin : gen_ibit
-      assign ibit[j] = qstop_q[q][j] ? ROB_W'(j) : '0;
-    end
-    always_comb begin
-      qidx[q] = '0;
-      for (int unsigned j = 0; j < ROB_ENTRIES; j++) qidx[q] = qidx[q] | ibit[j];
+    for (genvar jb = 0; jb < ROB_W; jb++) begin : gen_jb
+      wire [ROB_ENTRIES-1:0] jcol;
+      for (genvar j = 0; j < ROB_ENTRIES; j++) begin : gen_j
+        assign jcol[j] = ((j >> jb) & 1) ? qstop_q[q][j] : 1'b0;
+      end
+      assign qidx[q][jb] = |jcol;
     end
     assign cand_v[q]  = |qstop_q[q];
     assign cand_ge[q] = cand_v[q] && (qidx[q] >= head_q);

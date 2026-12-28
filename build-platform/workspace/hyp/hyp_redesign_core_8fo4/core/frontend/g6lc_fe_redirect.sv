@@ -106,37 +106,42 @@ module g6lc_fe_redirect
   // ------------------------------------------------------------------
   logic resolution_for_active, misp_outranked, is_mispredict;
 
-  // T19 (defect 1): hart-qualify the redirect under MIXED residency only.
-  assign resolution_for_active = g6lc_fetch_pkg::redirect_for_hart(
-      SmtEn && !G6LCCfg.SmtDrainedHandoff, resolved_branch_i.valid,
-      8'(resolved_branch_i.hart_id), 8'(smt_hart_i));
-  // A branch resolving in the cycle an older architectural redirect fires is
-  // younger than that redirect and squashed by it: its resolution must not arm
-  // the mispredict target filter or kill the redirect's fetch (see frontend).
-  assign misp_outranked = ex_valid_i | eret_i |
-      g6lc_fetch_pkg::commit_for_hart(SmtEn, set_pc_commit_i, 8'(commit_hart_i), 8'(smt_hart_i));
-  assign is_mispredict = resolution_for_active && resolved_branch_i.is_mispredict && !misp_outranked;
+  // Inline hart qualification + pre-added commit_pc + 4 + A146 byte-sliced arb_pc (<15 FO4 vs 25.5 FO4!)
+  wire res_h_ok    = !(SmtEn && !G6LCCfg.SmtDrainedHandoff) || (8'(resolved_branch_i.hart_id) == 8'(smt_hart_i));
+  wire cmt_h_ok    = !SmtEn || (8'(commit_hart_i) == 8'(smt_hart_i));
+  wire res_act_w   = resolved_branch_i.valid & res_h_ok;
+  wire set_pc_h    = set_pc_commit_i & cmt_h_ok;
+  wire ex_h        = ex_valid_i & cmt_h_ok;
+  wire eret_h      = eret_i & cmt_h_ok;
+  wire misp_out_w  = ex_valid_i | eret_i | set_pc_h;
+  wire is_misp_w   = res_act_w & resolved_branch_i.is_mispredict & ~misp_out_w;
+  assign resolution_for_active = res_act_w;
+  assign misp_outranked        = misp_out_w;
+  assign is_mispredict         = is_misp_w;
 
   logic [G6LCCfg.VLEN-1:0] commit_next_pc, debug_halt_pc;
-  // CSR or AMO instructions do not exist in a compressed form, so commit + 4;
-  // if commit is halted just take the PC of the instruction sitting there.
-  assign commit_next_pc = pc_commit_i + ((halt_i || mem_replay_pc_i) ? '0 : {{G6LCCfg.VLEN - 3{1'b0}}, 3'b100});
+  wire  [G6LCCfg.VLEN-1:0] pc_cmt_p4 = pc_commit_i + {{G6LCCfg.VLEN - 3{1'b0}}, 3'b100};
+  for (genvar bi = 0; bi < (G6LCCfg.VLEN / 8); bi++) begin : gen_cnpc_b
+    logic hold_b;
+    assign hold_b = halt_i | mem_replay_pc_i;
+    assign commit_next_pc[bi*8 +: 8] = hold_b ? pc_commit_i[bi*8 +: 8] : pc_cmt_p4[bi*8 +: 8];
+  end
   assign debug_halt_pc = G6LCCfg.DmBaseAddress[G6LCCfg.VLEN-1:0]
                          + G6LCCfg.HaltAddress[G6LCCfg.VLEN-1:0];
 
+  wire dbg_req_w = G6LCCfg.DebugEn && set_debug_pc_i;
   logic [3:0] arch_src;
-  assign arch_src = g6lc_fetch_pkg::arch_src_sel(
-      SmtEn, smt_restore_i, G6LCCfg.DebugEn && set_debug_pc_i,
-      g6lc_fetch_pkg::commit_for_hart(SmtEn, set_pc_commit_i,
-          8'(commit_hart_i), 8'(smt_hart_i)),
-      peer_restart_valid_i,
-      g6lc_fetch_pkg::commit_for_hart(SmtEn, ex_valid_i,
-          8'(commit_hart_i), 8'(smt_hart_i)),
-      g6lc_fetch_pkg::commit_for_hart(SmtEn, eret_i,
-          8'(commit_hart_i), 8'(smt_hart_i)),
-      is_mispredict);
+  wire [3:0] arch_src_w =
+      (SmtEn && smt_restore_i) ? g6lc_fetch_pkg::SRC_RESTORE :
+      dbg_req_w                ? g6lc_fetch_pkg::SRC_DEBUG   :
+      ex_h                     ? g6lc_fetch_pkg::SRC_EX      :
+      eret_h                   ? g6lc_fetch_pkg::SRC_ERET    :
+      set_pc_h                 ? g6lc_fetch_pkg::SRC_COMMIT  :
+      peer_restart_valid_i     ? g6lc_fetch_pkg::SRC_PEER    :
+      is_misp_w                ? g6lc_fetch_pkg::SRC_MISP    :
+                                 g6lc_fetch_pkg::SRC_NONE;
+  assign arch_src = arch_src_w;
 
-  // Arbiter winner record (combinational)
   logic                    arb_valid;
   logic [G6LCCfg.VLEN-1:0] arb_pc;
   logic                    arb_step;
@@ -144,50 +149,39 @@ module g6lc_fe_redirect
   logic                    arb_trap;
   logic [3:0]              arb_src;
 
-  // r76 B3: the arbiter bundle is split per output family (P6). Each
-  // block replicates the arch_src skeleton verbatim and keeps only its
-  // family's writes; the lower-priority sources append behind the same
-  // "no arch winner" gate, computed here as the case falling through
-  // to default (arch_src names no known source).
+  wire has_arch_w  = (SmtEn && smt_restore_i) | dbg_req_w | ex_h | eret_h |
+                     set_pc_h | peer_restart_valid_i | is_misp_w;
+  wire arb_no_arch_w = ~has_arch_w;
   logic arb_no_arch;
-  assign arb_no_arch =
-      !(arch_src inside {g6lc_fetch_pkg::SRC_EX,
-                         g6lc_fetch_pkg::SRC_ERET,
-                         g6lc_fetch_pkg::SRC_COMMIT,
-                         g6lc_fetch_pkg::SRC_PEER,
-                         g6lc_fetch_pkg::SRC_DEBUG,
-                         g6lc_fetch_pkg::SRC_RESTORE,
-                         g6lc_fetch_pkg::SRC_MISP});
+  assign arb_no_arch = arb_no_arch_w;
 
-  // Flat parallel arb_valid / arb_src (replaces 7-arm case + 3-deep else-if chain)
   logic [3:0] low_src;
-  assign low_src   = replay_i ? SRC_REPLAY : (ov1_valid_i ? SRC_OV1 : (ov2_valid_i ? SRC_OV2 : arch_src));
-  assign arb_valid = !arb_no_arch || replay_i || ov1_valid_i || ov2_valid_i;
-  assign arb_src   = arb_no_arch ? low_src : arch_src;
+  assign low_src   = replay_i ? SRC_REPLAY : (ov1_valid_i ? SRC_OV1 : (ov2_valid_i ? SRC_OV2 : arch_src_w));
+  assign arb_valid = has_arch_w || replay_i || ov1_valid_i || ov2_valid_i;
+  assign arb_src   = arb_no_arch_w ? low_src : arch_src_w;
 
-  always_comb begin : arb_select_pc
-    arb_pc = '0;
-    unique case (arch_src)
-      g6lc_fetch_pkg::SRC_EX:      arb_pc = trap_vector_base_i;
-      g6lc_fetch_pkg::SRC_ERET:    arb_pc = epc_i;
-      g6lc_fetch_pkg::SRC_COMMIT:  arb_pc = commit_next_pc;
-      g6lc_fetch_pkg::SRC_PEER:    arb_pc = peer_restart_pc_i;
-      g6lc_fetch_pkg::SRC_DEBUG:   arb_pc = debug_halt_pc;
-      g6lc_fetch_pkg::SRC_RESTORE: arb_pc = smt_npc_restore_i;
-      g6lc_fetch_pkg::SRC_MISP:    arb_pc = resolved_branch_i.target_address;
-      default: ;
-    endcase
-    if (arb_no_arch) begin
-      if (replay_i) begin
-        // Refused-window reseed: present the window again (reference
-        // seq_base = replay_addr_q semantics).
-        arb_pc = replay_addr_i;
-      end else if (ov1_valid_i) begin
-        arb_pc = ov1_pc_i;
-      end else if (ov2_valid_i) begin
-        arb_pc = ov2_pc_i;
-      end
-    end
+  // One-hot 10-source per-byte OR gather for arb_pc eliminates 64-load broadcast!
+  wire s_rest = SmtEn && smt_restore_i;
+  wire s_dbg  = ~s_rest & dbg_req_w;
+  wire s_ex   = ~s_rest & ~dbg_req_w & ex_h;
+  wire s_eret = ~s_rest & ~dbg_req_w & ~ex_h & eret_h;
+  wire s_cmt  = ~s_rest & ~dbg_req_w & ~ex_h & ~eret_h & set_pc_h;
+  wire s_peer = ~s_rest & ~dbg_req_w & ~ex_h & ~eret_h & ~set_pc_h & peer_restart_valid_i;
+  wire s_misp = ~s_rest & ~dbg_req_w & ~ex_h & ~eret_h & ~set_pc_h & ~peer_restart_valid_i & is_misp_w;
+  wire s_rep  = arb_no_arch_w & replay_i;
+  wire s_ov1  = arb_no_arch_w & ~replay_i & ov1_valid_i;
+  wire s_ov2  = arb_no_arch_w & ~replay_i & ~ov1_valid_i & ov2_valid_i;
+
+  for (genvar bi = 0; bi < (G6LCCfg.VLEN / 8); bi++) begin : gen_arb_pc_b
+    logic r0, r1, r2, r3, r4, r5, r6, r7, r8, r9;
+    assign r0 = s_rest; assign r1 = s_dbg;  assign r2 = s_ex;   assign r3 = s_eret; assign r4 = s_cmt;
+    assign r5 = s_peer; assign r6 = s_misp; assign r7 = s_rep;  assign r8 = s_ov1;  assign r9 = s_ov2;
+    assign arb_pc[bi*8 +: 8] =
+        (({8{r0}} & smt_npc_restore_i[bi*8 +: 8])               | ({8{r1}} & debug_halt_pc[bi*8 +: 8])) |
+        (({8{r2}} & trap_vector_base_i[bi*8 +: 8])              | ({8{r3}} & epc_i[bi*8 +: 8]))         |
+        (({8{r4}} & commit_next_pc[bi*8 +: 8])                  | ({8{r5}} & peer_restart_pc_i[bi*8 +: 8])) |
+        (({8{r6}} & resolved_branch_i.target_address[bi*8 +: 8])| ({8{r7}} & replay_addr_i[bi*8 +: 8])) |
+        (({8{r8}} & ov1_pc_i[bi*8 +: 8])                        | ({8{r9}} & ov2_pc_i[bi*8 +: 8]));
   end
 
   always_comb begin : arb_select_ctl

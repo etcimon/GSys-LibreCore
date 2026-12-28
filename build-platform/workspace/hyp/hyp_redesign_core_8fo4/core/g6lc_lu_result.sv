@@ -21,9 +21,17 @@ module g6lc_lu_result
 );
   logic [G6LCCfg.XLEN-1:0] shifted_data;
 
-  // realign as needed
-  // address_offset is just the last three bits of the load address which select the byte address within the word
-  assign shifted_data = load_rdata >> {load_addr_offset, 3'b000};
+  // Constant-shift byte mux replaces 64-bit variable `>>` barrel shifter (<20 FO4)
+  generate
+    if (G6LCCfg.IS_XLEN64) begin : gen_shift64
+      wire [63:0] sh_s0 = load_addr_offset[0] ? {8'h00,  load_rdata[63:8]}  : load_rdata;
+      wire [63:0] sh_s1 = load_addr_offset[1] ? {16'h00, sh_s0[63:16]}      : sh_s0;
+      assign shifted_data = load_addr_offset[2] ? {32'h00, sh_s1[63:32]}    : sh_s1;
+    end else begin : gen_shift32
+      wire [31:0] sh_s0 = load_addr_offset[0] ? {8'h00,  load_rdata[31:8]}  : load_rdata;
+      assign shifted_data = load_addr_offset[1] ? {16'h00, sh_s0[31:16]}    : sh_s0;
+    end
+  endgenerate
 
   // The code here is legacy - from the days before G6LC was Big Endian Capable :)
   /*// result mux (leaner code, but more logic stages.
@@ -57,86 +65,72 @@ module g6lc_lu_result
   end
   */
 
-  // BIG ENDIAN CAPABLE result mux fast
-  logic [G6LCCfg.XLEN-1:0] endian_data;
-
-  // Reversing the order of the Bytes in the data loaded from memory if mbe=1 -> which comes from the CSRregfile meaning the processor is in Big Endian Mode.
-  // If mbe=1 then the processor should treat Data memory as Big Endian. The internals of G6LC are Little endian, so we achieve this by Reversing the Byte Order to Little Endian when it enters the processor through a Load.
-  always_comb begin
-    endian_data = shifted_data;
-    if (mbe_i) begin
-      case (load_operation)
-        LB, LBU, HLV_B, HLV_BU, FLB: begin
-          // If we are just loading a byte, then this needs not be touched
-          endian_data[7:0] = {shifted_data[7:0]};
-        end
-        LH, LHU, HLV_H, HLV_HU, HLVX_HU, FLH: begin
-          endian_data[15:0] = {<<8{shifted_data[15:0]}};
-        end
-        LW, LWU, HLV_W, HLV_WU, HLVX_WU, FLW, AMO_LRW, AMO_SCW, AMO_SWAPW, AMO_ADDW,
-        AMO_ANDW, AMO_ORW, AMO_XORW, AMO_MAXW, AMO_MAXWU, AMO_MINW, AMO_MINWU: begin
-          endian_data[31:0] = {<<8{shifted_data[31:0]}};
-        end
-        default: begin
-          endian_data[G6LCCfg.XLEN-1:0] = {<<8{shifted_data[G6LCCfg.XLEN-1:0]}};
-        end
-      endcase
-    end
-  end
-
-  // result mux fast
-  logic [        (G6LCCfg.XLEN/8)-1:0] rdata_sign_bits;
-  logic [G6LCCfg.XLEN_ALIGN_BYTES-1:0] rdata_offset;
-  logic rdata_sign_bit, rdata_is_signed, rdata_is_fp_signed;
-
-
-  // prepare these signals for faster selection in the next cycle
-  assign rdata_is_signed    =   load_operation inside {g6lc_core_pkg::LW,  g6lc_core_pkg::LH,  g6lc_core_pkg::LB, g6lc_core_pkg::HLV_W, g6lc_core_pkg::HLV_H, g6lc_core_pkg::HLV_B};
-  assign rdata_is_fp_signed =   load_operation inside {g6lc_core_pkg::FLW, g6lc_core_pkg::FLH, g6lc_core_pkg::FLB};
-  // If we are in Big Endian Mode, we don't need to add anything to the address offset to find the byte that contains the sign bit, as it is always the lowest addressed byte that has the sign bit.
-  assign rdata_offset       = ((load_operation inside {g6lc_core_pkg::LW,  g6lc_core_pkg::FLW, g6lc_core_pkg::HLV_W}) && G6LCCfg.IS_XLEN64 && (~mbe_i)) ? load_addr_offset + 3 :
-                                ( load_operation inside {g6lc_core_pkg::LH,  g6lc_core_pkg::FLH, g6lc_core_pkg::HLV_H} && (~mbe_i))                     ? load_addr_offset + 1 :
-                                                                                                                         load_addr_offset;
-
-  for (genvar i = 0; i < (G6LCCfg.XLEN / 8); i++) begin : gen_sign_bits
-    assign rdata_sign_bits[i] = load_rdata[(i+1)*8-1];
-  end
-
-
-  // select correct sign bit in parallel to result shifter above
-  // pull to 0 if unsigned
-  assign rdata_sign_bit = (rdata_is_signed && rdata_sign_bits[rdata_offset]) || (G6LCCfg.FpPresent && rdata_is_fp_signed);
-
-  // result mux
-  always_comb begin
+  // Single-label unique case (log2 exclusive_case_mux) + 2-hop wire mux (<20 FO4)
+  localparam int unsigned NB_LU = G6LCCfg.XLEN / 8;
+  logic [NB_LU-1:0] rdata_sign_bits;
+  logic rdata_sign_bit;
+  logic [7:0] op_fmt;
+  // op_fmt = {is_op_b, is_op_h, is_op_w, is_mbe_w, is_signed, is_fp_signed, add3_op, add1_op}
+  always_comb begin : p_lu_op_fmt
     unique case (load_operation)
-      g6lc_core_pkg::LW, g6lc_core_pkg::LWU, g6lc_core_pkg::HLV_W, g6lc_core_pkg::HLV_WU, g6lc_core_pkg::HLVX_WU:
-      result_o = {{G6LCCfg.XLEN - 32{rdata_sign_bit}}, endian_data[31:0]};
-      g6lc_core_pkg::LH, g6lc_core_pkg::LHU, g6lc_core_pkg::HLV_H, g6lc_core_pkg::HLV_HU, g6lc_core_pkg::HLVX_HU:
-      result_o = {{G6LCCfg.XLEN - 32 + 16{rdata_sign_bit}}, endian_data[15:0]};
-      g6lc_core_pkg::LB, g6lc_core_pkg::LBU, g6lc_core_pkg::HLV_B, g6lc_core_pkg::HLV_BU:
-      result_o = {{G6LCCfg.XLEN - 32 + 24{rdata_sign_bit}}, endian_data[7:0]};
-      default: begin
-        // FLW, FLH and FLB have been defined here in default case to improve Code Coverage
-        if (G6LCCfg.FpPresent) begin
-          unique case (load_operation)
-            g6lc_core_pkg::FLW: begin
-              result_o = {{G6LCCfg.XLEN - 32{rdata_sign_bit}}, endian_data[31:0]};
-            end
-            g6lc_core_pkg::FLH: begin
-              result_o = {{G6LCCfg.XLEN - 32 + 16{rdata_sign_bit}}, endian_data[15:0]};
-            end
-            g6lc_core_pkg::FLB: begin
-              result_o = {{G6LCCfg.XLEN - 32 + 24{rdata_sign_bit}}, endian_data[7:0]};
-            end
-            default: begin
-              result_o = endian_data[G6LCCfg.XLEN-1:0];
-            end
-          endcase
-        end else begin
-          result_o = endian_data[G6LCCfg.XLEN-1:0];
-        end
-      end
+      g6lc_core_pkg::LB:        op_fmt = 8'b1000_1000;
+      g6lc_core_pkg::HLV_B:     op_fmt = 8'b1000_1000;
+      g6lc_core_pkg::LBU:       op_fmt = 8'b1000_0000;
+      g6lc_core_pkg::HLV_BU:    op_fmt = 8'b1000_0000;
+      g6lc_core_pkg::FLB:       op_fmt = {G6LCCfg.FpPresent, 3'b000, 1'b0, G6LCCfg.FpPresent, 2'b00};
+      g6lc_core_pkg::LH:        op_fmt = 8'b0100_1001;
+      g6lc_core_pkg::HLV_H:     op_fmt = 8'b0100_1001;
+      g6lc_core_pkg::LHU:       op_fmt = 8'b0100_0000;
+      g6lc_core_pkg::HLV_HU:    op_fmt = 8'b0100_0000;
+      g6lc_core_pkg::HLVX_HU:   op_fmt = 8'b0100_0000;
+      g6lc_core_pkg::FLH:       op_fmt = {1'b0, G6LCCfg.FpPresent, 2'b00, 1'b0, G6LCCfg.FpPresent, 2'b01};
+      g6lc_core_pkg::LW:        op_fmt = {2'b00, 2'b11, 2'b10, G6LCCfg.IS_XLEN64, 1'b0};
+      g6lc_core_pkg::HLV_W:     op_fmt = {2'b00, 2'b11, 2'b10, G6LCCfg.IS_XLEN64, 1'b0};
+      g6lc_core_pkg::LWU:       op_fmt = 8'b0011_0000;
+      g6lc_core_pkg::HLV_WU:    op_fmt = 8'b0011_0000;
+      g6lc_core_pkg::HLVX_WU:   op_fmt = 8'b0011_0000;
+      g6lc_core_pkg::FLW:       op_fmt = {2'b00, {2{G6LCCfg.FpPresent}}, 1'b0, G6LCCfg.FpPresent, G6LCCfg.IS_XLEN64, 1'b0};
+      g6lc_core_pkg::AMO_LRW:   op_fmt = 8'b0001_0000;
+      g6lc_core_pkg::AMO_SCW:   op_fmt = 8'b0001_0000;
+      g6lc_core_pkg::AMO_SWAPW: op_fmt = 8'b0001_0000;
+      g6lc_core_pkg::AMO_ADDW:  op_fmt = 8'b0001_0000;
+      g6lc_core_pkg::AMO_ANDW:  op_fmt = 8'b0001_0000;
+      g6lc_core_pkg::AMO_ORW:   op_fmt = 8'b0001_0000;
+      g6lc_core_pkg::AMO_XORW:  op_fmt = 8'b0001_0000;
+      g6lc_core_pkg::AMO_MAXW:  op_fmt = 8'b0001_0000;
+      g6lc_core_pkg::AMO_MAXWU: op_fmt = 8'b0001_0000;
+      g6lc_core_pkg::AMO_MINW:  op_fmt = 8'b0001_0000;
+      g6lc_core_pkg::AMO_MINWU: op_fmt = 8'b0001_0000;
+      default:                  op_fmt = 8'b0000_0000;
+    endcase
+  end
+
+  logic [NB_LU-1:0] sbit_p0, sbit_p1, sbit_p3;
+  for (genvar i = 0; i < NB_LU; i++) begin : gen_sign_bits
+    assign rdata_sign_bits[i] = load_rdata[(i+1)*8-1];
+    assign sbit_p0[i]         = load_rdata[(i+1)*8-1];
+    assign sbit_p1[i]         = load_rdata[(((i+1) % NB_LU)+1)*8-1];
+    assign sbit_p3[i]         = load_rdata[(((i+3) % NB_LU)+1)*8-1];
+  end
+  wire chosen_sbit = (!mbe_i & op_fmt[1]) ? sbit_p3[load_addr_offset] :
+                     ((!mbe_i & op_fmt[0]) ? sbit_p1[load_addr_offset] : sbit_p0[load_addr_offset]);
+  assign rdata_sign_bit = (op_fmt[3] & chosen_sbit) | (G6LCCfg.FpPresent & op_fmt[2]);
+
+  logic [G6LCCfg.XLEN-1:0] d_swapped;
+  for (genvar b = 0; b < NB_LU; b++) begin : gen_d_swap_bytes
+    assign d_swapped[8*b +: 8] = shifted_data[8*(NB_LU - 1 - b) +: 8];
+  end
+  wire [15:0] h_val = mbe_i ? {shifted_data[7:0], shifted_data[15:8]} : shifted_data[15:0];
+  wire [31:0] w_val = mbe_i ? {shifted_data[7:0], shifted_data[15:8], shifted_data[23:16], shifted_data[31:24]}
+                            : shifted_data[31:0];
+
+  always_comb begin : p_lu_res_mux
+    unique casez (op_fmt[7:4])
+      4'b1???: result_o = {{G6LCCfg.XLEN - 8{rdata_sign_bit}},  shifted_data[7:0]};
+      4'b01??: result_o = {{G6LCCfg.XLEN - 16{rdata_sign_bit}}, h_val};
+      4'b001?: result_o = {{G6LCCfg.XLEN - 32{rdata_sign_bit}}, w_val};
+      4'b0001: result_o = mbe_i ? {shifted_data[G6LCCfg.XLEN-1:32], w_val} : shifted_data;
+      default: result_o = mbe_i ? d_swapped : shifted_data;
     endcase
   end
   // end BIG ENDIAN CAPABLE result mux fast

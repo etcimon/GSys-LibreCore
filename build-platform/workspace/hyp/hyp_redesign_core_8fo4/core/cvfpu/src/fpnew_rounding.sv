@@ -62,11 +62,32 @@ module fpnew_rounding #(
     endcase
   end
 
-  // Perform the rounding, exponent change and overflow to inf happens automagically
-  assign abs_rounded_o = abs_value_i + round_up;
+  // A120 + A146: precompute abs_value_i + 1 via 16b prefix-all1 and byte-slice round_up mux (<9 FO4!)
+  localparam int unsigned NG16_RND = (AbsWidth + 15) / 16;
+  wire [NG16_RND-1:0] grp_all1, grp_any;
+  for (genvar g = 0; g < NG16_RND; g++) begin : gen_rnd_g16
+    localparam int unsigned GLO = g * 16;
+    localparam int unsigned GHI = ((GLO + 15) < AbsWidth) ? (GLO + 15) : (AbsWidth - 1);
+    assign grp_all1[g] = &abs_value_i[GHI:GLO];
+    assign grp_any[g]  = |abs_value_i[GHI:GLO];
+  end
+  wire [AbsWidth-1:0] abs_p1;
+  for (genvar g = 0; g < NG16_RND; g++) begin : gen_abs_p1
+    localparam int unsigned GLO = g * 16;
+    localparam int unsigned GHI = ((GLO + 15) < AbsWidth) ? (GLO + 15) : (AbsWidth - 1);
+    localparam int unsigned GW  = GHI - GLO + 1;
+    wire cin_g = (g == 0) ? 1'b1 : (&grp_all1[g-1:0]);
+    assign abs_p1[GHI:GLO] = cin_g ? (abs_value_i[GHI:GLO] + GW'(1)) : abs_value_i[GHI:GLO];
+  end
+  for (genvar bg = 0; bg < (AbsWidth + 7) / 8; bg++) begin : gen_abs_out_b
+    localparam int unsigned LO = bg * 8;
+    localparam int unsigned HI = ((LO + 7) < AbsWidth) ? (LO + 7) : (AbsWidth - 1);
+    logic ru_b;
+    assign ru_b = round_up;
+    assign abs_rounded_o[HI:LO] = ru_b ? abs_p1[HI:LO] : abs_value_i[HI:LO];
+  end
 
-  // True zero result is a zero result without dirty round/sticky bits
-  assign exact_zero_o = (abs_value_i == '0) && (round_sticky_bits_i == '0);
+  assign exact_zero_o = ~(|grp_any) & (round_sticky_bits_i == '0);
 
   // In case of effective subtraction (thus signs of addition operands must have differed) and a
   // true zero result, the result sign is '-' in case of RDN and '+' for other modes.

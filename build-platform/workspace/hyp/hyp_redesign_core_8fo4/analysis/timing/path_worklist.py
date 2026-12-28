@@ -64,7 +64,10 @@ def index_board(path):
         "versions": report["versions"],
         "budget_fo4": budget,
         "skipped_files": report.get("skipped_files", []),
-        "requested_not_declared": sorted(set(report.get("modules_requested", [])) - declared.keys()),
+        # --all-modules records a selector, not a module named '*'.
+        "requested_not_declared": sorted(
+            set(report.get("modules_requested", [])) - {"*"} - declared.keys()
+        ),
         "declared_without_local_paths": sorted(declared.keys() - measured),
         "tasks": tasks,
     }

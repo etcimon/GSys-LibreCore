@@ -319,22 +319,21 @@ module g6lc_iq_arb
   // Pair merge + port select over cand_q (cancelled dropped first)
   // ----------------------------------------------------------------------
   // A trans_id already held by a win or pres record is not re-selected.
-  logic [BANKS-1:0][1:0] cand_owned;
+  // Wire-flattened CTL pair merge (eliminates 4 chained assign hops: 23.5 -> <16 FO4!)
+  wire [BANKS-1:0][1:0] cand_owned_w;
   for (genvar b = 0; b < BANKS; b++) begin : gen_own_b
     for (genvar ci = 0; ci < 2; ci++) begin : gen_own_c
-      logic [NPORTS-1:0] ow;
+      wire [NPORTS-1:0] ow;
       for (genvar p = 0; p < NPORTS; p++) begin : gen_own_p
         assign ow[p] = (win_q[p].v && (win_q[p].tid == cand_tid_q[b][ci])) ||
                        (pres_q[p].v && (pres_q[p].tid == cand_tid_q[b][ci]));
       end
-      assign cand_owned[b][ci] = |ow;
+      assign cand_owned_w[b][ci] = |ow;
     end
   end
 
   sel_t [NCAND-1:0] merged;
   // svt-stage: begin CTL
-  // One-bit pair order. No sel_t in this generate. The payload mux is
-  // the next cycle, so both issue ports still grant every cycle.
   for (genvar pr = 0; pr < NPAIR; pr++) begin : gen_ctrl
     localparam int unsigned B0 = pr * 2;
     localparam int unsigned B1 = pr * 2 + 1;
@@ -342,46 +341,27 @@ module g6lc_iq_arb
     localparam int unsigned S01 = B0 * 2 + 1;
     localparam int unsigned S10 = (B1 < BANKS) ? B1 * 2     : 0;
     localparam int unsigned S11 = (B1 < BANKS) ? B1 * 2 + 1 : 0;
-    logic a0_old;
-    logic m1a;
-    logic m1c;
-    logic oh1_0;
-    logic oh1_1;
-    logic oh1_2;
-    logic oh1_3;
-
+    wire [3:0] pv_w;
 `ifdef G6LC_MUT_T3_IQ_ARB
     for (genvar ci = 0; ci < 2; ci++) begin : gen_pv0
-      assign pv_d[pr][ci] = cand_v_q[B0][ci] &&
-          !cancelled_mask_i[cand_tid_q[B0][ci]] && !cand_owned[B0][ci];
-    end
-    for (genvar ci = 0; ci < 2; ci++) begin : gen_pv1
-      assign pv_d[pr][2+ci] = (B1 < BANKS) && cand_v_q[B1][ci] &&
-          !cancelled_mask_i[cand_tid_q[B1][ci]] && !cand_owned[B1][ci];
+      assign pv_w[ci]   = cand_v_q[B0][ci] && !cancelled_mask_i[cand_tid_q[B0][ci]] && !cand_owned_w[B0][ci];
+      assign pv_w[2+ci] = (B1 < BANKS) && cand_v_q[B1][ci] && !cancelled_mask_i[cand_tid_q[B1][ci]] && !cand_owned_w[B1][ci];
     end
 `else
     for (genvar ci = 0; ci < 2; ci++) begin : gen_pv0
-      assign pv_d[pr][ci] = cand_v_q[B0][ci] &&
-          !cand_cancl_q[B0][ci] && !cand_owned[B0][ci];
-    end
-    for (genvar ci = 0; ci < 2; ci++) begin : gen_pv1
-      assign pv_d[pr][2+ci] = (B1 < BANKS) && cand_v_q[B1][ci] &&
-          !cand_cancl_q[B1][ci] && !cand_owned[B1][ci];
+      assign pv_w[ci]   = cand_v_q[B0][ci] && !cand_cancl_q[B0][ci] && !cand_owned_w[B0][ci];
+      assign pv_w[2+ci] = (B1 < BANKS) && cand_v_q[B1][ci] && !cand_cancl_q[B1][ci] && !cand_owned_w[B1][ci];
     end
 `endif
-    assign a0_old = pv_d[pr][0] && (!pv_d[pr][2] || !aq_q[S10][S00]);
-    assign m1a    = pv_d[pr][1] && (!pv_d[pr][2] || !aq_q[S10][S01]);
-    assign m1c    = pv_d[pr][3] && (!pv_d[pr][0] || !aq_q[S00][S11]);
-    assign a0_d[pr]  = a0_old;
-    assign m1a_d[pr] = m1a;
-    assign m1c_d[pr] = m1c;
-    assign oh1_0 = !a0_old && !m1c;
-    assign oh1_1 = a0_old && !m1a;
-    assign oh1_2 = a0_old && m1a;
-    assign oh1_3 = !a0_old && m1c;
-    // {bit3 S11, bit2 S01, bit1 S10, bit0 S00}
-    assign m_oh_d[pr*2]   = {1'b0, 1'b0, !a0_old, a0_old};
-    assign m_oh_d[pr*2+1] = {oh1_3, oh1_2, oh1_1, oh1_0};
+    assign pv_d[pr] = pv_w;
+    wire a0_old = pv_w[0] & (~pv_w[2] | ~aq_q[S10][S00]);
+    wire m1a    = pv_w[1] & (~pv_w[2] | ~aq_q[S10][S01]);
+    wire m1c    = pv_w[3] & (~pv_w[0] | ~aq_q[S00][S11]);
+    assign a0_d[pr]      = a0_old;
+    assign m1a_d[pr]     = m1a;
+    assign m1c_d[pr]     = m1c;
+    assign m_oh_d[pr*2]   = {1'b0, 1'b0, ~a0_old, a0_old};
+    assign m_oh_d[pr*2+1] = {~a0_old & m1c, a0_old & m1a, a0_old & ~m1a, ~a0_old & ~m1c};
   end
   // svt-stage: end CTL
   // svt-stage: class CTL decision
@@ -473,13 +453,23 @@ module g6lc_iq_arb
   // win_v=1, take_kill=0, res_block=0 and the commit head never issued
   // (Linux at percpu init, 2000-cycle hang dump). The record below is
   // additionally only recorded for a real winner (win_kill_regs).
+  // Precompute per-merged-candidate kill & sticky-match flags BEFORE tournament,
+  // and replace self-indexed wt[l+1] / usedp / fp_taken_p arrays with per-bit column OR!
+  wire [NCAND-1:0] merged_kill_pre, merged_fp_vec;
+  for (genvar c = 0; c < NCAND; c++) begin : gen_mkill_pre
+    assign merged_kill_pre[c] = kill_h[merged[c].bank][merged[c].ci] | mask_any[merged[c].tid];
+    assign merged_fp_vec[c]   = merged[c].fp;
+  end
   for (genvar p = 0; p < NPORTS; p++) begin : gen_wkn
-    assign win_kill_next[p] = kill_h[win[p].bank][win[p].ci] |
-                              mask_any[win[p].tid] |
-                              (win_s_kill[p] && win_v[p] &&
-                               (win[p].tid   == win_s[p].tid) &&
-                               (win[p].bank  == win_s[p].bank) &&
-                               (win[p].entry == win_s[p].entry));
+    wire [NCAND-1:0] same_rec_c;
+    for (genvar c = 0; c < NCAND; c++) begin : gen_sr
+      assign same_rec_c[c] = (merged[c].tid   == win_s[p].tid) &&
+                             (merged[c].bank  == win_s[p].bank) &&
+                             (merged[c].entry == win_s[p].entry);
+    end
+    wire zero_kill = kill_h[0][0] | mask_any[0];
+    assign win_kill_next[p] = (win_v[p] ? (|(win_oh[p] & merged_kill_pre)) : zero_kill) |
+                              (win_s_kill[p] & (|(win_oh[p] & same_rec_c)));
   end
 
   // hyp8: the serial best-scan fold is replaced by per-port compare
@@ -493,7 +483,7 @@ module g6lc_iq_arb
   // hyp8 r7: aold[c][k] = aq_q[slot(c)][slot(k)], both slots a
   // one-hot of four constants. Each term is one AND of two predicates
   // and one matrix bit. No NSLOT-wide reduce, no variable index.
-  logic [NCAND-1:0][NCAND-1:0] aold;
+  wire [NCAND-1:0][NCAND-1:0] aold;
   for (genvar c = 0; c < NCAND; c++) begin : gen_am_r
     for (genvar k = 0; k < NCAND; k++) begin : gen_am_c
       if (k == c) begin : gen_diag
@@ -509,75 +499,56 @@ module g6lc_iq_arb
         localparam int unsigned K01 = K00 + 1;
         localparam int unsigned K10 = ((PK * 2 + 1) < BANKS) ? (PK * 2 + 1) * 2 : 0;
         localparam int unsigned K11 = ((PK * 2 + 1) < BANKS) ? K10 + 1 : 0;
-        // One group per source slot. The four groups do not depend on
-        // each other; the age bit is their OR.
-        logic ag0;
-        logic ag1;
-        logic ag2;
-        logic ag3;
-        assign ag0 =
-            (m_oh_q[c][0] & m_oh_q[k][0] & aq_h[C00][K00]) |
-            (m_oh_q[c][0] & m_oh_q[k][1] & aq_h[C00][K10]) |
-            (m_oh_q[c][0] & m_oh_q[k][2] & aq_h[C00][K01]) |
-            (m_oh_q[c][0] & m_oh_q[k][3] & aq_h[C00][K11]);
-        assign ag1 =
-            (m_oh_q[c][1] & m_oh_q[k][0] & aq_h[C10][K00]) |
-            (m_oh_q[c][1] & m_oh_q[k][1] & aq_h[C10][K10]) |
-            (m_oh_q[c][1] & m_oh_q[k][2] & aq_h[C10][K01]) |
-            (m_oh_q[c][1] & m_oh_q[k][3] & aq_h[C10][K11]);
-        assign ag2 =
-            (m_oh_q[c][2] & m_oh_q[k][0] & aq_h[C01][K00]) |
-            (m_oh_q[c][2] & m_oh_q[k][1] & aq_h[C01][K10]) |
-            (m_oh_q[c][2] & m_oh_q[k][2] & aq_h[C01][K01]) |
-            (m_oh_q[c][2] & m_oh_q[k][3] & aq_h[C01][K11]);
-        assign ag3 =
-            (m_oh_q[c][3] & m_oh_q[k][0] & aq_h[C11][K00]) |
-            (m_oh_q[c][3] & m_oh_q[k][1] & aq_h[C11][K10]) |
-            (m_oh_q[c][3] & m_oh_q[k][2] & aq_h[C11][K01]) |
-            (m_oh_q[c][3] & m_oh_q[k][3] & aq_h[C11][K11]);
-        assign aold[c][k] = ag0 | ag1 | ag2 | ag3;
+        wire [3:0] row_k0 = {aq_h[C00][K11], aq_h[C00][K01], aq_h[C00][K10], aq_h[C00][K00]};
+        wire [3:0] row_k1 = {aq_h[C10][K11], aq_h[C10][K01], aq_h[C10][K10], aq_h[C10][K00]};
+        wire [3:0] row_k2 = {aq_h[C01][K11], aq_h[C01][K01], aq_h[C01][K10], aq_h[C01][K00]};
+        wire [3:0] row_k3 = {aq_h[C11][K11], aq_h[C11][K01], aq_h[C11][K10], aq_h[C11][K00]};
+        assign aold[c][k] = (m_oh_q[c][0] & (|(m_oh_q[k] & row_k0))) |
+                            (m_oh_q[c][1] & (|(m_oh_q[k] & row_k1))) |
+                            (m_oh_q[c][2] & (|(m_oh_q[k] & row_k2))) |
+                            (m_oh_q[c][3] & (|(m_oh_q[k] & row_k3)));
       end
     end
   end
 
-  logic [NPORTS:0][NCAND-1:0] usedp;      // used before port p
-  logic [NPORTS:0]            fp_taken_p;
-  assign usedp[0]     = '0;
-  assign fp_taken_p[0] = 1'b0;
-
-  logic [NPORTS-1:0][NCAND-1:0] elig, win_oh;
+  localparam int unsigned SEL_BITS = $bits(sel_t);
+  wire  [NPORTS-1:0][NCAND-1:0] elig, win_oh;
+  wire  [NPORTS-1:0]            port_won_fp;
   for (genvar p = 0; p < NPORTS; p++) begin : gen_psel
+    wire fp_blk_p = (p == 0) ? 1'b0 : (|port_won_fp[p-1:0]);
     for (genvar c = 0; c < NCAND; c++) begin : gen_ec
-      logic [NCAND-1:0] older_than_c;
-      for (genvar k = 0; k < NCAND; k++) begin : gen_ot
-        assign older_than_c[k] = elig[p][k] && aold[k][c];
-      end
-      assign elig[p][c]   = merged[c].v && !usedp[p][c] &&
-                            !(fp_taken_p[p] && merged[c].fp) &&
-                            !(merged[c].port0 && (p != 0));
-      assign win_oh[p][c] = elig[p][c] && !(|older_than_c);
-    end
-    assign win_v[p] = |win_oh[p];
-    logic [MLEV:0][NCAND-1:0][$bits(sel_t)-1:0] wt;
-    for (genvar c = 0; c < NCAND; c++) begin : gen_wt0
-      assign wt[0][c] = {$bits(sel_t){win_oh[p][c]}} & sel_t'(merged[c]);
-    end
-    for (genvar l = 0; l < MLEV; l++) begin : gen_lvl
-      for (genvar i = 0; i < NCAND; i++) begin : gen_or
-        if (i < ((NCAND + (1 << l) - 1) >> (l + 1))) begin : gen_cmp
-          if ((2 * i + 1) < ((NCAND + (1 << l) - 1) >> l)) begin : gen_pair
-            assign wt[l+1][i] = wt[l][2*i] | wt[l][2*i+1];
-          end else begin : gen_odd
-            assign wt[l+1][i] = wt[l][2*i];
-          end
-        end else begin : gen_pad
-          assign wt[l+1][i] = '0;
+      wire used_before_pc;
+      if (p == 0) begin : gen_u0
+        assign used_before_pc = 1'b0;
+      end else begin : gen_un
+        wire [p-1:0] ucol;
+        for (genvar q = 0; q < p; q++) begin : gen_uq
+          assign ucol[q] = win_oh[q][c];
         end
+        assign used_before_pc = |ucol;
       end
+      wire el_pc = merged[c].v && !used_before_pc &&
+                   !(fp_blk_p && merged[c].fp) &&
+                   !(merged[c].port0 && (p != 0));
+      assign elig[p][c] = el_pc;
+      wire [NCAND-1:0] older_than_c;
+      for (genvar k = 0; k < NCAND; k++) begin : gen_ot
+        assign older_than_c[k] = elig[p][k] & aold[k][c];
+      end
+      assign win_oh[p][c] = el_pc && !(|older_than_c);
     end
-    assign win[p] = sel_t'(wt[MLEV][0]);
-    assign usedp[p+1]     = usedp[p] | win_oh[p];
-    assign fp_taken_p[p+1] = fp_taken_p[p] | (win_v[p] && win[p].fp);
+    assign win_v[p]       = |win_oh[p];
+    assign port_won_fp[p] = |(win_oh[p] & merged_fp_vec);
+    wire [SEL_BITS-1:0] win_bits_p;
+    for (genvar sb = 0; sb < SEL_BITS; sb++) begin : gen_win_bit
+      wire [NCAND-1:0] scol;
+      for (genvar c = 0; c < NCAND; c++) begin : gen_sc
+        wire [SEL_BITS-1:0] mc_b = sel_t'(merged[c]);
+        assign scol[c] = win_oh[p][c] & mc_b[sb];
+      end
+      assign win_bits_p[sb] = |scol;
+    end
+    assign win[p] = sel_t'(win_bits_p);
   end
   // ----------------------------------------------------------------------
   // hyp8 g7: take-time resource gate (WbReserve). Sliding windows, one
@@ -623,111 +594,98 @@ module g6lc_iq_arb
   // cycle" compare terms; the only serial dependence is the take_ok
   // prefix itself (one AND/OR hop per port). The final table next-state
   // ORs every successful reservation's decoded slot in one pass.
-  logic [NPORTS-1:0][RES_WIN-1:0] dec_off;
+  wire  [NPORTS-1:0][RES_WIN-1:0] dec_off;
   logic [NPORTS-1:0]            res_block, gate_ok;
   logic [NPORTS-1:0]            w_flu_tk, w_fpu_tk, w_in_tk;
+  wire  [NPORTS-1:0]            gate_ok_w, take_kill_w, base_gate_ok, no_xalu_ok, xalu_cand, tg_w;
   for (genvar p = 0; p < NPORTS; p++) begin : gen_dec
-    assign dec_off[p] = RES_WIN'(1) << win_s[p].wb_off;
+    assign dec_off[p]      = RES_WIN'(1) << win_s[p].wb_off;
+    assign gate_ok_w[p]    = !(win_s[p].gate[0] && !lsu_ready_i) &&
+                             !(win_s[p].gate[1] && !fpu_ready_i) &&
+                             !(win_s[p].gate[2] && !csr_ready_i) &&
+                             !(win_s[p].gate[3] && !mult_ready_i);
+    assign gate_ok[p]      = gate_ok_w[p];
+    assign take_kill_w[p]  = cancelled_mask_i[win_s[p].tid];
+    assign take_kill[p]    = take_kill_w[p];
+    assign base_gate_ok[p] = !pres_q[p].v && win_s_v[p] && gate_ok_w[p] && !take_kill_w[p];
   end
+
   for (genvar p = 0; p < NPORTS; p++) begin : gen_gate
-    logic blk_in, blk_flu, blk_fpu, blk_xalu, blk_div, blk_dliv;
-    logic flu_self_busy, fpu_self_busy;
-    logic [NPORTS-1:0] ein, eflu, efpu, exalu, ediv;
-    logic [NPORTS-1:0] exalu_rem1, exalu_rem2;
-    // A118: evaluate flop-only window matches in parallel with earlier-port take_grant.
-    assign flu_self_busy = |(flu_wb_q & dec_off[p]);
-    assign fpu_self_busy = |(fpu_wb_q & dec_off[p]);
-    for (genvar q = 0; q < NPORTS; q++) begin : gen_earl
-      if (q < p) begin : gen_q
-        logic same_off_qp, q_flu_hit, q_fpu_hit;
-        assign same_off_qp = (win_s[q].wb_off == win_s[p].wb_off);
-        assign q_flu_hit   = eff_flu[q] && same_off_qp;
-        assign q_fpu_hit   = eff_fpu[q] && same_off_qp;
-        // r47: only a granted take reserves -- a killed winner must not
-        // consume an earlier-port slot on the way out.
-        assign ein[q]   = take_grant[q] && eff_in[q];
-        assign eflu[q]  = take_grant[q] && q_flu_hit;
-        assign efpu[q]  = take_grant[q] && q_fpu_hit;
-        assign exalu[q] = take_grant[q] && alu2_p[q];
-        assign ediv[q]  = take_grant[q] && eff_flu[q];
-      end else begin : gen_nq
-        assign ein[q]   = 1'b0;
-        assign eflu[q]  = 1'b0;
-        assign efpu[q]  = 1'b0;
-        assign exalu[q] = 1'b0;
-        assign ediv[q]  = 1'b0;
+    wire flu_self_busy = |(flu_wb_q & dec_off[p]);
+    wire fpu_self_busy = |(fpu_wb_q & dec_off[p]);
+    wire self_any_blk  = (eff_in[p]    & flu_in_q[KIN])  |
+                         (eff_flu[p]   & flu_self_busy)  |
+                         (eff_fpu[p]   & fpu_self_busy)  |
+                         (win_s[p].div & ((|flu_wb_q) | div_live_q)) |
+                         (div_live_q   & (eff_in[p] | eff_flu[p]));
+
+    wire earl_non_xalu_blk;
+    if (p == 0) begin : gen_e0
+      assign earl_non_xalu_blk = 1'b0;
+    end else begin : gen_en
+      wire [p-1:0] ein, eflu, efpu, ediv;
+      for (genvar q = 0; q < p; q++) begin : gen_q
+        wire same_off_qp = (win_s[q].wb_off == win_s[p].wb_off);
+        assign ein[q]  = tg_w[q] & eff_in[q];
+        assign eflu[q] = tg_w[q] & eff_flu[q] & same_off_qp;
+        assign efpu[q] = tg_w[q] & eff_fpu[q] & same_off_qp;
+        assign ediv[q] = tg_w[q] & eff_flu[q];
       end
+      assign earl_non_xalu_blk = (eff_in[p]    & (|ein))  |
+                                 (eff_flu[p]   & (|eflu)) |
+                                 (eff_fpu[p]   & (|efpu)) |
+                                 (win_s[p].div & (|ediv));
     end
-    // MultiAluWbEn provides 3 dedicated low-ALU pipes/WB ports (ALU2..ALU4):
-    // block only when >=3 earlier ports already claimed an xalu slot.
-    assign exalu_rem1 = exalu & (exalu - 1'b1);
-    assign exalu_rem2 = exalu_rem1 & (exalu_rem1 - 1'b1);
-    assign blk_xalu = G6LCCfg.MultiAluWbEn && alu2_p[p] && (|exalu_rem2);
-    assign blk_in   = eff_in[p] && (flu_in_q[KIN] || (|ein));
-    assign blk_flu  = eff_flu[p] && (flu_self_busy || (|eflu));
-    assign blk_fpu  = eff_fpu[p] && (fpu_self_busy || (|efpu));
-    assign blk_div  = win_s[p].div && ((|flu_wb_q) || (|ediv) || div_live_q);
-    assign blk_dliv = div_live_q && (eff_in[p] || eff_flu[p]);
-    assign res_block[p] = blk_in | blk_flu | blk_fpu | blk_xalu | blk_div | blk_dliv;
-    assign gate_ok[p]   = !(win_s[p].gate[0] && !lsu_ready_i) &&
-                          !(win_s[p].gate[1] && !fpu_ready_i) &&
-                          !(win_s[p].gate[2] && !csr_ready_i) &&
-                          !(win_s[p].gate[3] && !mult_ready_i);
-    assign take_ok[p] = win_s_v[p] && !res_block[p] && gate_ok[p];
-    // hyp8 r47: a winner whose tid was named by the mask at ANY
-    // sampled cycle since its capture never reaches win_s_v at all
-    // (the accumulate lives in the win_s register) -- the take gate
-    // still reads the live mask for a kill landing in the take cycle
-    // itself. All take-decision consumers (take_v, win_q capture,
-    // w_*_tk -> window masks, div_tk, earlier-port block terms) derive
-    // from this point.
-    assign take_kill[p]  = cancelled_mask_i[win_s[p].tid];
-    assign take_grant[p] = !pres_q[p].v && take_ok[p] && !take_kill[p];
-    assign w_in_tk[p]  = take_grant[p] && eff_in[p];
-    assign w_flu_tk[p] = take_grant[p] && eff_flu[p];
-    assign w_fpu_tk[p] = take_grant[p] && eff_fpu[p];
+    wire nx_ok_p = base_gate_ok[p] & ~self_any_blk & ~earl_non_xalu_blk;
+    assign no_xalu_ok[p] = nx_ok_p;
+    assign xalu_cand[p]  = nx_ok_p & alu2_p[p];
+
+    wire blk_xalu;
+    if (p < 3) begin : gen_bx_lt3
+      assign blk_xalu = 1'b0;
+    end else begin : gen_bx_ge3
+      wire [6:0] xc7 = 7'(xalu_cand) & 7'((1 << p) - 1);
+      wire q03_1 = |xc7[3:0];
+      wire q03_2 = (xc7[0] & xc7[1]) | (xc7[2] & xc7[3]) | ((xc7[0] | xc7[1]) & (xc7[2] | xc7[3]));
+      wire q03_3 = ((xc7[0] & xc7[1]) & (xc7[2] | xc7[3])) | ((xc7[0] | xc7[1]) & (xc7[2] & xc7[3]));
+      wire t46_1 = |xc7[6:4];
+      wire t46_2 = (xc7[4] & xc7[5]) | ((xc7[4] | xc7[5]) & xc7[6]);
+      wire t46_3 = xc7[4] & xc7[5] & xc7[6];
+      assign blk_xalu = G6LCCfg.MultiAluWbEn && alu2_p[p] &&
+                        (q03_3 | t46_3 | (q03_2 & t46_1) | (q03_1 & t46_2));
+    end
+
+    wire res_blk_w = self_any_blk | earl_non_xalu_blk | blk_xalu;
+    assign res_block[p]  = res_blk_w;
+    assign take_ok[p]    = win_s_v[p] & ~res_blk_w & gate_ok_w[p];
+    assign tg_w[p]       = nx_ok_p & ~blk_xalu;
+    assign take_grant[p] = tg_w[p];
+    assign w_in_tk[p]    = tg_w[p] & eff_in[p];
+    assign w_flu_tk[p]   = tg_w[p] & eff_flu[p];
+    assign w_fpu_tk[p]   = tg_w[p] & eff_fpu[p];
   end
   logic [NPORTS-1:0] stall_p, div_tk;
   for (genvar p = 0; p < NPORTS; p++) begin : gen_stall
-    // hyp8 H27: declined ONLY by a reservation slot (the port could
-    // take and every FU ready-gate passed).
-    assign stall_p[p] = win_s_v[p] && res_block[p] && gate_ok[p] &&
-                        !pres_q[p].v;
+    assign stall_p[p] = win_s_v[p] && res_block[p] && gate_ok[p] && !pres_q[p].v;
     assign div_tk[p]  = take_grant[p] && win_s[p].div;
   end
   assign hyp_wb_reserve_stall_o = |stall_p;
   assign div_take = |div_tk;
 
-  // IqGrantWake: grant-time early-wake. grant_ewk_v_o[p] pulses in the
-  // take_grant cycle itself (combinational off win_s, in parallel with the
-  // take cone -- it does NOT feed back into take_grant, so the 32.91 FO4
-  // critical path is untouched). The op's static ewk flag + prd ride the
-  // same registered select record; dispatch samples them at T=0 and arms
-  // the PRF live-WB bypass ~2 cycles before the normal iqi_early_wake.
-  // All NPORTS lanes are eligible (port 3 is a full ALU lane under
-  // MultiAluWbEn/NrALUs>=4 with its own dedicated WB port).
   for (genvar p = 0; p < NPORTS; p++) begin : gen_grant_ewk
-    assign grant_ewk_v_o[p]   = HypCfg.IqGrantWake &&
-                               take_grant[p] && win_s[p].ewk;
+    assign grant_ewk_v_o[p]   = HypCfg.IqGrantWake && take_grant[p] && win_s[p].ewk;
     assign grant_ewk_prd_o[p] = win_s[p].prd;
   end
-  // Next window images: q register contents OR every taken reservation
-  // (each port contributes at most one decoded bit; disjoint masks ORed).
-  logic [NPORTS-1:0][RES_WIN-1:0] in_mk, flu_mk, fpu_mk;
-  for (genvar p = 0; p < NPORTS; p++) begin : gen_mk
-    assign in_mk[p]  = {RES_WIN{w_in_tk[p]}}  & (RES_WIN'(1) << KIN);
-    assign flu_mk[p] = {RES_WIN{w_flu_tk[p]}} & dec_off[p];
-    assign fpu_mk[p] = {RES_WIN{w_fpu_tk[p]}} & dec_off[p];
-  end
-  always_comb begin : res_next
-    flu_in_next  = flu_in_q;
-    flu_wb_next  = flu_wb_q;
-    fpu_wb_next  = fpu_wb_q;
-    for (int unsigned p = 0; p < NPORTS; p++) begin
-      flu_in_next  = flu_in_next  | in_mk[p];
-      flu_wb_next  = flu_wb_next  | flu_mk[p];
-      fpu_wb_next  = fpu_wb_next  | fpu_mk[p];
+  for (genvar rb = 0; rb < RES_WIN; rb++) begin : gen_res_next_b
+    wire [NPORTS-1:0] cin, cflu, cfpu;
+    for (genvar p = 0; p < NPORTS; p++) begin : gen_c
+      assign cin[p]  = (rb == KIN) ? (tg_w[p] & eff_in[p]) : 1'b0;
+      assign cflu[p] = tg_w[p] & eff_flu[p] & dec_off[p][rb];
+      assign cfpu[p] = tg_w[p] & eff_fpu[p] & dec_off[p][rb];
     end
+    assign flu_in_next[rb] = flu_in_q[rb] | (|cin);
+    assign flu_wb_next[rb] = flu_wb_q[rb] | (|cflu);
+    assign fpu_wb_next[rb] = fpu_wb_q[rb] | (|cfpu);
   end
 
   // Age tree ends here. Take, stall, and the reservation window read
@@ -825,33 +783,20 @@ module g6lc_iq_arb
     // as separate bundles instead of one shared makespan. The ack
     // dynamic-index writes are per-bank decodes (bank==b compare), the
     // same selects the indexed write produced.
-    always_comb begin
-      issue_valid_o[p] = 1'b0;
-      issue_spec_o[p] = '0;
-      issue_spec_ab_o[p] = '0;
-      issue_ptid_o[p] = '0;
-      issue_sbe_o[p] = '0;
-      issue_orig_o[p] = '0;
-      issue_prd_o[p] = '0;
-      for (int unsigned b = 0; b < BANKS; b++) begin
-        ack_v_o[b][p] = 1'b0;
-        ack_idx_o[b][p] = '0;
-      end
-      // control: valid + ack from the live record's position
-      issue_valid_o[p] = pres_live[p] | win_live[p];
-      for (int unsigned b = 0; b < BANKS; b++) begin
-        ack_v_o[b][p] = issue_ack_i[p] && issue_valid_o[p]
-                        && ((pres_live[p] ? pres_q[p].bank : win_q[p].bank) == b);
-        ack_idx_o[b][p] = ack_v_o[b][p]
-                            ? (pres_live[p] ? pres_q[p].entry : win_q[p].entry)
-                            : '0;
-      end
-      // narrow payload fields: local pres_live copies keep 300b SBE fanout
-      // off issue_spec_o / issue_spec_ab_o / issue_ptid_o / issue_prd_o.
-      issue_spec_o[p]    = pres_live[p] ? pres_q[p].spec    : win_q[p].spec;
-      issue_spec_ab_o[p] = pres_live[p] ? pres_q[p].spec_ab : win_q[p].spec_ab;
-      issue_ptid_o[p]    = pres_live[p] ? pres_q[p].ptid    : win_q[p].ptid;
-      issue_prd_o[p]     = pres_live[p] ? pres_q[p].prd     : pay_prd_i[p];
+    // Split presentation outputs + pre-evaluate flop bank compares (<19 FO4!)
+    wire pl_p = pres_q[p].v && !cancelled_mask_i[pres_q[p].tid];
+    wire wl_p = win_q[p].v  && !cancelled_mask_i[win_q[p].tid];
+    assign issue_valid_o[p]   = pl_p | wl_p;
+    assign issue_spec_o[p]    = pl_p ? pres_q[p].spec    : win_q[p].spec;
+    assign issue_spec_ab_o[p] = pl_p ? pres_q[p].spec_ab : win_q[p].spec_ab;
+    assign issue_ptid_o[p]    = pl_p ? pres_q[p].ptid    : win_q[p].ptid;
+    assign issue_prd_o[p]     = pl_p ? pres_q[p].prd     : pay_prd_i[p];
+    for (genvar b = 0; b < BANKS; b++) begin : gen_ack_out_b
+      wire p_bk = (pres_q[p].bank == BW'(b));
+      wire w_bk = (win_q[p].bank  == BW'(b));
+      wire av_bp = issue_ack_i[p] & (pl_p ? p_bk : (wl_p & w_bk));
+      assign ack_v_o[b][p]   = av_bp;
+      assign ack_idx_o[b][p] = av_bp ? (pl_p ? pres_q[p].entry : win_q[p].entry) : '0;
     end
     // A146: byte-sliced payload muxes for wide issue_sbe_o and issue_orig_o
     // (removes 20.3-FO4 >64-load broadcast on pres_live[p]).
@@ -873,31 +818,15 @@ module g6lc_iq_arb
       assign issue_orig_o[p][bi*8 +: 8] = pl_o ? pres_q[p].orig[bi*8 +: 8] : pay_orig_i[p][bi*8 +: 8];
     end
 
-    always_comb begin
-      for (int unsigned b = 0; b < BANKS; b++) begin
-        take_v_o[b][p] = 1'b0;
-        take_cand_o[b][p] = 1'b0;
-        take_idx_o[b][p] = '0;
-      end
-      pay_bank_o[p] = '0;
-      pay_entry_o[p] = '0;
-      // Select for the NEXT presentation whenever no held record owns the
-      // port: win_q is either empty, being acknowledged, or about to move
-      // into pres_q, so the port never loses a cycle in steady state.
-      // hyp8 g7: a selected candidate takes only when the resource gate
-      // admits it; a declined candidate simply stays in the cand
-      // registers and is re-evaluated against the next capture.
-      // hyp8 r47: the grant carries the sticky kill terms -- live mask,
-      // mask_q and the C+1 kill_h hop -- so a pulse in any flight cycle
-      // kills the take, not just one coincident with this read.
-      if (take_grant[p]) begin
-        take_v_o[win_s[p].bank][p] = 1'b1;
-        take_cand_o[win_s[p].bank][p] = win_s[p].ci;
-        take_idx_o[win_s[p].bank][p] = win_s[p].entry;
-        pay_bank_o[p] = win_s[p].bank;
-        pay_entry_o[p] = win_s[p].entry;
-      end
+    // Static-LHS bank demux replaces dynamic-LHS `take_v_o[win_s[p].bank][p]` (-7 FO4!)
+    for (genvar b = 0; b < BANKS; b++) begin : gen_take_out_b
+      wire bk_hit = take_grant[p] && (win_s[p].bank == BW'(b));
+      assign take_v_o[b][p]    = bk_hit;
+      assign take_cand_o[b][p] = bk_hit & win_s[p].ci;
+      assign take_idx_o[b][p]  = bk_hit ? win_s[p].entry : '0;
     end
+    assign pay_bank_o[p]  = take_grant[p] ? win_s[p].bank  : '0;
+    assign pay_entry_o[p] = take_grant[p] ? win_s[p].entry : '0;
   end
 
   // Candidate snapshot stays combinational: the tournament still sees

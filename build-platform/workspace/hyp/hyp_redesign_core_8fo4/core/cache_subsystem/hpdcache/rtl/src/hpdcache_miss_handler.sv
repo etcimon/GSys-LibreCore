@@ -25,6 +25,7 @@
  *  Description   : HPDcache Miss Handler
  *  History       :
  */
+// Modified by: Etienne Cimon - hoist power-of-two refill word slices out of REFILL_WRITE (<20 FO4).
 module hpdcache_miss_handler
 //  {{{
 import hpdcache_pkg::*;
@@ -328,6 +329,16 @@ import hpdcache_pkg::*;
 
     //  Refill FSM
     //  {{{
+    localparam int unsigned ACCESS_WORDS_LOG2 = $clog2(HPDcacheCfg.u.accessWords);
+    localparam int unsigned REQ_WORDS_LOG2    = $clog2(HPDcacheCfg.u.reqWords);
+
+    wire refill_c0_word_match = ((mshr_ack_word >> ACCESS_WORDS_LOG2) == '0);
+    wire refill_cn_word_match = ((refill_core_rsp_word_q >> ACCESS_WORDS_LOG2) ==
+                                 (refill_cnt_q >> ACCESS_WORDS_LOG2));
+    wire hpdcache_word_t refill_c0_rsp_word =
+        hpdcache_word_t'(mshr_ack_word >> REQ_WORDS_LOG2);
+    wire hpdcache_word_t refill_cn_rsp_word =
+        hpdcache_word_t'(refill_core_rsp_word_q >> REQ_WORDS_LOG2);
 
     //      ask permission to the refill arbiter if there is a pending refill
     assign refill_req_valid_o  = refill_fsm_q == REFILL_IDLE ? refill_fifo_resp_meta_rok : 1'b0;
@@ -400,13 +411,10 @@ import hpdcache_pkg::*;
             //  {{{
             REFILL_WRITE: begin
                 automatic logic is_prefetch;
-                automatic hpdcache_uint core_rsp_word;
 
                 //  Respond to the core (when needed)
                 if (refill_cnt_q == 0) begin
-                    core_rsp_word = hpdcache_uint'(mshr_ack_word)/HPDcacheCfg.u.accessWords;
-
-                    if (hpdcache_uint'(core_rsp_word) == 0) begin
+                    if (refill_c0_word_match) begin
                         refill_core_rsp_valid = mshr_ack_need_rsp;
                         refill_dirty_valid = mshr_ack_dirty;
                     end
@@ -414,16 +422,9 @@ import hpdcache_pkg::*;
                     refill_core_rsp_sid = mshr_ack_src_id;
                     refill_core_rsp_tid = mshr_ack_req_id;
                     refill_core_rsp_error = refill_is_error_o;
-                    refill_core_rsp_word = hpdcache_word_t'(
-                        hpdcache_uint'(mshr_ack_word)/HPDcacheCfg.u.reqWords);
+                    refill_core_rsp_word = refill_c0_rsp_word;
                 end else begin
-                    automatic hpdcache_uint refill_cnt;
-
-                    core_rsp_word = hpdcache_uint'(refill_core_rsp_word_q)/
-                                                   HPDcacheCfg.u.accessWords;
-                    refill_cnt = hpdcache_uint'(refill_cnt_q)/HPDcacheCfg.u.accessWords;
-
-                    if (core_rsp_word == refill_cnt) begin
+                    if (refill_cn_word_match) begin
                         refill_core_rsp_valid = refill_need_rsp_q;
                         refill_dirty_valid = refill_dirty_q;
                     end
@@ -431,8 +432,7 @@ import hpdcache_pkg::*;
                     refill_core_rsp_sid = refill_sid_q;
                     refill_core_rsp_tid = refill_tid_q;
                     refill_core_rsp_error = refill_is_error_o;
-                    refill_core_rsp_word = hpdcache_word_t'(
-                        hpdcache_uint'(refill_core_rsp_word_q)/HPDcacheCfg.u.reqWords);
+                    refill_core_rsp_word = refill_cn_rsp_word;
                 end
 
                 //  Write the the data in the cache data array

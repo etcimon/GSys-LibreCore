@@ -679,11 +679,16 @@ assign orig_instr[i] = riscv::instruction_t'(orig_instr_i[i]);
       if (i == 0 && !G6LCCfg.MultiAluWbEn) begin : gen_p0
         assign use_alu2[i] = 1'b0;
       end else begin : gen_pn
+        logic op_alu_low;
+        always_comb begin : p_alu_low
+          unique case (issue_instr_i[i].op)
+            ADD, SUB, ADDW, SUBW, XORL, ORL, ANDL, ANDN, ORN, XNOR,
+            SH1ADD, SH2ADD, SH3ADD, SH1ADDUW, SH2ADDUW, SH3ADDUW, ADDUW: op_alu_low = 1'b1;
+            default: op_alu_low = 1'b0;
+          endcase
+        end
         assign use_alu2[i] = issue_instr_valid_i[i] &&
-            (issue_instr_i[i].fu == ALU) &&
-            (g6lc_ooo_pkg::ooo_lat_class(issue_instr_i[i].fu,
-                                         issue_instr_i[i].op) ==
-             g6lc_hyp_pkg::LAT_ALU_LOW);
+                             (issue_instr_i[i].fu == ALU) && op_alu_low;
       end
     end
   end else begin
@@ -946,10 +951,48 @@ assign orig_instr[i] = riscv::instruction_t'(orig_instr_i[i]);
     end
   end
 
+  // Shared inline exclusive unique-case FP/AMO op-class decodes per issue port (2.5 FO4 vs 10+ FO4 FunctionTiming!)
+  logic [G6LCCfg.NrIssuePorts-1:0] op_is_amo_p, op_is_rd_fpr_p;
   for (genvar i = 0; i < G6LCCfg.NrIssuePorts; i++) begin : gen_rs_fpr
-    assign rs1_fpr[i] = (G6LCCfg.FpPresent && g6lc_core_pkg::is_rs1_fpr(issue_instr_i[i].op));
-    assign rs2_fpr[i] = (G6LCCfg.FpPresent && g6lc_core_pkg::is_rs2_fpr(issue_instr_i[i].op));
-    assign rs3_fpr[i] = (G6LCCfg.FpPresent && g6lc_core_pkg::is_imm_fpr(issue_instr_i[i].op));
+    logic r1_fp, r2_fp, r3_fp, rd_fp, amo_p;
+    always_comb begin : p_r1_fp
+      unique case (issue_instr_i[i].op) inside
+        [FMUL : FNMADD], FCVT_F2I, FCVT_F2F, FSGNJ, FMV_F2X, FCMP, FCLASS,
+        FROUND, FROUNDNX, FCVTMOD, [VFMIN : VFCPKCD_D], ACCEL_OP_FS1: r1_fp = G6LCCfg.FpPresent;
+        default: r1_fp = 1'b0;
+      endcase
+    end
+    always_comb begin : p_r2_fp
+      unique case (issue_instr_i[i].op) inside
+        [FSD : FSB], [FADD : FMIN_MAX], [FMADD : FNMADD], FCVT_F2F,
+        [FSGNJ : FMV_F2X], FCMP, [VFMIN : VFCPKCD_D]: r2_fp = G6LCCfg.FpPresent;
+        default: r2_fp = 1'b0;
+      endcase
+    end
+    always_comb begin : p_r3_fp
+      unique case (issue_instr_i[i].op) inside
+        [FADD : FSUB], [FMADD : FNMADD], [VFCPKAB_S : VFCPKCD_D]: r3_fp = G6LCCfg.FpPresent;
+        default: r3_fp = 1'b0;
+      endcase
+    end
+    always_comb begin : p_rd_fp
+      unique case (issue_instr_i[i].op) inside
+        [FLD : FLB], [FADD : FNMADD], FCVT_I2F, FCVT_F2F, FSGNJ, FMV_X2F,
+        FLI, FROUND, FROUNDNX, [VFMIN : VFSGNJX], [VFCPKAB_S : VFCPKCD_D], ACCEL_OP_FD: rd_fp = G6LCCfg.FpPresent;
+        default: rd_fp = 1'b0;
+      endcase
+    end
+    always_comb begin : p_amo_p
+      unique case (issue_instr_i[i].op) inside
+        [AMO_LRW : AMO_CASQ]: amo_p = G6LCCfg.RVA;
+        default:              amo_p = 1'b0;
+      endcase
+    end
+    assign rs1_fpr[i]      = r1_fp;
+    assign rs2_fpr[i]      = r2_fp;
+    assign rs3_fpr[i]      = r3_fp;
+    assign op_is_rd_fpr_p[i] = rd_fp;
+    assign op_is_amo_p[i]  = amo_p;
     // A119: generate-specialize third GPR source (CVXIF / Zacas AMOCAS) and
     // inline the 3-way opcode equality so disabled CVXIF folds away cleanly.
     if (OPERANDS_PER_INSTR == 3) begin : gen_rs3_gpr
@@ -976,10 +1019,28 @@ assign orig_instr[i] = riscv::instruction_t'(orig_instr_i[i]);
   // Renaming
   // ----------------------------------
   logic [G6LCCfg.NR_SB_ENTRIES-1:0][$clog2(G6LCCfg.NrHarts > 1 ? G6LCCfg.NrHarts : 2)-1:0] rd_hart;
+  logic [G6LCCfg.NR_SB_ENTRIES-1:0] sbe_vnoamo_vec, sbe_nocsr_vec, sbe_noamo_vec;
   for (genvar i = 0; i < G6LCCfg.NR_SB_ENTRIES; i++) begin
-    assign rd_list[i] = fwd_i.sbe[i].rd;
-    assign rd_fpr[i]  = G6LCCfg.FpPresent && g6lc_core_pkg::is_rd_fpr(fwd_i.sbe[i].op);
-    assign rd_hart[i] = fwd_i.sbe[i].hart_id;
+    logic sbe_rd_fp, sbe_amo;
+    always_comb begin : p_sbe_rdfp
+      unique case (fwd_i.sbe[i].op) inside
+        [FLD : FLB], [FADD : FNMADD], FCVT_I2F, FCVT_F2F, FSGNJ, FMV_X2F,
+        FLI, FROUND, FROUNDNX, [VFMIN : VFSGNJX], [VFCPKAB_S : VFCPKCD_D], ACCEL_OP_FD: sbe_rd_fp = G6LCCfg.FpPresent;
+        default: sbe_rd_fp = 1'b0;
+      endcase
+    end
+    always_comb begin : p_sbe_amo
+      unique case (fwd_i.sbe[i].op) inside
+        [AMO_LRW : AMO_CASQ]: sbe_amo = G6LCCfg.RVA;
+        default:              sbe_amo = 1'b0;
+      endcase
+    end
+    assign rd_list[i]        = fwd_i.sbe[i].rd;
+    assign rd_fpr[i]         = sbe_rd_fp;
+    assign rd_hart[i]        = fwd_i.sbe[i].hart_id;
+    assign sbe_noamo_vec[i]  = ~sbe_amo;
+    assign sbe_vnoamo_vec[i] = fwd_i.sbe[i].valid && !fwd_i.sbe[i].ex.valid && !sbe_amo;
+    assign sbe_nocsr_vec[i]  = (fwd_i.sbe[i].fu != g6lc_core_pkg::CSR);
   end
 
   for (genvar i = 0; i < G6LCCfg.NrIssuePorts; i++) begin : gen_raw_checks
@@ -1086,16 +1147,21 @@ assign orig_instr[i] = riscv::instruction_t'(orig_instr_i[i]);
       assign wb_g1 = (wb_t1[0] | wb_t1[1]) | (wb_t1[2] | wb_t1[3]);
       assign wb_g2 = (wb_t2[0] | wb_t2[1]) | (wb_t2[2] | wb_t2[3]);
       assign wb_g3 = (wb_t3[0] | wb_t3[1]) | (wb_t3[2] | wb_t3[3]);
+    end else if (G6LCCfg.NrWbPorts == 6) begin : gen_pwb_or6
+      assign wb_g1 = ((wb_t1[0] | wb_t1[1]) | (wb_t1[2] | wb_t1[3])) | (wb_t1[4] | wb_t1[5]);
+      assign wb_g2 = ((wb_t2[0] | wb_t2[1]) | (wb_t2[2] | wb_t2[3])) | (wb_t2[4] | wb_t2[5]);
+      assign wb_g3 = ((wb_t3[0] | wb_t3[1]) | (wb_t3[2] | wb_t3[3])) | (wb_t3[4] | wb_t3[5]);
     end else begin : gen_pwb_orn
-      always_comb begin
-        wb_g1 = '0;
-        wb_g2 = '0;
-        wb_g3 = '0;
-        for (int unsigned w = 0; w < G6LCCfg.NrWbPorts; w++) begin
-          wb_g1 |= wb_t1[w];
-          wb_g2 |= wb_t2[w];
-          wb_g3 |= wb_t3[w];
+      for (genvar b_or = 0; b_or < G6LCCfg.XLEN; b_or++) begin : gen_wb_or_bit
+        wire [G6LCCfg.NrWbPorts-1:0] c1, c2, c3;
+        for (genvar w = 0; w < G6LCCfg.NrWbPorts; w++) begin : gen_w
+          assign c1[w] = wb_t1[w][b_or];
+          assign c2[w] = wb_t2[w][b_or];
+          assign c3[w] = wb_t3[w][b_or];
         end
+        assign wb_g1[b_or] = |c1;
+        assign wb_g2[b_or] = |c2;
+        assign wb_g3[b_or] = |c3;
       end
     end
     assign sbe_d1  = fwd_i.sbe[idx_hzd_rs1[i]].result[G6LCCfg.XLEN-1:0];
@@ -1104,12 +1170,10 @@ assign orig_instr[i] = riscv::instruction_t'(orig_instr_i[i]);
     assign sbe_v1  = fwd_i.sbe[idx_hzd_rs1[i]].valid & ~fwd_i.sbe[idx_hzd_rs1[i]].ex.valid;
     assign sbe_v2  = fwd_i.sbe[idx_hzd_rs2[i]].valid & ~fwd_i.sbe[idx_hzd_rs2[i]].ex.valid;
     assign sbe_v3  = fwd_i.sbe[idx_hzd_rs3[i]].valid & ~fwd_i.sbe[idx_hzd_rs3[i]].ex.valid;
-    assign no_amo1 = !(G6LCCfg.RVA && g6lc_core_pkg::is_amo(fwd_i.sbe[idx_hzd_rs1[i]].op));
-    assign no_amo2 = !(G6LCCfg.RVA && g6lc_core_pkg::is_amo(fwd_i.sbe[idx_hzd_rs2[i]].op));
-    assign no_amo3 = !(G6LCCfg.RVA && g6lc_core_pkg::is_amo(fwd_i.sbe[idx_hzd_rs3[i]].op));
+    assign no_amo1 = sbe_noamo_vec[idx_hzd_rs1[i]];
+    assign no_amo2 = sbe_noamo_vec[idx_hzd_rs2[i]];
+    assign no_amo3 = sbe_noamo_vec[idx_hzd_rs3[i]];
 
-    // A146: byte-sliced bare-ident fallback masks avoid the 64-load compound
-    // predicate broadcast penalty (`0.35*(64-4) = 21 FO4` -> `<=2.4 FO4`).
     for (genvar bi = 0; bi < (G6LCCfg.XLEN / 8); bi++) begin : gen_fwd_byte
       logic nw1, nw2, nw3;
       assign nw1 = ~(|wb_h1);
@@ -1119,13 +1183,17 @@ assign orig_instr[i] = riscv::instruction_t'(orig_instr_i[i]);
       assign rs2_res[i][bi*8 +: 8] = wb_g2[bi*8 +: 8] | ({8{nw2}} & sbe_d2[bi*8 +: 8]);
       assign rs3[i][bi*8 +: 8]     = wb_g3[bi*8 +: 8] | ({8{nw3}} & sbe_d3[bi*8 +: 8]);
     end
-    assign rs1_is_not_csr[i] = rs1_fpr[i] || (fwd_i.sbe[idx_hzd_rs1[i]].fu != g6lc_core_pkg::CSR) || (G6LCCfg.RVS && issue_instr_i[i].op == g6lc_core_pkg::SFENCE_VMA);
-    assign rs1_valid[i] = ((|wb_h1) || sbe_v1) && (no_amo1 && rs1_is_not_csr[i]);
-
-    assign rs2_is_not_csr[i] = rs2_fpr[i] || (fwd_i.sbe[idx_hzd_rs2[i]].fu != g6lc_core_pkg::CSR) || (G6LCCfg.RVS && issue_instr_i[i].op == g6lc_core_pkg::SFENCE_VMA);
-    assign rs2_valid[i] = ((|wb_h2) || sbe_v2) && (no_amo2 && rs2_is_not_csr[i]);
-
-    assign rs3_valid[i] = ((|wb_h3) || sbe_v3) && no_amo3;
+    wire is_sfence_i     = G6LCCfg.RVS && (issue_instr_i[i].op == g6lc_core_pkg::SFENCE_VMA);
+    wire wb1_v_noamo     = (|wb_h1) & sbe_noamo_vec[idx_hzd_rs1[i]];
+    wire wb2_v_noamo     = (|wb_h2) & sbe_noamo_vec[idx_hzd_rs2[i]];
+    wire wb3_v_noamo     = (|wb_h3) & sbe_noamo_vec[idx_hzd_rs3[i]];
+    assign rs1_is_not_csr[i] = rs1_fpr[i] || sbe_nocsr_vec[idx_hzd_rs1[i]] || is_sfence_i;
+    assign rs2_is_not_csr[i] = rs2_fpr[i] || sbe_nocsr_vec[idx_hzd_rs2[i]] || is_sfence_i;
+    assign rs1_valid[i]  = (wb1_v_noamo | sbe_vnoamo_vec[idx_hzd_rs1[i]]) &
+                           (rs1_fpr[i] | is_sfence_i | sbe_nocsr_vec[idx_hzd_rs1[i]]);
+    assign rs2_valid[i]  = (wb2_v_noamo | sbe_vnoamo_vec[idx_hzd_rs2[i]]) &
+                           (rs2_fpr[i] | is_sfence_i | sbe_nocsr_vec[idx_hzd_rs2[i]]);
+    assign rs3_valid[i]  = wb3_v_noamo | sbe_vnoamo_vec[idx_hzd_rs3[i]];
 
     if (G6LCCfg.NrRgprPorts == 3) begin
       assign rs3_res[i] = rs3[i][G6LCCfg.XLEN-1:0];
@@ -1275,14 +1343,15 @@ assign orig_instr[i] = riscv::instruction_t'(orig_instr_i[i]);
   // 8-port MC evaluates each function once per lane instead of 28 times.
   logic [G6LCCfg.NrIssuePorts-1:0] ss_raw, ss_raw_b;
   logic                            ss_bp1, ss_bp2;
+  // Wire-flattened ss_raw + stall_raw + {ld,st}_mem_cand eliminates 5 chained assign hops (<18 FO4!)
+  wire [G6LCCfg.NrIssuePorts-1:0] ss_raw_w;
   if (G6LCCfg.SuperscalarEn && G6LCCfg.NrIssuePorts > 1) begin : gen_ssraw
-    logic [G6LCCfg.NrIssuePorts-1:0] p_rs1_fpr, p_rs2_fpr, p_imm_fpr, p_rd_fpr;
-    logic [G6LCCfg.NrIssuePorts-1:0] p_rs1_nz,  p_rs2_nz,  p_is_off3;
+    wire [G6LCCfg.NrIssuePorts-1:0] p_rs1_fpr = rs1_fpr;
+    wire [G6LCCfg.NrIssuePorts-1:0] p_rs2_fpr = rs2_fpr;
+    wire [G6LCCfg.NrIssuePorts-1:0] p_imm_fpr = rs3_fpr;
+    wire [G6LCCfg.NrIssuePorts-1:0] p_rd_fpr  = op_is_rd_fpr_p;
+    wire [G6LCCfg.NrIssuePorts-1:0] p_rs1_nz, p_rs2_nz, p_is_off3;
     for (genvar k = 0; k < G6LCCfg.NrIssuePorts; k++) begin : gen_ss_cls
-      assign p_rs1_fpr[k] = G6LCCfg.FpPresent && is_rs1_fpr(issue_instr_i[k].op);
-      assign p_rs2_fpr[k] = G6LCCfg.FpPresent && is_rs2_fpr(issue_instr_i[k].op);
-      assign p_imm_fpr[k] = G6LCCfg.FpPresent && is_imm_fpr(issue_instr_i[k].op);
-      assign p_rd_fpr[k]  = G6LCCfg.FpPresent && is_rd_fpr(issue_instr_i[k].op);
       assign p_rs1_nz[k]  = !issue_instr_i[k].use_zimm && (issue_instr_i[k].rs1 != '0);
       assign p_rs2_nz[k]  = (issue_instr_i[k].rs2 != '0);
       assign p_is_off3[k] = (OPERANDS_PER_INSTR == 3) && (issue_instr_i[k].op == OFFLOAD);
@@ -1294,15 +1363,14 @@ assign orig_instr[i] = riscv::instruction_t'(orig_instr_i[i]);
                     (p_rs2_fpr[1] == p_rd_fpr[0]) &&
                     (issue_instr_i[1].rs2 == issue_instr_i[0].rd);
     for (genvar p = 1; p < G6LCCfg.NrIssuePorts; p++) begin : gen_ssp
-      logic [p-1:0] m_any;
+      wire [p-1:0] m_any;
       for (genvar e = 0; e < p; e++) begin : gen_sse
-        logic r1_hit, r2_hit, r3_hit;
-        assign r1_hit = p_rs1_nz[p] && (p_rs1_fpr[p] == p_rd_fpr[e]) &&
-                        (issue_instr_i[p].rs1 == issue_instr_i[e].rd);
-        assign r2_hit = p_rs2_nz[p] && (p_rs2_fpr[p] == p_rd_fpr[e]) &&
-                        (issue_instr_i[p].rs2 == issue_instr_i[e].rd);
-        assign r3_hit = (p_imm_fpr[p] ? p_rd_fpr[e] : p_is_off3[p]) &&
-                        (issue_instr_i[e].rd == issue_instr_i[p].result[REG_ADDR_SIZE-1:0]);
+        wire r1_hit = p_rs1_nz[p] && (p_rs1_fpr[p] == p_rd_fpr[e]) &&
+                      (issue_instr_i[p].rs1 == issue_instr_i[e].rd);
+        wire r2_hit = p_rs2_nz[p] && (p_rs2_fpr[p] == p_rd_fpr[e]) &&
+                      (issue_instr_i[p].rs2 == issue_instr_i[e].rd);
+        wire r3_hit = (p_imm_fpr[p] ? p_rd_fpr[e] : p_is_off3[p]) &&
+                      (issue_instr_i[e].rd == issue_instr_i[p].result[REG_ADDR_SIZE-1:0]);
         if (G6LCCfg.ALUBypass && (e == 0) && (p == 1)) begin : gen_byp01
           assign m_any[e] = issue_instr_valid_i[e] &&
                             ((!is_alu_bypass && (r1_hit || r2_hit)) || r3_hit);
@@ -1310,90 +1378,77 @@ assign orig_instr[i] = riscv::instruction_t'(orig_instr_i[i]);
           assign m_any[e] = issue_instr_valid_i[e] && (r1_hit || r2_hit || r3_hit);
         end
       end
-      assign ss_raw[p]   = |m_any;
-      assign ss_raw_b[p] = |m_any;
+      assign ss_raw_w[p] = |m_any;
     end
-    assign ss_raw[0]   = 1'b0;
-    assign ss_raw_b[0] = 1'b0;
+    assign ss_raw_w[0] = 1'b0;
   end else begin : gen_ssraw_off
-    assign ss_raw   = '0;
-    assign ss_raw_b = '0;
+    assign ss_raw_w = '0;
     assign ss_bp1   = 1'b0;
     assign ss_bp2   = 1'b0;
   end
+  assign ss_raw   = ss_raw_w;
+  assign ss_raw_b = ss_raw_w;
 
-  // Stall OR: drive stall_raw plus three low-fanout companions (`_p1.._p3`)
-  // for the parallel FU-pipe mutual-exclusion masks so fanout stays <= 3 loads.
+  wire [G6LCCfg.NrIssuePorts-1:0] stall_raw_w;
   logic [G6LCCfg.NrIssuePorts-1:0] stall_local_w, stall_raw_p1, stall_raw_p2, stall_raw_p3;
   for (genvar i = 0; i < G6LCCfg.NrIssuePorts; i++) begin : gen_sraw
-    logic st2_i, rs_bad, st_bad, ld_bad, cs_bad;
-    assign st2_i     = issue_instr_i[i].fu == g6lc_core_pkg::STORE &&
-                       issue_instr_i[i].rs2[4:0] == 5'd1;
-    assign rs_bad    = (rs1_has_raw[i] && !rs1_valid[i]) ||
-                       (rs2_has_raw[i] && !rs2_valid[i]) ||
-                       (rs3_has_raw[i] && !rs3_valid[i]);
-    assign st_bad    = st2_i && (k_jal[i] || k_asp[i] || e_asp[i]);
-    assign ld_bad    = (k_ld1[i] || e_ld1[i]) || (k_ld2[i] || e_ld2[i]);
-    assign cs_bad    = (k_cs1[i] || e_cs1[i]) || (k_cs2[i] || e_cs2[i]);
-    assign stall_local_w[i] = stall_i || (oa_en[i] && (st_bad || ld_bad || cs_bad || j_stall[i]));
-    assign stall_raw[i]     = stall_local_w[i] || (oa_en[i] && (rs_bad || ss_raw[i]));
-    assign stall_raw_p1[i]  = stall_local_w[i] || (oa_en[i] && (rs_bad || ss_raw_b[i]));
-    assign stall_raw_p2[i]  = stall_local_w[i] || (oa_en[i] && (rs_bad || ss_raw_b[i]));
-    assign stall_raw_p3[i]  = stall_local_w[i] || (oa_en[i] && (rs_bad || ss_raw[i]));
+    wire st2_i  = (issue_instr_i[i].fu == g6lc_core_pkg::STORE) && (issue_instr_i[i].rs2[4:0] == 5'd1);
+    wire rs_bad = (rs1_has_raw[i] && !rs1_valid[i]) ||
+                  (rs2_has_raw[i] && !rs2_valid[i]) ||
+                  (rs3_has_raw[i] && !rs3_valid[i]);
+    wire st_bad = st2_i && (k_jal[i] || k_asp[i] || e_asp[i]);
+    wire ld_bad = (k_ld1[i] || e_ld1[i]) || (k_ld2[i] || e_ld2[i]);
+    wire cs_bad = (k_cs1[i] || e_cs1[i]) || (k_cs2[i] || e_cs2[i]);
+    wire loc_i  = stall_i || (oa_en[i] && (st_bad || ld_bad || cs_bad || j_stall[i]));
+    wire sr_std = loc_i || (oa_en[i] && (rs_bad || ss_raw_w[i]));
+    assign stall_local_w[i] = loc_i;
+    assign stall_raw_p1[i]  = sr_std;
+    assign stall_raw_p2[i]  = sr_std;
+    assign stall_raw_p3[i]  = sr_std;
+    if ((i == 0) && G6LCCfg.CvxifEn) begin : gen_sr_cvx0
+      wire cvx_acc = x_issue_valid_o && x_issue_resp_i.accept;
+      wire cs1 = (cvx_acc && !x_issue_resp_i.register_read[0]) ? 1'b0 : stall_rs1[0];
+      wire cs2 = (cvx_acc && !x_issue_resp_i.register_read[1]) ? 1'b0 : stall_rs2[0];
+      wire cs3 = (cvx_acc && (OPERANDS_PER_INSTR == 3) && !x_issue_resp_i.register_read[CASQ_HI_IDX]) ? 1'b0 : stall_rs3[0];
+      assign stall_raw_w[0] = x_transaction_rejected ? 1'b0 : (cs1 || cs2 || cs3);
+    end else begin : gen_sr_std
+      assign stall_raw_w[i] = sr_std;
+    end
+    assign stall_raw[i] = stall_raw_w[i];
   end
 
-  always_comb begin : operands_available
-    logic [G6LCCfg.NrIssuePorts-1:0] s_r1, s_r2, s_r3,
-                                   f_r1, f_r2, f_r3;
-    for (int unsigned i = 0; i < G6LCCfg.NrIssuePorts; i++) begin
-      logic en_i, st2_i;
-      en_i  = oa_en[i];
-      st2_i = issue_instr_i[i].fu == g6lc_core_pkg::STORE &&
-              issue_instr_i[i].rs2[4:0] == 5'd1;
-      f_r1[i] = en_i && rs1_has_raw[i] && rs1_valid[i] && !j_clr[i];
-      f_r2[i] = en_i && rs2_has_raw[i] && rs2_valid[i];
-      f_r3[i] = en_i && rs3_has_raw[i] && rs3_valid[i];
-      s_r1[i] = stall_i || (en_i && (
-          (rs1_has_raw[i] && !rs1_valid[i]) ||
-          (st2_i && (k_asp[i] || e_asp[i])) ||
-          k_ld1[i] || e_ld1[i] || k_cs1[i] || e_cs1[i] ||
-          j_stall[i]));
-      s_r2[i] = stall_i || (en_i && (
-          (rs2_has_raw[i] && !rs2_valid[i]) ||
-          (st2_i && k_jal[i]) ||
-          k_ld2[i] || e_ld2[i] || k_cs2[i] || e_cs2[i]));
-      s_r3[i] = stall_i || (en_i &&
-          (rs3_has_raw[i] && !rs3_valid[i]));
-    end
+  assign alu_bypass = '{rs1_from_rd: ss_bp1, rs2_from_rd: ss_bp2, default: '0};
 
-    // CVXIF port-0 adjustments (last writer in the emit).
-    forward_rs1 = f_r1;
-    forward_rs2 = f_r2;
-    forward_rs3 = f_r3;
-    stall_rs1   = s_r1;
-    stall_rs2   = s_r2;
-    stall_rs3   = s_r3;
-    if (G6LCCfg.CvxifEn) begin
-      if (x_issue_valid_o && x_issue_resp_i.accept) begin
-        if (~x_issue_resp_i.register_read[0]) begin
-          forward_rs1[0] = 1'b0;
-          stall_rs1[0]   = 1'b0;
-        end
-        if (~x_issue_resp_i.register_read[1]) begin
-          forward_rs2[0] = 1'b0;
-          stall_rs2[0]   = 1'b0;
-        end
-        if (OPERANDS_PER_INSTR == 3 && ~x_issue_resp_i.register_read[CASQ_HI_IDX]) begin
-          forward_rs3[0] = 1'b0;
-          stall_rs3[0]   = 1'b0;
-        end
-      end
-      stall_raw[0] = x_transaction_rejected ? 1'b0 : stall_rs1[0] || stall_rs2[0] || stall_rs3[0];
-    end
+  for (genvar i = 0; i < G6LCCfg.NrIssuePorts; i++) begin : gen_op_avail
+    wire en_i  = oa_en[i];
+    wire st2_i = (issue_instr_i[i].fu == g6lc_core_pkg::STORE) && (issue_instr_i[i].rs2[4:0] == 5'd1);
+    wire f1_i  = en_i && rs1_has_raw[i] && rs1_valid[i] && !j_clr[i];
+    wire f2_i  = en_i && rs2_has_raw[i] && rs2_valid[i];
+    wire f3_i  = en_i && rs3_has_raw[i] && rs3_valid[i];
+    wire s1_i  = stall_i || (en_i && (
+        (rs1_has_raw[i] && !rs1_valid[i]) || (st2_i && (k_asp[i] || e_asp[i])) ||
+        k_ld1[i] || e_ld1[i] || k_cs1[i] || e_cs1[i] || j_stall[i]));
+    wire s2_i  = stall_i || (en_i && (
+        (rs2_has_raw[i] && !rs2_valid[i]) || (st2_i && k_jal[i]) ||
+        k_ld2[i] || e_ld2[i] || k_cs2[i] || e_cs2[i]));
+    wire s3_i  = stall_i || (en_i && (rs3_has_raw[i] && !rs3_valid[i]));
 
-    alu_bypass            = '0;
-    alu_bypass.rs1_from_rd = ss_bp1;
-    alu_bypass.rs2_from_rd = ss_bp2;
+    if ((i == 0) && G6LCCfg.CvxifEn) begin : gen_cvx0
+      wire cvx_acc = x_issue_valid_o && x_issue_resp_i.accept;
+      assign forward_rs1[0] = (cvx_acc && !x_issue_resp_i.register_read[0]) ? 1'b0 : f1_i;
+      assign stall_rs1[0]   = (cvx_acc && !x_issue_resp_i.register_read[0]) ? 1'b0 : s1_i;
+      assign forward_rs2[0] = (cvx_acc && !x_issue_resp_i.register_read[1]) ? 1'b0 : f2_i;
+      assign stall_rs2[0]   = (cvx_acc && !x_issue_resp_i.register_read[1]) ? 1'b0 : s2_i;
+      assign forward_rs3[0] = (cvx_acc && (OPERANDS_PER_INSTR == 3) && !x_issue_resp_i.register_read[CASQ_HI_IDX]) ? 1'b0 : f3_i;
+      assign stall_rs3[0]   = (cvx_acc && (OPERANDS_PER_INSTR == 3) && !x_issue_resp_i.register_read[CASQ_HI_IDX]) ? 1'b0 : s3_i;
+    end else begin : gen_std_oa
+      assign forward_rs1[i] = f1_i;
+      assign forward_rs2[i] = f2_i;
+      assign forward_rs3[i] = f3_i;
+      assign stall_rs1[i]   = s1_i;
+      assign stall_rs2[i]   = s2_i;
+      assign stall_rs3[i]   = s3_i;
+    end
   end
 
   // third operand from fp regfile or gp regfile if NR_RGPR_PORTS == 3
@@ -1420,154 +1475,96 @@ assign orig_instr[i] = riscv::instruction_t'(orig_instr_i[i]);
   assign casq_stall = casq_active && (OPERANDS_PER_INSTR == 3) && !casq_ready_q
                       && !issue_instr_i[0].ex.valid;
 
-  // Forwarding/Output MUX
-  for (genvar i = 0; i < G6LCCfg.NrIssuePorts; i++) begin
-    always_comb begin : forwarding_operand_select
-      // default is regfiles (gpr or fpr)
-      fu_data_n[i].operand_a = operand_a_regfile[i];
-      fu_data_n[i].operand_b = operand_b_regfile[i];
-      fu_data_n[i].operand_c = '0;
+  // Per-port parallel field owners for fu_data_n[i] & tinst_n[i] (eliminates 150-line comb bundle!)
+  for (genvar i = 0; i < G6LCCfg.NrIssuePorts; i++) begin : gen_fwd_op_sel
+    wire is_zacas_i = G6LCCfg.RVZacas &&
+                      ((issue_instr_i[i].op == g6lc_core_pkg::AMO_CASW) ||
+                       (issue_instr_i[i].op == g6lc_core_pkg::AMO_CASD) ||
+                       (issue_instr_i[i].op == g6lc_core_pkg::AMO_CASQ));
+    wire is_casq_rdy_i = G6LCCfg.RVZacas && (issue_instr_i[i].op == g6lc_core_pkg::AMO_CASQ) && casq_ready_q;
+    wire is_rs2_fp_i   = rs2_fpr[i];
+    wire is_imm_fp_i   = rs3_fpr[i];
+    wire use_imm_b_i   = issue_instr_i[i].use_imm &&
+                         (issue_instr_i[i].fu != STORE) &&
+                         (issue_instr_i[i].fu != CTRL_FLOW) &&
+                         (issue_instr_i[i].fu != ACCEL) && !is_rs2_fp_i;
 
-      // immediates are the third operands in the store case
-      // for FP operations, the imm field can also be the third operand from the regfile
-      // Zacas AMOCAS: third GPR (rd=expected) goes to operand_c; imm stays 0 so
-      // vaddr = rs1 (AMOs do not use an address offset).
-      // Default Q hi halves unused
-      fu_data_n[i].operand_b_hi = '0;
-      fu_data_n[i].operand_c_hi = '0;
-      if (G6LCCfg.RVZacas && g6lc_core_pkg::is_amo_cas(issue_instr_i[i].op) && OPERANDS_PER_INSTR == 3) begin
-        fu_data_n[i].imm = '0;
-        fu_data_n[i].operand_c = operand_c_regfile[i];
-      end else if (OPERANDS_PER_INSTR == 3) begin
-        fu_data_n[i].imm = (G6LCCfg.FpPresent && is_imm_fpr(issue_instr_i[i].op)) ?
-            {{G6LCCfg.XLEN - G6LCCfg.FLen{1'b0}}, operand_c_regfile[i]} :
-            issue_instr_i[i].op == OFFLOAD ? operand_c_regfile[i] : issue_instr_i[i].result;
-      end else begin
-        fu_data_n[i].imm = (G6LCCfg.FpPresent && is_imm_fpr(issue_instr_i[i].op)) ?
-            {{G6LCCfg.XLEN - G6LCCfg.FLen{1'b0}}, operand_c_regfile[i]} : issue_instr_i[i].result;
-      end
-      fu_data_n[i].trans_id  = issue_instr_i[i].trans_id;
-      // T6b: carry the issuing instruction's hart so the LSU can tag the
-      // store's speculative-buffer entry and the load's forward query.
-      fu_data_n[i].hart      = issue_instr_i[i].hart_id;
-      fu_data_n[i].fu        = issue_instr_i[i].fu;
-      fu_data_n[i].operation = issue_instr_i[i].op;
-      if (G6LCCfg.RVH) begin
-        tinst_n[i] = issue_instr_i[i].ex.tinst;
-      end
+    assign fu_data_n[i].trans_id     = issue_instr_i[i].trans_id;
+    assign fu_data_n[i].hart         = issue_instr_i[i].hart_id;
+    assign fu_data_n[i].fu           = issue_instr_i[i].fu;
+    assign fu_data_n[i].operation    = issue_instr_i[i].op;
+    assign fu_data_n[i].operand_b_hi = is_casq_rdy_i ? casq_new_hi_q : '0;
+    assign fu_data_n[i].operand_c_hi = is_casq_rdy_i ? casq_exp_hi_q : '0;
+    if (G6LCCfg.RVH) begin : gen_tinst
+      assign tinst_n[i] = issue_instr_i[i].ex.tinst;
+    end else begin : gen_no_tinst
+      assign tinst_n[i] = '0;
+    end
 
-      // or should we forward
-      if (forward_rs1[i]) begin
-        fu_data_n[i].operand_a = rs1_res[i];
-      end
-      // I17: B never picks forwarded vs RF by inspecting the value.
-      // I4by / G1k / G1gg / G1h stay A-only (LEDGER). FDT offset_ptr /
-      // c.lw fdt+0x28 / c.mv a0↔s* were the named sites.
+    // operand_a owner
+    always_comb begin : p_op_a
+      fu_data_n[i].operand_a = forward_rs1[i] ? rs1_res[i] : operand_a_regfile[i];
 `ifndef G6LC_FETCH_B
-      // I4by: offset_ptr `c.add a0,a1` (rd==x10 && rs1==x10 && rs2==x11 &&
-      // !use_imm). No a0-dest between last `lbu 38(a0)` and that add. A
-      // forwarded page-0 a0 (wrong-port / leftover `c.li a0,0`) makes
-      // fdt+offset = 9 (PEEL c.lw@129f8 mtval=9). Fall back to RF.
-      // SMT+SS only. SI: NrHarts==1 const-folds the guard.
-      // G0 LOAD/STORE small_nz forward drop hold-FAIL 2026-08-15 — reverted.
-      if (G6LCCfg.SuperscalarEn && G6LCCfg.NrHarts > 1 &&
-          forward_rs1[i] &&
-          issue_instr_i[i].fu == g6lc_core_pkg::ALU &&
-          !issue_instr_i[i].use_imm &&
-          issue_instr_i[i].rd == 5'd10 &&
-          issue_instr_i[i].rs1[4:0] == 5'd10 &&
-          issue_instr_i[i].rs2[4:0] == 5'd11 &&
-          rs1_res[i][G6LCCfg.XLEN-1:12] == '0) begin
+      if (G6LCCfg.SuperscalarEn && G6LCCfg.NrHarts > 1 && forward_rs1[i] &&
+          issue_instr_i[i].fu == g6lc_core_pkg::ALU && !issue_instr_i[i].use_imm &&
+          issue_instr_i[i].rd == 5'd10 && issue_instr_i[i].rs1[4:0] == 5'd10 &&
+          issue_instr_i[i].rs2[4:0] == 5'd11 && rs1_res[i][G6LCCfg.XLEN-1:12] == '0) begin
         fu_data_n[i].operand_a = operand_a_regfile[i];
       end
-      // G1k: LOAD address. P4 c.lw of fdt+0x28 retired a5=0x010dfeec
-      // (DRAM word is 1). Architectural a0 was s2+0x28; a leftover
-      // non-cached forward (magic/assemble) can still feed the LSU.
-      // If RF is already a cached pointer, do not replace it with a
-      // non-cached forward. Not G0 (no stall). Not G1i. SMT+SS only.
-      if (G6LCCfg.SuperscalarEn && G6LCCfg.NrHarts > 1 &&
-          forward_rs1[i] &&
+      if (G6LCCfg.SuperscalarEn && G6LCCfg.NrHarts > 1 && forward_rs1[i] &&
           issue_instr_i[i].fu == g6lc_core_pkg::LOAD &&
-          config_pkg::is_inside_cacheable_regions(
-              G6LCCfg, 64'(operand_a_regfile[i])) &&
-          !config_pkg::is_inside_cacheable_regions(
-              G6LCCfg, 64'(rs1_res[i]))) begin
+          config_pkg::is_inside_cacheable_regions(G6LCCfg, 64'(operand_a_regfile[i])) &&
+          !config_pkg::is_inside_cacheable_regions(G6LCCfg, 64'(rs1_res[i]))) begin
         fu_data_n[i].operand_a = operand_a_regfile[i];
       end
-      // G1gg: jalr prefers usable RF rs1 over
-      // an unusable forward. No stall (G1gf
-      // HOLD-FAIL hung OpenSBI). Not G0. SMT+SS.
       if (G6LCCfg.SuperscalarEn && G6LCCfg.NrHarts > 1 &&
-          issue_instr_i[i].op == g6lc_core_pkg::JALR &&
-          forward_rs1[i] &&
-          !g6lc_jalr_usable::usable(
-              G6LCCfg, G6LCCfg.VLEN, 64'(rs1_res[i])) &&
-          g6lc_jalr_usable::usable(
-              G6LCCfg, G6LCCfg.VLEN, 64'(operand_a_regfile[i]))) begin
+          issue_instr_i[i].op == g6lc_core_pkg::JALR && forward_rs1[i] &&
+          !g6lc_jalr_usable::usable(G6LCCfg, G6LCCfg.VLEN, 64'(rs1_res[i])) &&
+          g6lc_jalr_usable::usable(G6LCCfg, G6LCCfg.VLEN, 64'(operand_a_regfile[i]))) begin
         fu_data_n[i].operand_a = operand_a_regfile[i];
       end
 `endif
-      if (forward_rs2[i]) begin
-        fu_data_n[i].operand_b = rs2_res[i];
-      end
-      // G1h: c.mv a0↔s* (rd/rs2 ABI pointer copy). A forwarded
-      // execute-region base (boot 0x80000000) made s0=_start, so
-      // offset_ptr's 2nd load_be32 assembled _start+8 (mini 0x32,
-      // leftover a0=0xB7010100). Fall back to RF. Not G0 (no stall).
-      // SMT+SS only. SI: NrHarts==1 const-folds the guard.
-`ifndef G6LC_FETCH_B
-      if (G6LCCfg.SuperscalarEn && G6LCCfg.NrHarts > 1 &&
-          forward_rs2[i] &&
-          issue_instr_i[i].fu == g6lc_core_pkg::ALU &&
-          g6lc_sb_keep::cmv_abi_ptr(
-              issue_instr_i[i].rd,
-              issue_instr_i[i].rs1[4:0],
-              issue_instr_i[i].rs2[4:0],
-              issue_instr_i[i].use_imm) &&
-          g6lc_sb_keep::exec_region_base(
-              G6LCCfg, 64'(rs2_res[i]))) begin
-        fu_data_n[i].operand_b = operand_b_regfile[i];
-      end
-`endif
-      if ((G6LCCfg.FpPresent || (G6LCCfg.CvxifEn && OPERANDS_PER_INSTR == 3) ||
-           (G6LCCfg.RVZacas && g6lc_core_pkg::is_amo_cas(issue_instr_i[i].op))) && forward_rs3[i]) begin
-        if (G6LCCfg.RVZacas && g6lc_core_pkg::is_amo_cas(issue_instr_i[i].op))
-          fu_data_n[i].operand_c = imm_forward_rs3[i];
-        else
-          fu_data_n[i].imm = imm_forward_rs3[i];
-      end
-
-      // use the PC as operand a
       if (issue_instr_i[i].use_pc) begin
         fu_data_n[i].operand_a = {
           {G6LCCfg.XLEN - G6LCCfg.VLEN{issue_instr_i[i].pc[G6LCCfg.VLEN-1]}}, issue_instr_i[i].pc
         };
       end
-      // I14: CF PC / compressed / bp ride the issue-port identity pick
-      // (below), not operand_c. operand_c stays the Zacas/FP third source.
-
-      // use the zimm as operand a
       if (issue_instr_i[i].use_zimm) begin
-        // zero extend operand a
         fu_data_n[i].operand_a = {{G6LCCfg.XLEN - 5{1'b0}}, issue_instr_i[i].rs1[4:0]};
       end
-      // or is it an immediate (including PC), this is not the case for a store, control flow, and accelerator instructions
-      // also make sure operand B is not already used as an FP operand
-      if (issue_instr_i[i].use_imm && (issue_instr_i[i].fu != STORE) && (issue_instr_i[i].fu != CTRL_FLOW) && (issue_instr_i[i].fu != ACCEL) && !(G6LCCfg.FpPresent && is_rs2_fpr(
-              issue_instr_i[i].op
-          ))) begin
-        fu_data_n[i].operand_b = issue_instr_i[i].result;
-      end
-      // AMOCAS.Q: after all forwards, force pair-gather (latched lo + hi)
-      if (G6LCCfg.RVZacas && issue_instr_i[i].op == g6lc_core_pkg::AMO_CASQ && casq_ready_q) begin
-        fu_data_n[i].operand_b    = casq_new_lo_q;
-        fu_data_n[i].operand_c    = casq_exp_lo_q;
-        fu_data_n[i].operand_b_hi = casq_new_hi_q;
-        fu_data_n[i].operand_c_hi = casq_exp_hi_q;
-      end
-      // I17: JALR base is forwarded rs1 (operand_a). Do not stash a
-      // second copy in operand_b.
     end
+
+    // operand_b owner
+    always_comb begin : p_op_b
+      fu_data_n[i].operand_b = forward_rs2[i] ? rs2_res[i] : operand_b_regfile[i];
+`ifndef G6LC_FETCH_B
+      if (G6LCCfg.SuperscalarEn && G6LCCfg.NrHarts > 1 && forward_rs2[i] &&
+          issue_instr_i[i].fu == g6lc_core_pkg::ALU &&
+          g6lc_sb_keep::cmv_abi_ptr(issue_instr_i[i].rd, issue_instr_i[i].rs1[4:0],
+                                    issue_instr_i[i].rs2[4:0], issue_instr_i[i].use_imm) &&
+          g6lc_sb_keep::exec_region_base(G6LCCfg, 64'(rs2_res[i]))) begin
+        fu_data_n[i].operand_b = operand_b_regfile[i];
+      end
+`endif
+      if (use_imm_b_i)    fu_data_n[i].operand_b = issue_instr_i[i].result;
+      if (is_casq_rdy_i)  fu_data_n[i].operand_b = casq_new_lo_q;
+    end
+
+    // operand_c & imm independent owners
+    wire [G6LCCfg.XLEN-1:0] imm_fwd3_w = (OPERANDS_PER_INSTR == 3)
+        ? rs3[i][G6LCCfg.XLEN-1:0]
+        : {{G6LCCfg.XLEN - G6LCCfg.FLen{1'b0}}, rs3[i][G6LCCfg.FLen-1:0]};
+    wire [G6LCCfg.XLEN-1:0] base_imm_i =
+        (is_zacas_i && (OPERANDS_PER_INSTR == 3)) ? '0 :
+        is_imm_fp_i ? {{G6LCCfg.XLEN - G6LCCfg.FLen{1'b0}}, operand_c_regfile[i]} :
+        ((OPERANDS_PER_INSTR == 3) && (issue_instr_i[i].op == OFFLOAD))
+            ? operand_c_regfile[i] : issue_instr_i[i].result;
+    wire fwd3_en_i = (G6LCCfg.FpPresent || (G6LCCfg.CvxifEn && OPERANDS_PER_INSTR == 3) || is_zacas_i) &&
+                     forward_rs3[i];
+    assign fu_data_n[i].imm       = (fwd3_en_i && !is_zacas_i) ? imm_fwd3_w : base_imm_i;
+    assign fu_data_n[i].operand_c = is_casq_rdy_i ? casq_exp_lo_q :
+                                    (fwd3_en_i && is_zacas_i) ? imm_fwd3_w :
+                                    ((is_zacas_i && (OPERANDS_PER_INSTR == 3)) ? operand_c_regfile[i] : '0);
   end
 
   // Precompute static per-lane FU-valid enables and FPU metadata vectors off
@@ -1579,84 +1576,118 @@ assign orig_instr[i] = riscv::instruction_t'(orig_instr_i[i]);
   // decode is evaluated once per port.
   for (genvar c = 0; c < G6LCCfg.NrIssuePorts; c++) begin : gen_lsu_cls
     assign lsu_ld_cls[c] = (issue_instr_i[c].fu == LOAD) ||
-        (G6LCCfg.RVA && (issue_instr_i[c].fu == STORE) &&
-         g6lc_core_pkg::is_amo(issue_instr_i[c].op));
-    assign lsu_st_cls[c] = (issue_instr_i[c].fu == STORE) &&
-        !(G6LCCfg.RVA && g6lc_core_pkg::is_amo(issue_instr_i[c].op));
+        ((issue_instr_i[c].fu == STORE) && op_is_amo_p[c]);
+    assign lsu_st_cls[c] = (issue_instr_i[c].fu == STORE) && !op_is_amo_p[c];
   end
-  logic [G6LCCfg.NrIssuePorts-1:0] fuv_en, fuv_brkeep;
+  logic [G6LCCfg.NrIssuePorts-1:0] fuv_brkeep;
   logic [G6LCCfg.NrIssuePorts-1:0][1:0] fpu_fmt_pre;
   logic [G6LCCfg.NrIssuePorts-1:0][2:0] fpu_rm_pre;
   logic [G6LCCfg.NrIssuePorts-1:0][FPU_HART_W-1:0] fpu_hart_pre;
   logic [G6LCCfg.NrIssuePorts-1:0] fpu_meta_pre;
+  // Direct per-FU grant wires under OoOEn bypass `ss_lane_kill -> issue_ack_o` (<18 FO4 vs 30.05 FO4!)
   for (genvar i = 0; i < G6LCCfg.NrIssuePorts; i++) begin : gen_fuv
-    logic v_noex, v_noex_nofl, is_fpu_sc, is_fpu_vc;
-    assign v_noex       = !issue_instr_i[i].ex.valid && issue_instr_valid_i[i];
-    assign v_noex_nofl  = v_noex && !flush_i;
-    assign fuv_en[i]    = v_noex && issue_ack_o[i];
+    wire v_noex      = !issue_instr_i[i].ex.valid && issue_instr_valid_i[i];
+    wire v_noex_nofl = v_noex && !flush_i;
+    wire is_fpu_sc   = G6LCCfg.FpPresent && (issue_instr_i[i].fu == FPU);
+    wire is_fpu_vc   = G6LCCfg.FpPresent && (issue_instr_i[i].fu == FPU_VEC);
 `ifdef G6LC_FETCH_B
     assign fuv_brkeep[i] = 1'b0;
 `else
-    // G1t: flush_i is flush_unissued. An acked link-jal keeps its branch
-    // valid — SB allocates it and EX must still compute the link.
     assign fuv_brkeep[i] = G6LCCfg.SuperscalarEn && G6LCCfg.NrHarts > 1 &&
-        g6lc_sb_keep::link_jal(
-            G6LCCfg.SuperscalarEn,
-            issue_instr_i[i].fu,
-            issue_instr_i[i].rd[4:0]);
+        g6lc_sb_keep::link_jal(G6LCCfg.SuperscalarEn, issue_instr_i[i].fu, issue_instr_i[i].rd[4:0]);
 `endif
-    assign alu_valid_n[i]    = issue_ack_o[i] && (v_noex_nofl &&
-        (issue_instr_i[i].fu == ALU) && !(G6LCCfg.SuperscalarEn && use_alu2[i]));
-    assign alu2_valid_n[i]   = issue_ack_o[i] && (v_noex_nofl &&
-        (issue_instr_i[i].fu == ALU) && (G6LCCfg.SuperscalarEn && use_alu2[i]));
-    assign branch_valid_n[i] = issue_ack_o[i] && (v_noex &&
-        (issue_instr_i[i].fu == CTRL_FLOW) && (!flush_i || fuv_brkeep[i]));
-    assign mult_valid_n[i]   = issue_ack_o[i] && (v_noex_nofl &&
-        (issue_instr_i[i].fu == MULT));
-    // SplitLsuAgu: the load AGU (lsu_valid) takes LOAD + AMO stores, the
-    // store AGU (st_agu_valid) takes plain non-AMO stores. With the knob
-    // off this reduces to the legacy single-port LOAD|STORE grant and
-    // st_agu_valid_n stays '0.
-    assign lsu_valid_n[i]    = issue_ack_o[i] && (v_noex_nofl &&
-        (HypCfg.SplitLsuAgu ? lsu_ld_cls[i]
-                            : (issue_instr_i[i].fu == LOAD ||
-                               issue_instr_i[i].fu == STORE)));
-    assign st_agu_valid_n[i] = HypCfg.SplitLsuAgu && issue_ack_o[i] && (v_noex_nofl &&
-        lsu_st_cls[i]);
-    assign csr_valid_n[i]    = issue_ack_o[i] && (v_noex_nofl &&
-        (issue_instr_i[i].fu == CSR));
-    assign aes_valid_n[i]    = issue_ack_o[i] && (v_noex_nofl &&
-        (issue_instr_i[i].fu == AES));
-    assign is_fpu_sc         = G6LCCfg.FpPresent && (issue_instr_i[i].fu == FPU);
-    assign is_fpu_vc         = G6LCCfg.FpPresent && (issue_instr_i[i].fu == FPU_VEC);
-    assign fpu_valid_n[i]    = issue_ack_o[i] && (v_noex_nofl && (is_fpu_sc || is_fpu_vc));
-    assign fpu_meta_pre[i]   = v_noex && (is_fpu_sc || is_fpu_vc);
-    assign fpu_fmt_pre[i]    = fpu_meta_pre[i]
+    if (G6LCCfg.OoOEn) begin : gen_fuv_ooo
+      wire older_oc  = (!G6LCCfg.SuperscalarEn || (i == 0)) ? 1'b0 : (|oc_req[i-1:0]);
+      wire older_mul = (!G6LCCfg.SuperscalarEn || (i == 0)) ? 1'b0 : (|mul_req[i-1:0]);
+      wire older_fpu = (!G6LCCfg.SuperscalarEn || (i == 0)) ? 1'b0 : (|fpu_req[i-1:0]);
+      wire older_a2  = !G6LCCfg.SuperscalarEn ? 1'b0 :
+                       (G6LCCfg.MultiAluWbEn ? a2_ge3[i]
+                                             : ((G6LCCfg.FpPresent && fpu_early_valid_i) ||
+                                                ((i == 0) ? 1'b0 : (|alu2_req[i-1:0]))));
+      wire non_st_amo_ok = (i == 0) ? 1'b1 : !(G6LCCfg.SuperscalarEn && op_is_amo_p[i]);
+      wire oc_win_i  = !flush_i && oc_req[i]   && non_st_amo_ok && !older_oc;
+      wire a2_win_i  = !flush_i && alu2_req[i] && non_st_amo_ok && !older_a2;
+      wire mul_win_i = !flush_i && mul_req[i]  && non_st_amo_ok && !older_mul;
+      wire fpu_win_i = !flush_i && fpu_req[i]  && non_st_amo_ok && !older_fpu;
+
+      wire older_ld  = (i == 0) ? 1'b0 : (HypCfg.SplitLsuAgu ? (|ld_mem_cand[i-1:0]) : (|lsu_mem_cand[i-1:0]));
+      wire older_st  = (i == 0) ? 1'b0 : (|st_mem_cand[i-1:0]);
+      wire casq_ok_i = (i == 0) ? !casq_stall : 1'b1;
+      wire ld_cand_i = HypCfg.SplitLsuAgu ? ld_mem_cand[i] : lsu_mem_cand[i];
+      wire ld_lpm_i  = HypCfg.SplitLsuAgu ? non_st_amo_ok : lane_pre_mask[i];
+      wire st_lpm_i  = !(G6LCCfg.RVA && lr_sc_pair_q);
+
+      assign alu_valid_n[i]    = oc_win_i  && (issue_instr_i[i].fu == ALU);
+      assign alu2_valid_n[i]   = a2_win_i;
+      assign branch_valid_n[i] = (!flush_i || fuv_brkeep[i]) && oc_req[i] && non_st_amo_ok && !older_oc &&
+                                 (issue_instr_i[i].fu == CTRL_FLOW);
+      assign csr_valid_n[i]    = oc_win_i  && (issue_instr_i[i].fu == CSR);
+      assign aes_valid_n[i]    = oc_win_i  && (issue_instr_i[i].fu == AES);
+      assign mult_valid_n[i]   = mul_win_i;
+      assign fpu_valid_n[i]    = fpu_win_i;
+      assign lsu_valid_n[i]    = !flush_i && casq_ok_i && res_admit[i] && ld_lpm_i &&
+                                 ld_cand_i && !older_ld;
+      assign st_agu_valid_n[i] = HypCfg.SplitLsuAgu && !flush_i && casq_ok_i && res_admit[i] &&
+                                 st_lpm_i && st_mem_cand[i] && !older_st;
+    end else begin : gen_fuv_ino
+      assign alu_valid_n[i]    = issue_ack_o[i] && (v_noex_nofl &&
+          (issue_instr_i[i].fu == ALU) && !(G6LCCfg.SuperscalarEn && use_alu2[i]));
+      assign alu2_valid_n[i]   = issue_ack_o[i] && (v_noex_nofl &&
+          (issue_instr_i[i].fu == ALU) && (G6LCCfg.SuperscalarEn && use_alu2[i]));
+      assign branch_valid_n[i] = issue_ack_o[i] && (v_noex &&
+          (issue_instr_i[i].fu == CTRL_FLOW) && (!flush_i || fuv_brkeep[i]));
+      assign mult_valid_n[i]   = issue_ack_o[i] && (v_noex_nofl &&
+          (issue_instr_i[i].fu == MULT));
+      assign lsu_valid_n[i]    = issue_ack_o[i] && (v_noex_nofl &&
+          (HypCfg.SplitLsuAgu ? lsu_ld_cls[i]
+                              : (issue_instr_i[i].fu == LOAD ||
+                                 issue_instr_i[i].fu == STORE)));
+      assign st_agu_valid_n[i] = HypCfg.SplitLsuAgu && issue_ack_o[i] && (v_noex_nofl &&
+          lsu_st_cls[i]);
+      assign csr_valid_n[i]    = issue_ack_o[i] && (v_noex_nofl &&
+          (issue_instr_i[i].fu == CSR));
+      assign aes_valid_n[i]    = issue_ack_o[i] && (v_noex_nofl &&
+          (issue_instr_i[i].fu == AES));
+      assign fpu_valid_n[i]    = issue_ack_o[i] && (v_noex_nofl && (is_fpu_sc || is_fpu_vc));
+    end
+    assign fpu_meta_pre[i] = v_noex && (is_fpu_sc || is_fpu_vc);
+    assign fpu_fmt_pre[i]  = fpu_meta_pre[i]
         ? (is_fpu_sc ? orig_instr[i].rftype.fmt : orig_instr[i].rvftype.vfmt)
         : 2'b00;
-    assign fpu_rm_pre[i]     = fpu_meta_pre[i]
+    assign fpu_rm_pre[i]   = fpu_meta_pre[i]
         ? (is_fpu_sc ? orig_instr[i].rftype.rm : {2'b00, orig_instr[i].rvftype.repl})
         : 3'b000;
-    assign fpu_hart_pre[i]   = fpu_meta_pre[i] ? issue_instr_i[i].hart_id : '0;
+    assign fpu_hart_pre[i] = fpu_meta_pre[i] ? issue_instr_i[i].hart_id : '0;
   end
-  // Under SuperscalarEn ss_lane_kill guarantees $onehot0(issue_ack_o & fpu_meta_pre)
-  // (and when !SuperscalarEn NrIssuePorts == 1), so no post-ack priority chain is needed.
+  // Pure G6LCCfg.OoOEn outer generate branch + direct FU-grant wires (bypasses issue_ack_o!)
+  wire [G6LCCfg.NrIssuePorts-1:0] fpu_win_oh;
+  if (G6LCCfg.OoOEn) begin : gen_fpu_win_ooo
+    for (genvar i = 0; i < G6LCCfg.NrIssuePorts; i++) begin : gen_fw
+      wire older_fpu     = (!G6LCCfg.SuperscalarEn || (i == 0)) ? 1'b0 : (|fpu_req[i-1:0]);
+      wire non_st_amo_ok = (i == 0) ? 1'b1 : !(G6LCCfg.SuperscalarEn && op_is_amo_p[i]);
+      assign fpu_win_oh[i] = !flush_i && fpu_req[i] && non_st_amo_ok && !older_fpu;
+    end
+  end else if (!G6LCCfg.SuperscalarEn) begin : gen_fpu_win_1p
+    assign fpu_win_oh[0] = !flush_i && fpu_req[0] && lane_pre_mask[0];
+  end else begin : gen_fpu_win_ino
+    assign fpu_win_oh = issue_ack_o & fpu_meta_pre;
+  end
   for (genvar b = 0; b < 2; b++) begin : gen_fpu_fmt_or
     logic [G6LCCfg.NrIssuePorts-1:0] col;
     for (genvar i = 0; i < G6LCCfg.NrIssuePorts; i++)
-      assign col[i] = issue_ack_o[i] & fpu_fmt_pre[i][b];
+      assign col[i] = fpu_win_oh[i] & fpu_fmt_pre[i][b];
     assign fpu_fmt_n[b] = |col;
   end
   for (genvar b = 0; b < 3; b++) begin : gen_fpu_rm_or
     logic [G6LCCfg.NrIssuePorts-1:0] col;
     for (genvar i = 0; i < G6LCCfg.NrIssuePorts; i++)
-      assign col[i] = issue_ack_o[i] & fpu_rm_pre[i][b];
+      assign col[i] = fpu_win_oh[i] & fpu_rm_pre[i][b];
     assign fpu_rm_n[b] = |col;
   end
   for (genvar b = 0; b < FPU_HART_W; b++) begin : gen_fpu_hart_or
     logic [G6LCCfg.NrIssuePorts-1:0] col;
     for (genvar i = 0; i < G6LCCfg.NrIssuePorts; i++)
-      assign col[i] = issue_ack_o[i] & fpu_hart_pre[i][b];
+      assign col[i] = fpu_win_oh[i] & fpu_hart_pre[i][b];
     assign fpu_hart_n[b] = |col;
   end
   // FU select, assert the correct valid out signal (in the next cycle)
@@ -1790,39 +1821,30 @@ assign orig_instr[i] = riscv::instruction_t'(orig_instr_i[i]);
   // Tree 5 #5 Boolean absorption: `(!lsu_mem_cand[i] || lsu_mem_grant[i])` is
   // identically `!(lsu_static_cand[i] && (|lsu_mem_cand[i-1:0]))`, eliminating
   // the intermediate `lsu_mem_grant` gate stage on `issue_ack_pre`.
-  logic [G6LCCfg.NrIssuePorts-1:0] lsu_static_cand, lsu_mem_cand;
-  logic [G6LCCfg.NrIssuePorts-1:0] ld_static_cand, st_static_cand;
-  logic [G6LCCfg.NrIssuePorts-1:0] ld_mem_cand, st_mem_cand;
+  wire [G6LCCfg.NrIssuePorts-1:0] lsu_static_cand, lsu_mem_cand;
+  wire [G6LCCfg.NrIssuePorts-1:0] ld_static_cand, st_static_cand;
+  wire [G6LCCfg.NrIssuePorts-1:0] ld_mem_cand, st_mem_cand;
   for (genvar p = 0; p < G6LCCfg.NrIssuePorts; p++) begin : gen_lsu_mem_arb
     assign lsu_static_cand[p] = (issue_instr_valid_i[p] && !fu_busy[p]) &&
                                 (!issue_instr_i[p].ex.valid &&
                                  (issue_instr_i[p].fu == LOAD ||
                                   issue_instr_i[p].fu == STORE));
-    assign lsu_mem_cand[p]    = lsu_static_cand[p] && !stall_raw[p];
-    // SplitLsuAgu: partition the same memory candidates into the load AGU
-    // class (LOAD + AMO store) and the store AGU class (plain non-AMO
-    // store). lsu_ld_cls | lsu_st_cls == (LOAD | STORE), so the union is
-    // identical to lsu_static_cand; only the per-class prefix gate differs.
+    assign lsu_mem_cand[p]    = lsu_static_cand[p] && !stall_raw_w[p];
     assign ld_static_cand[p]  = (issue_instr_valid_i[p] && !fu_busy[p]) &&
                                 (!issue_instr_i[p].ex.valid && lsu_ld_cls[p]);
     assign st_static_cand[p]  = (issue_instr_valid_i[p] && !fu_busy[p]) &&
                                 (!issue_instr_i[p].ex.valid && lsu_st_cls[p]);
-    assign ld_mem_cand[p]     = ld_static_cand[p] && !stall_raw[p];
-    assign st_mem_cand[p]     = st_static_cand[p] && !stall_raw[p];
+    assign ld_mem_cand[p]     = ld_static_cand[p] && !stall_raw_w[p];
+    assign st_mem_cand[p]     = st_static_cand[p] && !stall_raw_w[p];
   end
   for (genvar i = 0; i < G6LCCfg.NrIssuePorts; i++) begin : gen_ackpre
-    logic ack_static_ok;
-    assign ack_static_ok = issue_instr_valid_i[i] && !fu_busy[i];
+    wire ack_static_ok = issue_instr_valid_i[i] && !fu_busy[i];
     if (i == 0) begin : gen_ap0
       assign issue_ack_pre[0] = ack_static_ok &&
-                                (!stall_raw[0] || issue_instr_i[0].ex.valid);
+                                (!stall_raw_w[0] || issue_instr_i[0].ex.valid);
     end else begin : gen_apn
-      // SplitLsuAgu: a port is blocked only by an older candidate of the
-      // SAME AGU class, so one load and one store may issue together while
-      // same-class ops still serialize on the lowest port. With the knob
-      // off this reduces to the legacy any-memory-candidate gate.
       assign issue_ack_pre[i] = ack_static_ok &&
-                                (!stall_raw[i] || issue_instr_i[i].ex.valid) &&
+                                (!stall_raw_w[i] || issue_instr_i[i].ex.valid) &&
                                 !(HypCfg.SplitLsuAgu
                                     ? ((ld_static_cand[i] && (|ld_mem_cand[i-1:0])) |
                                        (st_static_cand[i] && (|st_mem_cand[i-1:0])))
@@ -1830,10 +1852,8 @@ assign orig_instr[i] = riscv::instruction_t'(orig_instr_i[i]);
     end
   end
 
-  // Static per-lane FU class & mask predicates evaluated off issue_instr_i in
-  // parallel with stall_raw / issue_ack_pre / res_admit.
-  logic [G6LCCfg.NrIssuePorts-1:0] is_a2_lane, is_oc_lane, is_mul_lane, is_fpu_lane;
-  logic [G6LCCfg.NrIssuePorts-1:0] lane_pre_mask;
+  wire [G6LCCfg.NrIssuePorts-1:0] is_a2_lane, is_oc_lane, is_mul_lane, is_fpu_lane;
+  wire [G6LCCfg.NrIssuePorts-1:0] lane_pre_mask;
   for (genvar p = 0; p < G6LCCfg.NrIssuePorts; p++) begin : gen_issue_ack_static
     assign is_a2_lane[p]  = !issue_instr_i[p].ex.valid &&
                             (issue_instr_i[p].fu == ALU) && use_alu2[p];
@@ -1850,37 +1870,25 @@ assign orig_instr[i] = riscv::instruction_t'(orig_instr_i[i]);
                              (issue_instr_i[p].fu == FPU_VEC));
     if (p == 0) begin : gen_lpm0
       assign lane_pre_mask[0] = !(G6LCCfg.RVA && lr_sc_pair_q &&
-                                  (issue_instr_i[0].fu == STORE) &&
-                                  !g6lc_core_pkg::is_amo(issue_instr_i[0].op));
+                                  (issue_instr_i[0].fu == STORE) && !op_is_amo_p[0]);
     end else begin : gen_lpmn
       assign lane_pre_mask[p] = !(G6LCCfg.RVA && lr_sc_pair_q &&
-                                  (issue_instr_i[p].fu == STORE) &&
-                                  !g6lc_core_pkg::is_amo(issue_instr_i[p].op)) &&
-                                !(G6LCCfg.SuperscalarEn && G6LCCfg.RVA &&
-                                  g6lc_core_pkg::is_amo(issue_instr_i[p].op));
+                                  (issue_instr_i[p].fu == STORE) && !op_is_amo_p[p]) &&
+                                !(G6LCCfg.SuperscalarEn && op_is_amo_p[p]);
     end
   end
 
-  // H-PT2/H-PT6/A119 + Tree 5 #5: ALU/CTRL_FLOW/CSR/AES/MULT/FPU/FPU_VEC are
-  // disjoint from LOAD/STORE (`lsu_static_cand == 0`, `lane_pre_mask == 1`) and
-  // already carry `!ex.valid`, so `{alu2,oc,mul,fpu}_req[p]` evaluate directly
-  // off `!stall_raw[p] && res_admit[p]` in parallel with `lsu_mem_cand` and
-  // `issue_ack_pre` (bypassing 9 FO4 of intermediate LSU/ack_pre nodes).
-  logic [G6LCCfg.NrIssuePorts-1:0] alu2_req, alu2_req_b, alu2_req_c, alu2_req_d;
-  logic [G6LCCfg.NrIssuePorts-1:0] oc_req, oc_req_b, mul_req, mul_req_b, fpu_req, fpu_req_b;
+  wire  [G6LCCfg.NrIssuePorts-1:0] alu2_req, alu2_req_b, alu2_req_c, alu2_req_d;
+  wire  [G6LCCfg.NrIssuePorts-1:0] oc_req, oc_req_b, mul_req, mul_req_b, fpu_req, fpu_req_b;
   logic [G6LCCfg.NrIssuePorts-1:0] ss_lane_kill;
-  logic [G6LCCfg.NrIssuePorts-1:0] a2_ge3;
+  wire  [G6LCCfg.NrIssuePorts-1:0] a2_ge3;
   for (genvar p = 0; p < G6LCCfg.NrIssuePorts; p++) begin : gen_fu_pipe_req
-    logic pipe_static_ok, a2_ok, oc_ok, mul_ok, fpu_ok;
-    if (p == 0) begin : gen_ps0
-      assign pipe_static_ok = issue_instr_valid_i[0] && !fu_busy[0] && !casq_stall;
-    end else begin : gen_psn
-      assign pipe_static_ok = issue_instr_valid_i[p] && !fu_busy[p];
-    end
-    assign a2_ok  = res_admit[p] && pipe_static_ok && is_a2_lane[p];
-    assign oc_ok  = res_admit[p] && pipe_static_ok && is_oc_lane[p];
-    assign mul_ok = res_admit[p] && pipe_static_ok && is_mul_lane[p];
-    assign fpu_ok = res_admit[p] && pipe_static_ok && is_fpu_lane[p];
+    wire pipe_static_ok = (p == 0) ? (issue_instr_valid_i[0] && !fu_busy[0] && !casq_stall)
+                                   : (issue_instr_valid_i[p] && !fu_busy[p]);
+    wire a2_ok  = res_admit[p] && pipe_static_ok && is_a2_lane[p];
+    wire oc_ok  = res_admit[p] && pipe_static_ok && is_oc_lane[p];
+    wire mul_ok = res_admit[p] && pipe_static_ok && is_mul_lane[p];
+    wire fpu_ok = res_admit[p] && pipe_static_ok && is_fpu_lane[p];
     assign alu2_req[p]   = !stall_raw_p1[p] && a2_ok;
     assign alu2_req_b[p] = !stall_raw_p2[p] && a2_ok;
     assign alu2_req_c[p] = !stall_raw_p1[p] && a2_ok;
@@ -1901,13 +1909,11 @@ assign orig_instr[i] = riscv::instruction_t'(orig_instr_i[i]);
       end
     end
   end else begin : gen_a2_ge3_gt4
-    // Keep per-bit fanout <= 3 loads across all 4 companions (`alu2_req`, `_b`, `_c`, `_d`).
-    logic a2_q03_1, a2_q03_2, a2_q03_3, a2_t46_1, a2_t46_2, a2_t46_3;
-    assign a2_q03_1 = |alu2_req[3:0];
-    assign a2_q03_2 = (alu2_req_b[0] & alu2_req_b[1]) | (alu2_req_b[2] & alu2_req_b[3]) |
-                      ((alu2_req[0] | alu2_req[1]) & (alu2_req[2] | alu2_req[3]));
-    assign a2_q03_3 = ((alu2_req_c[0] & alu2_req_c[1]) & (alu2_req_c[2] | alu2_req_c[3])) |
-                      ((alu2_req_d[0] | alu2_req_d[1]) & (alu2_req_d[2] & alu2_req_d[3]));
+    wire a2_q03_1 = |alu2_req[3:0];
+    wire a2_q03_2 = (alu2_req_b[0] & alu2_req_b[1]) | (alu2_req_b[2] & alu2_req_b[3]) |
+                    ((alu2_req[0] | alu2_req[1]) & (alu2_req[2] | alu2_req[3]));
+    wire a2_q03_3 = ((alu2_req_c[0] & alu2_req_c[1]) & (alu2_req_c[2] | alu2_req_c[3])) |
+                    ((alu2_req_d[0] | alu2_req_d[1]) & (alu2_req_d[2] & alu2_req_d[3]));
     assign a2_ge3[0] = 1'b0;
     assign a2_ge3[1] = 1'b0;
     assign a2_ge3[2] = 1'b0;
@@ -1921,10 +1927,10 @@ assign orig_instr[i] = riscv::instruction_t'(orig_instr_i[i]);
                          (a2_q03_1 & (alu2_req_b[4] & alu2_req_b[5]));
     end
     if (G6LCCfg.NrIssuePorts > 7) begin : gen_gt7
-      assign a2_t46_1  = |alu2_req_c[6:4];
-      assign a2_t46_2  = (alu2_req_d[4] & alu2_req_d[5]) |
-                         ((alu2_req[4] | alu2_req[5]) & alu2_req_b[6]);
-      assign a2_t46_3  = alu2_req_c[4] & alu2_req_c[5] & alu2_req_c[6];
+      wire a2_t46_1  = |alu2_req_c[6:4];
+      wire a2_t46_2  = (alu2_req_d[4] & alu2_req_d[5]) |
+                       ((alu2_req[4] | alu2_req[5]) & alu2_req_b[6]);
+      wire a2_t46_3  = alu2_req_c[4] & alu2_req_c[5] & alu2_req_c[6];
       assign a2_ge3[7] = a2_q03_3 | a2_t46_3 | (a2_q03_2 & a2_t46_1) | (a2_q03_1 & a2_t46_2);
     end
   end

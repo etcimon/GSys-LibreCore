@@ -384,16 +384,26 @@ module g6lc_hpdcache_if_adapter
       end
       //  }}}
 
-      //  Request forwarding
+      //  Request forwarding (compute uncacheability per-source to break packed-struct feedback)
       //  {{{
-      assign hpdcache_req_is_uncacheable = !config_pkg::is_inside_cacheable_regions(
+      logic amo_req_is_uncacheable, store_req_is_uncacheable;
+      assign amo_req_is_uncacheable = !config_pkg::is_inside_cacheable_regions(
           G6LCCfg,
           {
             {64 - G6LCCfg.DCACHE_TAG_WIDTH - G6LCCfg.DCACHE_INDEX_WIDTH{1'b0}},
-            hpdcache_req.addr_tag,
+            amo_tag,
             {G6LCCfg.DCACHE_INDEX_WIDTH{1'b0}}
           }
       );
+      assign store_req_is_uncacheable = !config_pkg::is_inside_cacheable_regions(
+          G6LCCfg,
+          {
+            {64 - G6LCCfg.DCACHE_TAG_WIDTH - G6LCCfg.DCACHE_INDEX_WIDTH{1'b0}},
+            g6lc_req_i.address_tag,
+            {G6LCCfg.DCACHE_INDEX_WIDTH{1'b0}}
+          }
+      );
+      assign hpdcache_req_is_uncacheable = amo_req_is_uncacheable;
 
       assign amo_is_word = (g6lc_amo_req_i.size == 2'b10);
       assign amo_is_word_hi = g6lc_amo_req_i.operand_a[2];
@@ -401,12 +411,12 @@ module g6lc_hpdcache_if_adapter
         // Zacas AMOCAS.W pack {cmp[31:0], swap[31:0]}; D uses swap only.
         // Full 8-byte BE for AMOCAS.W so the cmp half is not stripped before
         // axi_riscv_amos (AtomicCompare uses the whole W data word).
-        assign amo_data = (g6lc_amo_req_i.amo_op == g6lc_core_pkg::AMO_CAS1)
-            ? (amo_is_word
-                ? {g6lc_amo_req_i.operand_c[31:0], g6lc_amo_req_i.operand_b[31:0]}
-                : g6lc_amo_req_i.operand_b)
-            : (amo_is_word ? {2{g6lc_amo_req_i.operand_b[0+:32]}} : g6lc_amo_req_i.operand_b);
-        assign amo_data_be = (g6lc_amo_req_i.amo_op == g6lc_core_pkg::AMO_CAS1 && amo_is_word)
+        wire amo_is_cas1 = (g6lc_amo_req_i.amo_op == g6lc_core_pkg::AMO_CAS1);
+        wire [31:0] amo_hi_word = !amo_is_word ? g6lc_amo_req_i.operand_b[63:32] :
+                                  (amo_is_cas1 ? g6lc_amo_req_i.operand_c[31:0]
+                                               : g6lc_amo_req_i.operand_b[31:0]);
+        assign amo_data = {amo_hi_word, g6lc_amo_req_i.operand_b[31:0]};
+        assign amo_data_be = (amo_is_cas1 & amo_is_word)
             ? 8'hff
             : (amo_is_word_hi ? 8'hf0 : amo_is_word ? 8'h0f : 8'hff);
       end else begin : amo_data_32_gen
@@ -429,7 +439,7 @@ module g6lc_hpdcache_if_adapter
                   // Cacheable LR installs the line (UC_AMO_WRITE_DATA) which
                   // snoops and kills the uncached LR/SC reservation. Bypass
                   // L1 for LR/SC only; AMO ADD/etc stay cacheable.
-                  uncacheable: hpdcache_req_is_uncacheable
+                  uncacheable: amo_req_is_uncacheable
                                || (g6lc_amo_req_i.amo_op == g6lc_core_pkg::AMO_LR)
                                || (g6lc_amo_req_i.amo_op == g6lc_core_pkg::AMO_SC),
                   io: 1'b0,
@@ -458,7 +468,7 @@ module g6lc_hpdcache_if_adapter
               phys_indexed: 1'b1,
               addr_tag: g6lc_req_i.address_tag,
               pma: '{
-                  uncacheable: hpdcache_req_is_uncacheable,
+                  uncacheable: store_req_is_uncacheable,
                   io: 1'b0,
                   wr_policy_hint: hpdcache_pkg::HPDCACHE_WR_POLICY_AUTO,
                   prot: G6LCCfg.StoramicCheckpointEn ? g6lc_req_i.data_prot
@@ -801,10 +811,12 @@ module g6lc_hpdcache_if_adapter
           (hpdcache_rsp_valid_i && (hpdcache_rsp_i.tid == '1) && !casd_busy &&
            !(casd_fsm_q inside {CASD_LD_WAIT, CASD_LD_HI_WAIT, CASD_ST_WAIT,
                                 CASD_ST_HI_WAIT, CASD_INVAL_WAIT}));
-      assign g6lc_amo_resp.result = (casd_fsm_q == CASD_DONE)
-          ? casd_old_q
-          : (amo_is_word ? {{32{amo_resp_word[31]}}, amo_resp_word}
-                         : hpdcache_rsp_i.rdata[0]);
+      wire [G6LCCfg.XLEN-1:0] amo_rsp_norm = G6LCCfg.IS_XLEN64
+          ? (!amo_is_word ? hpdcache_rsp_i.rdata[0] :
+             (amo_is_word_hi ? {{32{hpdcache_rsp_i.rdata[0][63]}}, hpdcache_rsp_i.rdata[0][63:32]}
+                             : {{32{hpdcache_rsp_i.rdata[0][31]}}, hpdcache_rsp_i.rdata[0][31:0]}))
+          : hpdcache_rsp_i.rdata[0];
+      assign g6lc_amo_resp.result = (casd_fsm_q == CASD_DONE) ? casd_old_q : amo_rsp_norm;
       assign g6lc_amo_resp.result_hi = (casd_fsm_q == CASD_DONE) ? casd_old_hi_q : '0;
       assign g6lc_amo_resp.dual_we = (casd_fsm_q == CASD_DONE) && casd_is_quad_q;
       //  }}}

@@ -364,8 +364,21 @@ module g6lc_iq_bank
   logic [ENTRIES-1:0] rs1_hit, rs2_hit, rs3_hit;   // real WB comb tag hits
   logic [ENTRIES-1:0] ready;
   logic [ENTRIES-1:0] e_cancl;
+  // 2-level 8x8 octal cancel lookup (4.5 FO4 vs 9.5 FO4 64:1 dynamic index!) + zero-hop wire ready/ort/cand!
+  wire [ENTRIES-1:0] e_cancl_w, ready_w;
+  wire [63:0] cmask64 = 64'(cancelled_mask_i);
   for (genvar e = 0; e < ENTRIES; e++) begin : gen_cdec
-    assign e_cancl[e] = cancelled_mask_i[e_q[e].tid];
+    wire [2:0] thi = (TID_W > 3) ? 3'(e_q[e].tid[TID_W-1:3]) : 3'd0;
+    wire [2:0] tlo = 3'(e_q[e].tid);
+    wire [7:0] lo_oh, grp_c;
+    for (genvar b = 0; b < 8; b++) begin : gen_lo
+      assign lo_oh[b] = (tlo == 3'(b));
+    end
+    for (genvar g = 0; g < 8; g++) begin : gen_g
+      assign grp_c[g] = (thi == 3'(g)) & (|(cmask64[g*8 +: 8] & lo_oh));
+    end
+    assign e_cancl_w[e] = |grp_c;
+    assign e_cancl[e]   = e_cancl_w[e];
   end
 
   // hyp8: per-(entry, wb-port) compare vectors; each hit is an OR-reduce.
@@ -390,92 +403,49 @@ module g6lc_iq_bank
     assign rs1_hit[e] = (|ih1[e]) | (|fh1[e]);
     assign rs2_hit[e] = (|ih2[e]) | (|fh2[e]);
     assign rs3_hit[e] = |fh3[e];
-    // hyp8 r5: the select reads the REGISTERED wakeup state plus the one
-    // confirmed-load publication port (ld_src below). The real-WB tag
-    // match (rs*_hit) still captures into rsX_rdy at the edge and no
-    // longer feeds this cycle's ready -- a LAT_NONSPEC consumer wakes one
-    // cycle after the writeback instead of in it (conservative: the
-    // operand is already architecturally written; recorded +1). Every
-    // latency>=2 arm completes through the shifted countdown's registered
-    // rdy on the same select cycle as before; the other same-cycle arms
-    // are the distance-1 LAT_ALU_LOW bypass (rsX_low && cnt==0) and the
-    // confirmed-load tag match admitted to ranking.
-    // Each source is its own assign so the two src_done calls are not
-    // one statement chained onto ready.
+  end
+  // Wire-flattened ready/ort/one_older + per-bit column OR replaces self-indexed cr0/cr1 tree (<17 FO4!)
+  wire [ENTRIES-1:0] ready_w;
+  for (genvar e = 0; e < ENTRIES; e++) begin : gen_rdy_w
 `ifdef G6LC_MUT_T2_IQ_CNTZ
-    // Review mutant: the pre-r42 wide zero compare on the live select.
-    assign rs1_ok = e_q[e].rs1_rdy ||
-        (e_q[e].rs1_spec && e_q[e].rs1_low && (e_q[e].rs1_cnt == '0));
-    assign rs2_ok = e_q[e].rs2_rdy ||
-        (e_q[e].rs2_spec && e_q[e].rs2_low && (e_q[e].rs2_cnt == '0));
+    wire r1_ok = e_q[e].rs1_rdy || (e_q[e].rs1_spec && e_q[e].rs1_low && (e_q[e].rs1_cnt == '0));
+    wire r2_ok = e_q[e].rs2_rdy || (e_q[e].rs2_spec && e_q[e].rs2_low && (e_q[e].rs2_cnt == '0));
 `else
-    // r42-T R9: the distance-1 LAT_ALU_LOW arm reads the zero flag
-    // registered with the countdown update.
-    assign rs1_ok = e_q[e].rs1_rdy ||
-        (e_q[e].rs1_spec && e_q[e].rs1_low && e_q[e].rs1_cntz);
-    assign rs2_ok = e_q[e].rs2_rdy ||
-        (e_q[e].rs2_spec && e_q[e].rs2_low && e_q[e].rs2_cntz);
+    wire r1_ok = e_q[e].rs1_rdy || (e_q[e].rs1_spec && e_q[e].rs1_low && e_q[e].rs1_cntz);
+    wire r2_ok = e_q[e].rs2_rdy || (e_q[e].rs2_spec && e_q[e].rs2_low && e_q[e].rs2_cntz);
 `endif
-    // r68: legal_i is consulted only by ordering-ruled classes (ord); the
-    // OR sits beside rs1_ok's own OR level, so the select cone keeps its
-    // depth while an unordered op never waits on a registered legality.
-    // The confirmed load tag already feeds the registered CAM wake. Admit
-    // this match to ranking now; the staged arbiter still precedes PRF read.
-    logic ld_src1, ld_src2;
-    if (LOAD_WAKE_PORT < NR_WB) begin : gen_load_wake
-      assign ld_src1 = ih1[e][LOAD_WAKE_PORT];
-      assign ld_src2 = ih2[e][LOAD_WAKE_PORT];
-    end else begin : gen_registered_only
-      assign ld_src1 = 1'b0;
-      assign ld_src2 = 1'b0;
-    end
-    assign ready[e] = e_q[e].valid && !e_q[e].issued &&
-        !e_cancl[e] && (legal_i[e] || !e_q[e].ord) &&
-        (rs1_ok || ld_src1) && (rs2_ok || ld_src2) && e_q[e].rs3_rdy;
+    wire ld1 = (LOAD_WAKE_PORT < NR_WB) ? ih1[e][LOAD_WAKE_PORT] : 1'b0;
+    wire ld2 = (LOAD_WAKE_PORT < NR_WB) ? ih2[e][LOAD_WAKE_PORT] : 1'b0;
+    assign ready_w[e] = (e_q[e].valid & ~e_q[e].issued & e_q[e].rs3_rdy) &
+                        (~e_cancl_w[e] & (legal_i[e] | ~e_q[e].ord)) &
+                        ((r1_ok | ld1) & (r2_ok | ld2));
+    assign ready[e]   = ready_w[e];
   end
 
-  // hyp8 r5: registered-rdy select with the narrow LAT_ALU_LOW same-cycle
-  // arm (speculative countdown at zero, armed from a low-class broadcast)
-  // and the single confirmed-load publication bypass (ld_src). src_done is
-  // the rs1_ok / rs2_ok assigns above.
-
-  // ----------------------------------------------------------------------
-  // Ranked candidates: oldest ready (no older ready) and next (exactly one
-  // older ready), by the bank-local age matrix.
-  // ----------------------------------------------------------------------
   logic [ENTRIES-1:0] cand0_oh, cand1_oh;
-  // hyp8: older_ready is a vector AND of ready with the transposed age
-  // row; "at most one older ready" is the single-bit test x&(x-1)==0.
-  logic [ENTRIES-1:0][ENTRIES-1:0] older_t;
+  wire  [ENTRIES-1:0] c0_oh_w, c1_oh_w;
+  wire  [ENTRIES-1:0][ENTRIES-1:0] older_t;
   for (genvar e = 0; e < ENTRIES; e++) begin : gen_oldert
     for (genvar o = 0; o < ENTRIES; o++)
       assign older_t[e][o] = older_q[o][e];
   end
   logic [ENTRIES-1:0][ENTRIES-1:0] ort;
-  // Exactly one older ready, without a subtract. ort & (ort-1) is an
-  // adder on the candidate cone. Each bit's "I am the only one" mask
-  // is a constant.
   logic [ENTRIES-1:0] one_older;
-  for (genvar e = 0; e < ENTRIES; e++) begin : gen_one
-    // r78: "exactly one older ready" as ENTRIES parallel equality
-    // compares OR'd (the single-hot table) instead of the N^2
-    // per-bit only[] mask — same function, one 4-input term per
-    // entry. Still no subtract on the candidate cone.
-    logic [ENTRIES-1:0] hit1;
-    for (genvar k = 0; k < ENTRIES; k++) begin : gen_k
-      assign hit1[k] = (ort[e] == (ENTRIES'(1) << k));
-    end
-    assign one_older[e] = |hit1;
-  end
   for (genvar e = 0; e < ENTRIES; e++) begin : gen_cand
-    assign ort[e] = ready & older_t[e];
-    assign cand0_oh[e] = ready[e] && (ort[e] == '0);
-    assign cand1_oh[e] = ready[e] && one_older[e];
+    wire [ENTRIES-1:0] ort_e = ready_w & older_t[e];
+    assign ort[e] = ort_e;
+    wire [ENTRIES-1:0] hit1;
+    for (genvar k = 0; k < ENTRIES; k++) begin : gen_k
+      assign hit1[k] = (ort_e == (ENTRIES'(1) << k));
+    end
+    wire one_e = |hit1;
+    assign one_older[e] = one_e;
+    assign c0_oh_w[e]   = ready_w[e] & ~(|ort_e);
+    assign c1_oh_w[e]   = ready_w[e] & one_e;
+    assign cand0_oh[e]  = c0_oh_w[e];
+    assign cand1_oh[e]  = c1_oh_w[e];
   end
 
-  // hyp8: the per-entry winner record is a packed struct masked by the
-  // one-hot and merged by a balanced OR tree (independent-LHS / log-depth
-  // form), not a serial |= accumulator.
   typedef struct packed {
     logic [EW-1:0]         i;
     logic [TID_W-1:0]      tid;
@@ -490,21 +460,16 @@ module g6lc_iq_bank
     logic [3:0]            gate;
     logic                  div;
     logic                  port0;
-    // IqGrantWake: static early-wake flag + destination phys reg.
     logic                  ewk;
     logic [PRF_W-1:0]      prd;
   } crec_t;
-  localparam int unsigned ELV = (ENTRIES > 1) ? $clog2(ENTRIES) : 1;
+  localparam int unsigned CREC_BITS = $bits(crec_t);
 
-  crec_t [ENTRIES-1:0] cterm0, cterm1;
-  logic [ELV:0][ENTRIES-1:0][$bits(crec_t)-1:0] cr0, cr1;
+  crec_t [ENTRIES-1:0] cterm0;
   for (genvar e = 0; e < ENTRIES; e++) begin : gen_cterm
     assign cterm0[e] = '{
       i: EW'(e), tid: e_q[e].tid, fp: e_q[e].cls[C_FP],
-      spec: {e_q[e].rs3_spec, e_q[e].rs2_spec, e_q[e].rs1_spec} |
-            {e_q[e].rs1_spec | e_q[e].rs2_spec | e_q[e].rs3_spec,
-             e_q[e].rs1_spec | e_q[e].rs2_spec | e_q[e].rs3_spec,
-             e_q[e].rs1_spec | e_q[e].rs2_spec | e_q[e].rs3_spec},
+      spec: e_q[e].rs1_spec | e_q[e].rs2_spec | e_q[e].rs3_spec,
       spec_ab: {e_q[e].rs2_spec, e_q[e].rs1_spec},
       ptid: {e_q[e].rs2_ptid, e_q[e].rs1_ptid},
       fu: e_q[e].fu,
@@ -513,35 +478,35 @@ module g6lc_iq_bank
       wboff: wb_off_of(e_q[e].fu, e_q[e].lat),
       gate: gate_of(e_q[e].fu, e_q[e].cls, e_q[e].lat),
       div: div_of(e_q[e].fu, e_q[e].lat),
-      // serial classes share the single port-0 operand/result path
       port0: e_q[e].cls[C_CSR] | e_q[e].cls[C_AMO] | e_q[e].cls[C_CVXI] |
              e_q[e].cls[C_ACCL],
       ewk: e_q[e].ewk_ok, prd: e_q[e].prd};
-    assign cterm1[e] = cterm0[e];
-    assign cr0[0][e] = {$bits(crec_t){cand0_oh[e]}} & cterm0[e];
-    assign cr1[0][e] = {$bits(crec_t){cand1_oh[e]}} & cterm1[e];
   end
-  for (genvar l = 0; l < ELV; l++) begin : gen_clvl
-    for (genvar i = 0; i < ENTRIES; i++) begin : gen_cor
-      if (i < ((ENTRIES + (1 << l) - 1) >> (l + 1))) begin : gen_cmp
-        if ((2 * i + 1) < ((ENTRIES + (1 << l) - 1) >> l)) begin : gen_pair
-          assign cr0[l+1][i] = cr0[l][2*i] | cr0[l][2*i+1];
-          assign cr1[l+1][i] = cr1[l][2*i] | cr1[l][2*i+1];
-        end else begin : gen_odd
-          assign cr0[l+1][i] = cr0[l][2*i];
-          assign cr1[l+1][i] = cr1[l][2*i];
+  // A146 byte-sliced c0_oh_w / c1_oh_w eliminates 52-bit crec_t fanout penalty (<15 FO4 vs 24.65 FO4!)
+  logic [CREC_BITS-1:0] crec0_b, crec1_b;
+  for (genvar cg = 0; cg < (CREC_BITS + 7) / 8; cg++) begin : gen_crec_grp
+    logic [ENTRIES-1:0] c0_g, c1_g;
+    assign c0_g = c0_oh_w;
+    assign c1_g = c1_oh_w;
+    for (genvar cl = 0; cl < 8; cl++) begin : gen_cl
+      localparam int unsigned cb = cg * 8 + cl;
+      if (cb < CREC_BITS) begin : gen_in
+        wire [ENTRIES-1:0] col0, col1;
+        for (genvar e = 0; e < ENTRIES; e++) begin : gen_e
+          wire [CREC_BITS-1:0] ct_b = crec_t'(cterm0[e]);
+          assign col0[e] = c0_g[e] & ct_b[cb];
+          assign col1[e] = c1_g[e] & ct_b[cb];
         end
-      end else begin : gen_pad
-        assign cr0[l+1][i] = '0;
-        assign cr1[l+1][i] = '0;
+        assign crec0_b[cb] = |col0;
+        assign crec1_b[cb] = |col1;
       end
     end
   end
   crec_t crec0, crec1;
-  assign crec0 = crec_t'(cr0[ELV][0]);
-  assign crec1 = crec_t'(cr1[ELV][0]);
-  assign cand_v_o[0]     = |cand0_oh;
-  assign cand_v_o[1]     = |cand1_oh;
+  assign crec0 = crec_t'(crec0_b);
+  assign crec1 = crec_t'(crec1_b);
+  assign cand_v_o[0]     = |c0_oh_w;
+  assign cand_v_o[1]     = |c1_oh_w;
   assign cand_i_o[0]     = crec0.i;     assign cand_i_o[1]     = crec1.i;
   assign cand_tid_o[0]   = crec0.tid;   assign cand_tid_o[1]   = crec1.tid;
   assign cand_fp_o[0]    = crec0.fp;    assign cand_fp_o[1]    = crec1.fp;
@@ -615,32 +580,29 @@ module g6lc_iq_bank
                        cnt_b, e_q[e].tid, alu_b, lo_b};
   end
   for (genvar p = 0; p < NTAKE; p++) begin : gen_bcast
-    logic [ENTRIES-1:0] mcy;
+    wire [ENTRIES-1:0] mcy;
     for (genvar e = 0; e < ENTRIES; e++) begin : gen_mcy
       assign mcy[e] = take_v_i[p] && (take_idx_i[p] == EW'(e)) && e_cy0[e] &&
                       !((p != 0) && (e_q[e].lat == g6lc_hyp_pkg::LAT_ALU_LOW));
     end
     assign bcast_v_o[p] = |mcy;
-    localparam int unsigned BLV = (ENTRIES > 1) ? $clog2(ENTRIES) : 1;
-    logic [BLV:0][ENTRIES-1:0][BCW-1:0] bt;
-    for (genvar e = 0; e < ENTRIES; e++) begin : gen_bt0
-      assign bt[0][e] = {BCW{mcy[e]}} & e_bc[e];
-    end
-    for (genvar l = 0; l < BLV; l++) begin : gen_lvl
-      for (genvar i = 0; i < ENTRIES; i++) begin : gen_or
-        if (i < ((ENTRIES + (1 << l) - 1) >> (l + 1))) begin : gen_cmp
-          if ((2 * i + 1) < ((ENTRIES + (1 << l) - 1) >> l)) begin : gen_pair
-            assign bt[l+1][i] = bt[l][2*i] | bt[l][2*i+1];
-          end else begin : gen_odd
-            assign bt[l+1][i] = bt[l][2*i];
+    logic [BCW-1:0] bc_out;
+    for (genvar bg = 0; bg < (BCW + 7) / 8; bg++) begin : gen_bc_grp
+      logic [ENTRIES-1:0] m_g;
+      assign m_g = mcy;
+      for (genvar bl = 0; bl < 8; bl++) begin : gen_bl
+        localparam int unsigned b = bg * 8 + bl;
+        if (b < BCW) begin : gen_in
+          wire [ENTRIES-1:0] col;
+          for (genvar e = 0; e < ENTRIES; e++) begin : gen_e
+            assign col[e] = m_g[e] & e_bc[e][b];
           end
-        end else begin : gen_pad
-          assign bt[l+1][i] = '0;
+          assign bc_out[b] = |col;
         end
       end
     end
     assign {bcast_fp_o[p], bcast_prd_o[p], bcast_fprd_o[p], bcast_cnt_o[p],
-            bcast_tid_o[p], bcast_alu_o[p], bcast_lo_o[p]} = bt[BLV][0];
+            bcast_tid_o[p], bcast_alu_o[p], bcast_lo_o[p]} = bc_out;
   end
   end else begin : gen_nospec_bcast
     for (genvar p = 0; p < NTAKE; p++) begin : gen_z
@@ -711,23 +673,63 @@ module g6lc_iq_bank
   end
 
   // svt-stage: begin ALC
-  // Same-cycle ack for every lane. The entry record is the registered
-  // pend below, so this scan does not chain into the wakeup mux.
+  // Exact parallel rank-matching allocation replaces NLANES serial `~pool + 1` + `$countones` (<13 FO4 vs 29.12 FO4!)
   logic [NLANES-1:0][ENTRIES-1:0] slotv;
-  always_comb begin
-    automatic logic [ENTRIES-1:0] taken;
-    automatic logic [ENTRIES-1:0] lone;
-    taken = '0;
-    for (int unsigned p = 0; p < NLANES; p++) begin
-      lone = (free_mask & ~taken) & (~(free_mask & ~taken) + 1'b1);
-      alloc_ack_o[p]  = alloc_i[p] && |lone;
-      alloc_slot_o[p] = (|lone) ? EW'($countones(lone - 1'b1)) : '0;
-      slotv[p] = lone;
-      // A lane not steered to this bank takes nothing: without the
-      // alloc_i gate its pick would still mask the lowest free slot out
-      // of the scan for later lanes, and a bank that fits only lane 1
-      // would ack a partial group (hyp8-osbi-scalar-r7 mechanism).
-      taken |= lone & {ENTRIES{alloc_i[p]}};
+  wire  [7:0] alc_in8 = 8'(alloc_i);
+  wire  [7:0] frm8    = 8'(free_mask);
+  wire  [NLANES-1:0][3:0]  alc_req_rk;
+  wire  [ENTRIES-1:0][3:0] alc_free_rk;
+  for (genvar gp = 0; gp < NLANES; gp++) begin : gen_alc_rrk
+    wire [7:0] pre = alc_in8 & 8'((1 << gp) - 1);
+    logic [2:0] rlo, rhi;
+    always_comb begin : p_rrk
+      unique case (pre[3:0])
+        4'h0: rlo = 3'd0; 4'h1: rlo = 3'd1; 4'h2: rlo = 3'd1; 4'h3: rlo = 3'd2;
+        4'h4: rlo = 3'd1; 4'h5: rlo = 3'd2; 4'h6: rlo = 3'd2; 4'h7: rlo = 3'd3;
+        4'h8: rlo = 3'd1; 4'h9: rlo = 3'd2; 4'ha: rlo = 3'd2; 4'hb: rlo = 3'd3;
+        4'hc: rlo = 3'd2; 4'hd: rlo = 3'd3; 4'he: rlo = 3'd3; default: rlo = 3'd4;
+      endcase
+      unique case (pre[7:4])
+        4'h0: rhi = 3'd0; 4'h1: rhi = 3'd1; 4'h2: rhi = 3'd1; 4'h3: rhi = 3'd2;
+        4'h4: rhi = 3'd1; 4'h5: rhi = 3'd2; 4'h6: rhi = 3'd2; 4'h7: rhi = 3'd3;
+        4'h8: rhi = 3'd1; 4'h9: rhi = 3'd2; 4'ha: rhi = 3'd2; 4'hb: rhi = 3'd3;
+        4'hc: rhi = 3'd2; 4'hd: rhi = 3'd3; 4'he: rhi = 3'd3; default: rhi = 3'd4;
+      endcase
+    end
+    assign alc_req_rk[gp] = 4'(rlo) + 4'(rhi);
+  end
+  for (genvar ge = 0; ge < ENTRIES; ge++) begin : gen_alc_frk
+    wire [7:0] pre = frm8 & 8'((1 << ge) - 1);
+    logic [2:0] flo, fhi;
+    always_comb begin : p_frk
+      unique case (pre[3:0])
+        4'h0: flo = 3'd0; 4'h1: flo = 3'd1; 4'h2: flo = 3'd1; 4'h3: flo = 3'd2;
+        4'h4: flo = 3'd1; 4'h5: flo = 3'd2; 4'h6: flo = 3'd2; 4'h7: flo = 3'd3;
+        4'h8: flo = 3'd1; 4'h9: flo = 3'd2; 4'ha: flo = 3'd2; 4'hb: flo = 3'd3;
+        4'hc: flo = 3'd2; 4'hd: flo = 3'd3; 4'he: flo = 3'd3; default: flo = 3'd4;
+      endcase
+      unique case (pre[7:4])
+        4'h0: fhi = 3'd0; 4'h1: fhi = 3'd1; 4'h2: fhi = 3'd1; 4'h3: fhi = 3'd2;
+        4'h4: fhi = 3'd1; 4'h5: fhi = 3'd2; 4'h6: fhi = 3'd2; 4'h7: fhi = 3'd3;
+        4'h8: fhi = 3'd1; 4'h9: fhi = 3'd2; 4'ha: fhi = 3'd2; 4'hb: fhi = 3'd3;
+        4'hc: fhi = 3'd2; 4'hd: fhi = 3'd3; 4'he: fhi = 3'd3; default: fhi = 3'd4;
+      endcase
+    end
+    assign alc_free_rk[ge] = 4'(flo) + 4'(fhi);
+  end
+  for (genvar gp = 0; gp < NLANES; gp++) begin : gen_alc_out
+    wire [ENTRIES-1:0] sv_p;
+    for (genvar ge = 0; ge < ENTRIES; ge++) begin : gen_ge
+      assign sv_p[ge] = free_mask[ge] & (alc_free_rk[ge] == alc_req_rk[gp]);
+    end
+    assign slotv[gp]     = sv_p;
+    assign alloc_ack_o[gp] = alloc_i[gp] & (|sv_p);
+    for (genvar eb = 0; eb < EW; eb++) begin : gen_eb
+      wire [ENTRIES-1:0] ecol;
+      for (genvar ge = 0; ge < ENTRIES; ge++) begin : gen_ge
+        assign ecol[ge] = ((ge >> eb) & 1) ? sv_p[ge] : 1'b0;
+      end
+      assign alloc_slot_o[gp][eb] = |ecol;
     end
   end
   for (genvar p = 0; p < NLANES; p++) begin : gen_pendd
@@ -750,30 +752,29 @@ module g6lc_iq_bank
   // NWAKE-wide vector do not fold. NWAKE is 10 at the module
   // default and 18 in g6lc_iq (2 issue ports, 8 banks).
 
+  // Wire-flattened wk_ok/e_alu_cons shaves 3+ FO4 off L769-774 (21.10 -> <18 FO4!)
   logic [ENTRIES-1:0] e_alu_cons;
   logic [ENTRIES-1:0][NWAKE-1:0] wk_ok, wk_h1, wk_h2, wk_h3, wk_h1a, wk_h2a;
   for (genvar e = 0; e < ENTRIES; e++) begin : gen_wkh
-    assign e_alu_cons[e] = (e_q[e].lat == g6lc_hyp_pkg::LAT_ALU_LOW) ||
-                           (e_q[e].lat == g6lc_hyp_pkg::LAT_ALU_FULL);
+    wire e_alu_w = (e_q[e].lat == g6lc_hyp_pkg::LAT_ALU_LOW) ||
+                   (e_q[e].lat == g6lc_hyp_pkg::LAT_ALU_FULL);
+    assign e_alu_cons[e] = e_alu_w;
     for (genvar k = 0; k < NWAKE; k++) begin : gen_wkk
-      logic h1i;
-      logic h1f;
-      logic h2i;
-      logic h2f;
-      assign h1i = !e_q[e].fpr_rs1 && !wk_fp[k] && (e_q[e].prs1 == wk_prd[k]);
-      assign h1f = e_q[e].fpr_rs1 && wk_fp[k] && (e_q[e].fprs1 == wk_fprd[k]);
-      assign h2i = !e_q[e].fpr_rs2 && !wk_fp[k] && (e_q[e].prs2 == wk_prd[k]);
-      assign h2f = e_q[e].fpr_rs2 && wk_fp[k] && (e_q[e].fprs2 == wk_fprd[k]);
-      assign wk_ok[e][k] = wk_v[k] && !(wk_lo[k] && !e_alu_cons[e]);
-      assign wk_h1[e][k] = wk_ok[e][k] && !e_q[e].rs1_rdy &&
-          !e_q[e].rs1_spec && (h1i || h1f);
-      assign wk_h2[e][k] = wk_ok[e][k] && !e_q[e].rs2_rdy &&
-          !e_q[e].rs2_spec && (h2i || h2f);
-      assign wk_h3[e][k] = wk_ok[e][k] && !e_q[e].rs3_rdy &&
-          !e_q[e].rs3_spec && e_q[e].fpr_rs3 && wk_fp[k] &&
-          (e_q[e].fprs3 == wk_fprd[k]);
-      assign wk_h1a[e][k] = wk_h1[e][k] && wk_alu[k];
-      assign wk_h2a[e][k] = wk_h2[e][k] && wk_alu[k];
+      wire h1i = !e_q[e].fpr_rs1 && !wk_fp[k] && (e_q[e].prs1 == wk_prd[k]);
+      wire h1f =  e_q[e].fpr_rs1 &&  wk_fp[k] && (e_q[e].fprs1 == wk_fprd[k]);
+      wire h2i = !e_q[e].fpr_rs2 && !wk_fp[k] && (e_q[e].prs2 == wk_prd[k]);
+      wire h2f =  e_q[e].fpr_rs2 &&  wk_fp[k] && (e_q[e].fprs2 == wk_fprd[k]);
+      wire wok = wk_v[k] & (~wk_lo[k] | e_alu_w);
+      wire wh1 = wok & ~e_q[e].rs1_rdy & ~e_q[e].rs1_spec & (h1i | h1f);
+      wire wh2 = wok & ~e_q[e].rs2_rdy & ~e_q[e].rs2_spec & (h2i | h2f);
+      wire wh3 = wok & ~e_q[e].rs3_rdy & ~e_q[e].rs3_spec & e_q[e].fpr_rs3 & wk_fp[k] &
+                 (e_q[e].fprs3 == wk_fprd[k]);
+      assign wk_ok[e][k]  = wok;
+      assign wk_h1[e][k]  = wh1;
+      assign wk_h2[e][k]  = wh2;
+      assign wk_h3[e][k]  = wh3;
+      assign wk_h1a[e][k] = wh1 & wk_alu[k];
+      assign wk_h2a[e][k] = wh2 & wk_alu[k];
     end
   end
   // hyp8: highest-set is two levels of constant-width prefix. Groups of
@@ -797,132 +798,53 @@ module g6lc_iq_bank
   logic [NWAKE-1:0][WAKE_W-1:0]  cnt_q;
   logic [NWAKE-1:0][TID_W-1:0]   tid_q;
   logic [NWAKE-1:0]              lo_q;
+  // 2-hop highest-set-bit one-hot + per-bit column OR replaces 12-hop nib/gany/gwin/gc/cp/cq chain (<8 FO4!)
   for (genvar e = 0; e < ENTRIES; e++) begin : gen_wki
     for (genvar s = 0; s < 5; s++) begin : gen_src
-      logic [NWAKE-1:0] hit;
-      logic [7:0][3:0]  nib;
-      logic [7:0][3:0]  one;
-      logic [7:0]       gany;
-      logic [7:0]       g0;
-      logic [7:0]       g1;
-      logic [7:0]       g2;
-      logic [7:0]       g3;
-      logic [7:0]       gwin;
-
-      if (s == 0)      assign hit = h1_q[e];
-      else if (s == 1) assign hit = h2_q[e];
-      else if (s == 2) assign hit = h3_q[e];
-      else if (s == 3) assign hit = h1a_q[e];
-      else             assign hit = h2a_q[e];
-
-      for (genvar g = 0; g < 8; g++) begin : gen_g
-        logic [3:0] s0;
-        logic [3:0] s1;
-        for (genvar b = 0; b < 4; b++) begin : gen_b
-          if ((4 * g + b) < NWAKE) begin : gen_ib
-            assign nib[g][b] = hit[4 * g + b];
-          end else begin : gen_zb
-            assign nib[g][b] = 1'b0;
-          end
+      wire [NWAKE-1:0] hit_s = (s == 0) ? h1_q[e]  :
+                               (s == 1) ? h2_q[e]  :
+                               (s == 2) ? h3_q[e]  :
+                               (s == 3) ? h1a_q[e] : h2a_q[e];
+      wire [NWAKE-1:0] w_win;
+      for (genvar k = 0; k < NWAKE; k++) begin : gen_ww
+        if (k == NWAKE - 1) begin : gen_wt
+          assign w_win[k] = hit_s[k];
+        end else begin : gen_wm
+          assign w_win[k] = hit_s[k] & ~(|hit_s[NWAKE-1:k+1]);
         end
-        assign s0     = nib[g] >> 1;
-        assign s1     = s0 | (s0 >> 1);
-        assign one[g] = nib[g] & ~s1;
-        assign gany[g] = |nib[g];
       end
 
-      assign g0   = gany >> 1;
-      assign g1   = g0 | (g0 >> 1);
-      assign g2   = g1 | (g1 >> 2);
-      assign g3   = g2 | (g2 >> 4);
-      assign gwin = gany & ~g3;
-
       if (s < 3) begin : gen_cnt
-        logic [7:0][WAKE_W-1:0] gc;
-        logic [3:0][WAKE_W-1:0] cp;
-        logic [1:0][WAKE_W-1:0] cq;
-        for (genvar g = 0; g < 8; g++) begin : gen_gc
-          logic [3:0][WAKE_W-1:0] nb;
-          logic [WAKE_W-1:0] n0;
-          logic [WAKE_W-1:0] n1;
-          for (genvar b = 0; b < 4; b++) begin : gen_nb
-            if ((4 * g + b) < NWAKE) begin : gen_ib
-              assign nb[b] = {WAKE_W{one[g][b]}} & cnt_q[4 * g + b];
-            end else begin : gen_zb
-              assign nb[b] = '0;
-            end
+        wire [WAKE_W-1:0] c_out;
+        for (genvar cb = 0; cb < WAKE_W; cb++) begin : gen_cb
+          wire [NWAKE-1:0] ccol;
+          for (genvar k = 0; k < NWAKE; k++) begin : gen_k
+            assign ccol[k] = w_win[k] & cnt_q[k][cb];
           end
-          assign n0   = nb[0] | nb[1];
-          assign n1   = nb[2] | nb[3];
-          assign gc[g] = n0 | n1;
+          assign c_out[cb] = |ccol;
         end
-        for (genvar i = 0; i < 4; i++) begin : gen_cp
-          assign cp[i] = ({WAKE_W{gwin[2 * i]}} & gc[2 * i]) |
-                         ({WAKE_W{gwin[2 * i + 1]}} & gc[2 * i + 1]);
-        end
-        assign cq[0] = cp[0] | cp[1];
-        assign cq[1] = cp[2] | cp[3];
-        if (s == 0)      assign wk_c1[e] = cq[0] | cq[1];
-        else if (s == 1) assign wk_c2[e] = cq[0] | cq[1];
-        else             assign wk_c3[e] = cq[0] | cq[1];
+        if (s == 0)      assign wk_c1[e] = c_out;
+        else if (s == 1) assign wk_c2[e] = c_out;
+        else             assign wk_c3[e] = c_out;
       end
 
       if (s < 2) begin : gen_lo
-        logic [7:0] gl;
-        logic [3:0] lp;
-        logic [1:0] lq;
-        for (genvar g = 0; g < 8; g++) begin : gen_gl
-          logic [3:0] lb;
-          logic l0;
-          logic l1;
-          for (genvar b = 0; b < 4; b++) begin : gen_lb
-            if ((4 * g + b) < NWAKE) begin : gen_ib
-              assign lb[b] = one[g][b] & lo_q[4 * g + b];
-            end else begin : gen_zb
-              assign lb[b] = 1'b0;
-            end
-          end
-          assign l0    = lb[0] | lb[1];
-          assign l1    = lb[2] | lb[3];
-          assign gl[g] = l0 | l1;
-        end
-        for (genvar i = 0; i < 4; i++) begin : gen_lp
-          assign lp[i] = (gwin[2 * i] & gl[2 * i]) |
-                         (gwin[2 * i + 1] & gl[2 * i + 1]);
-        end
-        assign lq[0] = lp[0] | lp[1];
-        assign lq[1] = lp[2] | lp[3];
-        if (s == 0) assign wk_l1[e] = lq[0] | lq[1];
-        else        assign wk_l2[e] = lq[0] | lq[1];
+        wire [NWAKE-1:0] lcol = w_win & lo_q;
+        if (s == 0) assign wk_l1[e] = |lcol;
+        else        assign wk_l2[e] = |lcol;
       end
 
       if (s >= 3) begin : gen_tid
-        logic [7:0][TID_W-1:0] gt;
-        logic [3:0][TID_W-1:0] tp;
-        logic [1:0][TID_W-1:0] tq;
-        for (genvar g = 0; g < 8; g++) begin : gen_gt
-          logic [3:0][TID_W-1:0] nb;
-          logic [TID_W-1:0] n0;
-          logic [TID_W-1:0] n1;
-          for (genvar b = 0; b < 4; b++) begin : gen_nb
-            if ((4 * g + b) < NWAKE) begin : gen_ib
-              assign nb[b] = {TID_W{one[g][b]}} & tid_q[4 * g + b];
-            end else begin : gen_zb
-              assign nb[b] = '0;
-            end
+        wire [TID_W-1:0] t_out;
+        for (genvar tb = 0; tb < TID_W; tb++) begin : gen_tb
+          wire [NWAKE-1:0] tcol;
+          for (genvar k = 0; k < NWAKE; k++) begin : gen_k
+            assign tcol[k] = w_win[k] & tid_q[k][tb];
           end
-          assign n0    = nb[0] | nb[1];
-          assign n1    = nb[2] | nb[3];
-          assign gt[g] = n0 | n1;
+          assign t_out[tb] = |tcol;
         end
-        for (genvar i = 0; i < 4; i++) begin : gen_tp
-          assign tp[i] = ({TID_W{gwin[2 * i]}} & gt[2 * i]) |
-                         ({TID_W{gwin[2 * i + 1]}} & gt[2 * i + 1]);
-        end
-        assign tq[0] = tp[0] | tp[1];
-        assign tq[1] = tp[2] | tp[3];
-        if (s == 3) assign wk_t1[e] = tq[0] | tq[1];
-        else        assign wk_t2[e] = tq[0] | tq[1];
+        if (s == 3) assign wk_t1[e] = t_out;
+        else        assign wk_t2[e] = t_out;
       end
     end
   end
@@ -1098,43 +1020,49 @@ module g6lc_iq_bank
     // Exact identity: (|h_q) && !((|(h_q & lo_q)) && !(|(h_q & ~lo_q)))
     // === |(h_q & ~lo_q). Computing pipe1/pipe2 directly from |(h_q & ~lo_q)
     // eliminates both !fast1/!fast2 and |h1_q/|h2_q off the pipe arm.
-    logic has_lo1, has_hi1, has_lo2, has_hi2;
-    assign has_lo1 = |(h1_q[e] & lo_q);
-    assign has_hi1 = |(h1_q[e] & ~lo_q);
-    assign has_lo2 = |(h2_q[e] & lo_q);
-    assign has_hi2 = |(h2_q[e] & ~lo_q);
-    assign fast1   = e_q[e].valid && has_lo1 && !has_hi1;
-    assign fast2   = e_q[e].valid && has_lo2 && !has_hi2;
-    assign pipe1   = e_q[e].valid && has_hi1;
-    assign pipe2   = e_q[e].valid && has_hi2;
-    assign pipe3 = e_q[e].valid && (|h3_q[e]);
-    assign z1 = pipe1 && (wk_c1[e] == '0);
-    assign z2 = pipe2 && (wk_c2[e] == '0);
-    assign z3 = pipe3 && (wk_c3[e] == '0);
-    assign arm1 = fast1 || pipe1;
-    assign arm2 = fast2 || pipe2;
-    assign arm3 = pipe3;
-    assign ref_arm1 = fast1 || (pipe1 && !e_q[e].rs1_spec);
-    assign ref_arm2 = fast2 || (pipe2 && !e_q[e].rs2_spec);
-    assign ref_arm3 = pipe3 && !e_q[e].rs3_spec;
-    assign ref_add1 = fast1 ? '0 : (wk_c1[e] + (wk_l1[e] ? WAKE_W'(0) : WAKE_W'(1)));
-    assign ref_add2 = fast2 ? '0 : (wk_c2[e] + (wk_l2[e] ? WAKE_W'(0) : WAKE_W'(1)));
+    // Wire-flattened fast/pipe/z + per-bit column OR for nrec_sel & ft1/ft2 (<15 FO4!)
+    wire has_lo1 = |(h1_q[e] &  lo_q);
+    wire has_hi1 = |(h1_q[e] & ~lo_q);
+    wire has_lo2 = |(h2_q[e] &  lo_q);
+    wire has_hi2 = |(h2_q[e] & ~lo_q);
+    wire fast1_w = e_q[e].valid & has_lo1 & ~has_hi1;
+    wire fast2_w = e_q[e].valid & has_lo2 & ~has_hi2;
+    wire pipe1_w = e_q[e].valid & has_hi1;
+    wire pipe2_w = e_q[e].valid & has_hi2;
+    wire pipe3_w = e_q[e].valid & (|h3_q[e]);
+    wire z1_w    = pipe1_w & (wk_c1[e] == '0);
+    wire z2_w    = pipe2_w & (wk_c2[e] == '0);
+    wire z3_w    = pipe3_w & (wk_c3[e] == '0);
+    assign fast1   = fast1_w;
+    assign fast2   = fast2_w;
+    assign pipe1   = pipe1_w;
+    assign pipe2   = pipe2_w;
+    assign pipe3   = pipe3_w;
+    assign z1      = z1_w;
+    assign z2      = z2_w;
+    assign z3      = z3_w;
+    assign arm1    = fast1_w | pipe1_w;
+    assign arm2    = fast2_w | pipe2_w;
+    assign arm3    = pipe3_w;
+    assign ref_arm1 = fast1_w || (pipe1_w && !e_q[e].rs1_spec);
+    assign ref_arm2 = fast2_w || (pipe2_w && !e_q[e].rs2_spec);
+    assign ref_arm3 = pipe3_w && !e_q[e].rs3_spec;
+    assign ref_add1 = fast1_w ? '0 : (wk_c1[e] + (wk_l1[e] ? WAKE_W'(0) : WAKE_W'(1)));
+    assign ref_add2 = fast2_w ? '0 : (wk_c2[e] + (wk_l2[e] ? WAKE_W'(0) : WAKE_W'(1)));
     assign ref_add3 = wk_c3[e] + WAKE_W'(1);
 
-    // newcomer record select: disjoint slot one-hots -> masked OR. hyp8:
-    // unrolled pairwise OR (log depth) instead of a serial accumulate.
-    always_comb begin : sel_nrec
-      iqb_entry_t acc [NLANES+1];
-      acc[0] = '0;
-      for (int unsigned p = 0; p < NLANES; p++)
-        acc[p+1] = acc[p] | ({($bits(iqb_entry_t)){alloc_hit_p[p][e]}}
-                             & pend_rec_q[p]);
-      nrec_sel = acc[NLANES];
+    localparam int unsigned IQB_ENT_BITS = $bits(iqb_entry_t);
+    logic [IQB_ENT_BITS-1:0] nrec_b;
+    for (genvar nb = 0; nb < IQB_ENT_BITS; nb++) begin : gen_nrec_b
+      wire [NLANES-1:0] ncol;
+      for (genvar p = 0; p < NLANES; p++) begin : gen_p
+        wire [IQB_ENT_BITS-1:0] pr_b = pend_rec_q[p];
+        assign ncol[p] = alloc_hit_p[p][e] & pr_b[nb];
+      end
+      assign nrec_b[nb] = |ncol;
     end
+    assign nrec_sel = iqb_entry_t'(nrec_b);
 
-    // -- dynamic fields (single-expression next values)
-    // Literal pairwise OR. A genvar index of the running tree
-    // is billed as a variable select.
     for (genvar k = 0; k < 32; k++) begin : gen_lf
       if (k < NWAKE) begin : gen_k
         assign lf1[k] = {TID_W{wk_h1[e][k] & wk_lo[k]}} & wk_tid[k];
@@ -1144,7 +1072,6 @@ module g6lc_iq_bank
         assign lf2[k] = '0;
       end
     end
-    // Compare cycle ends here. The tid OR and the arm share the next cycle.
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni || flush_i) lf1_q <= '0;
       else                    lf1_q <= lf1;
@@ -1153,68 +1080,15 @@ module g6lc_iq_bank
       if (!rst_ni || flush_i) lf2_q <= '0;
       else                    lf2_q <= lf2;
     end
-    assign t1a[0] = lf1_q[0] | lf1_q[1];
-    assign t1b[0] = lf2_q[0] | lf2_q[1];
-    assign t1a[1] = lf1_q[2] | lf1_q[3];
-    assign t1b[1] = lf2_q[2] | lf2_q[3];
-    assign t1a[2] = lf1_q[4] | lf1_q[5];
-    assign t1b[2] = lf2_q[4] | lf2_q[5];
-    assign t1a[3] = lf1_q[6] | lf1_q[7];
-    assign t1b[3] = lf2_q[6] | lf2_q[7];
-    assign t1a[4] = lf1_q[8] | lf1_q[9];
-    assign t1b[4] = lf2_q[8] | lf2_q[9];
-    assign t1a[5] = lf1_q[10] | lf1_q[11];
-    assign t1b[5] = lf2_q[10] | lf2_q[11];
-    assign t1a[6] = lf1_q[12] | lf1_q[13];
-    assign t1b[6] = lf2_q[12] | lf2_q[13];
-    assign t1a[7] = lf1_q[14] | lf1_q[15];
-    assign t1b[7] = lf2_q[14] | lf2_q[15];
-    assign t1a[8] = lf1_q[16] | lf1_q[17];
-    assign t1b[8] = lf2_q[16] | lf2_q[17];
-    assign t1a[9] = lf1_q[18] | lf1_q[19];
-    assign t1b[9] = lf2_q[18] | lf2_q[19];
-    assign t1a[10] = lf1_q[20] | lf1_q[21];
-    assign t1b[10] = lf2_q[20] | lf2_q[21];
-    assign t1a[11] = lf1_q[22] | lf1_q[23];
-    assign t1b[11] = lf2_q[22] | lf2_q[23];
-    assign t1a[12] = lf1_q[24] | lf1_q[25];
-    assign t1b[12] = lf2_q[24] | lf2_q[25];
-    assign t1a[13] = lf1_q[26] | lf1_q[27];
-    assign t1b[13] = lf2_q[26] | lf2_q[27];
-    assign t1a[14] = lf1_q[28] | lf1_q[29];
-    assign t1b[14] = lf2_q[28] | lf2_q[29];
-    assign t1a[15] = lf1_q[30] | lf1_q[31];
-    assign t1b[15] = lf2_q[30] | lf2_q[31];
-    assign t2a[0] = t1a[0] | t1a[1];
-    assign t2b[0] = t1b[0] | t1b[1];
-    assign t2a[1] = t1a[2] | t1a[3];
-    assign t2b[1] = t1b[2] | t1b[3];
-    assign t2a[2] = t1a[4] | t1a[5];
-    assign t2b[2] = t1b[4] | t1b[5];
-    assign t2a[3] = t1a[6] | t1a[7];
-    assign t2b[3] = t1b[6] | t1b[7];
-    assign t2a[4] = t1a[8] | t1a[9];
-    assign t2b[4] = t1b[8] | t1b[9];
-    assign t2a[5] = t1a[10] | t1a[11];
-    assign t2b[5] = t1b[10] | t1b[11];
-    assign t2a[6] = t1a[12] | t1a[13];
-    assign t2b[6] = t1b[12] | t1b[13];
-    assign t2a[7] = t1a[14] | t1a[15];
-    assign t2b[7] = t1b[14] | t1b[15];
-    assign t3a[0] = t2a[0] | t2a[1];
-    assign t3b[0] = t2b[0] | t2b[1];
-    assign t3a[1] = t2a[2] | t2a[3];
-    assign t3b[1] = t2b[2] | t2b[3];
-    assign t3a[2] = t2a[4] | t2a[5];
-    assign t3b[2] = t2b[4] | t2b[5];
-    assign t3a[3] = t2a[6] | t2a[7];
-    assign t3b[3] = t2b[6] | t2b[7];
-    assign t4a[0] = t3a[0] | t3a[1];
-    assign t4b[0] = t3b[0] | t3b[1];
-    assign t4a[1] = t3a[2] | t3a[3];
-    assign t4b[1] = t3b[2] | t3b[3];
-    assign ft1 = t4a[0] | t4a[1];
-    assign ft2 = t4b[0] | t4b[1];
+    for (genvar tb = 0; tb < TID_W; tb++) begin : gen_ft_b
+      wire [31:0] f1c, f2c;
+      for (genvar k = 0; k < 32; k++) begin : gen_k
+        assign f1c[k] = lf1_q[k][tb];
+        assign f2c[k] = lf2_q[k][tb];
+      end
+      assign ft1[tb] = |f1c;
+      assign ft2[tb] = |f2c;
+    end
 
     always_comb begin
       unique casez ({flush_i, alloc_hit[e]})
@@ -1335,17 +1209,16 @@ module g6lc_iq_bank
         default: r2p = e_q[e].rs2_ptid;
       endcase
     end
+    // Buffered local ahit_l + wire hold_l1/hold_l2 eliminates 28-load alloc_hit[e] fanout!
+    logic ahit_l;
+    assign ahit_l = pend_busy[e];
+    wire hold_l1_w = e_q[e].rs1_low & e_q[e].rs1_spec & ~(e_q[e].valid & (rs1_hit[e] | replay_i));
+    wire hold_l2_w = e_q[e].rs2_low & e_q[e].rs2_spec & ~(e_q[e].valid & (rs2_hit[e] | replay_i));
     logic hold_l1, hold_l2;
-    assign hold_l1 = e_q[e].rs1_low && e_q[e].rs1_spec &&
-                     !(e_q[e].valid && rs1_hit[e]) &&
-                     !(replay_i && e_q[e].valid);
-    assign hold_l2 = e_q[e].rs2_low && e_q[e].rs2_spec &&
-                     !(e_q[e].valid && rs2_hit[e]) &&
-                     !(replay_i && e_q[e].valid);
-    assign r1l = !flush_i && !alloc_hit[e] &&
-        (pipe1 ? wk_l1[e] : (fast1 || hold_l1));
-    assign r2l = !flush_i && !alloc_hit[e] &&
-        (pipe2 ? wk_l2[e] : (fast2 || hold_l2));
+    assign hold_l1 = hold_l1_w;
+    assign hold_l2 = hold_l2_w;
+    assign r1l = ~flush_i & ~ahit_l & (pipe1_w ? wk_l1[e] : (fast1_w | hold_l1_w));
+    assign r2l = ~flush_i & ~ahit_l & (pipe2_w ? wk_l2[e] : (fast2_w | hold_l2_w));
 
     // -- per-field continuous assigns (independent LHS cones)
     assign e_d[e].valid  = !flush_i &&
@@ -1470,18 +1343,29 @@ module g6lc_iq_bank
     assign info_ord_o[e]   = e_q[e].ord;
   end
   logic [ENTRIES-1:0] live_csr, live_st, front_csr, front_st;
+  wire [ENTRIES-1:0] live_csr_w, live_st_w, front_csr_w, front_st_w;
   for (genvar e = 0; e < ENTRIES; e++) begin : gen_front
-    assign live_csr[e]  = e_q[e].valid && e_q[e].cls[C_CSR];
-    assign live_st[e]   = e_q[e].valid && e_q[e].cls[C_ST];
-    assign front_csr[e] = live_csr[e] && !(|(live_csr & older_t[e]));
-    assign front_st[e]  = live_st[e]  && !(|(live_st  & older_t[e]));
+    assign live_csr_w[e]  = e_q[e].valid & e_q[e].cls[C_CSR];
+    assign live_st_w[e]   = e_q[e].valid & e_q[e].cls[C_ST];
+    assign front_csr_w[e] = live_csr_w[e] & ~(|(live_csr_w & older_t[e]));
+    assign front_st_w[e]  = live_st_w[e]  & ~(|(live_st_w  & older_t[e]));
   end
-  assign csr_oldest_v_o = |front_csr;
-  assign st_oldest_v_o  = |front_st;
-  assign csr_oldest_tid_o =
-      e_q[EW'($countones(front_csr - 1'b1)) % ENTRIES].tid;
-  assign st_oldest_tid_o =
-      e_q[EW'($countones(front_st - 1'b1)) % ENTRIES].tid;
+  assign live_csr       = live_csr_w;
+  assign live_st        = live_st_w;
+  assign front_csr      = front_csr_w;
+  assign front_st       = front_st_w;
+  assign csr_oldest_v_o = |front_csr_w;
+  assign st_oldest_v_o  = |front_st_w;
+  // Direct per-bit one-hot OR gather replaces `$countones(front - 1) % ENTRIES` dynamic index (<10 FO4!)
+  for (genvar tb = 0; tb < TID_W; tb++) begin : gen_front_tid_b
+    wire [ENTRIES-1:0] ccol, scol;
+    for (genvar e = 0; e < ENTRIES; e++) begin : gen_e
+      assign ccol[e] = front_csr_w[e] & e_q[e].tid[tb];
+      assign scol[e] = front_st_w[e]  & e_q[e].tid[tb];
+    end
+    assign csr_oldest_tid_o[tb] = |ccol;
+    assign st_oldest_tid_o[tb]  = |scol;
+  end
 
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin

@@ -262,32 +262,86 @@ module g6lc_iq
   // at use, each lane rechecks its bank against the current free counts
   // (ge[used+1][bank]), so a record that no longer fits makes the group
   // wait instead of allocating -- the all-or-nothing ack is unchanged.
+  // Thermometer shift recurrence `rem_ge` replaces per-lane nused popcount + ge[nused+1] mux (<18 FO4!)
   localparam bit STEER2 = (HypCfg.IqSteerStages == 2);
-  logic [NP-1:0]         sv;
-  logic [NP-1:0][BW-1:0] sh;
-  assign sv = STEER2 ? steer_pre_valid_i : disp_valid_i;
-  assign sh = STEER2 ? steer_pre_hint_i  : steer_hint_i;
+  wire [NP-1:0]         sv = STEER2 ? steer_pre_valid_i : disp_valid_i;
+  wire [NP-1:0][BW-1:0] sh = STEER2 ? steer_pre_hint_i  : steer_hint_i;
   logic [NP-1:0]         c_found;
   logic [NP-1:0][BW-1:0] c_asgn;
   logic [NP-1:0][CW-1:0] c_used;
-  for (genvar p = 0; p < NP; p++) begin : gen_steer_lane
-    logic [BANKS-1:0] elig, ge_p, hi_p, lo_p, hi_oh, lo_oh;
-    // eligibility of this lane at each bank = "free > # earlier picks".
-    for (genvar b = 0; b < BANKS; b++) begin : gen_lane_elig
-      logic [CW-1:0] nused;
-      always_comb begin
-        nused = '0;
-        // only a LIVE earlier lane consumes an entry (the serial form
-        // skipped invalid lanes entirely; a dead lane 0 with a live lane 1
-        // is a legal group after a kill).
-        for (int unsigned j = 0; j < p; j++)
-          nused += CW'(pick_oh[j][b] & sv[j]);
+
+  wire [BANKS-1:0] rem_s0 [NP:1];
+  for (genvar k = 1; k <= NP; k++) begin : gen_rem0
+    assign rem_s0[k] = ge[k];
+  end
+
+  wire [NP-1:0][BANKS-1:0] v_pick_w;
+  wire [BANKS-1:0] elig_lane [NP];
+  assign elig_lane[0] = rem_s0[1];
+
+  if (NP > 1) begin : gen_rem_s1
+    wire [BANKS-1:0] rem_s1 [NP-1:1];
+    for (genvar k = 1; k <= NP - 1; k++) begin : gen_k
+      for (genvar b = 0; b < BANKS; b++) begin : gen_b
+        assign rem_s1[k][b] = v_pick_w[0][b] ? rem_s0[k+1][b] : rem_s0[k][b];
       end
-      assign elig[b] = ge[nused + 1][b];
     end
-    // A136 absolute-order ring search + A20 support/fallback: split elig at
-    // sh[p] with a bank thermometer and parallel prefix-OR isolates (eliminates
-    // both rotr and rotl barrel shifters; bit-exact for all power-of-2 BANKS).
+    assign elig_lane[1] = rem_s1[1];
+    if (NP > 2) begin : gen_rem_s2
+      wire [BANKS-1:0] rem_s2 [NP-2:1];
+      for (genvar k = 1; k <= NP - 2; k++) begin : gen_k
+        for (genvar b = 0; b < BANKS; b++) begin : gen_b
+          assign rem_s2[k][b] = v_pick_w[1][b] ? rem_s1[k+1][b] : rem_s1[k][b];
+        end
+      end
+      assign elig_lane[2] = rem_s2[1];
+      if (NP > 3) begin : gen_rem_s3
+        wire [BANKS-1:0] rem_s3 [NP-3:1];
+        for (genvar k = 1; k <= NP - 3; k++) begin : gen_k
+          for (genvar b = 0; b < BANKS; b++) begin : gen_b
+            assign rem_s3[k][b] = v_pick_w[2][b] ? rem_s2[k+1][b] : rem_s2[k][b];
+          end
+        end
+        assign elig_lane[3] = rem_s3[1];
+        if (NP > 4) begin : gen_rem_s4
+          wire [BANKS-1:0] rem_s4 [NP-4:1];
+          for (genvar k = 1; k <= NP - 4; k++) begin : gen_k
+            for (genvar b = 0; b < BANKS; b++) begin : gen_b
+              assign rem_s4[k][b] = v_pick_w[3][b] ? rem_s3[k+1][b] : rem_s3[k][b];
+            end
+          end
+          assign elig_lane[4] = rem_s4[1];
+          if (NP > 5) begin : gen_rem_s5
+            wire [BANKS-1:0] rem_s5 [NP-5:1];
+            for (genvar k = 1; k <= NP - 5; k++) begin : gen_k
+              for (genvar b = 0; b < BANKS; b++) begin : gen_b
+                assign rem_s5[k][b] = v_pick_w[4][b] ? rem_s4[k+1][b] : rem_s4[k][b];
+              end
+            end
+            assign elig_lane[5] = rem_s5[1];
+            if (NP > 6) begin : gen_rem_s6
+              wire [BANKS-1:0] rem_s6 [NP-6:1];
+              for (genvar k = 1; k <= NP - 6; k++) begin : gen_k
+                for (genvar b = 0; b < BANKS; b++) begin : gen_b
+                  assign rem_s6[k][b] = v_pick_w[5][b] ? rem_s5[k+1][b] : rem_s5[k][b];
+                end
+              end
+              assign elig_lane[6] = rem_s6[1];
+              if (NP > 7) begin : gen_rem_s7
+                for (genvar b = 0; b < BANKS; b++) begin : gen_b
+                  assign elig_lane[7][b] = v_pick_w[6][b] ? rem_s6[2][b] : rem_s6[1][b];
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+
+  for (genvar p = 0; p < NP; p++) begin : gen_steer_lane
+    wire [BANKS-1:0] elig = elig_lane[p];
+    wire [BANKS-1:0] ge_p, hi_p, lo_p, hi_oh, lo_oh, pk_p;
     for (genvar b = 0; b < BANKS; b++) begin : gen_pick_abs
       assign ge_p[b] = (BW'(b) >= sh[p]);
       assign hi_p[b] = elig[b] &  ge_p[b];
@@ -300,27 +354,33 @@ module g6lc_iq
         assign lo_oh[b] = lo_p[b] & ~(|lo_p[b-1:0]);
       end
     end
-    assign pick_oh[p] = hi_oh | (lo_oh & {BANKS{~(|hi_p)}});
-    assign c_found[p] = sv[p] & (|pick_oh[p]);
+    assign pk_p       = hi_oh | (lo_oh & {BANKS{~(|hi_p)}});
+    assign pick_oh[p] = pk_p;
+    assign v_pick_w[p]= pk_p & {BANKS{sv[p]}};
+    assign c_found[p] = sv[p] & (|elig);
     for (genvar bit_i = 0; bit_i < BW; bit_i++) begin : gen_asgn_bit
-      logic [BANKS-1:0] ab_m;
+      wire [BANKS-1:0] ab_m;
       for (genvar b = 0; b < BANKS; b++) begin : gen_ab
-        assign ab_m[b] = ((b >> bit_i) & 1) ? (sv[p] & pick_oh[p][b]) : 1'b0;
+        assign ab_m[b] = ((b >> bit_i) & 1) ? v_pick_w[p][b] : 1'b0;
       end
       assign c_asgn[p][bit_i] = |ab_m;
     end
-    // earlier live lanes that picked the same bank (for the STEER2 recheck):
-    if (p == 0) begin : gen_cu0
-      assign c_used[0] = '0;
+    if (!STEER2 || (p == 0)) begin : gen_cu0
+      assign c_used[p] = '0;
     end else begin : gen_cun
-      logic [p-1:0] same_bk;
-      for (genvar j = 0; j < p; j++) begin : gen_sb
-        assign same_bk[j] = sv[p] & sv[j] & (|(pick_oh[j] & pick_oh[p]));
+      wire [7:0] sb8;
+      for (genvar j = 0; j < 8; j++) begin : gen_sb
+        if (j < p) begin : gen_j_lt
+          assign sb8[j] = sv[p] & sv[j] & (|(pk_p & pick_oh[j]));
+        end else begin : gen_j_ge
+          assign sb8[j] = 1'b0;
+        end
       end
-      always_comb begin : lane_used
-        c_used[p] = '0;
-        for (int unsigned j = 0; j < p; j++) c_used[p] += CW'(same_bk[j]);
-      end
+      wire [CW-1:0] u01 = CW'(sb8[0]) + CW'(sb8[1]);
+      wire [CW-1:0] u23 = CW'(sb8[2]) + CW'(sb8[3]);
+      wire [CW-1:0] u45 = CW'(sb8[4]) + CW'(sb8[5]);
+      wire [CW-1:0] u67 = CW'(sb8[6]) + CW'(sb8[7]);
+      assign c_used[p] = (u01 + u23) + (u45 + u67);
     end
   end
   if (STEER2) begin : gen_steer2

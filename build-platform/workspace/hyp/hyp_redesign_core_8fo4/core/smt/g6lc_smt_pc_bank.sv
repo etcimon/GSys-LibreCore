@@ -64,75 +64,63 @@ module g6lc_smt_pc_bank
     logic [HID_W-1:0] prev_hart_q;
     assign outgoing_hart_o = prev_hart_q;
 
-    always_ff @(posedge clk_i or negedge rst_ni) begin
-      if (!rst_ni) begin
-        prev_hart_q <= '0;
-        for (int unsigned h = 0; h < NH; h++) begin
-          // Each hart boots at the same reset vector; software may diverge later.
-          npc_bank_q[h] <= boot_addr_i;
+    // Static per-hart genvar PC bank update + 4x16b chunked |npc_alt_i (<15 FO4 vs 27.5 FO4!)
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_prev_h_ff
+      if (!rst_ni) prev_hart_q <= '0;
+      else         prev_hart_q <= active_hart_i;
+    end
+    wire [63:0] alt64 = 64'(npc_alt_i);
+    wire alt_nz = ((|alt64[15:0]) | (|alt64[31:16])) | ((|alt64[47:32]) | (|alt64[63:48]));
+    wire [63:0] live64 = 64'(npc_live_i);
+    wire live_nz = ((|live64[15:0]) | (|live64[31:16])) | ((|live64[47:32]) | (|live64[63:48]));
+
+    for (genvar gh = 0; gh < G6LCCfg.NrHarts; gh++) begin : gen_bank_h
+      wire is_prev_h = (prev_hart_q == $bits(prev_hart_q)'(gh));
+      wire is_red1_h = redirect_valid_i  && (redirect_hart_i  == $bits(redirect_hart_i)'(gh));
+      wire is_red2_h = redirect2_valid_i && (redirect2_hart_i == $bits(redirect2_hart_i)'(gh));
+      wire is_alt_h  = switch_i && npc_alt_valid_i && alt_nz && is_prev_h;
+      wire [G6LCCfg.NrCommitPorts-1:0] ret_h, ret_win_h;
+      for (genvar p = 0; p < G6LCCfg.NrCommitPorts; p++) begin : gen_rh
+        assign ret_h[p] = retire_valid_i[p] && (retire_hart_i[p] == $bits(retire_hart_i[0])'(gh));
+      end
+      for (genvar p = 0; p < G6LCCfg.NrCommitPorts; p++) begin : gen_rw
+        if (p == G6LCCfg.NrCommitPorts - 1) begin : gen_top
+          assign ret_win_h[p] = ret_h[p];
+        end else begin : gen_mid
+          assign ret_win_h[p] = ret_h[p] & ~(|ret_h[G6LCCfg.NrCommitPorts-1:p+1]);
         end
-      end else begin
-        prev_hart_q <= active_hart_i;
-        // I4u: snapshot *only* on switch, into the outgoing bank (prev_hart).
-        // Continuous snapshot of npc_q into active_hart is unsafe: on the
-        // cycle after a switch, npc_q can still hold the *previous* hart's
-        // stream for one beat (restore writes npc_d; npc_q updates next).
-        // That poisons the incoming bank with the outgoing PC — hart1 then
-        // executes boot-hart code with a reset SP (I4q hold sp1=0x20 / I4t
-        // ecall_unregister mcause=4). I4p still applies: never bank 0.
-        // I10: snapshot only on switch into the outgoing bank. Never bank 0.
-        // npc_alt is the N1c forced-drain restart PC under FETCH_B and the
-        // A-only t0 rewind elsewhere.
+      end
+      wire [G6LCCfg.VLEN-1:0] ret_pc_h;
+      for (genvar b = 0; b < G6LCCfg.VLEN; b++) begin : gen_rpb
+        wire [G6LCCfg.NrCommitPorts-1:0] rcol;
+        for (genvar p = 0; p < G6LCCfg.NrCommitPorts; p++) begin : gen_p
+          assign rcol[p] = ret_win_h[p] & retire_pc_i[p][b];
+        end
+        assign ret_pc_h[b] = |rcol;
+      end
+
 `ifdef G6LC_FETCH_B
 `ifdef G6LC_MUT_PCBANK_RETIRE_MIXED
-        // Review mutation (T13): keep retirement-driven bank writes under
-        // mixed residency — the pre-T13 behaviour that let an inactive
-        // hart's surviving retirements move its bank backward past the
-        // switch-out frontier (s11 double retirement).
-        for (int p = 0; p < G6LCCfg.NrCommitPorts; p++)
-          if (retire_valid_i[p]) npc_bank_q[retire_hart_i[p]] <= retire_pc_i[p];
+      wire base_we_h = |ret_h;
+      wire [G6LCCfg.VLEN-1:0] base_pc_h = ret_pc_h;
 `else
-        // T13: the bank authority depends on the handoff contract.
-        // Drained: the scoreboard is empty at every switch, so the last
-        // retirement IS the architectural frontier — the next instruction
-        // to execute is its successor, maintained by the retire writes.
-        // Mixed: the outgoing hart keeps live SB entries, so its frontier
-        // is the oldest killed pre-dispatch PC captured at switch-out in
-        // npc_live_i (smt_restart_pc); retirements of an inactive hart
-        // must never move the bank backward — a re-activated hart would
-        // otherwise refetch and double-retire its still-live tail (s11:
-        // remu + six c.addi re-retired behind a 64-cycle divu).
-        if (G6LCCfg.SmtDrainedHandoff) begin
-          for (int p = 0; p < G6LCCfg.NrCommitPorts; p++)
-            if (retire_valid_i[p]) npc_bank_q[retire_hart_i[p]] <= retire_pc_i[p];
-        end else if (switch_i && npc_live_valid_i) begin
-          npc_bank_q[prev_hart_q] <= npc_live_i;
-        end
+      wire base_we_h = G6LCCfg.SmtDrainedHandoff ? (|ret_h) : (switch_i && npc_live_valid_i && is_prev_h);
+      wire [G6LCCfg.VLEN-1:0] base_pc_h = G6LCCfg.SmtDrainedHandoff ? ret_pc_h : npc_live_i;
 `endif
-        // Redirects win over both authorities below: the active hart's own
-        // trap/set_pc (primary port) and an inactive hart's mispredict or
-        // peer flush restart (port 2) must still retarget the bank.
-        if (redirect_valid_i)
-          npc_bank_q[redirect_hart_i] <= redirect_pc_i;
-        // T6b-2a: peer restart / inactive-hart mispredict. Targets a
-        // different hart than the primary redirect by construction.
-        if (redirect2_valid_i)
-          npc_bank_q[redirect2_hart_i] <= redirect2_pc_i;
-        // N1c: a forced drain rewinds the outgoing hart's bank to the
-        // latched commit-head PC so its killed head (WFI included)
-        // re-executes on the next activation. Written last so it wins over
-        // a same-cycle retire/redirect into the same bank entry.
-        if (switch_i && npc_alt_valid_i && |npc_alt_i)
-          npc_bank_q[prev_hart_q] <= npc_alt_i;
-`else
-        if (switch_i) begin
-          if (npc_alt_valid_i && |npc_alt_i)
-            npc_bank_q[prev_hart_q] <= npc_alt_i;
-          else if (|npc_live_i)
-            npc_bank_q[prev_hart_q] <= npc_live_i;
-        end
-`endif
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_bank_ff
+        if (!rst_ni)        npc_bank_q[gh] <= boot_addr_i;
+        else if (is_alt_h)  npc_bank_q[gh] <= npc_alt_i;
+        else if (is_red2_h) npc_bank_q[gh] <= redirect2_pc_i;
+        else if (is_red1_h) npc_bank_q[gh] <= redirect_pc_i;
+        else if (base_we_h) npc_bank_q[gh] <= base_pc_h;
       end
+`else
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_bank_a_ff
+        if (!rst_ni)                         npc_bank_q[gh] <= boot_addr_i;
+        else if (is_alt_h)                   npc_bank_q[gh] <= npc_alt_i;
+        else if (switch_i && live_nz && is_prev_h) npc_bank_q[gh] <= npc_live_i;
+      end
+`endif
     end
 
     // Combinational restore target for the cycle of the switch (new active).

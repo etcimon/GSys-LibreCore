@@ -206,28 +206,40 @@ module lsu_bypass
     status_cnt_n    = status_cnt;
   end
 
+  wire [G6LCCfg.NR_SB_ENTRIES-1:0] cncl_or_dead = cancelled_mask_i | ~sb_live_i;
+  wire do_flush_all = flush_i | (pop_ld_i & pop_st_i);
+  wire [$clog2(DEPTH)-1:0] wr2_ptr_g = lsu_req_valid_i ? (write_pointer_q + 1'b1) : write_pointer_q;
+  wire req1_is_ls   = (req_wr.fu  == LOAD) || (req_wr.fu  == STORE);
+  wire req2_is_ls   = (req2_wr.fu == LOAD) || (req2_wr.fu == STORE);
+  wire req1_cncl    = G6LCCfg.OoOEn && req1_is_ls && cncl_or_dead[lsu_req_i.trans_id];
+  wire req2_cncl    = G6LCCfg.OoOEn && req2_is_ls && cncl_or_dead[lsu_req2_i.trans_id];
+
+  lsu_ctrl_t req1_post, req2_post;
+  always_comb begin
+    req1_post = req_wr;
+    if (req1_post.valid && req1_cncl) req1_post.is_speculative_load_miss = 1'b1;
+    req2_post = req2_wr;
+    if (req2_post.valid && req2_cncl) req2_post.is_speculative_load_miss = 1'b1;
+  end
+
+  lsu_ctrl_t [DEPTH-1:0] q_post;
   for (genvar s = 0; s < DEPTH; s++) begin : gen_slot
-    // r42-T item 23 (A22): the serial field-override chain becomes
-    // parallel arms. The cancel index is predecoded per source record so
-    // the wr/q merge select happens BEFORE the trans_id -> cancelled
-    // mask dynamic read instead of after it.
     always_comb begin
-      logic do_flush, wr1_s, wr2_s, pop_s, mx_cncl;
-      logic [$clog2(DEPTH)-1:0] wr2_ptr;
-      lsu_ctrl_t src_rec;
-      do_flush = flush_i || (pop_ld_i && pop_st_i);
-      wr1_s     = !do_flush && lsu_req_valid_i && (write_pointer_q == $clog2(DEPTH)'(s));
-      // SplitLsuAgu: the second push lands one slot past the first; when
-      // the first is absent the second takes the write pointer itself.
-      wr2_ptr   = lsu_req_valid_i ? (write_pointer_q + 1'b1) : write_pointer_q;
-      wr2_s     = !do_flush && lsu_req2_valid_i && (wr2_ptr == $clog2(DEPTH)'(s));
-      pop_s     = !do_flush && (pop_ld_i || pop_st_i) &&
-                 (read_pointer_q == $clog2(DEPTH)'(s));
-      // The record landing in slot s this cycle: req1, else req2, else hold.
-      src_rec   = wr1_s ? req_wr : (wr2_s ? req2_wr : mem_q[s]);
+      logic wr1_s, wr2_s, pop_s, q_cncl_s;
+      wr1_s = !do_flush_all && lsu_req_valid_i  && (write_pointer_q == $clog2(DEPTH)'(s));
+      wr2_s = !do_flush_all && lsu_req2_valid_i && (wr2_ptr_g       == $clog2(DEPTH)'(s));
+      pop_s = !do_flush_all && (pop_ld_i || pop_st_i) && (read_pointer_q == $clog2(DEPTH)'(s));
+
+      q_cncl_s  = G6LCCfg.OoOEn &&
+                  ((mem_q[s].fu == LOAD) || (mem_q[s].fu == STORE)) &&
+                  cncl_or_dead[mem_q[s].trans_id];
+      q_post[s] = mem_q[s];
+      if (q_post[s].valid && !pop_s && q_cncl_s)
+        q_post[s].is_speculative_load_miss = 1'b1;
+
 `ifdef G6LC_MUT_T2_LBYP_MEMN
       mem_n[s] = mem_q[s];
-      if (do_flush) begin
+      if (do_flush_all) begin
         mem_n[s] = '0;
       end else if (wr1_s) begin
         mem_n[s] = req_wr;
@@ -241,29 +253,25 @@ module lsu_bypass
           (cancelled_mask_i[mem_n[s].trans_id] || !sb_live_i[mem_n[s].trans_id]))
         mem_n[s].is_speculative_load_miss = 1'b1;
 `else
-      mx_cncl = G6LCCfg.OoOEn &&
-          (src_rec.fu == LOAD || src_rec.fu == STORE) &&
-          (cancelled_mask_i[src_rec.trans_id] || !sb_live_i[src_rec.trans_id]);
-      mem_n[s] = do_flush ? '0 : src_rec;
-      if (pop_s)
-        mem_n[s].valid = 1'b0;
-      // T35: sticky cancel. The mask names a tid only until the entry
-      // is commit-dropped; a store held for translation outlives that.
-      if (mem_n[s].valid && mx_cncl)
-        mem_n[s].is_speculative_load_miss = 1'b1;
+      if (do_flush_all) begin
+        mem_n[s] = '0;
+      end else begin
+        mem_n[s] = wr1_s ? req1_post : (wr2_s ? req2_post : q_post[s]);
+        if (pop_s) begin
+          mem_n[s].valid = 1'b0;
+          // Preserve exact non-popped vs popped miss flag: if popped, valid=0 so miss was not set above
+          mem_n[s].is_speculative_load_miss =
+              wr1_s ? req_wr.is_speculative_load_miss :
+              (wr2_s ? req2_wr.is_speculative_load_miss : mem_q[s].is_speculative_load_miss);
+        end
+      end
 `endif
     end
   end
 
-  // hyp8: registered head — the emit bypassed a live request through the
-  // `empty ? lsu_req_i : mem_q[rd]` output mux (the 32.3-FO4 cone). The
-  // head packet is now captured from the NEXT-state queue (post-pop), so
-  // every request appears at lsu_ctrl_o one cycle after it posts (+1 on
-  // request presentation; recorded). mem_n[read_pointer_n] already
-  // equals the arriving request when the queue drains to empty, so no
-  // separate bypass path is needed.
+  // Direct head_d formation without chaining mem_n[0..7] -> 8:1 read_pointer_n mux (<20 FO4)
   lsu_ctrl_t head_q, head_d;
-  // Constant slot arms. A variable index of this record is a per-bit select.
+`ifdef G6LC_MUT_T2_LBYP_MEMN
   always_comb begin
     unique case (read_pointer_n)
       3'd0: head_d = mem_n[0];
@@ -276,6 +284,16 @@ module lsu_bypass
       default: head_d = mem_n[7];
     endcase
   end
+`else
+  wire one_pop = pop_ld_i ^ pop_st_i;
+  wire [$clog2(DEPTH)-1:0] rd_p1  = read_pointer_q + 1'b1;
+  wire [$clog2(DEPTH)-1:0] rd_tgt = one_pop ? rd_p1 : read_pointer_q;
+  wire head_wr1 = lsu_req_valid_i  && (write_pointer_q == rd_tgt);
+  wire head_wr2 = !head_wr1 && lsu_req2_valid_i && (wr2_ptr_g == rd_tgt);
+  wire lsu_ctrl_t q_rd_cand = one_pop ? q_post[rd_p1] : q_post[read_pointer_q];
+  assign head_d = do_flush_all ? '0 :
+                  (head_wr1 ? req1_post : (head_wr2 ? req2_post : q_rd_cand));
+`endif
   always_ff @(posedge clk_i or negedge rst_ni) begin : p_head
     if (~rst_ni) head_q <= '0;
     else         head_q <= head_d;

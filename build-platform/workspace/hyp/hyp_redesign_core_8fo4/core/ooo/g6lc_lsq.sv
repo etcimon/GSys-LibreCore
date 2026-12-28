@@ -603,50 +603,64 @@ module g6lc_lsq #(
   assign q_be    = lane_be(ev_query_addr, ev_query_size);
   assign q_be_hi = lane_be_hi(ev_query_addr, ev_query_size);
 
-  always_comb begin
-    vv_match_d = '0;
-    vv_older_d = '0;
-    vv_dist_d  = '0;
-    vv_id_d    = '0;
-    vv_pay_d   = '0;
-    for (int unsigned u = 0; u < NR_UPDATE; u++) begin
-      if (ev_addr_valid[u] && ev_addr_is_st[u] &&
-          !cancelled_mask_i[ev_addr_id[u]]) begin
-        // Other same-cycle load events: virtual leaf slots 0..NR-2.
-        for (int unsigned v = 0; v < NR_UPDATE; v++) begin
-          if (v != u) begin
-            vv_id_d[u][(v < u) ? v : v-1]  = ev_addr_id[v];
-            vv_pay_d[u][(v < u) ? v : v-1] = ev_ld_pc[v];
-            if (ev_addr_valid[v] && !ev_addr_is_st[v] &&
-                !cancelled_mask_i[ev_addr_id[v]] &&
-                (!LSQ_HART_OWN || ev_ld_hart[v] == ev_st_hart[u])) begin
-              if (bytes_overlap(ev_addr[v], ev_be[v], ev_be_hi[v],
-                                ev_addr[u], ev_be[u], ev_be_hi[u]))
-                vv_match_d[u][(v < u) ? v : v-1] = 1'b1;
-              vv_older_d[u][(v < u) ? v : v-1] = g6lc_ooo_pkg::ooo_age_older(
-                  IDW, 32'(ev_addr_id[u]), 32'(ev_addr_id[v]),
-                  32'(commit_ptr_i));
-              vv_dist_d[u][(v < u) ? v : v-1] = IDW'(g6lc_ooo_pkg::ooo_age_dist(
-                  IDW, 32'(ev_addr_id[v]), 32'(commit_ptr_i)));
-            end
-          end
-        end
-        // Deduplicated query record: virtual leaf slot NR_UPDATE-1.
-        vv_id_d[u][NR_UPDATE-1]  = ev_query_id;
-        vv_pay_d[u][NR_UPDATE-1] = q_ld_pc;
-        if (q_ev_valid && !cancelled_mask_i[ev_query_id] &&
-            (!LSQ_HART_OWN || ev_query_hart == ev_st_hart[u])) begin
-          if (bytes_overlap(ev_query_addr, q_be, q_be_hi,
-                            ev_addr[u], ev_be[u], ev_be_hi[u]))
-            vv_match_d[u][NR_UPDATE-1] = 1'b1;
-          vv_older_d[u][NR_UPDATE-1] = g6lc_ooo_pkg::ooo_age_older(
-              IDW, 32'(ev_addr_id[u]), 32'(ev_query_id),
-              32'(commit_ptr_i));
-          vv_dist_d[u][NR_UPDATE-1] = IDW'(g6lc_ooo_pkg::ooo_age_dist(
-              IDW, 32'(ev_query_id), 32'(commit_ptr_i)));
-        end
+  // Per-(u,v) parallel genvar continuous assigns + inline circular distance (<15 FO4 vs 29.07 FO4!)
+  wire [NR_UPDATE-1:0][IDW-1:0] ev_dist_w;
+  for (genvar u = 0; u < NR_UPDATE; u++) begin : gen_ev_dist
+    assign ev_dist_w[u] = ev_addr_id[u] - commit_ptr_i;
+  end
+  wire [IDW-1:0] q_dist_w = ev_query_id - commit_ptr_i;
+
+  for (genvar u = 0; u < NR_UPDATE; u++) begin : gen_vv_u
+    wire st_u_ok = ev_addr_valid[u] && ev_addr_is_st[u] && !cancelled_mask_i[ev_addr_id[u]];
+    for (genvar v = 0; v < NR_UPDATE; v++) begin : gen_vv_v
+      if (v != u) begin : gen_ne
+        localparam int unsigned V_IDX = (v < u) ? v : (v - 1);
+        wire ld_v_ok = st_u_ok && ev_addr_valid[v] && !ev_addr_is_st[v] &&
+                       !cancelled_mask_i[ev_addr_id[v]] &&
+                       (!LSQ_HART_OWN || (ev_ld_hart[v] == ev_st_hart[u]));
+        wire ov_uv;
+        wire same_w = (ev_addr[v][G6LCCfg.PLEN-1:3] == ev_addr[u][G6LCCfg.PLEN-1:3]) &&
+                      (|(ev_be[v] & ev_be[u]));
+`ifdef G6LC_MUT_LSQ_NO_ZICCLSM_CROSSWORD
+        assign ov_uv = same_w;
+`else
+        wire ab_w = G6LCCfg.RVZicclsm && (G6LCCfg.PLEN > 6) &&
+                    ((ev_addr[v][G6LCCfg.PLEN-1:3] + (G6LCCfg.PLEN-3)'(1)) == ev_addr[u][G6LCCfg.PLEN-1:3]) &&
+                    (|(ev_be_hi[v] & ev_be[u]));
+        wire ba_w = G6LCCfg.RVZicclsm && (G6LCCfg.PLEN > 6) &&
+                    ((ev_addr[u][G6LCCfg.PLEN-1:3] + (G6LCCfg.PLEN-3)'(1)) == ev_addr[v][G6LCCfg.PLEN-1:3]) &&
+                    (|(ev_be[v] & ev_be_hi[u]));
+        assign ov_uv = same_w | ab_w | ba_w;
+`endif
+        assign vv_id_d[u][V_IDX]    = st_u_ok ? ev_addr_id[v] : '0;
+        assign vv_pay_d[u][V_IDX]   = st_u_ok ? ev_ld_pc[v]   : '0;
+        assign vv_match_d[u][V_IDX] = ld_v_ok & ov_uv;
+        assign vv_older_d[u][V_IDX] = ld_v_ok & (ev_dist_w[u] < ev_dist_w[v]);
+        assign vv_dist_d[u][V_IDX]  = ld_v_ok ? ev_dist_w[v]  : '0;
       end
     end
+
+    wire q_ok_u = st_u_ok && q_ev_valid && !cancelled_mask_i[ev_query_id] &&
+                  (!LSQ_HART_OWN || (ev_query_hart == ev_st_hart[u]));
+    wire ov_qu;
+    wire q_same = (ev_query_addr[G6LCCfg.PLEN-1:3] == ev_addr[u][G6LCCfg.PLEN-1:3]) &&
+                  (|(q_be & ev_be[u]));
+`ifdef G6LC_MUT_LSQ_NO_ZICCLSM_CROSSWORD
+    assign ov_qu = q_same;
+`else
+    wire q_ab = G6LCCfg.RVZicclsm && (G6LCCfg.PLEN > 6) &&
+                ((ev_query_addr[G6LCCfg.PLEN-1:3] + (G6LCCfg.PLEN-3)'(1)) == ev_addr[u][G6LCCfg.PLEN-1:3]) &&
+                (|(q_be_hi & ev_be[u]));
+    wire q_ba = G6LCCfg.RVZicclsm && (G6LCCfg.PLEN > 6) &&
+                ((ev_addr[u][G6LCCfg.PLEN-1:3] + (G6LCCfg.PLEN-3)'(1)) == ev_query_addr[G6LCCfg.PLEN-1:3]) &&
+                (|(q_be & ev_be_hi[u]));
+    assign ov_qu = q_same | q_ab | q_ba;
+`endif
+    assign vv_id_d[u][NR_UPDATE-1]    = st_u_ok ? ev_query_id : '0;
+    assign vv_pay_d[u][NR_UPDATE-1]   = st_u_ok ? q_ld_pc     : '0;
+    assign vv_match_d[u][NR_UPDATE-1] = q_ok_u & ov_qu;
+    assign vv_older_d[u][NR_UPDATE-1] = q_ok_u & (ev_dist_w[u] < q_dist_w);
+    assign vv_dist_d[u][NR_UPDATE-1]  = q_ok_u ? q_dist_w     : '0;
   end
 
   // Stage-C registers: the virtual leaves and the leaf metadata
@@ -668,24 +682,37 @@ module g6lc_lsq #(
   // st entry ids); the vio matrix covers {vv_id_d, ld ids}.
   logic [STL_BANK-1:0][STL_BANK-1:0]                st_age_d, st_age_q;
   logic [NR_UPDATE-1:0][VIO_LEAF-1:0][VIO_LEAF-1:0] vio_age_d, vio_age_q;
+  // Inline circular age distance per leaf replaces ooo_age_older FunctionTiming (<12 FO4!)
+  wire [STL_BANK-1:0][IDW-1:0] st_age_dist;
+  for (genvar r = 0; r < STL_BANK; r++) begin : gen_st_adist
+    assign st_age_dist[r] = st_q[r].id - commit_ptr_i;
+  end
   for (genvar r = 0; r < STL_BANK; r++) begin : gen_st_age_r
     for (genvar c = 0; c < STL_BANK; c++) begin : gen_st_age_c
-      assign st_age_d[r][c] = g6lc_ooo_pkg::ooo_age_older(
-          IDW, 32'(st_q[r].id), 32'(st_q[c].id), 32'(commit_ptr_i));
+      assign st_age_d[r][c] = (st_age_dist[r] < st_age_dist[c]);
+    end
+  end
+
+  wire [VIO_BANK-1:0][IDW-1:0] ld_age_dist_v;
+  for (genvar r = 0; r < VIO_BANK; r++) begin : gen_ld_adist_v
+    if (r < LD_ENTRIES) begin : gen_in
+      assign ld_age_dist_v[r] = ld_q[r].id - commit_ptr_i;
+    end else begin : gen_pad
+      assign ld_age_dist_v[r] = IDW'(0) - commit_ptr_i;
     end
   end
   for (genvar u = 0; u < NR_UPDATE; u++) begin : gen_vio_age_u
+    wire [VIO_LEAF-1:0][IDW-1:0] vleaf_dist;
+    for (genvar l = 0; l < VIO_LEAF; l++) begin : gen_vld
+      if (l < VIO_BANK) begin : gen_bk
+        assign vleaf_dist[l] = ld_age_dist_v[l];
+      end else begin : gen_vv
+        assign vleaf_dist[l] = vv_id_d[u][l - VIO_BANK] - commit_ptr_i;
+      end
+    end
     for (genvar r = 0; r < VIO_LEAF; r++) begin : gen_vio_age_r
       for (genvar c = 0; c < VIO_LEAF; c++) begin : gen_vio_age_c
-        logic [31:0] rid, cid;
-        assign rid = (r < VIO_BANK)
-            ? ((r < LD_ENTRIES) ? 32'(ld_q[r].id) : 32'b0)
-            : 32'(vv_id_d[u][r-VIO_BANK]);
-        assign cid = (c < VIO_BANK)
-            ? ((c < LD_ENTRIES) ? 32'(ld_q[c].id) : 32'b0)
-            : 32'(vv_id_d[u][c-VIO_BANK]);
-        assign vio_age_d[u][r][c] = g6lc_ooo_pkg::ooo_age_older(
-            IDW, rid, cid, 32'(commit_ptr_i));
+        assign vio_age_d[u][r][c] = (vleaf_dist[r] < vleaf_dist[c]);
       end
     end
   end
@@ -1459,52 +1486,72 @@ module g6lc_lsq #(
   logic [LD_ENTRIES-1:0][IDW:0]       ld_dist;
 `endif
   logic [2*LdSelLeaves-1:1][LdSelW-1:0] pv_pick_slot;
+  // Pairwise minimum-distance one-hot + per-bit column OR replaces 6-level heap + 48:1 dynamic mux (<15 FO4!)
   for (genvar j = 0; j < LD_ENTRIES; j++) begin : gen_ld_dist
-    assign ld_dist[j] = $bits(ld_dist[j])'(g6lc_ooo_pkg::ooo_age_dist(
-        IDW, 32'(ld_q[j].id), 32'(commit_ptr_i)));
+    assign ld_dist[j] = $bits(ld_dist[j])'(ld_q[j].id - commit_ptr_i);
   end
-  for (genvar j = 0; j < LdSelLeaves; j++) begin : gen_pv_leaf
-    if (j < LD_ENTRIES) begin : gen_entry
-      assign pv_pick_valid[LdSelLeaves+j] =
+  wire [LD_ENTRIES-1:0] pv_cand_v, pv_win_oh;
+  for (genvar j = 0; j < LD_ENTRIES; j++) begin : gen_pv_cand
 `ifdef G6LC_MUT_T2_LSQ_PICKDIST
-          phys_alias_cand[j] && ld_dist[j] != 32'hFFFF_FFFF;
+    assign pv_cand_v[j] = phys_alias_cand[j] && (ld_dist[j] != 32'hFFFF_FFFF);
 `else
-          // ooo_age_dist returns < 2**IDW (top bit 0); the old 32'hFF..
-          // compare was tautological, so the valid arm reduces to the
-          // candidate bit. Pad leaves carry the '1 sentinel.
-          phys_alias_cand[j];
+    assign pv_cand_v[j] = phys_alias_cand[j];
 `endif
-      assign pv_pick_dist[LdSelLeaves+j] = ld_dist[j];
-      assign pv_pick_slot[LdSelLeaves+j] = LdSelW'(j);
-    end else begin : gen_pad
-      assign pv_pick_valid[LdSelLeaves+j] = 1'b0;
-      assign pv_pick_dist[LdSelLeaves+j]  = '1;
-      assign pv_pick_slot[LdSelLeaves+j]  = '0;
-    end
   end
-  for (genvar n = 1; n < LdSelLeaves; n++) begin : gen_pv_pick
-    logic take_right;
-    assign take_right = pv_pick_valid[2*n+1] &&
-                        (!pv_pick_valid[2*n] || pv_pick_dist[2*n+1] < pv_pick_dist[2*n]);
-    assign pv_pick_valid[n] = pv_pick_valid[2*n] | pv_pick_valid[2*n+1];
-    assign pv_pick_dist[n]  = take_right ? pv_pick_dist[2*n+1] : pv_pick_dist[2*n];
-    assign pv_pick_slot[n]  = take_right ? pv_pick_slot[2*n+1] : pv_pick_slot[2*n];
+  for (genvar j = 0; j < LD_ENTRIES; j++) begin : gen_pv_win
+    wire [LD_ENTRIES-1:0] beaten_j;
+    for (genvar k = 0; k < LD_ENTRIES; k++) begin : gen_k
+      if (k == j) begin : gen_self
+        assign beaten_j[k] = 1'b0;
+      end else if (k < j) begin : gen_older_idx
+        assign beaten_j[k] = pv_cand_v[k] && (ld_dist[k] <= ld_dist[j]);
+      end else begin : gen_younger_idx
+        assign beaten_j[k] = pv_cand_v[k] && (ld_dist[k] <  ld_dist[j]);
+      end
+    end
+    assign pv_win_oh[j] = pv_cand_v[j] & ~(|beaten_j);
+  end
+  assign pv_pick_valid[1] = |pv_cand_v;
+  for (genvar b = 0; b < LdSelW; b++) begin : gen_pv_slot_b
+    wire [LD_ENTRIES-1:0] scol;
+    for (genvar j = 0; j < LD_ENTRIES; j++) begin : gen_j
+      assign scol[j] = ((j >> b) & 1) ? pv_win_oh[j] : 1'b0;
+    end
+    assign pv_pick_slot[1][b] = |scol;
   end
 
-  always_ff @(posedge clk_i or negedge rst_ni) begin
-    if (!rst_ni) begin
-      phys_viol    <= 1'b0;
-      phys_viol_id <= '0;
-      phys_viol_pc <= '0;
-    end else if (flush_i) begin
-      phys_viol    <= 1'b0;
-      phys_viol_id <= '0;
-      phys_viol_pc <= '0;
-    end else begin
-      phys_viol    <= PHYS_VALIDATE && pv_pick_valid[1];
-      phys_viol_id <= (PHYS_VALIDATE && pv_pick_valid[1]) ? ld_q[pv_pick_slot[1]].id : '0;
-      phys_viol_pc <= (PHYS_VALIDATE && pv_pick_valid[1]) ? ld_q[pv_pick_slot[1]].pc : '0;
+  wire pv_any_d = PHYS_VALIDATE && (|pv_cand_v);
+  wire [IDW-1:0]              pv_id_d;
+  wire [G6LCCfg.VLEN-1:0]     pv_pc_d;
+  for (genvar b = 0; b < IDW; b++) begin : gen_pvid_b
+    wire [LD_ENTRIES-1:0] icol;
+    for (genvar j = 0; j < LD_ENTRIES; j++) begin : gen_j
+      assign icol[j] = pv_win_oh[j] & ld_q[j].id[b];
     end
+    assign pv_id_d[b] = pv_any_d ? (|icol) : 1'b0;
+  end
+  for (genvar b = 0; b < G6LCCfg.VLEN; b++) begin : gen_pvpc_b
+    wire [LD_ENTRIES-1:0] pcol;
+    for (genvar j = 0; j < LD_ENTRIES; j++) begin : gen_j
+      assign pcol[j] = pv_win_oh[j] & ld_q[j].pc[b];
+    end
+    assign pv_pc_d[b] = pv_any_d ? (|pcol) : 1'b0;
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_pvv_ff
+    if (!rst_ni)      phys_viol <= 1'b0;
+    else if (flush_i) phys_viol <= 1'b0;
+    else              phys_viol <= pv_any_d;
+  end
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_pvid_ff
+    if (!rst_ni)      phys_viol_id <= '0;
+    else if (flush_i) phys_viol_id <= '0;
+    else              phys_viol_id <= pv_id_d;
+  end
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_pvpc_ff
+    if (!rst_ni)      phys_viol_pc <= '0;
+    else if (flush_i) phys_viol_pc <= '0;
+    else              phys_viol_pc <= pv_pc_d;
   end
 
   assign mem_violation_o    = v_viol || phys_viol;

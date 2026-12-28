@@ -336,17 +336,16 @@ module g6lc_rename_read
         assign fpidx[gp]   = FPRF_W'({gidx, lix});
       end
     end
-    assign alloc_ok[gp]  = |lone_p[gp];
-    assign falloc_ok[gp] = |flone_p[gp];
-    assign alloc_do[gp]  = need_int[gp] && alloc_ok[gp];
-    assign falloc_do[gp] = need_fp[gp]  && falloc_ok[gp];
-    // a miss on a demanded pick stalls (any lane; its own bank pool)
+    wire aok_gp  = |lone_p[gp];
+    wire faok_gp = |flone_p[gp];
+    assign alloc_ok[gp]   = aok_gp;
+    assign falloc_ok[gp]  = faok_gp;
+    assign alloc_do[gp]   = need_int[gp] & aok_gp;
+    assign falloc_do[gp]  = need_fp[gp]  & faok_gp;
     assign lane_stall[gp] = valid_i[gp] && need_rd_i[gp] &&
-                            (is_fpr_rd_i[gp] ? !falloc_ok[gp] : !alloc_ok[gp]);
+                            (is_fpr_rd_i[gp] ? !faok_gp : !aok_gp);
   end
   //pragma translate_off
-  // r127 reference: the pre-r127 function forms. This module has no clock;
-  // g6lc_rename samples r127_pick_ok every cycle.
   logic [PRF_ENTRIES-1:0] r127_ref_lone  [NR_PORTS];
   logic [FPN-1:0]         r127_ref_flone [NR_PORTS];
   logic                   r127_pick_ok;
@@ -366,13 +365,34 @@ module g6lc_rename_read
     end
   end
   //pragma translate_on
-  // Reservation masks: OR gather of every lane's actual take.
-  always_comb begin : p_resmask
-    res_pick_mask_o  = '0;
-    res_fpick_mask_o = '0;
-    for (int unsigned g = 0; g < NR_PORTS; g++) begin
-      if (alloc_do[g])  res_pick_mask_o  |= lone_p[g];
-      if (falloc_do[g]) res_fpick_mask_o |= flone_p[g];
+
+  // A146 group-buffered per-bit column OR replaces NR_PORTS procedural loop on 192b/128b masks!
+  for (genvar pg = 0; pg < (PRF_ENTRIES + 15) / 16; pg++) begin : gen_res_int_grp
+    logic [NR_PORTS-1:0] ado_g;
+    assign ado_g = alloc_do;
+    for (genvar pl = 0; pl < 16; pl++) begin : gen_pl
+      localparam int unsigned b = pg * 16 + pl;
+      if (b < PRF_ENTRIES) begin : gen_in
+        wire [NR_PORTS-1:0] col;
+        for (genvar g = 0; g < NR_PORTS; g++) begin : gen_g
+          assign col[g] = ado_g[g] & lone_p[g][b];
+        end
+        assign res_pick_mask_o[b] = |col;
+      end
+    end
+  end
+  for (genvar fg = 0; fg < (FPN + 15) / 16; fg++) begin : gen_res_fp_grp
+    logic [NR_PORTS-1:0] fdo_g;
+    assign fdo_g = falloc_do;
+    for (genvar fl = 0; fl < 16; fl++) begin : gen_fl
+      localparam int unsigned b = fg * 16 + fl;
+      if (b < FPN) begin : gen_in
+        wire [NR_PORTS-1:0] col;
+        for (genvar g = 0; g < NR_PORTS; g++) begin : gen_g
+          assign col[g] = fdo_g[g] & flone_p[g][b];
+        end
+        assign res_fpick_mask_o[b] = |col;
+      end
     end
   end
 

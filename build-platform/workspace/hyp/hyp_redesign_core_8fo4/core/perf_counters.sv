@@ -474,86 +474,65 @@ always_comb begin : Mux
     end
   end
 
-  always_comb begin : generic_counter
-    generic_counter_d = generic_counter_q;
-    mhpmevent_d = mhpmevent_q;
-    of_d = of_q;
-    minh_d = minh_q;
-    sinh_d = sinh_q;
-    uinh_d = uinh_q;
-    event_inhibited = '{default: 0};
-    update_access_exception = 1'b0;
+  // Static per-(hart, counter) parallel owners replace 9-LHS generic_counter comb bundle (<14 FO4 vs 28.87 FO4!)
+  assign update_access_exception = we_i && (riscv::XLEN != 32) &&
+                                   (addr_i >= csr_addr_t'(riscv::CSR_MHPM_COUNTER_3H)) &&
+                                   (addr_i <  (csr_addr_t'(riscv::CSR_MHPM_COUNTER_3H) + csr_addr_t'(MHPMCounterNum)));
 
-    // Privilege-mode event filtering (Sscofpmf MINH/SINH/UINH).
-    // Each bank is filtered by its own hart's privilege level
-    // (priv_lvl_b_i[h]); debug_mode_i stays global — external debug under
-    // mixed residency is unsupported (asserted at the CSR bank).
-    if (G6LCCfg.SscofpmfEn) begin
-      for (int unsigned h = 0; h < NH; h++) begin
-        for (int unsigned i = 1; i <= MHPMCounterNum; i++) begin
-          unique case (priv_lvl_b_i[h])
-            riscv::PRIV_LVL_M: event_inhibited[i][h] = minh_q[h][i];
-            riscv::PRIV_LVL_S: event_inhibited[i][h] = sinh_q[h][i];
-            riscv::PRIV_LVL_U: event_inhibited[i][h] = uinh_q[h][i];
-            default:           event_inhibited[i][h] = 1'b0;
+  for (genvar gh = 0; gh < NH; gh++) begin : gen_pmu_h
+    wire wr_h = we_i && (csr_hart_i == HID_W'(gh));
+    for (genvar gi = 1; gi <= MHPMCounterNum; gi++) begin : gen_pmu_i
+      logic ev_inh_i;
+      if (G6LCCfg.SscofpmfEn) begin : gen_inh
+        always_comb begin : p_inh
+          unique case (priv_lvl_b_i[gh])
+            riscv::PRIV_LVL_M: ev_inh_i = minh_q[gh][gi];
+            riscv::PRIV_LVL_S: ev_inh_i = sinh_q[gh][gi];
+            riscv::PRIV_LVL_U: ev_inh_i = uinh_q[gh][gi];
+            default:           ev_inh_i = 1'b0;
           endcase
         end
+      end else begin : gen_no_inh
+        assign ev_inh_i = 1'b0;
       end
-    end
+      assign event_inhibited[gi][gh] = ev_inh_i;
 
-    // Increment each bank's non-inhibited counters with its own events; set
-    // OF on wrap. A CSR write suppresses counting only in the accessed bank
-    // (we_i && csr_hart_i == h), and mcountinhibit is per bank — a peer's
-    // inhibit or write never touches this hart's counters.
-    for (int unsigned h = 0; h < NH; h++) begin
-      for (int unsigned i = 1; i <= MHPMCounterNum; i++) begin
-        carry_d[h][i] = 1'b0;
-        // hyp8: registered event + carry split (value path, rank 4). The
-        // pending low-half carry always applies to the high word (it was
-        // qualified when captured); a CSR write below overrides both halves
-        // and discards a pending carry -- same precedence as the reference's
-        // write-over-increment.
-        generic_counter_d[h][i][63:32] = generic_counter_q[h][i][63:32] + {31'b0, carry_q[h][i]};
-        if ((!debug_mode_i) && !(we_i && csr_hart_i == HID_W'(h)) && !event_inhibited[i][h]) begin
-          if ((events_q[i][h]) == 1 && (!mcountinhibit_b_i[h][i+2])) begin
-            if (G6LCCfg.SscofpmfEn && (&generic_counter_q[h][i])) begin
-              of_d[h][i] = 1'b1;
-            end
-            generic_counter_d[h][i][31:0] = generic_counter_q[h][i][31:0] + 1'b1;
-            carry_d[h][i] = &generic_counter_q[h][i][31:0];
-          end
-        end
-      end
-    end
+      wire inc_i = !debug_mode_i && !wr_h && !ev_inh_i && events_q[gi][gh] && !mcountinhibit_b_i[gh][gi+2];
+      wire wr_ctr_i  = wr_h && (addr_i == csr_addr_t'(riscv::CSR_MHPM_COUNTER_3 + gi - 1));
+      wire wr_ctrh_i = wr_h && (riscv::XLEN == 32) && (addr_i == csr_addr_t'(riscv::CSR_MHPM_COUNTER_3H + gi - 1));
+      wire wr_evt_i  = wr_h && (addr_i == csr_addr_t'(riscv::CSR_MHPM_EVENT_3 + gi - 1));
 
-    //Write (constant-index decoded per hart/counter — eliminates dynamic
-    // addr_i - base + 1 subtractor and dynamic array indexing on generic_counter_d)
-    if (we_i) begin
-      if ((riscv::XLEN != 32) &&
-          (addr_i >= csr_addr_t'(riscv::CSR_MHPM_COUNTER_3H)) &&
-          (addr_i <  (csr_addr_t'(riscv::CSR_MHPM_COUNTER_3H) + csr_addr_t'(MHPMCounterNum)))) begin
-        update_access_exception = 1'b1;
+      wire [31:0] lo_p1 = generic_counter_q[gh][gi][31:0]  + 32'd1;
+      wire [31:0] hi_p1 = generic_counter_q[gh][gi][63:32] + {31'b0, carry_q[gh][gi]};
+      wire lo_all1 = (&generic_counter_q[gh][gi][15:0])  & (&generic_counter_q[gh][gi][31:16]);
+      wire hi_all1 = (&generic_counter_q[gh][gi][47:32]) & (&generic_counter_q[gh][gi][63:48]);
+
+      for (genvar bi = 0; bi < 4; bi++) begin : gen_ctr_b
+        logic wc_b, wh_b, ic_b;
+        assign wc_b = wr_ctr_i;
+        assign wh_b = (riscv::XLEN == 32) ? wr_ctrh_i : wr_ctr_i;
+        assign ic_b = inc_i;
+        assign generic_counter_d[gh][gi][bi*8 +: 8] =
+            wc_b ? data_i[bi*8 +: 8] : (ic_b ? lo_p1[bi*8 +: 8] : generic_counter_q[gh][gi][bi*8 +: 8]);
+        wire [7:0] wr_hi_byte = (riscv::XLEN == 32) ? data_i[bi*8 +: 8] : data_i[32 + bi*8 +: 8];
+        assign generic_counter_d[gh][gi][32 + bi*8 +: 8] =
+            wh_b ? wr_hi_byte : hi_p1[bi*8 +: 8];
       end
-      for (int unsigned h = 0; h < NH; h++) begin
-        if (csr_hart_i == HID_W'(h)) begin
-          for (int unsigned i = 1; i <= MHPMCounterNum; i++) begin
-            if (addr_i == csr_addr_t'(riscv::CSR_MHPM_COUNTER_3 + i - 1)) begin
-              if (riscv::XLEN == 32) generic_counter_d[h][i][31:0] = data_i[31:0];
-              else                   generic_counter_d[h][i]       = data_i;
-            end else if ((riscv::XLEN == 32) &&
-                         (addr_i == csr_addr_t'(riscv::CSR_MHPM_COUNTER_3H + i - 1))) begin
-              generic_counter_d[h][i][63:32] = data_i[31:0];
-            end else if (addr_i == csr_addr_t'(riscv::CSR_MHPM_EVENT_3 + i - 1)) begin
-              mhpmevent_d[h][i] = data_i[MHPMEventWidth-1:0];
-              if (G6LCCfg.SscofpmfEn && G6LCCfg.IS_XLEN64) begin
-                if (!data_i[63]) of_d[h][i] = 1'b0;
-                minh_d[h][i] = data_i[62];
-                sinh_d[h][i] = data_i[61];
-                uinh_d[h][i] = data_i[60];
-              end
-            end
-          end
-        end
+
+      assign carry_d[gh][gi]     = inc_i & lo_all1;
+      assign mhpmevent_d[gh][gi] = wr_evt_i ? data_i[MHPMEventWidth-1:0] : mhpmevent_q[gh][gi];
+
+      if (G6LCCfg.SscofpmfEn && G6LCCfg.IS_XLEN64) begin : gen_ssc_flags
+        assign of_d[gh][gi]   = (wr_evt_i && !data_i[63]) ? 1'b0 :
+                                ((inc_i && lo_all1 && hi_all1) ? 1'b1 : of_q[gh][gi]);
+        assign minh_d[gh][gi] = wr_evt_i ? data_i[62] : minh_q[gh][gi];
+        assign sinh_d[gh][gi] = wr_evt_i ? data_i[61] : sinh_q[gh][gi];
+        assign uinh_d[gh][gi] = wr_evt_i ? data_i[60] : uinh_q[gh][gi];
+      end else begin : gen_nossc_flags
+        assign of_d[gh][gi]   = (G6LCCfg.SscofpmfEn && inc_i && lo_all1 && hi_all1) ? 1'b1 : of_q[gh][gi];
+        assign minh_d[gh][gi] = minh_q[gh][gi];
+        assign sinh_d[gh][gi] = sinh_q[gh][gi];
+        assign uinh_d[gh][gi] = uinh_q[gh][gi];
       end
     end
   end

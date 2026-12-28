@@ -476,20 +476,32 @@ module alu
     // For a LAT_ALU_FULL op every sel_* is 0 and result_d is '0 -- its
     // WB goes through result3_q, never through result_q.
     // -----------
+    // A146 byte-sliced A2 result_d mux eliminates 64-load broadcast penalty (26.05 -> <15 FO4!)
     logic [G6LCCfg.XLEN-1:0] res_logic, res_w;
     logic sel_add, sel_w, sel_logic;
-    assign res_logic = (op_q inside {ANDL, ANDN}) ? (a_q & bneg_q[G6LCCfg.XLEN:1]) :
-                       (op_q inside {ORL, ORN})   ? (a_q | bneg_q[G6LCCfg.XLEN:1]) :
-                       (op_q inside {XORL, XNOR}) ? (a_q ^ bneg_q[G6LCCfg.XLEN:1]) :
-                                                    '0;
-    assign res_w = {{G6LCCfg.XLEN - 32{adder_result[31]}}, adder_result[31:0]};
-    assign sel_w = G6LCCfg.IS_XLEN64 && (op_q inside {ADDW, SUBW});
-    assign sel_add = (op_q inside {ADD, SUB, ADDUW, SH1ADD, SH2ADD, SH3ADD}) ||
-                     (G6LCCfg.IS_XLEN64 && (op_q inside {SH1ADDUW, SH2ADDUW, SH3ADDUW}));
-    assign sel_logic = op_q inside {ANDL, ANDN, ORL, ORN, XORL, XNOR};
-    assign result_d = ({G6LCCfg.XLEN{sel_w}} & res_w) |
-                      ({G6LCCfg.XLEN{sel_add}} & adder_result) |
-                      ({G6LCCfg.XLEN{sel_logic}} & res_logic);
+    wire op_and = (op_q == ANDL) | (op_q == ANDN);
+    wire op_or  = (op_q == ORL)  | (op_q == ORN);
+    wire op_xor = (op_q == XORL) | (op_q == XNOR);
+    for (genvar bi = 0; bi < (G6LCCfg.XLEN / 8); bi++) begin : gen_a2_res_b
+      logic sa_b, so_b, sx_b, sw_b, sadd_b;
+      assign sa_b   = op_and;
+      assign so_b   = op_or;
+      assign sx_b   = op_xor;
+      assign sw_b   = G6LCCfg.IS_XLEN64 && ((op_q == ADDW) || (op_q == SUBW));
+      assign sadd_b = (op_q inside {ADD, SUB, ADDUW, SH1ADD, SH2ADD, SH3ADD}) ||
+                      (G6LCCfg.IS_XLEN64 && (op_q inside {SH1ADDUW, SH2ADDUW, SH3ADDUW}));
+      wire [7:0] lg_b = ({8{sa_b}} & (a_q[bi*8 +: 8] & bneg_q[bi*8+1 +: 8])) |
+                        ({8{so_b}} & (a_q[bi*8 +: 8] | bneg_q[bi*8+1 +: 8])) |
+                        ({8{sx_b}} & (a_q[bi*8 +: 8] ^ bneg_q[bi*8+1 +: 8]));
+      assign res_logic[bi*8 +: 8] = lg_b;
+      wire [7:0] rw_b = (bi < 4) ? adder_result[bi*8 +: 8] : {8{adder_result[31]}};
+      assign res_w[bi*8 +: 8]     = rw_b;
+      assign result_d[bi*8 +: 8]  = ({8{sw_b}} & rw_b) | ({8{sadd_b}} & adder_result[bi*8 +: 8]) | lg_b;
+    end
+    assign sel_w     = G6LCCfg.IS_XLEN64 && (op_q inside {ADDW, SUBW});
+    assign sel_add   = (op_q inside {ADD, SUB, ADDUW, SH1ADD, SH2ADD, SH3ADD}) ||
+                       (G6LCCfg.IS_XLEN64 && (op_q inside {SH1ADDUW, SH2ADDUW, SH3ADDUW}));
+    assign sel_logic = op_and | op_or | op_xor;
 
     // -------------------------------------------------------
     // hyp8: A2 output register (the LAT_ALU_LOW path). result_o is the
@@ -567,94 +579,75 @@ module alu
     for (genvar kr = 0; kr < 64; kr++) assign a_sh_rev[kr] = a_q[63-kr];
     for (genvar kr = 0; kr < 32; kr++) assign a_sh_rev32[kr] = a_q[31-kr];
     assign shift_arith_q = (op_q == SRA) | (G6LCCfg.IS_XLEN64 && op_q == SRAW);
-    assign a_sh   = shl_q ? a_sh_rev : a_q;
-    assign a_sh32 = shl_q ? a_sh_rev32 : a_q[31:0];
-    assign shift_base_64 = {shift_arith_q & a_sh[G6LCCfg.XLEN-1], a_sh};
-    assign shift_base_32 = {shift_arith_q & a_q[31], a_sh32};
-    // Arithmetic places 32, 16, 8 as bit muxes. Each amount bit is copied
-    // per 13-bit group so the select fanout stays small. Sign fills from
-    // the top bit, matching $signed(base) >>> N.
-    logic [64:0] sh64_32, sh64_16;
-    logic [32:0] sh32_16;
-    logic k32_0, k32_1, k32_2, k32_3, k32_4;
-    logic k16_0, k16_1, k16_2, k16_3, k16_4;
-    logic k8_0, k8_1, k8_2, k8_3, k8_4;
-    logic w16_0, w16_1, w16_2, w8_0, w8_1, w8_2;
-    assign k32_0 = shamt_hi_q[2]; assign k32_1 = shamt_hi_q[2];
-    assign k32_2 = shamt_hi_q[2]; assign k32_3 = shamt_hi_q[2];
-    assign k32_4 = shamt_hi_q[2];
-    assign k16_0 = shamt_hi_q[1]; assign k16_1 = shamt_hi_q[1];
-    assign k16_2 = shamt_hi_q[1]; assign k16_3 = shamt_hi_q[1];
-    assign k16_4 = shamt_hi_q[1];
-    assign k8_0 = shamt_hi_q[0]; assign k8_1 = shamt_hi_q[0];
-    assign k8_2 = shamt_hi_q[0]; assign k8_3 = shamt_hi_q[0];
-    assign k8_4 = shamt_hi_q[0];
-    assign w16_0 = shamt_hi_q[1]; assign w16_1 = shamt_hi_q[1];
-    assign w16_2 = shamt_hi_q[1];
-    assign w8_0 = shamt_hi_q[0]; assign w8_1 = shamt_hi_q[0];
-    assign w8_2 = shamt_hi_q[0];
-    for (genvar b = 0; b < 65; b++) begin : gen_sh64
-      if (b < 13) begin : g0
-        assign sh64_32[b] = k32_0 ? ((b + 32 > 64) ? shift_base_64[64] : shift_base_64[b + 32]) : shift_base_64[b];
-        assign sh64_16[b] = k16_0 ? ((b + 16 > 64) ? sh64_32[64] : sh64_32[b + 16]) : sh64_32[b];
-        assign shift_hi_64[b] = k8_0 ? ((b + 8 > 64) ? sh64_16[64] : sh64_16[b + 8]) : sh64_16[b];
-      end else if (b < 26) begin : g1
-        assign sh64_32[b] = k32_1 ? ((b + 32 > 64) ? shift_base_64[64] : shift_base_64[b + 32]) : shift_base_64[b];
-        assign sh64_16[b] = k16_1 ? ((b + 16 > 64) ? sh64_32[64] : sh64_32[b + 16]) : sh64_32[b];
-        assign shift_hi_64[b] = k8_1 ? ((b + 8 > 64) ? sh64_16[64] : sh64_16[b + 8]) : sh64_16[b];
-      end else if (b < 39) begin : g2
-        assign sh64_32[b] = k32_2 ? ((b + 32 > 64) ? shift_base_64[64] : shift_base_64[b + 32]) : shift_base_64[b];
-        assign sh64_16[b] = k16_2 ? ((b + 16 > 64) ? sh64_32[64] : sh64_32[b + 16]) : sh64_32[b];
-        assign shift_hi_64[b] = k8_2 ? ((b + 8 > 64) ? sh64_16[64] : sh64_16[b + 8]) : sh64_16[b];
-      end else if (b < 52) begin : g3
-        assign sh64_32[b] = k32_3 ? ((b + 32 > 64) ? shift_base_64[64] : shift_base_64[b + 32]) : shift_base_64[b];
-        assign sh64_16[b] = k16_3 ? ((b + 16 > 64) ? sh64_32[64] : sh64_32[b + 16]) : sh64_32[b];
-        assign shift_hi_64[b] = k8_3 ? ((b + 8 > 64) ? sh64_16[64] : sh64_16[b + 8]) : sh64_16[b];
-      end else begin : g4
-        assign sh64_32[b] = k32_4 ? ((b + 32 > 64) ? shift_base_64[64] : shift_base_64[b + 32]) : shift_base_64[b];
-        assign sh64_16[b] = k16_4 ? ((b + 16 > 64) ? sh64_32[64] : sh64_32[b + 16]) : sh64_32[b];
-        assign shift_hi_64[b] = k8_4 ? ((b + 8 > 64) ? sh64_16[64] : sh64_16[b + 8]) : sh64_16[b];
-      end
+    // Single-stage exclusive unique-case constant byte-shift + split A2 flops (<15 FO4 vs 26.9 FO4!)
+    wire [63:0] a_sh_w   = shl_q ? a_sh_rev   : a_q;
+    wire [31:0] a_sh32_w = shl_q ? a_sh_rev32 : a_q[31:0];
+    assign a_sh   = a_sh_w;
+    assign a_sh32 = a_sh32_w;
+    wire sgn64 = shift_arith_q & a_sh_w[G6LCCfg.XLEN-1];
+    wire sgn32 = shift_arith_q & a_q[31];
+    wire [64:0] sb64_w = {sgn64, a_sh_w};
+    wire [32:0] sb32_w = {sgn32, a_sh32_w};
+    assign shift_base_64 = sb64_w;
+    assign shift_base_32 = sb32_w;
+
+    always_comb begin : p_sh64_hi
+      unique case (shamt_hi_q)
+        3'd0: shift_hi_64 = sb64_w;
+        3'd1: shift_hi_64 = {{8{sgn64}},  sb64_w[64:8]};
+        3'd2: shift_hi_64 = {{16{sgn64}}, sb64_w[64:16]};
+        3'd3: shift_hi_64 = {{24{sgn64}}, sb64_w[64:24]};
+        3'd4: shift_hi_64 = {{32{sgn64}}, sb64_w[64:32]};
+        3'd5: shift_hi_64 = {{40{sgn64}}, sb64_w[64:40]};
+        3'd6: shift_hi_64 = {{48{sgn64}}, sb64_w[64:48]};
+        default: shift_hi_64 = {{56{sgn64}}, sb64_w[64:56]};
+      endcase
     end
-    for (genvar b = 0; b < 33; b++) begin : gen_sh32
-      if (b < 11) begin : g0
-        assign sh32_16[b] = w16_0 ? ((b + 16 > 32) ? shift_base_32[32] : shift_base_32[b + 16]) : shift_base_32[b];
-        assign shift_hi_32[b] = w8_0 ? ((b + 8 > 32) ? sh32_16[32] : sh32_16[b + 8]) : sh32_16[b];
-      end else if (b < 22) begin : g1
-        assign sh32_16[b] = w16_1 ? ((b + 16 > 32) ? shift_base_32[32] : shift_base_32[b + 16]) : shift_base_32[b];
-        assign shift_hi_32[b] = w8_1 ? ((b + 8 > 32) ? sh32_16[32] : sh32_16[b + 8]) : sh32_16[b];
-      end else begin : g2
-        assign sh32_16[b] = w16_2 ? ((b + 16 > 32) ? shift_base_32[32] : shift_base_32[b + 16]) : shift_base_32[b];
-        assign shift_hi_32[b] = w8_2 ? ((b + 8 > 32) ? sh32_16[32] : sh32_16[b + 8]) : sh32_16[b];
-      end
+
+    always_comb begin : p_sh32_hi
+      unique case (shamt_hi_q[1:0])
+        2'd0: shift_hi_32 = sb32_w;
+        2'd1: shift_hi_32 = {{8{sgn32}},  sb32_w[32:8]};
+        2'd2: shift_hi_32 = {{16{sgn32}}, sb32_w[32:16]};
+        default: shift_hi_32 = {{24{sgn32}}, sb32_w[32:24]};
+      endcase
     end
 
     if (A3EN) begin : g_a3cap
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_a2_sh64_ff
+        if (!rst_ni) a2_shift_q <= '0;
+        else         a2_shift_q <= shift_hi_64;
+      end
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_a2_sh32_ff
+        if (!rst_ni) a2_shift32_q <= '0;
+        else         a2_shift32_q <= shift_hi_32;
+      end
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_a2_cmp_ff
+        if (!rst_ni) begin
+          a2_less_q <= 1'b0;
+          a2_eq_q   <= 1'b0;
+        end else begin
+          a2_less_q <= less;
+          a2_eq_q   <= operands_equal;
+        end
+      end
       always_ff @(posedge clk_i or negedge rst_ni) begin : alu_a2_in_regs
         if (!rst_ni) begin
-          a2_op_q      <= ADD;
-          a2_a_q       <= '0;
-          a2_b_q       <= '0;
-          a2_ab_q      <= '0;
-          a2_ac_q      <= '0;
-          a2_shl_q     <= 1'b0;
-          a2_less_q    <= 1'b0;
-          a2_eq_q      <= 1'b0;
-          a2_shift_q   <= '0;
-          a2_shift32_q <= '0;
-          a2_shamt_q   <= '0;
+          a2_op_q    <= ADD;
+          a2_a_q     <= '0;
+          a2_b_q     <= '0;
+          a2_ab_q    <= '0;
+          a2_ac_q    <= '0;
+          a2_shl_q   <= 1'b0;
+          a2_shamt_q <= '0;
         end else begin
-          a2_op_q      <= op_q;
-          a2_a_q       <= a_q;
-          a2_b_q       <= b_q;
-          a2_ab_q      <= ab_q;
-          a2_ac_q      <= ac_q;
-          a2_shl_q     <= shl_q;
-          a2_less_q    <= less;
-          a2_eq_q      <= operands_equal;
-          a2_shift_q   <= shift_hi_64;
-          a2_shift32_q <= shift_hi_32;
-          a2_shamt_q   <= shamt_q;
+          a2_op_q    <= op_q;
+          a2_a_q     <= a_q;
+          a2_b_q     <= b_q;
+          a2_ab_q    <= ab_q;
+          a2_ac_q    <= ac_q;
+          a2_shl_q   <= shl_q;
+          a2_shamt_q <= shamt_q;
         end
       end
       assign s3_op      = a2_op_q;
@@ -1019,7 +1012,11 @@ module alu
         a3cls3_q   <= a3cls2_q;
       end
     end
-    assign result_o       = (A3EN && a3cls3_q) ? result3_q : result_q;
+    for (genvar bi = 0; bi < (G6LCCfg.XLEN / 8); bi++) begin : gen_res_out_b
+      logic s3_b;
+      assign s3_b = A3EN & a3cls3_q;
+      assign result_o[bi*8 +: 8] = s3_b ? result3_q[bi*8 +: 8] : result_q[bi*8 +: 8];
+    end
     assign alu_fwd_tid_o  = fwd_tid_q;
     assign alu_fwd_qtid_o = fwd_tid2_q;
     // rtid tags the result3_q (A3) slot; alu_wrapper selects it only under

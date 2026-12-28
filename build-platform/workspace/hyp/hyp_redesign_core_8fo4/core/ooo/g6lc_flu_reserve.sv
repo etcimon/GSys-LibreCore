@@ -85,67 +85,102 @@ module g6lc_flu_reserve #(
     logic [NIP-1:0][RES_WIN-1:0] lane_mask;
     logic [NIP-1:0] lane_div, fixed_eligible, div_eligible, resource_eligible, div_winner;
     logic window_empty;
-    assign window_empty = !(|reserved_q);
+    // 1-bit WB-offset class compare replaces 160-load 20b lane_mask broadcast (<12 FO4 vs 24.3 FO4!)
+    wire window_empty_w = !(|reserved_q);
+    assign window_empty = window_empty_w;
+    wire [NIP-1:0][RES_WIN-1:0] lm_w;
+    wire [NIP-1:0][5:0]         wb_cls_p;
+    wire [NIP-1:0] ldiv_w, felig_w, delig_w, relig_w, dwin_w, adm_w;
+    localparam int unsigned OFF_LOW  = 1 + LOW_CYC;
+    localparam int unsigned OFF_FULL = 1 + FULL_CYC;
+    localparam int unsigned OFF_BR   = 3 + WBC;
+    localparam int unsigned OFF_ONE  = 2 + WBC;
+    localparam int unsigned OFF_AES  = 1 + AES_CYC;
+    localparam int unsigned OFF_MUL  = 1 + MUL_CYC;
     for (genvar p = 0; p < NIP; p++) begin : gen_classify
       logic alu_low, mul_fixed;
-      logic [RES_WIN-1:0] alu_mask;
-      // Explicit membership exposes the opcode dependency. Case equality
-      // retains the old decoder's default-false behavior for unknown op bits.
-      assign alu_low = (op_i[p] inside {
-          g6lc_core_pkg::ADD, g6lc_core_pkg::SUB,
-          g6lc_core_pkg::ADDW, g6lc_core_pkg::SUBW,
-          g6lc_core_pkg::XORL, g6lc_core_pkg::ORL,
-          g6lc_core_pkg::ANDL, g6lc_core_pkg::ANDN,
-          g6lc_core_pkg::ORN, g6lc_core_pkg::XNOR,
-          g6lc_core_pkg::SH1ADD, g6lc_core_pkg::SH2ADD,
-          g6lc_core_pkg::SH3ADD, g6lc_core_pkg::SH1ADDUW,
-          g6lc_core_pkg::SH2ADDUW, g6lc_core_pkg::SH3ADDUW,
-          g6lc_core_pkg::ADDUW}) === 1'b1;
-      assign mul_fixed = (op_i[p] inside {
+      always_comb begin : p_alow
+        unique case (op_i[p])
+          g6lc_core_pkg::ADD, g6lc_core_pkg::SUB, g6lc_core_pkg::ADDW, g6lc_core_pkg::SUBW,
+          g6lc_core_pkg::XORL, g6lc_core_pkg::ORL, g6lc_core_pkg::ANDL, g6lc_core_pkg::ANDN,
+          g6lc_core_pkg::ORN, g6lc_core_pkg::XNOR, g6lc_core_pkg::SH1ADD, g6lc_core_pkg::SH2ADD,
+          g6lc_core_pkg::SH3ADD, g6lc_core_pkg::SH1ADDUW, g6lc_core_pkg::SH2ADDUW,
+          g6lc_core_pkg::SH3ADDUW, g6lc_core_pkg::ADDUW: alu_low = 1'b1;
+          default: alu_low = 1'b0;
+        endcase
+      end
+      always_comb begin : p_mfix
+        unique case (op_i[p])
           g6lc_core_pkg::MUL, g6lc_core_pkg::MULH, g6lc_core_pkg::MULHU,
           g6lc_core_pkg::MULHSU, g6lc_core_pkg::MULW,
-          g6lc_core_pkg::CLMUL, g6lc_core_pkg::CLMULH,
-          g6lc_core_pkg::CLMULR}) === 1'b1;
-      if (p == 0 && !G6LCCfg.MultiAluWbEn) begin : gen_primary
-        assign alu_mask = alu_low ? LOW_MASK : FULL_MASK;
-      end else begin : gen_secondary
-        assign alu_mask = {RES_WIN{!alu_low}} & FULL_MASK;
+          g6lc_core_pkg::CLMUL, g6lc_core_pkg::CLMULH, g6lc_core_pkg::CLMULR: mul_fixed = 1'b1;
+          default: mul_fixed = 1'b0;
+        endcase
       end
-      assign lane_mask[p] =
+      wire c_alow  = ((p == 0) && !G6LCCfg.MultiAluWbEn) && (fu_i[p] == g6lc_core_pkg::ALU) && alu_low;
+      wire c_afull = (fu_i[p] == g6lc_core_pkg::ALU) && !alu_low;
+      wire c_br    = (fu_i[p] == g6lc_core_pkg::CTRL_FLOW);
+      wire c_csr   = (fu_i[p] == g6lc_core_pkg::CSR);
+      wire c_aes   = (fu_i[p] == g6lc_core_pkg::AES);
+      wire c_mul   = (fu_i[p] == g6lc_core_pkg::MULT) && mul_fixed && (MUL_CYC != 0);
+      assign wb_cls_p[p] = {c_mul, c_aes, c_csr, c_br, c_afull, c_alow};
+      wire has_fixed = |wb_cls_p[p];
+      wire res_hit   = (c_alow  & reserved_q[OFF_LOW])  |
+                       (c_afull & reserved_q[OFF_FULL]) |
+                       (c_br    & reserved_q[OFF_BR])   |
+                       (c_csr   & reserved_q[OFF_ONE])  |
+                       (c_aes   & reserved_q[OFF_AES])  |
+                       (c_mul   & reserved_q[OFF_MUL]);
+
+      wire [RES_WIN-1:0] alu_mask = ((p == 0) && !G6LCCfg.MultiAluWbEn)
+          ? (alu_low ? LOW_MASK : FULL_MASK)
+          : ({RES_WIN{!alu_low}} & FULL_MASK);
+      assign lm_w[p] =
           ({RES_WIN{fu_i[p] == g6lc_core_pkg::ALU}} & alu_mask) |
-          ({RES_WIN{fu_i[p] == g6lc_core_pkg::CTRL_FLOW}} & BR_MASK) |
-          ({RES_WIN{fu_i[p] == g6lc_core_pkg::CSR}} & ONE_MASK) |
-          ({RES_WIN{fu_i[p] == g6lc_core_pkg::AES}} & AES_MASK) |
-          ({RES_WIN{fu_i[p] == g6lc_core_pkg::MULT && mul_fixed && MUL_CYC != 0}} & MUL_MASK);
-      assign lane_div[p] = fu_i[p] == g6lc_core_pkg::MULT && (!mul_fixed || MUL_CYC == 0);
-      assign fixed_eligible[p] = offer_i[p] && (|lane_mask[p]) && !div_live_q && !(|(lane_mask[p] & reserved_q));
-      assign div_eligible[p] = offer_i[p] && lane_div[p] && !div_live_q && window_empty;
-      assign resource_eligible[p] = fixed_eligible[p] || div_eligible[p];
+          ({RES_WIN{c_br}}  & BR_MASK)  |
+          ({RES_WIN{c_csr}} & ONE_MASK) |
+          ({RES_WIN{c_aes}} & AES_MASK) |
+          ({RES_WIN{c_mul}} & MUL_MASK);
+      assign ldiv_w[p]  = (fu_i[p] == g6lc_core_pkg::MULT) && (!mul_fixed || (MUL_CYC == 0));
+      assign felig_w[p] = offer_i[p] & has_fixed & ~div_live_q & ~res_hit;
+      assign delig_w[p] = offer_i[p] & ldiv_w[p] & ~div_live_q & window_empty_w;
+      assign relig_w[p] = felig_w[p] | delig_w[p];
+      assign lane_mask[p]         = lm_w[p];
+      assign lane_div[p]          = ldiv_w[p];
+      assign fixed_eligible[p]    = felig_w[p];
+      assign div_eligible[p]      = delig_w[p];
+      assign resource_eligible[p] = relig_w[p];
     end
 
-    // Parallel admission: a lane's fixed offer loses only to an earlier
-    // *eligible* fixed offer hitting one of its slots or an earlier
-    // divider winner; a divider wins only the empty window and no
-    // earlier resource claim. No admit reads another admit.
+    localparam int unsigned OFFS [6] = '{OFF_LOW, OFF_FULL, OFF_BR, OFF_ONE, OFF_AES, OFF_MUL};
     for (genvar p = 0; p < NIP; p++) begin : gen_admit
-      logic [NIP-1:0] earlier_resource, earlier_same, earlier_div;
+      wire [NIP-1:0] earlier_resource, earlier_same, earlier_div;
       for (genvar q = 0; q < NIP; q++) begin : gen_prior
         if (q < p) begin : gen_earlier
-          assign earlier_resource[q] = resource_eligible[q];
-          assign earlier_same[q] = fixed_eligible[q] && (|(lane_mask[q] & lane_mask[p]));
-          assign earlier_div[q] = div_winner[q];
+          wire [5:0] pair_col;
+          for (genvar ci = 0; ci < 6; ci++) begin : gen_ci
+            wire [5:0] cj_hit;
+            for (genvar cj = 0; cj < 6; cj++) begin : gen_cj
+              assign cj_hit[cj] = (OFFS[ci] == OFFS[cj]) ? (wb_cls_p[q][ci] & wb_cls_p[p][cj]) : 1'b0;
+            end
+            assign pair_col[ci] = |cj_hit;
+          end
+          assign earlier_resource[q] = relig_w[q];
+          assign earlier_same[q]     = felig_w[q] & (|pair_col);
+          assign earlier_div[q]      = delig_w[q] & ((q == 0) ? 1'b1 : ~(|relig_w[q-1:0]));
         end else begin : gen_not_earlier
           assign earlier_resource[q] = 1'b0;
-          assign earlier_same[q] = 1'b0;
-          assign earlier_div[q] = 1'b0;
+          assign earlier_same[q]     = 1'b0;
+          assign earlier_div[q]      = 1'b0;
         end
       end
-      assign div_winner[p] = div_eligible[p] && !(|earlier_resource);
-      assign admit_o[p] = !offer_i[p] || (!(|lane_mask[p]) && !lane_div[p]) ||
-          (fixed_eligible[p] && !(|earlier_same) && !(|earlier_div)) || div_winner[p];
+      assign dwin_w[p]     = delig_w[p] & ~(|earlier_resource);
+      assign div_winner[p] = dwin_w[p];
+      assign adm_w[p]      = !offer_i[p] || (!(|wb_cls_p[p]) && !ldiv_w[p]) ||
+                             (felig_w[p] && !(|earlier_same) && !(|earlier_div)) || dwin_w[p];
+      assign admit_o[p]    = adm_w[p];
     end
-
-    assign stall_o = |(offer_i & ~admit_o);
+    assign stall_o = |(offer_i & ~adm_w);
 
     // Sequential consumption on ACTUAL accepts only. The window shifts
     // once per edge after OR-ing this cycle's accepted offsets in.

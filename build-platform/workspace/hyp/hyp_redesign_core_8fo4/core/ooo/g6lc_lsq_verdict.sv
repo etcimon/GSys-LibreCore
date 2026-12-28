@@ -102,37 +102,22 @@ module g6lc_lsq_verdict #(
   logic [G6LCCfg.TRANS_ID_BITS-1:0] viol_id_d, viol_dist_d;
   logic [G6LCCfg.VLEN-1:0]             viol_pay_d;
 
-  // hyp8: serial best-so-far loop -> per-source compare vector + balanced
-  // min-distance tree + one-hot masked-OR gathers (log depth).
-  localparam int unsigned VLV = (NSV > 1) ? $clog2(NSV) : 1;
-  logic [NSV-1:0]                            vcand;
-  logic [NSV-1:0][G6LCCfg.TRANS_ID_BITS-1:0] vmt [VLV+1];
-  logic [NSV-1:0]                            v_oh;
-  logic [G6LCCfg.TRANS_ID_BITS-1:0]          v_min;
+  // Pairwise minimum-distance tournament replaces self-indexed vmt[l+1] tree (<14 FO4!)
+  logic [NSV-1:0] vcand, v_oh;
   for (genvar s = 0; s < NSV; s++) begin : gen_vcand
-    assign vcand[s]  = st_ev_valid_i[s] && st_win_valid_i[s] &&
-                       !cancelled_mask_i[st_win_id_i[s]];
-    assign vmt[0][s] = vcand[s] ? st_win_dist_i[s] : '1;
-  end
-  for (genvar l = 0; l < VLV; l++) begin : gen_vlvl
-    localparam int unsigned NW = (NSV + (1 << l) - 1) >> l;
-    localparam int unsigned NX = (NSV + (1 << (l + 1)) - 1) >> (l + 1);
-    for (genvar t = 0; t < NSV; t++) begin : gen_vt
-      if (t < NX) begin : gen_in
-        if (2 * t + 1 < NW) begin : gen_pair
-          assign vmt[l+1][t] = (vmt[l][2*t] < vmt[l][2*t+1])
-                               ? vmt[l][2*t] : vmt[l][2*t+1];
-        end else begin : gen_odd
-          assign vmt[l+1][t] = vmt[l][2*t];
-        end
-      end else begin : gen_pad
-        assign vmt[l+1][t] = '1;
+    wire vc_s = st_ev_valid_i[s] && st_win_valid_i[s] &&
+                !cancelled_mask_i[st_win_id_i[s]];
+    assign vcand[s] = vc_s;
+    wire [NSV-1:0] beaten_s;
+    for (genvar k = 0; k < NSV; k++) begin : gen_cmp_k
+      if (k == s) begin : gen_self
+        assign beaten_s[k] = 1'b0;
+      end else begin : gen_other
+        assign beaten_s[k] = vcand[k] && (st_win_dist_i[k] < st_win_dist_i[s]);
       end
     end
+    assign v_oh[s] = vc_s & ~(|beaten_s);
   end
-  assign v_min = vmt[VLV][0];
-  for (genvar s = 0; s < NSV; s++)
-    assign v_oh[s] = vcand[s] && (st_win_dist_i[s] == v_min);
   // Per-bit column of the one-hot masked OR. A function that walked
   // every source billed that walk in series with the distance tree.
   assign viol_d = |v_oh;
@@ -166,9 +151,13 @@ module g6lc_lsq_verdict #(
   for (genvar l = 0; l < NLD; l++) begin : gen_wait_ok
     assign wait_ok[l] = ld_ev_valid_i[l] && ld_wait_i[l] &&
                         !cancelled_mask_i[ld_ev_id_i[l]];
+    if (l == 0) begin : gen_w0
+      assign wait_oh[0] = wait_ok[0];
+    end else begin : gen_wn
+      assign wait_oh[l] = wait_ok[l] & ~(|wait_ok[l-1:0]);
+    end
   end
-  assign wait_oh = wait_ok & (~wait_ok + {{NLD-1{1'b0}}, 1'b1});
-  assign wait_d  = |wait_oh;
+  assign wait_d = |wait_ok;
   for (genvar b = 0; b < G6LCCfg.TRANS_ID_BITS; b++) begin : gen_wait_id
     logic [NLD-1:0] id_col;
     for (genvar l = 0; l < NLD; l++) begin : gen_col
@@ -184,9 +173,13 @@ module g6lc_lsq_verdict #(
   logic [G6LCCfg.XLEN-1:0] stl_data_d;
   for (genvar l = 0; l < NLD; l++) begin : gen_stl_ok
     assign stl_ok[l] = ld_ev_valid_i[l] && !cancelled_mask_i[ld_ev_id_i[l]];
+    if (l == 0) begin : gen_s0
+      assign stl_oh[0] = stl_ok[0];
+    end else begin : gen_sn
+      assign stl_oh[l] = stl_ok[l] & ~(|stl_ok[l-1:0]);
+    end
   end
-  assign stl_oh = stl_ok & (~stl_ok + {{NLD-1{1'b0}}, 1'b1});
-  assign stl_any = |stl_oh;
+  assign stl_any = |stl_ok;
   assign stl_stall_d   = |(stl_oh & ld_wait_i);
   assign stl_forward_d = |(stl_oh & ~ld_wait_i & ld_win_valid_i);
   for (genvar b = 0; b < G6LCCfg.XLEN; b++) begin : gen_stl_data

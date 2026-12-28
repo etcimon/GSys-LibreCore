@@ -11,6 +11,7 @@
  *  Description   : HPDcache controller
  *  History       :
  */
+// Modified by: Etienne Cimon - expose pending stores to the Hyp8 drain gate.
 module hpdcache_ctrl
     // Package imports
     // {{{
@@ -235,6 +236,7 @@ import hpdcache_pkg::*;
     input  logic                  flush_empty_i,
 
     output logic                  rtab_empty_o,
+    output logic                  rtab_store_pending_o,
     output logic                  ctrl_empty_o,
 
     //   Configuration signals
@@ -826,6 +828,7 @@ import hpdcache_pkg::*;
         .rst_ni,
 
         .empty_o                            (rtab_empty_o),
+        .store_pending_o                    (rtab_store_pending_o),
         .full_o                             (rtab_full),
         .fence_o                            (rtab_fence),
 
@@ -1220,6 +1223,7 @@ import hpdcache_pkg::*;
                  hp_cyc, hp_ldhit, hp_ldmiss, hp_pfalloc);
     end
 `endif
+//pragma translate_on
 
     //  Uncacheable request handler outputs
     //  {{{
@@ -1597,39 +1601,19 @@ import hpdcache_pkg::*;
         hpdcache_set_t cmo_dirty_max_set_q, cmo_dirty_max_set_d;
         logic cmo_dirty_set_en_q, cmo_dirty_set_en_d;
 
-        always_comb
-        begin : cmo_dirty_min_max_set_comb
-            automatic hpdcache_uint32 v_min;
-            automatic hpdcache_uint32 v_max;
-            unique if (st2_dir_updt_q && st2_dir_updt_dirty_q) begin
-                //  Cacheline updated by the pipeline
-                if (cmo_dirty_set_en_q) begin
-                    v_min = hpdcache_min(hpdcache_uint32'(st2_dir_updt_set_q),
-                        hpdcache_uint32'(cmo_dirty_min_set_q));
-                    v_max = hpdcache_max(hpdcache_uint32'(st2_dir_updt_set_q),
-                        hpdcache_uint32'(cmo_dirty_max_set_q));
-                end else begin
-                    v_min = hpdcache_uint32'(st2_dir_updt_set_q);
-                    v_max = hpdcache_uint32'(st2_dir_updt_set_q);
-                end
-            end else if (refill_write_dir_i && refill_dir_entry_i.dirty) begin
-                //  Cacheline directly written during refill
-                if (cmo_dirty_set_en_q) begin
-                    v_min = hpdcache_min(hpdcache_uint32'(refill_set_i),
-                        hpdcache_uint32'(cmo_dirty_min_set_q));
-                    v_max = hpdcache_max(hpdcache_uint32'(refill_set_i),
-                        hpdcache_uint32'(cmo_dirty_max_set_q));
-                end else begin
-                    v_min = hpdcache_uint32'(refill_set_i);
-                    v_max = hpdcache_uint32'(refill_set_i);
-                end
-            end else begin
-                v_min = hpdcache_uint32'(cmo_dirty_min_set_q);
-                v_max = hpdcache_uint32'(cmo_dirty_max_set_q);
-            end
-            cmo_dirty_min_set_d = hpdcache_set_t'(v_min);
-            cmo_dirty_max_set_d = hpdcache_set_t'(v_max);
-        end
+        wire st2_dirty_hit    = st2_dir_updt_q & st2_dir_updt_dirty_q;
+        wire refill_dirty_hit = refill_write_dir_i & refill_dir_entry_i.dirty;
+        wire hpdcache_set_t cmo_cand_set = st2_dirty_hit ? st2_dir_updt_set_q : refill_set_i;
+        wire hpdcache_set_t cmo_cmp_min  =
+            (cmo_cand_set < cmo_dirty_min_set_q) ? cmo_cand_set : cmo_dirty_min_set_q;
+        wire hpdcache_set_t cmo_cmp_max  =
+            (cmo_cand_set > cmo_dirty_max_set_q) ? cmo_cand_set : cmo_dirty_max_set_q;
+        wire hpdcache_set_t cmo_next_min = cmo_dirty_set_en_q ? cmo_cmp_min : cmo_cand_set;
+        wire hpdcache_set_t cmo_next_max = cmo_dirty_set_en_q ? cmo_cmp_max : cmo_cand_set;
+        assign cmo_dirty_min_set_d =
+            (st2_dirty_hit | refill_dirty_hit) ? cmo_next_min : cmo_dirty_min_set_q;
+        assign cmo_dirty_max_set_d =
+            (st2_dirty_hit | refill_dirty_hit) ? cmo_next_max : cmo_dirty_max_set_q;
 
         always_comb
         begin : cmo_dirty_set_en_comb

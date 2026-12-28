@@ -13,6 +13,7 @@
 
 `include "hpdcache_typedef.svh"
 
+// Modified by: Etienne Cimon - expose pending stores to the Hyp8 drain gate.
 module g6lc_hpdcache_wrapper
 //  Parameters
 //  {{{
@@ -141,6 +142,7 @@ module g6lc_hpdcache_wrapper
   hpdcache_rsp_t               dcache_rsp      [HPDCACHE_NREQUESTERS];
   logic dcache_read_miss, dcache_write_miss;
   logic wbuf_empty;
+  logic rtab_empty, rtab_store_pending, uc_store_pending;
 
   logic                                   [                1:0] snoop_valid;
   logic                                   [                1:0] snoop_abort;
@@ -567,6 +569,9 @@ module g6lc_hpdcache_wrapper
       .evt_stall_o            (  /* unused */),
 
       .wbuf_empty_o(wbuf_empty),
+      .rtab_empty_o(rtab_empty),
+      .rtab_store_pending_o(rtab_store_pending),
+      .uc_store_pending_o(uc_store_pending),
 
       .cfg_enable_i                       (dcache_enable_i),
       .cfg_wbuf_threshold_i               (3'd2),
@@ -582,22 +587,18 @@ module g6lc_hpdcache_wrapper
       .cfg_scrub_restart_i                (1'b0)
   );
 
-  // G6LC: a request accepted on the store port at st0 writes the buffer at
-  // st1, so wbuf_empty_o lags the grant by one cycle. Cover the skid so
-  // no_st_pending (fence, SMT drained handoff) never samples a granted
-  // store as "nowhere". A store parked in the replay table is ordered by
-  // the cache itself and is not a core-visible pending store.
+  // Cover the cycle between a store-port grant and its registered owner.
+  // Replay can transfer directly to the WBUF or uncached handler. Only the
+  // core-facing drain includes these owners: the cache needs raw WBUF empty
+  // to make a waiting request progress.
   logic st_skid_q;
   always_ff @(posedge clk_i or negedge rst_ni)
     if (!rst_ni) st_skid_q <= 1'b0;
     else st_skid_q <= dcache_req_valid[NumPorts-1] & dcache_req_ready[NumPorts-1];
-  assign wbuffer_empty_o = wbuf_empty & ~st_skid_q;
-  // Storamic ckpt drain quiet: wbuf drained (incl. grant skid) AND the
-  // replay table holds no pending transaction, so no store can still be
-  // parked between the core port and memory. Hierarchical read of the
-  // vendored hpdcache ctrl (same seam the core probes use); rtab_empty_o
-  // is an output port of hpdcache_ctrl, already driven inside i_hpdcache.
-  assign stores_quiet_o = wbuffer_empty_o & i_hpdcache.hpdcache_ctrl_i.rtab_empty_o;
+
+  assign wbuffer_empty_o = wbuf_empty & ~st_skid_q & ~rtab_store_pending & ~uc_store_pending;
+  // Checkpoint drain also waits for non-store replay entries.
+  assign stores_quiet_o = wbuffer_empty_o & rtab_empty;
 
   assign dcache_miss_o = dcache_read_miss, wbuffer_not_ni_o = wbuffer_empty_o;
   //  }}}

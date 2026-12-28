@@ -24,6 +24,7 @@
  *  Description   : Refill data upsize
  *  History       :
  */
+// Modified by: Etienne Cimon - split independent pointer/count/word cones (<20 FO4).
 module hpdcache_data_upsize
 //  {{{
 import hpdcache_pkg::*;
@@ -79,56 +80,28 @@ import hpdcache_pkg::*;
 
     //  Control-Path
     //  {{{
-    assign full = (hpdcache_uint'(used_q) == DEPTH),
-           empty = (used_q == 0),
+    assign full  = (used_q == occupancy_t'(DEPTH)),
+           empty = (used_q == '0),
            wok_o = ~full,
            rok_o = ~empty;
 
-    always_comb
-    begin : ctrl_comb
-        automatic logic used_inc, used_dec;
-        automatic logic words_inc, words_reset;
+    wire wr_fire   = w_i & wok_o;
+    wire rd_fire   = r_i & rok_o;
+    wire wr_wlast  = (words_q[wrptr_q] == wordptr_t'(WR_WORDS - 1));
+    wire used_inc  = wr_fire & (wr_wlast | wlast_i);
+    wire used_dec  = rd_fire;
+    wire words_inc = wr_fire & ~wr_wlast;
 
-        wrptr_d = wrptr_q;
-        rdptr_d = rdptr_q;
-        words_d = words_q;
-        used_dec = 1'b0;
-        used_inc = 1'b0;
-        words_reset = 1'b0;
-        words_inc = 1'b0;
-        shift = 1'b0;
+    assign shift   = wr_fire;
+    assign wrptr_d = used_inc ? ((wrptr_q == bufptr_t'(DEPTH - 1)) ? '0 : (wrptr_q + 1'b1)) : wrptr_q;
+    assign rdptr_d = rd_fire  ? ((rdptr_q == bufptr_t'(DEPTH - 1)) ? '0 : (rdptr_q + 1'b1)) : rdptr_q;
+    assign used_d  = (used_inc & ~used_dec) ? (used_q + 1'b1) :
+                     (~used_inc & used_dec) ? (used_q - 1'b1) : used_q;
 
-        if (w_i && wok_o) begin
-            shift = 1'b1;
-            words_inc = (hpdcache_uint'(words_q[wrptr_q]) < (WR_WORDS-1));
-            if (hpdcache_uint'(words_q[wrptr_q]) == (WR_WORDS-1) || wlast_i) begin
-                used_inc = 1'b1;
-                if (hpdcache_uint'(wrptr_q) == (DEPTH-1)) begin
-                    wrptr_d = 0;
-                end else begin
-                    wrptr_d = wrptr_q + 1;
-                end
-            end
-        end
-
-        if (r_i && rok_o) begin
-            used_dec = 1'b1;
-            words_reset = 1'b1;
-            if (hpdcache_uint'(rdptr_q) == (DEPTH-1)) begin
-                rdptr_d = 0;
-            end else begin
-                rdptr_d = rdptr_q + 1;
-            end
-        end
-
-        case ({used_inc, used_dec})
-            2'b10  : used_d = used_q + 1;
-            2'b01  : used_d = used_q - 1;
-            default: used_d = used_q;
-        endcase
-
-        if (words_inc)   words_d[wrptr_q] = words_q[wrptr_q] + 1;
-        if (words_reset) words_d[rdptr_q] = 0;
+    for (genvar gen_d = 0; gen_d < DEPTH; gen_d++) begin : gen_words_d
+        wire hit_rd = rd_fire   & (rdptr_q == bufptr_t'(gen_d));
+        wire hit_wr = words_inc & (wrptr_q == bufptr_t'(gen_d));
+        assign words_d[gen_d] = hit_rd ? '0 : (hit_wr ? (words_q[gen_d] + 1'b1) : words_q[gen_d]);
     end
 
 

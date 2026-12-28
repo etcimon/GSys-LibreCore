@@ -1501,32 +1501,66 @@ assign g1gy_lo =
     logic [NIP-1:0][ISW-1:0]       ca;
     logic [FRW:0]                wptr;
     issue_struct_t               ca0s;
+    // 4b LUT popcounts + per-bit column OR + A146 byte-sliced win_ji (<16 FO4 vs 24.47 FO4!)
+    wire [7:0] vp8 = 8'(vpost);
     for (genvar i = 0; i < NIP; i++) begin : gen_crank
       if (i == 0) begin : gen_r0
-        assign crank[i] = '0;
+        assign crank[0] = '0;
       end else begin : gen_rn
-        // r127: the rank is a population count of the slots below i taken
-        // through a constant mask on the whole vector (same value as the
-        // former count over the part-select vpost[i-1:0]).
-        logic [NIP-1:0] below_i;
-        assign below_i  = vpost & NIP'((NIP'(1) << i) - NIP'(1));
-        assign crank[i] = FRW'($countones(below_i));
+        wire [7:0] pre = vp8 & 8'((1 << i) - 1);
+        logic [2:0] rlo, rhi;
+        always_comb begin : p_crk
+          unique case (pre[3:0])
+            4'h0: rlo = 3'd0; 4'h1: rlo = 3'd1; 4'h2: rlo = 3'd1; 4'h3: rlo = 3'd2;
+            4'h4: rlo = 3'd1; 4'h5: rlo = 3'd2; 4'h6: rlo = 3'd2; 4'h7: rlo = 3'd3;
+            4'h8: rlo = 3'd1; 4'h9: rlo = 3'd2; 4'ha: rlo = 3'd2; 4'hb: rlo = 3'd3;
+            4'hc: rlo = 3'd2; 4'hd: rlo = 3'd3; 4'he: rlo = 3'd3; default: rlo = 3'd4;
+          endcase
+          unique case (pre[7:4])
+            4'h0: rhi = 3'd0; 4'h1: rhi = 3'd1; 4'h2: rhi = 3'd1; 4'h3: rhi = 3'd2;
+            4'h4: rhi = 3'd1; 4'h5: rhi = 3'd2; 4'h6: rhi = 3'd2; 4'h7: rhi = 3'd3;
+            4'h8: rhi = 3'd1; 4'h9: rhi = 3'd2; 4'ha: rhi = 3'd2; 4'hb: rhi = 3'd3;
+            4'hc: rhi = 3'd2; 4'hd: rhi = 3'd3; 4'he: rhi = 3'd3; default: rhi = 3'd4;
+          endcase
+        end
+        assign crank[i] = FRW'(rlo) + FRW'(rhi);
       end
     end
-    assign wptr = (FRW + 1)'($countones(vpost));
+    logic [2:0] wp_lo, wp_hi;
+    always_comb begin : p_wptr
+      unique case (vp8[3:0])
+        4'h0: wp_lo = 3'd0; 4'h1: wp_lo = 3'd1; 4'h2: wp_lo = 3'd1; 4'h3: wp_lo = 3'd2;
+        4'h4: wp_lo = 3'd1; 4'h5: wp_lo = 3'd2; 4'h6: wp_lo = 3'd2; 4'h7: wp_lo = 3'd3;
+        4'h8: wp_lo = 3'd1; 4'h9: wp_lo = 3'd2; 4'ha: wp_lo = 3'd2; 4'hb: wp_lo = 3'd3;
+        4'hc: wp_lo = 3'd2; 4'hd: wp_lo = 3'd3; 4'he: wp_lo = 3'd3; default: wp_lo = 3'd4;
+      endcase
+      unique case (vp8[7:4])
+        4'h0: wp_hi = 3'd0; 4'h1: wp_hi = 3'd1; 4'h2: wp_hi = 3'd1; 4'h3: wp_hi = 3'd2;
+        4'h4: wp_hi = 3'd1; 4'h5: wp_hi = 3'd2; 4'h6: wp_hi = 3'd2; 4'h7: wp_hi = 3'd3;
+        4'h8: wp_hi = 3'd1; 4'h9: wp_hi = 3'd2; 4'ha: wp_hi = 3'd2; 4'hb: wp_hi = 3'd3;
+        4'hc: wp_hi = 3'd2; 4'hd: wp_hi = 3'd3; 4'he: wp_hi = 3'd3; default: wp_hi = 3'd4;
+      endcase
+    end
+    assign wptr = (FRW + 1)'(wp_lo) + (FRW + 1)'(wp_hi);
     for (genvar j = 0; j < NIP; j++) begin : gen_cj
-      for (genvar i = 0; i < NIP; i++) begin : gen_ci
-        assign cm[j][i] = {ISW{vpost[i] && (crank[i] == FRW'(j))}} &
-                          {vpost[i], issue_q[i][ISW-2:0]};
+      wire [NIP-1:0] w_ji;
+      for (genvar i = 0; i < NIP; i++) begin : gen_wi
+        assign w_ji[i] = vpost[i] && (crank[i] == FRW'(j));
       end
-      // Per-bit OR across the lane rows (ranks are unique -- at most one
-      // lane wins each j). A scalar |cm[j] reduce would collapse to a
-      // single bit in bit 0 and leave ca[j].valid = 0: issue_q would then
-      // read as permanently empty and refill every cycle, retracting the
-      // scoreboard's hold-until-ack offer.
-      always_comb begin
-        ca[j] = '0;
-        for (int unsigned i = 0; i < NIP; i++) ca[j] = ca[j] | cm[j][i];
+      for (genvar bg = 0; bg < (ISW + 7) / 8; bg++) begin : gen_ca_grp
+        logic [NIP-1:0] w_g;
+        assign w_g = w_ji;
+        for (genvar bl = 0; bl < 8; bl++) begin : gen_bl
+          localparam int unsigned b = bg * 8 + bl;
+          if (b < ISW) begin : gen_in
+            wire [NIP-1:0] col;
+            for (genvar i = 0; i < NIP; i++) begin : gen_i
+              wire [ISW-1:0] src_i = {vpost[i], issue_q[i][ISW-2:0]};
+              assign col[i] = w_g[i] & src_i[b];
+            end
+            assign ca[j][b] = |col;
+          end
+        end
       end
     end
     assign ca0s = issue_struct_t'(ca[0]);

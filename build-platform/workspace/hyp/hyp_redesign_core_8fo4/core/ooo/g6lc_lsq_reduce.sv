@@ -212,54 +212,81 @@ module g6lc_lsq_reduce #(
   // equal-id tie resolved lowest-first — the strict left-keep).
   // Two's-complement isolate: mask & (-mask) keeps the lowest set bit
   // with no serial prefix chain.
+  // 2-level lowest-set + per-bit column OR + split publish flops (<13 FO4 vs 20.0 FO4!)
+  wire [NLEAF-1:0] sel_oh_w;
+  for (genvar i = 0; i < NLEAF; i++) begin : gen_sel_oh
+    if (i == 0) begin : gen_0
+      assign sel_oh_w[0] = sel_mask[0];
+    end else begin : gen_n
+      localparam int unsigned IB = i / 8;
+      localparam int unsigned IR = i % 8;
+      wire p_blk = (IB == 0) ? 1'b0 : (|sel_mask[IB*8-1:0]);
+      wire p_rem = (IR == 0) ? 1'b0 : (|sel_mask[i-1:IB*8]);
+      assign sel_oh_w[i] = sel_mask[i] & ~(p_blk | p_rem);
+    end
+  end
   logic [NLEAF-1:0] sel_oh;
-  assign sel_oh = sel_mask & (~sel_mask + NLEAF'(1));
+  assign sel_oh = sel_oh_w;
 
-  // One-hot id/dist/pay gathers by the winning mask.
   logic [IDW-1:0]  sel_id_g, sel_dist_g;
   logic [PAYW-1:0] sel_pay_g;
-  always_comb begin
-    sel_id_g   = '0;
-    sel_dist_g = '0;
-    sel_pay_g  = '0;
-    for (int unsigned i = 0; i < NLEAF; i++)
-      if (sel_oh[i]) begin
-        sel_id_g   |= sel_id[i];
-        sel_dist_g |= sel_dist[i];
-        sel_pay_g  |= sel_pay[i];
+  for (genvar b = 0; b < IDW; b++) begin : gen_id_dist_b
+    wire [NLEAF-1:0] ic, dc;
+    for (genvar i = 0; i < NLEAF; i++) begin : gen_i
+      assign ic[i] = sel_oh_w[i] & sel_id[i][b];
+      assign dc[i] = sel_oh_w[i] & sel_dist[i][b];
+    end
+    assign sel_id_g[b]   = |ic;
+    assign sel_dist_g[b] = |dc;
+  end
+  for (genvar pg = 0; pg < (PAYW + 7) / 8; pg++) begin : gen_pay_grp
+    logic [NLEAF-1:0] oh_g;
+    assign oh_g = sel_oh_w;
+    for (genvar pl = 0; pl < 8; pl++) begin : gen_pl
+      localparam int unsigned b = pg * 8 + pl;
+      if (b < PAYW) begin : gen_in
+        wire [NLEAF-1:0] pc;
+        for (genvar i = 0; i < NLEAF; i++) begin : gen_i
+          assign pc[i] = oh_g[i] & sel_pay[i][b];
+        end
+        assign sel_pay_g[b] = |pc;
       end
+    end
   end
 
-  // Publish registers — leaf one-hot + gathered record. Identical
-  // shape under both stage counts; only the select differs.
-  always_ff @(posedge clk_i or negedge rst_ni) begin : p_publish
+  wire any_sel_m = |sel_mask;
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_pub_ctl_ff
     if (!rst_ni) begin
       win_valid_o <= 1'b0;
       win_leaf_o  <= '0;
-      win_id_o    <= '0;
-      win_dist_o  <= '0;
-      win_pay_o   <= '0;
-      wait_o      <= 1'b0;
-      dwait_ids_o <= '0;
     end else if (flush_i) begin
       win_valid_o <= 1'b0;
       win_leaf_o  <= '0;
-      win_id_o    <= '0;
-      win_dist_o  <= '0;
-      win_pay_o   <= '0;
-      wait_o      <= 1'b0;
-      dwait_ids_o <= '0;
     end else begin
-      win_valid_o <= |sel_mask;
-      win_leaf_o  <= sel_oh;
-      if (|sel_mask) begin
-        win_id_o   <= sel_id_g;
-        win_dist_o <= sel_dist_g;
-        win_pay_o  <= sel_pay_g;
-      end
-      wait_o      <= sel_wait;
-      dwait_ids_o <= sel_dwait;
+      win_valid_o <= any_sel_m;
+      win_leaf_o  <= sel_oh_w;
     end
+  end
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_pub_id_ff
+    if (!rst_ni)      begin win_id_o <= '0; win_dist_o <= '0; end
+    else if (flush_i) begin win_id_o <= '0; win_dist_o <= '0; end
+    else if (any_sel_m) begin win_id_o <= sel_id_g; win_dist_o <= sel_dist_g; end
+  end
+  for (genvar pg = 0; pg < (PAYW + 7) / 8; pg++) begin : gen_pub_pay_ff
+    localparam int unsigned LO = pg * 8;
+    localparam int unsigned HI = ((LO + 7) < PAYW) ? (LO + 7) : (PAYW - 1);
+    logic en_g;
+    assign en_g = any_sel_m;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_pay_ff
+      if (!rst_ni)      win_pay_o[HI:LO] <= '0;
+      else if (flush_i) win_pay_o[HI:LO] <= '0;
+      else if (en_g)    win_pay_o[HI:LO] <= sel_pay_g[HI:LO];
+    end
+  end
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_pub_wt_ff
+    if (!rst_ni)      begin wait_o <= 1'b0; dwait_ids_o <= '0; end
+    else if (flush_i) begin wait_o <= 1'b0; dwait_ids_o <= '0; end
+    else              begin wait_o <= sel_wait; dwait_ids_o <= sel_dwait; end
   end
   // svt-stage: end R2
 

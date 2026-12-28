@@ -225,51 +225,61 @@ module g6lc_lsq_event #(
     end
   end
 
-  always_ff @(posedge clk_i or negedge rst_ni) begin
+  // Split query & phys/mod capture flops into independent owners (<12 FO4 vs 24.7 FO4!)
+  wire [LANES-1:0] q_be_d = lane_be(ld_query_addr_i, ld_query_size_i);
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_eqv_ff
+    if (!rst_ni)      ev_query_valid_o <= 1'b0;
+    else if (flush_i) ev_query_valid_o <= 1'b0;
+    else              ev_query_valid_o <= ld_query_i && !cancelled_mask_i[ld_query_id_i];
+  end
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_eqp_ff
     if (!rst_ni) begin
-      ev_query_valid_o <= 1'b0;
-      ev_query_id_o    <= '0;
-      ev_query_addr_o  <= '0;
-      ev_query_size_o  <= '0;
-      ev_query_be_o    <= '0;
-      ev_query_hart_o  <= '0;
-    end else if (flush_i) begin
-      ev_query_valid_o <= 1'b0;
-    end else begin
-      ev_query_valid_o <= ld_query_i && !cancelled_mask_i[ld_query_id_i];
-      if (ld_query_i) begin
-        ev_query_id_o   <= ld_query_id_i;
-        ev_query_addr_o <= ld_query_addr_i;
-        ev_query_size_o <= ld_query_size_i;
-        ev_query_be_o   <= lane_be(ld_query_addr_i, ld_query_size_i);
-        ev_query_hart_o <= ld_query_hart_i;
-      end
+      ev_query_id_o   <= '0;
+      ev_query_addr_o <= '0;
+      ev_query_size_o <= '0;
+      ev_query_be_o   <= '0;
+      ev_query_hart_o <= '0;
+    end else if (!flush_i && ld_query_i) begin
+      ev_query_id_o   <= ld_query_id_i;
+      ev_query_addr_o <= ld_query_addr_i;
+      ev_query_size_o <= ld_query_size_i;
+      ev_query_be_o   <= q_be_d;
+      ev_query_hart_o <= ld_query_hart_i;
     end
   end
 
   for (genvar p = 0; p < 2; p++) begin : gen_phys
-    always_ff @(posedge clk_i or negedge rst_ni) begin
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_epv_ff
+      if (!rst_ni)      ev_phys_valid_o[p] <= 1'b0;
+      else if (flush_i) ev_phys_valid_o[p] <= 1'b0;
+      else              ev_phys_valid_o[p] <= phys_valid_i[p] && !cancelled_mask_i[phys_id_i[p]];
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_epp_ff
       if (!rst_ni) begin
-        ev_phys_valid_o[p] <= 1'b0;
-        ev_phys_addr_o[p]  <= '0;
-        ev_phys_id_o[p]    <= '0;
-        ev_phys_hart_o[p]  <= '0;
-        ev_phys_size_o[p]  <= '0;
-        ev_mod_valid_o[p]  <= 1'b0;
-        ev_mod_addr_o[p]   <= '0;
-      end else if (flush_i) begin
-        ev_phys_valid_o[p] <= 1'b0;
-        ev_mod_valid_o[p]  <= 1'b0;
-      end else begin
-        ev_phys_valid_o[p] <= phys_valid_i[p] && !cancelled_mask_i[phys_id_i[p]];
-        if (phys_valid_i[p]) begin
-          ev_phys_addr_o[p] <= phys_addr_i[p];
-          ev_phys_id_o[p]   <= phys_id_i[p];
-          ev_phys_hart_o[p] <= phys_hart_i[p];
-          ev_phys_size_o[p] <= phys_size_i[p];
-        end
-        ev_mod_valid_o[p] <= mod_valid_i[p];
-        if (mod_valid_i[p]) ev_mod_addr_o[p] <= mod_addr_i[p];
+        ev_phys_addr_o[p] <= '0;
+        ev_phys_id_o[p]   <= '0;
+        ev_phys_hart_o[p] <= '0;
+        ev_phys_size_o[p] <= '0;
+      end else if (!flush_i && phys_valid_i[p]) begin
+        ev_phys_addr_o[p] <= phys_addr_i[p];
+        ev_phys_id_o[p]   <= phys_id_i[p];
+        ev_phys_hart_o[p] <= phys_hart_i[p];
+        ev_phys_size_o[p] <= phys_size_i[p];
+      end
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_emv_ff
+      if (!rst_ni)      ev_mod_valid_o[p] <= 1'b0;
+      else if (flush_i) ev_mod_valid_o[p] <= 1'b0;
+      else              ev_mod_valid_o[p] <= mod_valid_i[p];
+    end
+    for (genvar bg = 0; bg < (G6LCCfg.PLEN + 7) / 8; bg++) begin : gen_ema_grp
+      localparam int unsigned LO = bg * 8;
+      localparam int unsigned HI = ((LO + 7) < G6LCCfg.PLEN) ? (LO + 7) : (G6LCCfg.PLEN - 1);
+      logic me_g;
+      assign me_g = !flush_i && mod_valid_i[p];
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_ema_ff
+        if (!rst_ni)   ev_mod_addr_o[p][HI:LO] <= '0;
+        else if (me_g) ev_mod_addr_o[p][HI:LO] <= mod_addr_i[p][HI:LO];
       end
     end
   end

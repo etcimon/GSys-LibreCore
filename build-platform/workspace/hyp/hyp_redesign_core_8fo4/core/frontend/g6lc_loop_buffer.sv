@@ -176,9 +176,18 @@ module g6lc_loop_buffer
 // end
 // ----------------------------------------------------------------
   // END sv-timing auto-correct (balance_mux rewrite)
-assign span_bytes = cf_pc_i - cf_target_i;
-  assign short_back = cf_valid_i && cf_taken_i && (cf_target_i < cf_pc_i) &&
-                      (span_bytes <= (64'(NR_ENTRIES) << ALIGN));
+  // 4x16b chunked short_back & loop-bound comparators + per-flop continuous owners (<18 FO4!)
+  localparam logic [63:0] LBUF_MAX_SPAN = 64'(NR_ENTRIES) << ALIGN;
+  assign span_bytes = cf_pc_i - cf_target_i;
+  wire [63:0] ct_p = 64'(cf_target_i);
+  wire [63:0] cp_p = 64'(cf_pc_i);
+  wire [63:0] sp_p = 64'(span_bytes);
+  wire ct_lt_cp = ((ct_p[63:48] < cp_p[63:48]) | ((ct_p[63:48] == cp_p[63:48]) & (ct_p[47:32] < cp_p[47:32]))) |
+                  (((ct_p[63:48] == cp_p[63:48]) & (ct_p[47:32] == cp_p[47:32])) &
+                   ((ct_p[31:16] < cp_p[31:16]) | ((ct_p[31:16] == cp_p[31:16]) & (ct_p[15:0] < cp_p[15:0]))));
+  wire span_le_max = (sp_p[63:48] == 16'h0) & (sp_p[47:32] == 16'h0) &
+                     (sp_p[31:16] == 16'h0) & (sp_p[15:0] <= LBUF_MAX_SPAN[15:0]);
+  assign short_back = cf_valid_i && cf_taken_i && ct_lt_cp && span_le_max;
 
   // ---- Sequential address reconstruction (shared shift) ----
   // expect_pc  = base + replay<<ALIGN   (lookup hit)
@@ -227,47 +236,45 @@ assign span_bytes = cf_pc_i - cf_target_i;
 
   // Lookup hit compare. r49: the expected head PC is the registered pc_cur_q
   // (base_q + replay_q<<ALIGN by invariant), so the hit is one chunked equality.
-  logic seq_in_body, seq_epoch, lookup_eq_cur, lookup_eq_hit, fill_eq_cur;
+  // Wire-flattened equality predicates (eliminates chained assign hops on consume_o / fill_accept!)
+  wire lookup_eq_cur_w, lookup_eq_hit_w, fill_eq_cur_w;
   if (G6LCCfg.VLEN == 64) begin : gen_eq64
-    assign lookup_eq_cur = (lookup_vaddr_i[15:0]  == pc_cur_q[15:0])  &&
-                           (lookup_vaddr_i[31:16] == pc_cur_q[31:16]) &&
-                           (lookup_vaddr_i[47:32] == pc_cur_q[47:32]) &&
-                           (lookup_vaddr_i[63:48] == pc_cur_q[63:48]);
-    assign lookup_eq_hit = (lookup_vaddr_i[15:0]  == hit_vaddr_q[15:0])  &&
-                           (lookup_vaddr_i[31:16] == hit_vaddr_q[31:16]) &&
-                           (lookup_vaddr_i[47:32] == hit_vaddr_q[47:32]) &&
-                           (lookup_vaddr_i[63:48] == hit_vaddr_q[63:48]);
-    assign fill_eq_cur   = (fill_vaddr_i[15:0]  == fill_cur_q[15:0])  &&
-                           (fill_vaddr_i[31:16] == fill_cur_q[31:16]) &&
-                           (fill_vaddr_i[47:32] == fill_cur_q[47:32]) &&
-                           (fill_vaddr_i[63:48] == fill_cur_q[63:48]);
+    assign lookup_eq_cur_w = ((lookup_vaddr_i[15:0]  == pc_cur_q[15:0])  & (lookup_vaddr_i[31:16] == pc_cur_q[31:16])) &
+                             ((lookup_vaddr_i[47:32] == pc_cur_q[47:32]) & (lookup_vaddr_i[63:48] == pc_cur_q[63:48]));
+    assign lookup_eq_hit_w = ((lookup_vaddr_i[15:0]  == hit_vaddr_q[15:0])  & (lookup_vaddr_i[31:16] == hit_vaddr_q[31:16])) &
+                             ((lookup_vaddr_i[47:32] == hit_vaddr_q[47:32]) & (lookup_vaddr_i[63:48] == hit_vaddr_q[63:48]));
+    assign fill_eq_cur_w   = ((fill_vaddr_i[15:0]  == fill_cur_q[15:0])  & (fill_vaddr_i[31:16] == fill_cur_q[31:16])) &
+                             ((fill_vaddr_i[47:32] == fill_cur_q[47:32]) & (fill_vaddr_i[63:48] == fill_cur_q[63:48]));
   end else begin : gen_eqn
-    assign lookup_eq_cur = (lookup_vaddr_i == pc_cur_q);
-    assign lookup_eq_hit = (lookup_vaddr_i == hit_vaddr_q);
-    assign fill_eq_cur   = (fill_vaddr_i == fill_cur_q);
+    assign lookup_eq_cur_w = (lookup_vaddr_i == pc_cur_q);
+    assign lookup_eq_hit_w = (lookup_vaddr_i == hit_vaddr_q);
+    assign fill_eq_cur_w   = (fill_vaddr_i == fill_cur_q);
   end
-  assign seq_epoch   = arm_epoch_q == epoch_i;
-  assign seq_in_body = {1'b0, replay_q} < body_len_q;
+  assign lookup_eq_cur = lookup_eq_cur_w;
+  assign lookup_eq_hit = lookup_eq_hit_w;
+  assign fill_eq_cur   = fill_eq_cur_w;
+  logic seq_epoch, seq_in_body;
+  wire seq_epoch_w   = (arm_epoch_q == epoch_i);
+  wire seq_in_body_w = ({1'b0, replay_q} < body_len_q);
+  assign seq_epoch   = seq_epoch_w;
+  assign seq_in_body = seq_in_body_w;
   logic seq_hit;
-  assign seq_hit = enable_i && armed_q && lookup_valid_i && seq_epoch &&
-                   lookup_eq_cur && seq_in_body;
+  wire seq_hit_w = enable_i & armed_q & lookup_valid_i & seq_epoch_w & lookup_eq_cur_w & seq_in_body_w;
+  assign seq_hit = seq_hit_w;
 
   logic hit_live;
-  assign hit_live  = hit_q && lookup_valid_i && lookup_eq_hit &&
-                     (hit_epoch_q == epoch_i);
-  assign hold_o    = seq_hit;
-  assign data_o    = hit_data_q;
+  wire hit_live_w = hit_q & lookup_valid_i & lookup_eq_hit_w & (hit_epoch_q == epoch_i);
+  assign hit_live = hit_live_w;
+  assign hold_o   = seq_hit_w;
+  assign data_o   = hit_data_q;
 `ifdef G6LC_MUT_LBUF_STALE_HIT
-  // Review-only mutation: the held hit is consumed without re-checking head
-  // identity — a reseed under a pending hit injects the old block under the
-  // new head.
   assign hit_o     = hit_q;
-  assign active_o  = hit_q | seq_hit;
-  assign consume_o = hit_q && lookup_ready_i;
+  assign active_o  = hit_q | seq_hit_w;
+  assign consume_o = hit_q & lookup_ready_i;
 `else
-  assign hit_o     = hit_live;
-  assign active_o  = hit_live | seq_hit;  // demand suppressed while hit pending/held
-  assign consume_o = hit_live && lookup_ready_i;
+  assign hit_o     = hit_live_w;
+  assign active_o  = hit_live_w | seq_hit_w;
+  assign consume_o = hit_live_w & lookup_ready_i;
 `endif
 
   always_ff @(posedge clk_i or negedge rst_ni) begin
@@ -331,138 +338,94 @@ assign span_bytes = cf_pc_i - cf_target_i;
   // _d still has exactly one driver and per-signal last-writer order is
   // preserved statement-for-statement.
 
-  // Group A: arm/capture state (capturing, armed, arm epoch, loop bounds)
-  always_comb begin
-    capturing_d  = capturing_q;
-    armed_d      = armed_q;
-    arm_epoch_d  = arm_epoch_q;
-    base_d       = base_q;
-    base_hi_p1_d = base_hi_p1_q;
-    end_d        = end_q;
+  // Chunked 4x16b fill==end & target-in-[base,end] comparators + split per-flop owners (<18 FO4!)
+  wire [63:0] fv_m = HypCfg.FeNextlineTagged
+                     ? {64'(fill_vaddr_i[G6LCCfg.VLEN-1:ALIGN]), {ALIGN{1'b0}}}
+                     : 64'(fill_vaddr_i);
+  wire [63:0] eq_m = HypCfg.FeNextlineTagged
+                     ? {64'(end_q[G6LCCfg.VLEN-1:ALIGN]), {ALIGN{1'b0}}}
+                     : 64'(end_q);
+  wire fill_eq_end = ((fv_m[15:0]  == eq_m[15:0])  & (fv_m[31:16] == eq_m[31:16])) &
+                     ((fv_m[47:32] == eq_m[47:32]) & (fv_m[63:48] == eq_m[63:48]));
+  wire fill_close_cond = fill_eq_end | (body_len_q == (NR_EXT - (IDX_W+1)'(1)));
 
-    if (flush_i) begin
-      capturing_d = 1'b0;
-      armed_d     = 1'b0;
-      arm_epoch_d = '0;
-    end else if (enable_i) begin
-      // ---- Arm: start capture on short back-edge ----
-      if (short_back &&
-          (!capturing_q || (HypCfg.FeNextlineTagged && (arm_epoch_q != epoch_i))) &&
-          (!HypCfg.FeNextlineTagged || !armed_q || (arm_epoch_q != epoch_i))) begin
-        capturing_d  = 1'b1;
-        armed_d      = 1'b0;
-        arm_epoch_d  = epoch_i;
-        base_d       = cf_target_i;
-        base_hi_p1_d = cf_target_i[63:LOW_W] + HI_W'(1);
-        end_d        = cf_pc_i;
-      end
+  wire [63:0] bq_p = 64'(base_q);
+  wire [63:0] eq_p = 64'(end_q);
+  wire tgt_ge_base = ((ct_p[63:48] > bq_p[63:48]) | ((ct_p[63:48] == bq_p[63:48]) & (ct_p[47:32] > bq_p[47:32]))) |
+                     (((ct_p[63:48] == bq_p[63:48]) & (ct_p[47:32] == bq_p[47:32])) &
+                      ((ct_p[31:16] > bq_p[31:16]) | ((ct_p[31:16] == bq_p[31:16]) & (ct_p[15:0] >= bq_p[15:0]))));
+  wire tgt_le_end  = ((ct_p[63:48] < eq_p[63:48]) | ((ct_p[63:48] == eq_p[63:48]) & (ct_p[47:32] < eq_p[47:32]))) |
+                     (((ct_p[63:48] == eq_p[63:48]) & (ct_p[47:32] == eq_p[47:32])) &
+                      ((ct_p[31:16] < eq_p[31:16]) | ((ct_p[31:16] == eq_p[31:16]) & (ct_p[15:0] <= eq_p[15:0]))));
+  wire disarm_leave = armed_q && cf_valid_i && cf_taken_i && !(tgt_ge_base && tgt_le_end);
 
-      // ---- Capture sequential fill: close clears capture/arm ----
-      if (fill_accept) begin
-        if ((HypCfg.FeNextlineTagged
-             ? (fill_vaddr_i[G6LCCfg.VLEN-1:ALIGN] == end_q[G6LCCfg.VLEN-1:ALIGN])
-             : (fill_vaddr_i == end_q)) ||
-            body_len_q == NR_EXT - (IDX_W+1)'(1)) begin
-          capturing_d = 1'b0;
-          armed_d     = 1'b1;
-        end
-      end
+  wire do_arm = !flush_i && enable_i && short_back &&
+                (!capturing_q || (HypCfg.FeNextlineTagged && (arm_epoch_q != epoch_i))) &&
+                (!HypCfg.FeNextlineTagged || !armed_q || (arm_epoch_q != epoch_i));
+  wire do_fill = !flush_i && enable_i && fill_accept;
+  wire do_fill_close = do_fill && fill_close_cond;
+  wire do_disarm = !flush_i && enable_i && disarm_leave;
 
-      // ---- Disarm on taken CF leaving the loop region ----
-      if (armed_q && cf_valid_i && cf_taken_i &&
-          !((cf_target_i >= base_q) && (cf_target_i <= end_q))) begin
-        armed_d     = 1'b0;
-        capturing_d = 1'b0;
-      end
-    end
-  end
+  assign capturing_d  = flush_i ? 1'b0 :
+                        (do_disarm | do_fill_close) ? 1'b0 :
+                        (do_arm ? 1'b1 : capturing_q);
+  assign armed_d      = flush_i ? 1'b0 :
+                        do_disarm ? 1'b0 :
+                        do_fill_close ? 1'b1 :
+                        (do_arm ? 1'b0 : armed_q);
+  assign arm_epoch_d  = flush_i ? '0 : (do_arm ? epoch_i : arm_epoch_q);
+  assign base_d       = do_arm  ? cf_target_i : base_q;
+  wire [HI_W-1:0] tgt_hi_p1 = cf_target_i[63:LOW_W] + HI_W'(1);
+  assign base_hi_p1_d = do_arm  ? tgt_hi_p1 : base_hi_p1_q;
+  assign end_d        = do_arm  ? cf_pc_i   : end_q;
 
-  // Group B: fill pointer / body length / replay / capture data
-  always_comb begin
-    body_len_d   = body_len_q;
-    fill_ptr_d   = fill_ptr_q;
-    replay_d     = replay_q;
+  wire [IDX_W-1:0] fp_p1_w = fill_ptr_q + IDX_W'(1);
+  wire [IDX_W:0]   bl_p1_w = body_len_q + (IDX_W+1)'(1);
+  assign fill_ptr_d = flush_i ? '0 : (do_fill ? fp_p1_w : (do_arm ? '0 : fill_ptr_q));
+  assign body_len_d = flush_i ? '0 : (do_fill ? bl_p1_w : (do_arm ? '0 : body_len_q));
+  assign replay_d   = flush_i ? '0 :
+                      ((enable_i && consume_o) ? replay_next_c :
+                       ((do_fill_close | do_arm) ? '0 : replay_q));
 
-    if (flush_i) begin
-      fill_ptr_d  = '0;
-      body_len_d  = '0;
-      replay_d    = '0;
-    end else if (enable_i) begin
-      // ---- Arm: start capture on short back-edge ----
-      if (short_back &&
-          (!capturing_q || (HypCfg.FeNextlineTagged && (arm_epoch_q != epoch_i))) &&
-          (!HypCfg.FeNextlineTagged || !armed_q || (arm_epoch_q != epoch_i))) begin
-        fill_ptr_d  = '0;
-        body_len_d  = '0;
-        replay_d    = '0;
-      end
-
-      // ---- Capture sequential fill (indexed write, single EQ) ----
-      if (fill_accept) begin
-        fill_ptr_d = fill_ptr_q + IDX_W'(1);
-        body_len_d = body_len_q + (IDX_W+1)'(1);
-        // Close when we filled the back-edge line or the buffer is full
-        if ((HypCfg.FeNextlineTagged
-             ? (fill_vaddr_i[G6LCCfg.VLEN-1:ALIGN] == end_q[G6LCCfg.VLEN-1:ALIGN])
-             : (fill_vaddr_i == end_q)) ||
-            body_len_q == NR_EXT - (IDX_W+1)'(1)) begin
-          replay_d = '0;
-        end
-      end
-
-      // ---- Sequential replay advance (wrap for next iteration) ----
-      if (consume_o) begin
-        replay_d = replay_next_c;
-      end
-    end
-  end
-
+  // Parallelize 64-bit PC step adders off raw `replay_q + 1` (removes replay_next_c compare off adder input!)
   logic [IDX_W-1:0]        replay_next_c, fill_ptr_p1_c;
   logic [G6LCCfg.VLEN-1:0] pc_cur_hold_c, pc_cur_next_c, pc_arm_step_c;
   logic [G6LCCfg.VLEN-1:0] fill_cur_hold_c, fill_step_base_c, fill_step_tgt_c;
   logic                    arm_start_c, fill_close_c;
-  assign replay_next_c = ({1'b0, replay_q} + (IDX_W+1)'(1) >= body_len_q)
-                       ? '0 : (replay_q + IDX_W'(1));
+  wire [IDX_W-1:0] replay_p1_w = replay_q + IDX_W'(1);
+  wire             replay_wraps = ({1'b0, replay_q} + (IDX_W+1)'(1)) >= body_len_q;
+  assign replay_next_c = replay_wraps ? '0 : replay_p1_w;
   assign fill_ptr_p1_c = fill_ptr_q + IDX_W'(1);
-  // Precompute the un-muxed shifted sums directly (~13.5 FO4), then select
-  // per-byte on (idx == 0) so no 64-bit mux sits before or after the adder.
+
   logic [G6LCCfg.VLEN-1:0] pc_hold_sum_c, pc_next_sum_c, pc_arm_sum_c;
   logic [G6LCCfg.VLEN-1:0] fill_hold_sum_c, fill_base_sum_c, fill_tgt_sum_c;
   assign pc_hold_sum_c   = {base_q[G6LCCfg.VLEN-1:ALIGN], {ALIGN{1'b0}}} +
                            (G6LCCfg.VLEN'(replay_q) << ALIGN);
   assign pc_next_sum_c   = {base_q[G6LCCfg.VLEN-1:ALIGN], {ALIGN{1'b0}}} +
-                           (G6LCCfg.VLEN'(replay_next_c) << ALIGN);
+                           (G6LCCfg.VLEN'(replay_p1_w) << ALIGN);
   assign pc_arm_sum_c    = {cf_target_i[G6LCCfg.VLEN-1:ALIGN], {ALIGN{1'b0}}} +
-                           (G6LCCfg.VLEN'(replay_next_c) << ALIGN);
+                           (G6LCCfg.VLEN'(replay_p1_w) << ALIGN);
   assign fill_hold_sum_c = {base_q[G6LCCfg.VLEN-1:ALIGN], {ALIGN{1'b0}}} +
                            (G6LCCfg.VLEN'(fill_ptr_q) << ALIGN);
   assign fill_base_sum_c = {base_q[G6LCCfg.VLEN-1:ALIGN], {ALIGN{1'b0}}} +
                            (G6LCCfg.VLEN'(fill_ptr_p1_c) << ALIGN);
   assign fill_tgt_sum_c  = {cf_target_i[G6LCCfg.VLEN-1:ALIGN], {ALIGN{1'b0}}} +
                            (G6LCCfg.VLEN'(fill_ptr_p1_c) << ALIGN);
+  wire rnz_wrap = replay_wraps | (replay_p1_w == '0);
   for (genvar sb = 0; sb < G6LCCfg.VLEN / 8; sb++) begin : gen_step_sel_b
-    logic rz, rnz1, rnz2, fz, fpz1, fpz2;
-    assign rz   = (replay_q == '0);
-    assign rnz1 = (replay_next_c == '0);
-    assign rnz2 = (replay_next_c == '0);
-    assign fz   = (fill_ptr_q == '0);
-    assign fpz1 = (fill_ptr_p1_c == '0);
-    assign fpz2 = (fill_ptr_p1_c == '0);
-    assign pc_cur_hold_c[8*sb +: 8]   = ({8{rz}}   & base_q[8*sb +: 8])        | ({8{~rz}}   & pc_hold_sum_c[8*sb +: 8]);
-    assign pc_cur_next_c[8*sb +: 8]   = ({8{rnz1}} & base_q[8*sb +: 8])        | ({8{~rnz1}} & pc_next_sum_c[8*sb +: 8]);
-    assign pc_arm_step_c[8*sb +: 8]   = ({8{rnz2}} & cf_target_i[8*sb +: 8])   | ({8{~rnz2}} & pc_arm_sum_c[8*sb +: 8]);
-    assign fill_cur_hold_c[8*sb +: 8] = ({8{fz}}   & base_q[8*sb +: 8])        | ({8{~fz}}   & fill_hold_sum_c[8*sb +: 8]);
-    assign fill_step_base_c[8*sb +: 8]= ({8{fpz1}} & base_q[8*sb +: 8])        | ({8{~fpz1}} & fill_base_sum_c[8*sb +: 8]);
-    assign fill_step_tgt_c[8*sb +: 8] = ({8{fpz2}} & cf_target_i[8*sb +: 8])   | ({8{~fpz2}} & fill_tgt_sum_c[8*sb +: 8]);
+    wire rz  = (replay_q == '0);
+    wire rnz = rnz_wrap;
+    wire fz  = (fill_ptr_q == '0);
+    wire fpz = (fill_ptr_p1_c == '0);
+    assign pc_cur_hold_c[8*sb +: 8]    = rz  ? base_q[8*sb +: 8]      : pc_hold_sum_c[8*sb +: 8];
+    assign pc_cur_next_c[8*sb +: 8]    = rnz ? base_q[8*sb +: 8]      : pc_next_sum_c[8*sb +: 8];
+    assign pc_arm_step_c[8*sb +: 8]    = rnz ? cf_target_i[8*sb +: 8] : pc_arm_sum_c[8*sb +: 8];
+    assign fill_cur_hold_c[8*sb +: 8]  = fz  ? base_q[8*sb +: 8]      : fill_hold_sum_c[8*sb +: 8];
+    assign fill_step_base_c[8*sb +: 8] = fpz ? base_q[8*sb +: 8]      : fill_base_sum_c[8*sb +: 8];
+    assign fill_step_tgt_c[8*sb +: 8]  = fpz ? cf_target_i[8*sb +: 8] : fill_tgt_sum_c[8*sb +: 8];
   end
-  assign arm_start_c = !flush_i && enable_i && short_back &&
-      (!capturing_q || (HypCfg.FeNextlineTagged && (arm_epoch_q != epoch_i))) &&
-      (!HypCfg.FeNextlineTagged || !armed_q || (arm_epoch_q != epoch_i));
-  assign fill_close_c = !flush_i && enable_i && fill_accept &&
-      ((HypCfg.FeNextlineTagged
-        ? (fill_vaddr_i[G6LCCfg.VLEN-1:ALIGN] == end_q[G6LCCfg.VLEN-1:ALIGN])
-        : (fill_vaddr_i == end_q)) ||
-       (body_len_q == NR_EXT - (IDX_W+1)'(1)));
+  assign arm_start_c  = do_arm;
+  assign fill_close_c = do_fill_close;
 
   // Expected head PC & fill PC of the NEXT state: all 64-bit address adds run
   // off flops/inputs ahead of arm_start_c/consume_o/fill_accept, selected per-byte.

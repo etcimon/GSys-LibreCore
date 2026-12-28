@@ -439,9 +439,9 @@ assign result_o = lsu_ctrl_i.data;
   // time only; tb_g6lc_stq_cancel_ptw must fail STQ_CANCELLED_NOT_PUSHED.
   assign st_cancelled = 1'b0;
 `else
+  wire [G6LCCfg.NR_SB_ENTRIES-1:0] st_cncl_or_dead = cancelled_mask_i | ~sb_live_i;
   assign st_cancelled = G6LCCfg.OoOEn && valid_i &&
-                        (lsu_ctrl_i.is_speculative_load_miss || cancelled_mask_i[lsu_ctrl_i.trans_id] ||
-                         !sb_live_i[lsu_ctrl_i.trans_id]);
+                        (lsu_ctrl_i.is_speculative_load_miss || st_cncl_or_dead[lsu_ctrl_i.trans_id]);
 `endif
 
   // r62: the request at the bypass head is an AMO whose OWN entry already
@@ -471,7 +471,8 @@ assign result_o = lsu_ctrl_i.data;
   assign st_spec_wait = G6LCCfg.OoOEn && G6LCCfg.SpeculativeSb && valid_i &&
                         ((state_q == WAIT_TRANSLATION) || (state_q == WAIT_STORE_READY)) &&
                         (lsu_ctrl_i.trans_id != commit_tran_id_i);
-  assign swt_replay_fire = st_spec_wait && !amo_dup && (swt_cnt_q >= 6'(SWT_REPLAY_AFTER));
+  // SWT_REPLAY_AFTER == 32 on 6-bit swt_cnt_q: swt_cnt_q >= 32 is single bit swt_cnt_q[5]!
+  assign swt_replay_fire = st_spec_wait && !amo_dup && swt_cnt_q[5];
   assign st_replay_id_o  = lsu_ctrl_i.trans_id;
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
@@ -498,157 +499,58 @@ assign result_o = lsu_ctrl_i.data;
   end
   //pragma translate_on
 
-  always_comb begin : store_control
-    translation_req_o      = 1'b0;
-    valid_o                = 1'b0;
-    st_valid               = 1'b0;
-    st_valid_without_flush = 1'b0;
-    pop_st_o               = 1'b0;
-    st_replay_o            = 1'b0;
-    ex_o                   = ex_i;
-    trans_id_n             = lsu_ctrl_i.trans_id;
-    st_hart_n              = lsu_ctrl_i.hart;
-    state_d                = state_q;
+  // Split store_control into parallel output owners (H-PT1/A38)
+  wire su_is_idle  = (state_q == IDLE);
+  wire su_is_vld   = (state_q == VALID_STORE);
+  wire su_is_wsr   = (state_q == WAIT_STORE_READY);
+  wire su_is_wt    = !su_is_idle && !su_is_vld && !su_is_wsr;
+  wire su_vld_next = valid_i && (!G6LCCfg.RVA || !instr_is_amo);
+  wire su_hit_ok   = !G6LCCfg.MmuPresent || dtlb_hit_i;
 
-    case (state_q)
-      // we got a valid store
-      IDLE: begin
-        if (st_cancelled) begin
-          // T35: a cancelled store at the head is consumed without a
-          // translation, a push or a writeback (its slot may already be gone)
-          pop_st_o = 1'b1;
-        end else if (valid_i) begin
-          state_d = VALID_STORE;
-          translation_req_o = 1'b1;
-          pop_st_o = 1'b1;
-          // check if translation was valid and we have space in the store buffer
-          // otherwise simply stall
-          if (G6LCCfg.MmuPresent && !dtlb_hit_i) begin
-            state_d  = WAIT_TRANSLATION;
-            pop_st_o = 1'b0;
-          end
-
-          if (!st_ready && !amo_dup) begin
-            state_d  = WAIT_STORE_READY;
-            pop_st_o = 1'b0;
-          end
-        end
-      end
-
-      VALID_STORE: begin
-        valid_o = 1'b1;
-        // post this store to the store buffer if we are not flushing
-        // (r62: a duplicate AMO re-publishes only -- its entry is resident)
-        if (!flush_i && !amo_dup_q) st_valid = 1'b1;
-
-        st_valid_without_flush = 1'b1;
-
-        // we have another request and its not an AMO (the AMO buffer only has depth 1)
-        if (st_cancelled) begin
-          // T35: the next request is a cancelled store — consume it, back to idle
-          pop_st_o = 1'b1;
-          state_d  = IDLE;
-        end else if ((valid_i && G6LCCfg.RVA && !instr_is_amo) || (valid_i && !G6LCCfg.RVA)) begin
-
-          translation_req_o = 1'b1;
-          state_d = VALID_STORE;
-          pop_st_o = 1'b1;
-
-          if (G6LCCfg.MmuPresent && !dtlb_hit_i) begin
-            state_d  = WAIT_TRANSLATION;
-            pop_st_o = 1'b0;
-          end
-
-          if (!st_ready) begin
-            state_d  = WAIT_STORE_READY;
-            pop_st_o = 1'b0;
-          end
-          // if we do not have another request go back to idle
-        end else begin
-          state_d = IDLE;
-        end
-      end
-
-      // the store queue is currently full
-      WAIT_STORE_READY: begin
-        // keep the translation request high
-        translation_req_o = 1'b1;
-
-        if (st_cancelled) begin
-          // T35: the waiting store was cancelled meanwhile — drop it as a flush would
-          translation_req_o = 1'b0;
-          pop_st_o          = 1'b1;
-          state_d           = IDLE;
-        end else if ((st_ready || amo_dup) && dtlb_hit_i) begin
-          // r62: amo_dup -- the buffer is "ready" for this request because
-          // the resident entry IS this request; IDLE consumes it next.
-          state_d = IDLE;
-        end else if (swt_replay_fire) begin
-          translation_req_o = 1'b0;
-          pop_st_o          = 1'b1;
-          st_replay_o       = 1'b1;
-          state_d           = IDLE;
-        end
-      end
-
-      default: begin
-        // we didn't receive a valid translation, wait for one
-        // but we know that the store queue is not full as we could only have landed here if
-        // it wasn't full
-        if (state_q == WAIT_TRANSLATION && G6LCCfg.MmuPresent) begin
-          translation_req_o = 1'b1;
-
-          if (st_cancelled) begin
-            // T35: cancelled while waiting for the PTW — drop it as a flush would
-            translation_req_o = 1'b0;
-            pop_st_o          = 1'b1;
-            state_d           = IDLE;
-          end else if (dtlb_hit_i) begin
-            state_d = IDLE;
-          end else if (swt_replay_fire) begin
-            translation_req_o = 1'b0;
-            pop_st_o          = 1'b1;
-            st_replay_o       = 1'b1;
-            state_d           = IDLE;
-          end
-        end
-      end
-    endcase
-
-    // -----------------
-    // Access Exception
-    // -----------------
-    // we got an address translation exception (access rights, misaligned or page fault)
-    if (ex_i.valid && (state_q != IDLE)) begin
-      // the only difference is that we do not want to store this request
-      // T40: the request is still at the bypass head only while we wait for
-      // its translation or for the store buffer. In VALID_STORE it was popped
-      // by the accept the cycle before, and the unconditional pop here removed
-      // the NEXT request (lost: never executed) or, with the bypass empty,
-      // underflowed its counter (0 -> 3: lsu_ready low for good). In-order
-      // cores heal that through the flush every exception raises at commit;
-      // under the OoO younger-cancel a wrong-path store's exception raises no
-      // flush (user COW store fault behind a mispredict: the /init hang at
-      // 494 M cycles).
+  wire su_ex_kill = ex_i.valid && !su_is_idle;
 `ifdef G6LC_MUT_SU_EX_POP_ALWAYS
-      pop_st_o = 1'b1;   // review mutation: the pre-fix shape
+  wire su_ex_pop  = 1'b1;
 `else
-      pop_st_o = (state_q == WAIT_TRANSLATION) || (state_q == WAIT_STORE_READY);
+  wire su_ex_pop  = (state_q == WAIT_TRANSLATION) || su_is_wsr;
 `endif
-      st_replay_o = 1'b0;
-      st_valid = 1'b0;
-      // A translation exception is not a store completion and must not seed
-      // RVFI's non-mutating paddr-capture seam either.
-      st_valid_without_flush = 1'b0;
-      state_d  = IDLE;
-      valid_o  = 1'b1;
-    end
 
-    if (flush_i) begin
-      st_replay_o = 1'b0;
-      state_d     = IDLE;
-    end
-  end
+  assign valid_o                = su_is_vld | su_ex_kill;
+  assign st_valid               = su_is_vld & ~su_ex_kill & ~flush_i & ~amo_dup_q;
+  assign st_valid_without_flush = su_is_vld & ~su_ex_kill;
+  assign ex_o                   = ex_i;
+  assign trans_id_n             = lsu_ctrl_i.trans_id;
+  assign st_hart_n              = lsu_ctrl_i.hart;
+
+  wire wsr_tr_keep = ~swt_replay_fire | (dtlb_hit_i & (st_ready | amo_dup));
+  wire wt_tr_keep  = dtlb_hit_i | ~swt_replay_fire;
+  assign translation_req_o = ~st_cancelled &
+      (((su_is_idle & valid_i) | (su_is_vld & su_vld_next)) |
+       ((su_is_wsr & wsr_tr_keep) |
+        ((state_q == WAIT_TRANSLATION) & G6LCCfg.MmuPresent & wt_tr_keep)));
+
+  wire raw_st_replay = !st_cancelled &&
+      ((su_is_wsr & ~((st_ready | amo_dup) & dtlb_hit_i) & swt_replay_fire) |
+       ((state_q == WAIT_TRANSLATION) & G6LCCfg.MmuPresent & ~dtlb_hit_i & swt_replay_fire));
+  assign st_replay_o = raw_st_replay & ~su_ex_kill & ~flush_i;
+
+  wire raw_pop_st = st_cancelled |
+      (su_is_idle & valid_i & su_hit_ok & (st_ready | amo_dup)) |
+      (su_is_vld  & su_vld_next & su_hit_ok & st_ready) |
+      raw_st_replay;
+  assign pop_st_o = su_ex_kill ? su_ex_pop : raw_pop_st;
+
+  wire su_kill_to_idle = flush_i | su_ex_kill | st_cancelled;
+  wire su_enter_new    = ((su_is_idle & valid_i) | (su_is_vld & su_vld_next)) & ~su_kill_to_idle;
+  wire su_new_wsr      = su_enter_new & ~st_ready & ~(su_is_idle & amo_dup);
+  wire su_new_wt       = su_enter_new & ~su_new_wsr & ~su_hit_ok;
+  wire su_new_vld      = su_enter_new & ~su_new_wsr &  su_hit_ok;
+  wire su_hold_wsr     = su_is_wsr & ~su_kill_to_idle & ~((st_ready | amo_dup) & dtlb_hit_i) & ~swt_replay_fire;
+  wire su_hold_wt      = (state_q == WAIT_TRANSLATION) & ~su_kill_to_idle &
+                         (~G6LCCfg.MmuPresent | (~dtlb_hit_i & ~swt_replay_fire));
+
+  assign state_d = (su_new_wsr | su_hold_wsr) ? WAIT_STORE_READY :
+                   (su_new_wt  | su_hold_wt)  ? WAIT_TRANSLATION :
+                   su_new_vld                 ? VALID_STORE : IDLE;
 
   // -------------
   // Byte-Swapper + Re-aligner (fused — see store_data_fused)

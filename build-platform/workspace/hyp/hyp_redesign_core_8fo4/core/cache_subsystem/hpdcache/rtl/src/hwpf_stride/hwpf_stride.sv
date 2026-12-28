@@ -25,6 +25,7 @@
  *  Description   : HPDcache Linear Hardware Memory Prefetcher.
  *  History       :
  */
+// Modified by: Etienne Cimon - decouple HWPF control/counter/address cones (<20 FO4).
 module hwpf_stride
 import hwpf_stride_pkg::*;
 import hpdcache_pkg::*;
@@ -138,7 +139,7 @@ import hpdcache_pkg::*;
     logic lead_ok;
 
     assign lead_diff = 32'(request_nline_q) - 32'(demand_pos_q);
-    assign lead_ok   = (lead_diff <= LEAD_LINES);
+    assign lead_ok   = lead_diff[31] | (lead_diff[30:7] == '0 && (lead_diff[6:0] <= 7'd64));
 
     always_ff @(posedge clk_i or negedge rst_ni) begin
         if (!rst_ni) demand_pos_q <= '0;
@@ -177,6 +178,10 @@ import hpdcache_pkg::*;
 
     //  Set state of internal registers
     //  {{{
+    hwpf_stride_base_t csr_base_d;
+    wire hpdcache_nline_t base_plus_1 = shadow_base_q.base_cline + 1'b1;
+    wire hpdcache_nline_t req_plus_1  = request_nline_q + 1'b1;
+
     always_ff @(posedge clk_i or negedge rst_ni)
     begin
         if (!rst_ni) begin
@@ -189,8 +194,7 @@ import hpdcache_pkg::*;
             request_nline_q <= '0;
             state_q <= IDLE;
         end else begin
-            if      (csr_base_set_i) csr_base_q <= csr_base_i;
-            else if (csr_base_update) csr_base_q <= shadow_base_d;
+            csr_base_q <= csr_base_d;
             if      (csr_param_set_i) csr_param_q <= csr_param_i;
             if      (csr_throttle_set_i) csr_throttle_q <= csr_throttle_i;
             shadow_base_q <= shadow_base_d;
@@ -234,197 +238,144 @@ import hpdcache_pkg::*;
     end
     //  }}}
 
-    //  FSM
+    //  FSM (split into control/state vs address/counter owners — H-PT1)
     //  {{{
-    always_comb begin : fsm_control
-        // default assignments
-        hpdcache_req_valid_o = 1'b0;
-        nblocks_cnt_d = nblocks_cnt_q;
-        nlines_cnt_d = nlines_cnt_q;
-        nwait_cnt_d = nwait_cnt_q;
-        inflight_inc = 1'b0;
-        busy_o = 1'b0;
-        csr_base_update = 1'b0;
+    wire idle_arm       = (state_q == IDLE) & csr_base_q.enable;
+    wire idle_has_work  = (csr_param_q.nlines != '0) | (csr_param_q.nblocks != '0);
+    wire snoop_start    = (state_q == SNOOP) & csr_base_q.enable & snoop_match_i;
+    wire send_grant     = (state_q == SEND_REQ) & hpdcache_req_ready_i & lead_ok;
+    wire done_ready     = (state_q == DONE) & csr_base_q.enable &
+                          (inflight_cnt_q == '0) & ~is_inflight_max & (nwait_cnt_q == '0);
+    wire done_rearm     = done_ready & shadow_base_q.rearm;
+    wire stream_restart = snoop_start | done_rearm;
+    wire param_nl_zero  = (shadow_param_q.nlines == '0);
+    wire cnt_nl_zero    = (nlines_cnt_q == '0);
 
-        shadow_base_d = shadow_base_q;
-        shadow_param_d = shadow_param_q;
-        increment_stride_d = increment_stride_q;
-        shadow_throttle_d = shadow_throttle_q;
-        request_nline_d = request_nline_q;
+    assign hpdcache_req_valid_o = (state_q == SEND_REQ) & lead_ok;
+    assign inflight_inc         = send_grant;
+    assign busy_o               = (state_q == SEND_REQ) | (state_q == WAIT) |
+                                  (state_q == DONE) | (state_q == ABORT);
+    assign csr_base_update      = (idle_arm & ~idle_has_work) | done_ready;
+
+    always_comb begin : fsm_state_comb
         state_d = state_q;
-
-        unique case ( state_q )
-
+        unique case (state_q)
             IDLE: begin
-                // If enabled, go snooping the dcache ports
-                if ( csr_base_q.enable ) begin
-                    shadow_base_d = csr_base_q;
-                    if (( csr_param_q.nlines > 0 ) || ( csr_param_q.nblocks > 0 )) begin
-                        shadow_param_d = csr_param_q;
-                        increment_stride_d = hpdcache_nline_t'(csr_param_q.stride) + 1'b1;
-                        shadow_throttle_d = csr_throttle_q;
-                        state_d = SNOOP;
-                    end else begin
-                        // no prefetch needed, disarm immediately
-                        shadow_base_d.enable = 1'b0;
-                        csr_base_update = 1'b1;
-                    end
-                end
+                if (csr_base_q.enable && idle_has_work) state_d = SNOOP;
             end
-
-
             SNOOP: begin
-                if ( csr_base_q.enable ) begin
-                    // If a snooper matched an address, send the request
-                    if ( snoop_match_i ) begin
-                        state_d = SEND_REQ;
-
-                        if ( shadow_param_q.nlines == 0 ) begin
-                            //  skip the first block
-                            request_nline_d = next_block_base;
-                            nblocks_cnt_d = ( shadow_param_q.nblocks > 0 ) ?
-                                            shadow_param_q.nblocks - 1 : 0;
-                            nlines_cnt_d = 0;
-
-                            //  update the base cacheline to the first one of the next block
-                            shadow_base_d.base_cline = next_block_base;
-                        end else begin
-                            //  skip the first cacheline (of the first block)
-                            request_nline_d = shadow_base_q.base_cline + 1'b1;
-                            nblocks_cnt_d = shadow_param_q.nblocks;
-                            nlines_cnt_d = shadow_param_q.nlines - 1;
-                        end
-                    end
-                end else begin
-                    state_d = IDLE;
-                end
+                if (!csr_base_q.enable) state_d = IDLE;
+                else if (snoop_match_i) state_d = SEND_REQ;
             end
-
-
             SEND_REQ: begin
-                busy_o = 1'b1;
-
-                // make the prefetch request to memory (paced: hold when the
-                // frontier is more than LEAD_LINES ahead of demand)
-                hpdcache_req_valid_o = lead_ok;
-
-                // G6LC: the disable abort must be live even while the pacing
-                // gate holds issue — otherwise a mid-stream disarm deadlocks.
-                if ( !csr_base_q.enable ) state_d = ABORT;
-
-                // we've got a grant, so we can move to the next request
-                if ( hpdcache_req_ready_i && lead_ok ) begin
-                    inflight_inc = 1'b1;
-
-                    if ( nlines_cnt_q == 0 ) begin
-                        //  go to the first cacheline of the next block
-                        request_nline_d = next_block_base;
-                        nblocks_cnt_d = ( nblocks_cnt_q > 0 ) ? nblocks_cnt_q - 1 : 0;
-                        nlines_cnt_d = shadow_param_q.nlines;
-
-                        //  update the base cacheline to the first one of the next block
-                        shadow_base_d.base_cline = next_block_base;
-                    end else begin
-                        //  go to the next cacheline (within the same block)
-                        request_nline_d = request_nline_q + 1'b1;
-                        nlines_cnt_d = nlines_cnt_q - 1;
-                    end
-
-                    // if the NWAIT parameter is equal 0, we can issue a request every cycle
-                    if (( nblocks_cnt_q == 0 ) && ( nlines_cnt_q == 0 )) begin
+                if (!csr_base_q.enable) begin
+                    state_d = ABORT;
+                end else if (hpdcache_req_ready_i && lead_ok) begin
+                    if ((nblocks_cnt_q == '0) && cnt_nl_zero)
                         state_d = DONE;
-                    end else if ( shadow_throttle_q.nwait == 0 ) begin
-                        // Wait if the number of inflight requests is greater than
-                        // the maximum indicated. Otherwise, send the next request
+                    else if (shadow_throttle_q.nwait == '0)
                         state_d = is_inflight_max ? WAIT : SEND_REQ;
-                    end else begin
-                        // Wait the indicated cycles before sending the next request
-                        nwait_cnt_d = shadow_throttle_q.nwait;
+                    else
                         state_d = WAIT;
-                    end
-
-                    if ( !csr_base_q.enable ) state_d = ABORT;
                 end
             end
-
-
             WAIT: begin
-                //  Wait until:
-                //    - the indicated number of wait cycles between requests is reached (nwait)
-                //    - the number of inflight requests is below the indicated maximum (ninflight)
-                busy_o = 1'b1;
-                if ( csr_base_q.enable ) begin
-                    if ( !is_inflight_max && ( nwait_cnt_q == 0 )) begin
-                        state_d = SEND_REQ;
-                    end
-
-                    if ( nwait_cnt_q > 0 ) begin
-                        nwait_cnt_d = nwait_cnt_q - 1;
-                    end
-                end else begin
-                    state_d = ABORT;
-                end
+                if (!csr_base_q.enable) state_d = ABORT;
+                else if (!is_inflight_max && (nwait_cnt_q == '0)) state_d = SEND_REQ;
             end
-
-
             DONE: begin
-                busy_o = 1'b1;
-                if ( csr_base_q.enable ) begin
-                    if (( inflight_cnt_q == 0 ) && !is_inflight_max && ( nwait_cnt_q == 0 )) begin
-                        // Copy back shadow base register into the user visible one
-                        csr_base_update = 1'b1;
-
-                        // Check the rearm bit
-                        if ( shadow_base_q.rearm ) begin
-                            // G6LC self-chaining rearm: do not wait for a demand
-                            // access to re-trigger the stream. Requiring demand to
-                            // first reach the rearm base meant the prefetch frontier
-                            // could never build a lead over the demand stream, so
-                            // demand never hit prefetched lines (hyp8 mc census:
-                            // snoopwait 33% of scan cycles, dmiss ~100%). Instead,
-                            // re-initialize the stream counters exactly as the
-                            // SNOOP-match path does and continue issuing directly.
-                            if ( shadow_param_q.nlines == 0 ) begin
-                                request_nline_d = next_block_base;
-                                nblocks_cnt_d = ( shadow_param_q.nblocks > 0 ) ?
-                                                shadow_param_q.nblocks - 1 : 0;
-                                nlines_cnt_d = 0;
-                                shadow_base_d.base_cline = next_block_base;
-                            end else begin
-                                request_nline_d = shadow_base_q.base_cline + 1'b1;
-                                nblocks_cnt_d = shadow_param_q.nblocks;
-                                nlines_cnt_d = shadow_param_q.nlines - 1;
-                            end
-                            state_d = SEND_REQ;
-                        end else begin
-                            state_d = IDLE;
-
-                            // disarm the prefetcher
-                            shadow_base_d.enable = 1'b0;
-                        end
-
-                        // Check the cycle bit
-                        if ( shadow_base_q.cycle ) begin
-                            // restore the base address
-                            shadow_base_d.base_cline = csr_base_q.base_cline;
-                        end
-                    end
-
-                    if ( nwait_cnt_q > 0 ) begin
-                        nwait_cnt_d = nwait_cnt_q - 1;
-                    end
-                end else begin
-                    state_d = ABORT;
-                end
+                if (!csr_base_q.enable) state_d = ABORT;
+                else if (done_ready) state_d = shadow_base_q.rearm ? SEND_REQ : IDLE;
             end
-
             ABORT: begin
-                busy_o = 1'b1;
-                if ( inflight_cnt_q == 0 ) begin
-                    state_d = IDLE;
-                end
+                if (inflight_cnt_q == '0) state_d = IDLE;
             end
+            default: state_d = state_q;
         endcase
+    end
+
+    always_comb begin : fsm_addr_comb
+        shadow_base_d      = shadow_base_q;
+        shadow_param_d     = shadow_param_q;
+        increment_stride_d = increment_stride_q;
+        shadow_throttle_d  = shadow_throttle_q;
+        request_nline_d    = request_nline_q;
+
+        if (idle_arm) begin
+            shadow_base_d = csr_base_q;
+            if (idle_has_work) begin
+                shadow_param_d     = csr_param_q;
+                increment_stride_d = hpdcache_nline_t'(csr_param_q.stride) + 1'b1;
+                shadow_throttle_d  = csr_throttle_q;
+            end else begin
+                shadow_base_d.enable = 1'b0;
+            end
+        end else if (stream_restart) begin
+            request_nline_d = param_nl_zero ? next_block_base : base_plus_1;
+            if (done_ready && !shadow_base_q.rearm) shadow_base_d.enable = 1'b0;
+            if (done_ready && shadow_base_q.cycle)
+                shadow_base_d.base_cline = csr_base_q.base_cline;
+            else if (param_nl_zero)
+                shadow_base_d.base_cline = next_block_base;
+        end else if (done_ready) begin
+            shadow_base_d.enable = 1'b0;
+            if (shadow_base_q.cycle)
+                shadow_base_d.base_cline = csr_base_q.base_cline;
+        end else if (send_grant) begin
+            request_nline_d = cnt_nl_zero ? next_block_base : req_plus_1;
+            if (cnt_nl_zero) shadow_base_d.base_cline = next_block_base;
+        end
+    end
+
+    wire csr_use_next_blk = ~csr_base_set_i & done_ready & ~shadow_base_q.cycle &
+                            shadow_base_q.rearm & param_nl_zero;
+    wire hwpf_stride_base_t csr_base_nonblk =
+        csr_base_set_i ? csr_base_i :
+        (idle_arm & ~idle_has_work) ? '{base_cline: csr_base_q.base_cline,
+                                        enable: 1'b0,
+                                        rearm: csr_base_q.rearm,
+                                        cycle: csr_base_q.cycle,
+                                        unused: csr_base_q.unused} :
+        done_ready ? '{base_cline: shadow_base_q.cycle ? csr_base_q.base_cline : shadow_base_q.base_cline,
+                       enable: shadow_base_q.rearm ? shadow_base_q.enable : 1'b0,
+                       rearm: shadow_base_q.rearm,
+                       cycle: shadow_base_q.cycle,
+                       unused: shadow_base_q.unused} :
+                     csr_base_q;
+    assign csr_base_d = csr_use_next_blk
+        ? '{base_cline: next_block_base,
+            enable: shadow_base_q.enable,
+            rearm: shadow_base_q.rearm,
+            cycle: shadow_base_q.cycle,
+            unused: shadow_base_q.unused}
+        : csr_base_nonblk;
+
+    always_comb begin : fsm_cnt_comb
+        nblocks_cnt_d = nblocks_cnt_q;
+        nlines_cnt_d  = nlines_cnt_q;
+        nwait_cnt_d   = nwait_cnt_q;
+
+        if (stream_restart) begin
+            if (param_nl_zero) begin
+                nblocks_cnt_d = (shadow_param_q.nblocks != '0) ? (shadow_param_q.nblocks - 1'b1) : '0;
+                nlines_cnt_d  = '0;
+            end else begin
+                nblocks_cnt_d = shadow_param_q.nblocks;
+                nlines_cnt_d  = shadow_param_q.nlines - 1'b1;
+            end
+        end else if (send_grant) begin
+            if (cnt_nl_zero) begin
+                nblocks_cnt_d = (nblocks_cnt_q != '0) ? (nblocks_cnt_q - 1'b1) : '0;
+                nlines_cnt_d  = shadow_param_q.nlines;
+            end else begin
+                nlines_cnt_d  = nlines_cnt_q - 1'b1;
+            end
+            if (!((nblocks_cnt_q == '0) && cnt_nl_zero) && (shadow_throttle_q.nwait != '0))
+                nwait_cnt_d = shadow_throttle_q.nwait;
+        end
+
+        if (((state_q == WAIT) || (state_q == DONE)) && csr_base_q.enable && (nwait_cnt_q != '0))
+            nwait_cnt_d = nwait_cnt_q - 1'b1;
     end
     //  }}}
 

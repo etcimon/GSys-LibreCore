@@ -242,36 +242,45 @@ module g6lc_fe_override
   // jal/call are kept (slot_keep_link). Carried verbatim from the reference.
   // Parallel per-slot prefix filter with split 32-bit hi/lo >= compare
   // (replaces procedural NrInstr loop calling nested 3-deep package functions).
+  // Wire-flattened prefix filter + 3:2 Carry-Save Adders on direct targets (<18 FO4!)
   logic [NrInstr-1:0] instruction_valid;
   for (genvar i = 0; i < NrInstr; i++) begin : gen_slot_live
-    logic [63:0] addr64;
-    logic        hi_gt, hi_eq, lo_ge, ge_exp, keep_link;
-    assign addr64    = 64'(l_addr_q[i]);
-    assign hi_gt     = (addr64[63:32] >  l_present_exp_q[63:32]);
-    assign hi_eq     = (addr64[63:32] == l_present_exp_q[63:32]);
-    assign lo_ge     = (addr64[31:0]  >= l_present_exp_q[31:0]);
+    wire [63:0] addr64 = 64'(l_addr_q[i]);
+    wire hi_gt = (addr64[63:32] >  l_present_exp_q[63:32]);
+    wire hi_eq = (addr64[63:32] == l_present_exp_q[63:32]);
+    wire lo_ge = (addr64[31:0]  >= l_present_exp_q[31:0]);
 `ifdef G6LC_NO_PREFIX_FILTER
-    assign ge_exp    = 1'b1;
+    wire ge_exp = 1'b1;
 `else
-    assign ge_exp    = ((i == 0) && l_unaligned_q) || hi_gt || (hi_eq && lo_ge);
+    wire ge_exp = ((i == 0) && l_unaligned_q) || hi_gt || (hi_eq && lo_ge);
 `endif
-    assign keep_link = ge_exp || rvi_jump_i[i] || rvc_jump_i[i] || rvi_call_i[i] || rvc_call_i[i];
+    wire keep_link = ge_exp || rvi_jump_i[i] || rvc_jump_i[i] || rvi_call_i[i] || rvc_call_i[i];
     assign instruction_valid[i] = l_vld_q[i] && keep_link;
   end
 
-  // direct targets as one three-operand sum each (base + off + imm)
+  // 3:2 Carry-Save Adders (csa_s + (csa_c << 1)) replace two serial 64b CPAs!
   logic [NrInstr-1:0][G6LCCfg.VLEN-1:0] direct_rvi_target, direct_rvc_target;
-  // hyp8 T1 item 11: RAS link candidates precomputed per slot (late
-  // select): the +2/+4 choice becomes a mux on finished sums instead of
-  // an add whose third operand is itself selected.
   logic [NrInstr-1:0][G6LCCfg.VLEN-1:0] ras_upd2_c, ras_upd4_c;
   for (genvar i = 0; i < NrInstr; i++) begin : gen_direct_target
-    assign direct_rvi_target[i] = l_base_q[i] + l_off_q[i] + rvi_imm_i[i];
-    assign direct_rvc_target[i] = l_base_q[i] + l_off_q[i] + rvc_imm_i[i];
-    assign ras_upd2_c[i]        = l_base_q[i] + l_off_q[i]
-                                  + G6LCCfg.VLEN'(2);
-    assign ras_upd4_c[i]        = l_base_q[i] + l_off_q[i]
-                                  + G6LCCfg.VLEN'(4);
+    wire [G6LCCfg.VLEN-1:0] a_b = l_base_q[i];
+    wire [G6LCCfg.VLEN-1:0] b_o = l_off_q[i];
+    wire [G6LCCfg.VLEN-1:0] c_i = rvi_imm_i[i];
+    wire [G6LCCfg.VLEN-1:0] c_c = rvc_imm_i[i];
+    wire [G6LCCfg.VLEN-1:0] s_rvi = a_b ^ b_o ^ c_i;
+    wire [G6LCCfg.VLEN-1:0] k_rvi = (a_b & b_o) | (a_b & c_i) | (b_o & c_i);
+    wire [G6LCCfg.VLEN-1:0] s_rvc = a_b ^ b_o ^ c_c;
+    wire [G6LCCfg.VLEN-1:0] k_rvc = (a_b & b_o) | (a_b & c_c) | (b_o & c_c);
+    assign direct_rvi_target[i] = s_rvi + {k_rvi[G6LCCfg.VLEN-2:0], 1'b0};
+    assign direct_rvc_target[i] = s_rvc + {k_rvc[G6LCCfg.VLEN-2:0], 1'b0};
+
+    wire [G6LCCfg.VLEN-1:0] c2 = G6LCCfg.VLEN'(2);
+    wire [G6LCCfg.VLEN-1:0] c4 = G6LCCfg.VLEN'(4);
+    wire [G6LCCfg.VLEN-1:0] s_u2 = a_b ^ b_o ^ c2;
+    wire [G6LCCfg.VLEN-1:0] k_u2 = (a_b & b_o) | (a_b & c2) | (b_o & c2);
+    wire [G6LCCfg.VLEN-1:0] s_u4 = a_b ^ b_o ^ c4;
+    wire [G6LCCfg.VLEN-1:0] k_u4 = (a_b & b_o) | (a_b & c4) | (b_o & c4);
+    assign ras_upd2_c[i] = s_u2 + {k_u2[G6LCCfg.VLEN-2:0], 1'b0};
+    assign ras_upd4_c[i] = s_u4 + {k_u4[G6LCCfg.VLEN-2:0], 1'b0};
   end
 
   logic [NrInstr-1:0] raw_cls_br, raw_cls_call, raw_cls_jump, raw_cls_ret, raw_cls_jalr;
@@ -296,35 +305,55 @@ module g6lc_fe_override
   // Candidate target and fetchability per slot evaluated with flat one-hot
   // selection and per-arm parallel fetchability (removes the 4-level priority
   // ternary mux and post-mux predict_fetchable from the Stage-S cone).
+  // Elaboration-specialized execute-region helper (H-RL5 + H-PT3 — zero runtime 65b adder!)
   logic [NrInstr-1:0][G6LCCfg.VLEN-1:0] slot_pred_cand;
   logic [NrInstr-1:0]                   slot_fetch;
   logic                                 fetch_ras;
-  assign fetch_ras = g6lc_fetch_pkg::predict_fetchable(
-      G6LCCfg, 64'(l_ras_q.ra), fetch_translation_en_i);
+
+  if (G6LCCfg.NrExecuteRegionRules == 0) begin : gen_ras_exec_all
+    assign fetch_ras = 1'b1;
+  end else begin : gen_ras_exec_rules
+    wire [63:0] ras_pa64 = 64'(l_ras_q.ra);
+    wire [config_pkg::NrMaxRules-1:0] r_hit;
+    for (genvar rk = 0; rk < config_pkg::NrMaxRules; rk++) begin : gen_rk
+      if (rk < G6LCCfg.NrExecuteRegionRules) begin : gen_act
+        localparam logic [63:0] RB = G6LCCfg.ExecuteRegionAddrBase[rk];
+        localparam logic [63:0] RL = G6LCCfg.ExecuteRegionLength[rk];
+        localparam logic [64:0] RE = 65'(RB) + 65'(RL);
+        localparam bit RP = (RL != 64'd0) && ((RL & (RL - 64'd1)) == 64'd0) && ((RB & (RL - 64'd1)) == 64'd0);
+        if (RP) begin : gen_pot
+          localparam logic [63:0] RM = ~(RL - 64'd1);
+          wire [63:0] mpa = ras_pa64 & RM;
+          assign r_hit[rk] = ((mpa[15:0] == RB[15:0]) & (mpa[31:16] == RB[31:16])) &
+                             ((mpa[47:32] == RB[47:32]) & (mpa[63:48] == RB[63:48]));
+        end else begin : gen_cmp
+          assign r_hit[rk] = (ras_pa64 >= RB) && ({1'b0, ras_pa64} < RE);
+        end
+      end else begin : gen_off
+        assign r_hit[rk] = 1'b0;
+      end
+    end
+    assign fetch_ras = fetch_translation_en_i | (|r_hit);
+  end
 
   for (genvar i = 0; i < NrInstr; i++) begin : gen_slot_cand
-    logic raw_lo_j, raw_ret, raw_jalr, raw_rvc_dir;
-    logic sel_lo_j, sel_ret, sel_jalr, sel_rvc, sel_rvi;
-    logic fetch_rvi, fetch_rvc, fetch_btb;
+    wire raw_lo_j    = (i == 0) && l_unaligned_q && rvi_jump_i[0];
+    wire raw_ret     = rvi_return_i[i] | rvc_return_i[i];
+    wire raw_jalr    = (G6LCCfg.BTBEntries != 0) && ~raw_ret
+                       && (rvi_jalr_i[i] | rvc_jalr_i[i] | rvc_jr_i[i]);
+    wire raw_rvc_dir = rvc_branch_i[i] | rvc_jump_i[i];
 
-    assign raw_lo_j    = (i == 0) && l_unaligned_q && rvi_jump_i[0];
-    assign raw_ret     = rvi_return_i[i] | rvc_return_i[i];
-    assign raw_jalr    = (G6LCCfg.BTBEntries != 0) && ~raw_ret
-                         && (rvi_jalr_i[i] | rvc_jalr_i[i] | rvc_jr_i[i]);
-    assign raw_rvc_dir = rvc_branch_i[i] | rvc_jump_i[i];
-
-    assign sel_lo_j = raw_lo_j;
-    assign sel_ret  = ~sel_lo_j & raw_ret;
-    assign sel_jalr = ~sel_lo_j & raw_jalr;
-    assign sel_rvc  = ~sel_lo_j & ~raw_ret & ~raw_jalr & raw_rvc_dir;
-    assign sel_rvi  = ~sel_lo_j & ~raw_ret & ~raw_jalr & ~raw_rvc_dir;
+    wire sel_lo_j = raw_lo_j;
+    wire sel_ret  = ~sel_lo_j & raw_ret;
+    wire sel_jalr = ~sel_lo_j & raw_jalr;
+    wire sel_rvc  = ~sel_lo_j & ~raw_ret & ~raw_jalr & raw_rvc_dir;
+    wire sel_rvi  = ~sel_lo_j & ~raw_ret & ~raw_jalr & ~raw_rvc_dir;
 
     for (genvar sb = 0; sb < G6LCCfg.VLEN / 8; sb++) begin : gen_cand_b
-      logic srvi_b, srvc_b, sret_b, sjalr_b;
-      assign srvi_b  = sel_lo_j | sel_rvi;
-      assign srvc_b  = sel_rvc;
-      assign sret_b  = sel_ret;
-      assign sjalr_b = sel_jalr;
+      wire srvi_b  = sel_lo_j | sel_rvi;
+      wire srvc_b  = sel_rvc;
+      wire sret_b  = sel_ret;
+      wire sjalr_b = sel_jalr;
       assign slot_pred_cand[i][8*sb +: 8] =
           (({8{srvi_b}}  & direct_rvi_target[i][8*sb +: 8]) |
            ({8{srvc_b}}  & direct_rvc_target[i][8*sb +: 8])) |
@@ -332,12 +361,48 @@ module g6lc_fe_override
            ({8{sjalr_b}} & btb_shifted[i].target_address[8*sb +: 8]));
     end
 
-    assign fetch_rvi = g6lc_fetch_pkg::predict_fetchable(
-        G6LCCfg, 64'(direct_rvi_target[i]), fetch_translation_en_i);
-    assign fetch_rvc = g6lc_fetch_pkg::predict_fetchable(
-        G6LCCfg, 64'(direct_rvc_target[i]), fetch_translation_en_i);
-    assign fetch_btb = g6lc_fetch_pkg::predict_fetchable(
-        G6LCCfg, 64'(btb_shifted[i].target_address), fetch_translation_en_i);
+    wire fetch_rvi, fetch_rvc, fetch_btb;
+    if (G6LCCfg.NrExecuteRegionRules == 0) begin : gen_s_exec_all
+      assign fetch_rvi = 1'b1;
+      assign fetch_rvc = 1'b1;
+      assign fetch_btb = 1'b1;
+    end else begin : gen_s_exec_rules
+      wire [63:0] pa_rvi = 64'(direct_rvi_target[i]);
+      wire [63:0] pa_rvc = 64'(direct_rvc_target[i]);
+      wire [63:0] pa_btb = 64'(btb_shifted[i].target_address);
+      wire [config_pkg::NrMaxRules-1:0] h_rvi, h_rvc, h_btb;
+      for (genvar rk = 0; rk < config_pkg::NrMaxRules; rk++) begin : gen_rk
+        if (rk < G6LCCfg.NrExecuteRegionRules) begin : gen_act
+          localparam logic [63:0] RB = G6LCCfg.ExecuteRegionAddrBase[rk];
+          localparam logic [63:0] RL = G6LCCfg.ExecuteRegionLength[rk];
+          localparam logic [64:0] RE = 65'(RB) + 65'(RL);
+          localparam bit RP = (RL != 64'd0) && ((RL & (RL - 64'd1)) == 64'd0) && ((RB & (RL - 64'd1)) == 64'd0);
+          if (RP) begin : gen_pot
+            localparam logic [63:0] RM = ~(RL - 64'd1);
+            wire [63:0] mr = pa_rvi & RM;
+            wire [63:0] mc = pa_rvc & RM;
+            wire [63:0] mb = pa_btb & RM;
+            assign h_rvi[rk] = ((mr[15:0] == RB[15:0]) & (mr[31:16] == RB[31:16])) &
+                               ((mr[47:32] == RB[47:32]) & (mr[63:48] == RB[63:48]));
+            assign h_rvc[rk] = ((mc[15:0] == RB[15:0]) & (mc[31:16] == RB[31:16])) &
+                               ((mc[47:32] == RB[47:32]) & (mc[63:48] == RB[63:48]));
+            assign h_btb[rk] = ((mb[15:0] == RB[15:0]) & (mb[31:16] == RB[31:16])) &
+                               ((mb[47:32] == RB[47:32]) & (mb[63:48] == RB[63:48]));
+          end else begin : gen_cmp
+            assign h_rvi[rk] = (pa_rvi >= RB) && ({1'b0, pa_rvi} < RE);
+            assign h_rvc[rk] = (pa_rvc >= RB) && ({1'b0, pa_rvc} < RE);
+            assign h_btb[rk] = (pa_btb >= RB) && ({1'b0, pa_btb} < RE);
+          end
+        end else begin : gen_off
+          assign h_rvi[rk] = 1'b0;
+          assign h_rvc[rk] = 1'b0;
+          assign h_btb[rk] = 1'b0;
+        end
+      end
+      assign fetch_rvi = fetch_translation_en_i | (|h_rvi);
+      assign fetch_rvc = fetch_translation_en_i | (|h_rvc);
+      assign fetch_btb = fetch_translation_en_i | (|h_btb);
+    end
 
     assign slot_fetch[i] =
         ((sel_lo_j | sel_rvi) & fetch_rvi) |
@@ -539,52 +604,56 @@ module g6lc_fe_override
   // The recorded stream guess for the block after this window came from the
   // request-time accept (want_*_line regs / FTQ entry). Agreement = the
   // fetch stream is already headed to the predicted target.
+  // Chunked 4x16b equality on l_line_target_q == predict_address + split verdict flops (<18 FO4!)
   logic guess_ok, no_live_instr, ft_arm, fallthrough_override;
-  assign guess_ok = bp_valid &&
-      ((l_line_taken_q && (l_line_target_q == predict_address)));
+  wire [63:0] lt_p = 64'(l_line_target_q);
+  wire [63:0] pa_p = 64'(predict_address);
+  wire lt_eq = ((lt_p[15:0] == pa_p[15:0]) & (lt_p[31:16] == pa_p[31:16])) &
+               ((lt_p[47:32] == pa_p[47:32]) & (lt_p[63:48] == pa_p[63:48]));
+  assign guess_ok = bp_valid & l_line_taken_q & lt_eq;
   assign no_live_instr = !(|instruction_valid);
-  // A split-only or prefix-filtered window (`no_live_instr`) offered nothing to
-  // `instr_queue` (not queue backpressure), so a taken line-table guess on it
-  // must still fall through and unlearn instead of stranding the carry bank.
   assign ft_arm   = HypCfg.FeNextlineTagged && s_live && l_line_taken_q &&
                     ((|consumed_i) || no_live_instr);
   assign fallthrough_override = ft_arm && !bp_fire_live;
 
-  always_ff @(posedge clk_i or negedge rst_ni) begin
+  wire ov2_vld_d   = !flush_i && ((bp_fire_live && !guess_ok) || fallthrough_override);
+  wire train_vld_d = !flush_i && s_live &&
+                     (HypCfg.FeNextlineTagged ? (bp_fire_live || fallthrough_override)
+                                              : ((|consumed_i) || !bp_valid));
+  wire [G6LCCfg.VLEN-1:0] ov2_pc_d   = bp_fire_live ? predict_address : resume_pc_i;
+  wire [G6LCCfg.VLEN-1:0] train_pc_d = {l_vaddr_q[G6LCCfg.VLEN-1:BLOCK_W],
+                                        bp_fire_live
+                                          ? ((l_unaligned_q && pred_win[0]) ? {(BLOCK_W-1){1'b0}}
+                                                                            : sel_cf_pc[BLOCK_W-1:1])
+                                          : l_vaddr_q[BLOCK_W-1:1],
+                                        1'b0};
+  wire train_unc_d = pred_uncond || (fallthrough_override && no_live_instr);
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_ov2_vld_ff
+    if (!rst_ni) ov2_valid_o   <= 1'b0;
+    else         ov2_valid_o   <= ov2_vld_d;
+  end
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_train_vld_ff
+    if (!rst_ni) train_valid_o <= 1'b0;
+    else         train_valid_o <= train_vld_d;
+  end
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_ov2_pc_ff
+    if (!rst_ni)      ov2_pc_o <= '0;
+    else if (!flush_i) ov2_pc_o <= ov2_pc_d;
+  end
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_train_pay_ff
     if (!rst_ni) begin
-      ov2_valid_o    <= 1'b0;
-      ov2_pc_o       <= '0;
-      train_valid_o  <= 1'b0;
       train_pc_o     <= '0;
       train_taken_o  <= 1'b0;
       train_target_o <= '0;
       train_tagdom_o <= 1'b0;
       train_uncond_o <= 1'b0;
-    end else if (flush_i) begin
-      ov2_valid_o   <= 1'b0;
-      train_valid_o <= 1'b0;
-    end else begin
-      // Override #2: a live window whose verdict disagrees with what the
-      // stream fetched next. FeOverridePred=0 still fires — the verdict IS
-      // the reference bp_fire, one registered record later.
-      ov2_valid_o <= (bp_fire_live && !guess_ok) || fallthrough_override;
-      ov2_pc_o    <= bp_fire_live ? predict_address : resume_pc_i;
-      // Line training: every live verdict teaches the table the outcome for
-      // this window's block (taken -> target; no CF -> clear). Do not clear
-      // a hot entry when instr_queue backpressure refused the CF (!consumed).
-      train_valid_o  <= s_live && (HypCfg.FeNextlineTagged
-                        ? (bp_fire_live || fallthrough_override)
-                        : ((|consumed_i) || !bp_valid));
-      train_pc_o     <= {l_vaddr_q[G6LCCfg.VLEN-1:BLOCK_W],
-                         bp_fire_live
-                           ? ((l_unaligned_q && pred_win[0]) ? {(BLOCK_W-1){1'b0}}
-                                                             : sel_cf_pc[BLOCK_W-1:1])
-                           : l_vaddr_q[BLOCK_W-1:1],
-                         1'b0};
+    end else if (!flush_i) begin
+      train_pc_o     <= train_pc_d;
       train_taken_o  <= bp_fire_live;
       train_target_o <= predict_address;
       train_tagdom_o <= pred_tagdom;
-      train_uncond_o <= pred_uncond || (fallthrough_override && no_live_instr);
+      train_uncond_o <= train_unc_d;
     end
   end
   // svt-stage: end S

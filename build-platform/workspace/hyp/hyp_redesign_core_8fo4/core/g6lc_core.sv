@@ -1177,11 +1177,9 @@ assign irq_active = irq_i[smt_active_hart];
   dcache_req_o_t [1:0] dcache_req_ports_cache_acc;
   logic dcache_commit_wbuffer_empty;
   logic dcache_commit_wbuffer_not_ni;
-  // Storamic ckpt drain: all stores reached memory. WT is covered by
-  // dcache_commit_wbuffer_empty inside no_st_pending_commit; HPDCACHE needs
-  // the replay-table term as well (stores parked in rtab are invisible to
-  // wbuffer_empty_o). Tied 1 on non-HPDCACHE generates (origin_supported
-  // keeps those configs out of the pause path anyway).
+  // HPDcache includes replayed and uncached stores in the commit drain.
+  // Checkpoint quiet additionally requires no read-only replay entries.
+  // Other cache generates tie this extra condition high.
   logic dcache_ckpt_stores_quiet;
   logic dcache_pm_void_ack;
   logic dcache_pm_fixup_write;
@@ -1226,17 +1224,16 @@ assign irq_active = irq_i[smt_active_hart];
   assign mem_mod_valid[0] = (G6LCCfg.CohPolicy == config_pkg::COH_OOO) && inval_apply_valid;
   assign mem_mod_addr[0] = G6LCCfg.PLEN'(inval_apply_addr);
   if (G6LCCfg.CohPolicy == config_pkg::COH_OOO) begin : gen_local_modification
-    always_ff @(posedge clk_i or negedge rst_ni) begin
-      if (!rst_ni) begin
-        mem_mod_valid[1] <= 1'b0;
-        mem_mod_addr[1] <= '0;
-      end else begin
-        mem_mod_valid[1] <= dcache_req_ports_ex_cache[2].data_req &&
-                            dcache_req_ports_cache_ex[2].data_gnt;
-        if (dcache_req_ports_ex_cache[2].data_req && dcache_req_ports_cache_ex[2].data_gnt)
-          mem_mod_addr[1] <= G6LCCfg.PLEN'({dcache_req_ports_ex_cache[2].address_tag,
-                                          dcache_req_ports_ex_cache[2].address_index});
-      end
+    wire p2_fire = dcache_req_ports_ex_cache[2].data_req &&
+                   dcache_req_ports_cache_ex[2].data_gnt;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_mmod_v_ff
+      if (!rst_ni) mem_mod_valid[1] <= 1'b0;
+      else         mem_mod_valid[1] <= p2_fire;
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_mmod_a_ff
+      if (!rst_ni)       mem_mod_addr[1] <= '0;
+      else if (p2_fire)  mem_mod_addr[1] <= G6LCCfg.PLEN'({dcache_req_ports_ex_cache[2].address_tag,
+                                                           dcache_req_ports_ex_cache[2].address_index});
     end
   end else begin : gen_no_local_modification
     assign mem_mod_valid[1] = 1'b0;
@@ -1914,25 +1911,36 @@ assign irq_active = irq_i[smt_active_hart];
   // I4bi: also remember PC+size so a later switch can bank that, not npc_q.
   logic smt_t0_imm;
   logic [G6LCCfg.VLEN-1:0] smt_t0_next_q, smt_t0_next_d;
-  always_comb begin
-    smt_t0_imm = 1'b0;
-    smt_t0_next_d = smt_t0_next_q;
-    for (int unsigned p = 0; p < G6LCCfg.NrIssuePorts; p++) begin
-      if (issue_instr_issue_id[p] &&
-          issue_entry_id_issue[p].fu == ALU &&
-          issue_entry_id_issue[p].rd == 5'd5 &&
-          issue_entry_id_issue[p].use_imm) begin
-        smt_t0_imm = 1'b1;
-        smt_t0_next_d = issue_entry_id_issue[p].pc +
-            (issue_entry_id_issue[p].is_compressed
-                 ? {{G6LCCfg.VLEN - 2{1'b0}}, 2'b10}
-                 : {{G6LCCfg.VLEN - 3{1'b0}}, 3'b100});
-      end
+  // Pre-add pc + {2,4} per port off flopped issue_entry_id_issue BEFORE late issue_instr_issue_id!
+  wire [G6LCCfg.NrIssuePorts-1:0] t0_hit_p, t0_win_oh;
+  wire [G6LCCfg.NrIssuePorts-1:0][G6LCCfg.VLEN-1:0] t0_pc_next_p;
+  for (genvar gp = 0; gp < G6LCCfg.NrIssuePorts; gp++) begin : gen_t0_hit
+    assign t0_hit_p[gp] = issue_instr_issue_id[gp] &&
+                          (issue_entry_id_issue[gp].fu == ALU) &&
+                          (issue_entry_id_issue[gp].rd == 5'd5) &&
+                          issue_entry_id_issue[gp].use_imm;
+    wire [G6LCCfg.VLEN-1:0] p2_gp = issue_entry_id_issue[gp].pc + {{G6LCCfg.VLEN - 2{1'b0}}, 2'b10};
+    wire [G6LCCfg.VLEN-1:0] p4_gp = issue_entry_id_issue[gp].pc + {{G6LCCfg.VLEN - 3{1'b0}}, 3'b100};
+    assign t0_pc_next_p[gp] = issue_entry_id_issue[gp].is_compressed ? p2_gp : p4_gp;
+  end
+  for (genvar gp = 0; gp < G6LCCfg.NrIssuePorts; gp++) begin : gen_t0_win
+    if (gp == G6LCCfg.NrIssuePorts - 1) begin : gen_top
+      assign t0_win_oh[gp] = t0_hit_p[gp];
+    end else begin : gen_mid
+      assign t0_win_oh[gp] = t0_hit_p[gp] & ~(|t0_hit_p[G6LCCfg.NrIssuePorts-1:gp+1]);
     end
+  end
+  assign smt_t0_imm = |t0_hit_p;
+  for (genvar gb = 0; gb < G6LCCfg.VLEN; gb++) begin : gen_t0_pcb
+    wire [G6LCCfg.NrIssuePorts-1:0] pcol;
+    for (genvar gp = 0; gp < G6LCCfg.NrIssuePorts; gp++) begin : gen_gp
+      assign pcol[gp] = t0_win_oh[gp] & t0_pc_next_p[gp][gb];
+    end
+    assign smt_t0_next_d[gb] = (G6LCCfg.NrHarts > 1 && smt_t0_imm) ? (|pcol) : smt_t0_next_q[gb];
   end
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) smt_t0_next_q <= '0;
-    else if (G6LCCfg.NrHarts > 1 && smt_t0_imm) smt_t0_next_q <= smt_t0_next_d;
+    else         smt_t0_next_q <= smt_t0_next_d;
   end
   // I4bk: fetch-aligned t0_next ([2:0]==0) after addi t0 → bank that PC.
   // I4bl: mid-block after RVI lui t0 ([2:0]==4) → bank 8B line start so
@@ -2442,7 +2450,8 @@ assign irq_active = irq_i[smt_active_hart];
                  ex_stage_i.csr_buffer_i.tab_q[1].valid,
                  ex_stage_i.csr_buffer_i.tab_q[1].tid,
                  ex_stage_i.csr_buffer_i.tab_q[1].csr_address);
-        for (int unsigned e = 0; e < issue_stage_i.gen_full_ooo.i_ooo_dispatch.i_iq.DEPTH; e++)
+        // The banked IQ's physical slots need not equal the flat DEPTH parameter.
+        for (int unsigned e = 0; e < issue_stage_i.gen_full_ooo.i_ooo_dispatch.i_iq.TOT_CAP; e++)
           if (issue_stage_i.gen_full_ooo.i_ooo_dispatch.i_iq.info_v[e/(issue_stage_i.gen_full_ooo.i_ooo_dispatch.i_iq.ENTRIES)][e%(issue_stage_i.gen_full_ooo.i_ooo_dispatch.i_iq.ENTRIES)])
             $display("[smt-stall] iq e=%0d tid=%0d pc=%h fu=%0d op=%0d hart=%0d rdy=%b%b%b sel=%0d%s",
                      e,
@@ -2735,10 +2744,11 @@ assign irq_active = irq_i[smt_active_hart];
         if (ex_stage_i.lsu_i.i_load_unit.lu_replay_o) begin
           sc_lu_replay++;
           if (sc_lu_trace)
-            $display("[lu-replay] cyc=%0d tid=%0d pc=%h vaddr=%h", sc_cyc,
+            $display("[lu-replay] cyc=%0d tid=%0d pc=%h vaddr=%h hart=%0d at=%m", sc_cyc,
                      ex_stage_i.lsu_i.i_load_unit.lu_replay_id_o,
                      issue_stage_i.i_scoreboard.mem_q[ex_stage_i.lsu_i.i_load_unit.lu_replay_id_o].sbe.pc,
-                     ex_stage_i.lsu_i.i_load_unit.lsu_ctrl_i.vaddr);
+                     ex_stage_i.lsu_i.i_load_unit.lsu_ctrl_i.vaddr,
+                     ex_stage_i.lsu_i.i_load_unit.lsu_ctrl_i.hart);
         end
         if (issue_stage_i.i_scoreboard.lu_replay_i || issue_stage_i.i_scoreboard.mem_violation_i) sc_mem_viol++;
         nack = 0; anyack = 0;
@@ -2766,7 +2776,7 @@ assign irq_active = irq_i[smt_active_hart];
           // "not issued" = the head still sits in the issue queue (its
           // trans_id is a live IQ entry): operands not ready or no port.
           in_iq = !issue_stage_i.i_scoreboard.mem_q[hs].issued;
-          for (int e = 0; e < issue_stage_i.gen_full_ooo.i_ooo_dispatch.i_iq.DEPTH; e++)
+          for (int e = 0; e < issue_stage_i.gen_full_ooo.i_ooo_dispatch.i_iq.TOT_CAP; e++)
             if (issue_stage_i.gen_full_ooo.i_ooo_dispatch.i_iq.info_v[e/(issue_stage_i.gen_full_ooo.i_ooo_dispatch.i_iq.ENTRIES)][e%(issue_stage_i.gen_full_ooo.i_ooo_dispatch.i_iq.ENTRIES)] &&
                 int'(issue_stage_i.gen_full_ooo.i_ooo_dispatch.i_iq.info_tid[e/(issue_stage_i.gen_full_ooo.i_ooo_dispatch.i_iq.ENTRIES)][e%(issue_stage_i.gen_full_ooo.i_ooo_dispatch.i_iq.ENTRIES)]) == int'(hs))
               in_iq = 1'b1;
@@ -2847,7 +2857,7 @@ assign irq_active = irq_i[smt_active_hart];
                    issue_stage_i.i_scoreboard.mem_q[s].sbe.op,
                    issue_stage_i.gen_full_ooo.i_ooo_dispatch.tid_prd_q[s],
                    issue_stage_i.i_scoreboard.mem_q[s].sbe.hart_id);
-      for (int e = 0; e < issue_stage_i.gen_full_ooo.i_ooo_dispatch.i_iq.DEPTH; e++)
+      for (int e = 0; e < issue_stage_i.gen_full_ooo.i_ooo_dispatch.i_iq.TOT_CAP; e++)
         if (issue_stage_i.gen_full_ooo.i_ooo_dispatch.i_iq.info_v[e/(issue_stage_i.gen_full_ooo.i_ooo_dispatch.i_iq.ENTRIES)][e%(issue_stage_i.gen_full_ooo.i_ooo_dispatch.i_iq.ENTRIES)]) begin
           $display("[hang] IQ[%0d] tid=%0d fu=%0d op=%0d pc=%h rs1=%b rs2=%b rs3=%b bypass=%b ready=%b prs1=%0d prs2=%0d", e,
                    issue_stage_i.gen_full_ooo.i_ooo_dispatch.i_iq.info_tid[e/(issue_stage_i.gen_full_ooo.i_ooo_dispatch.i_iq.ENTRIES)][e%(issue_stage_i.gen_full_ooo.i_ooo_dispatch.i_iq.ENTRIES)],
@@ -5433,7 +5443,7 @@ assign irq_active = irq_i[smt_active_hart];
           iq_occ[h] = 0;
           lsq_occ[h] = 0;
         end
-        for (int e = 0; e < issue_stage_i.gen_full_ooo.i_ooo_dispatch.i_iq.DEPTH; e++)
+        for (int e = 0; e < issue_stage_i.gen_full_ooo.i_ooo_dispatch.i_iq.TOT_CAP; e++)
           if (issue_stage_i.gen_full_ooo.i_ooo_dispatch.i_iq.info_v[e/(issue_stage_i.gen_full_ooo.i_ooo_dispatch.i_iq.ENTRIES)][e%(issue_stage_i.gen_full_ooo.i_ooo_dispatch.i_iq.ENTRIES)])
             iq_occ[int'(issue_stage_i.gen_full_ooo.i_ooo_dispatch.i_iq.info_hart[e/(issue_stage_i.gen_full_ooo.i_ooo_dispatch.i_iq.ENTRIES)][e%(issue_stage_i.gen_full_ooo.i_ooo_dispatch.i_iq.ENTRIES)])]++;
         for (int e = 0; e < issue_stage_i.gen_full_ooo.i_ooo_dispatch.i_lsq.LD_ENTRIES; e++)

@@ -118,23 +118,36 @@ module sb_head
           assign lc[gk] = 1'b0;
         end
       end
-      always_ff @(posedge clk_i or negedge rst_ni) begin : head_step1
-        if (!rst_ni) begin
-          hi_v_q[gh][gc] <= 1'b0;
-          lo_v_q[gh][gc] <= 1'b0;
-          hi_i_q[gh][gc] <= '0;
-          lo_i_q[gh][gc] <= '0;
-        end else if (flush_i) begin
-          hi_v_q[gh][gc] <= 1'b0;
-          lo_v_q[gh][gc] <= 1'b0;
-          hi_i_q[gh][gc] <= '0;
-          lo_i_q[gh][gc] <= '0;
-        end else begin
-          hi_v_q[gh][gc] <= |hc;
-          lo_v_q[gh][gc] <= |lc;
-          hi_i_q[gh][gc] <= CW'(chunk_idx(hc));
-          lo_i_q[gh][gc] <= CW'(chunk_idx(lc));
+      // Inline lowest-set-bit + split always_ff replaces chunk_idx FunctionTiming (<11 FO4!)
+      wire [CHUNK-1:0] hc_oh, lc_oh;
+      for (genvar gk = 0; gk < CHUNK; gk++) begin : gen_hl_oh
+        if (gk == 0) begin : gen_0
+          assign hc_oh[0] = hc[0];
+          assign lc_oh[0] = lc[0];
+        end else begin : gen_n
+          assign hc_oh[gk] = hc[gk] & ~(|hc[gk-1:0]);
+          assign lc_oh[gk] = lc[gk] & ~(|lc[gk-1:0]);
         end
+      end
+      wire [CW-1:0] hc_idx, lc_idx;
+      for (genvar cb = 0; cb < CW; cb++) begin : gen_cb
+        wire [CHUNK-1:0] hcol, lcol;
+        for (genvar gk = 0; gk < CHUNK; gk++) begin : gen_gk
+          assign hcol[gk] = ((gk >> cb) & 1) ? hc_oh[gk] : 1'b0;
+          assign lcol[gk] = ((gk >> cb) & 1) ? lc_oh[gk] : 1'b0;
+        end
+        assign hc_idx[cb] = |hcol;
+        assign lc_idx[cb] = |lcol;
+      end
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_hv_ff
+        if (!rst_ni)      begin hi_v_q[gh][gc] <= 1'b0; lo_v_q[gh][gc] <= 1'b0; end
+        else if (flush_i) begin hi_v_q[gh][gc] <= 1'b0; lo_v_q[gh][gc] <= 1'b0; end
+        else              begin hi_v_q[gh][gc] <= |hc;  lo_v_q[gh][gc] <= |lc;  end
+      end
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_hi_ff
+        if (!rst_ni)      begin hi_i_q[gh][gc] <= '0;     lo_i_q[gh][gc] <= '0;     end
+        else if (flush_i) begin hi_i_q[gh][gc] <= '0;     lo_i_q[gh][gc] <= '0;     end
+        else              begin hi_i_q[gh][gc] <= hc_idx; lo_i_q[gh][gc] <= lc_idx; end
       end
     end
   end
@@ -173,72 +186,86 @@ module sb_head
       for (int unsigned l = 1; l < ORD_N; l = l << 1) below = below | (below << l);
       return below;
     endfunction
+    // Parallel pre-indexed mem_q_i lookup per chunk + per-bit column OR replaces self-indexed r[l+1] tree (<15 FO4!)
     logic [ORD_N-1:0] ord, ooh;
     logic [ORD_N-1:0][G6LCCfg.TRANS_ID_BITS-1:0] val;
-    logic [OLV:0][ORD_N-1:0][G6LCCfg.TRANS_ID_BITS-1:0] r;
+    logic [ORD_N-1:0]                            ord_pc_ok;
+    logic [ORD_N-1:0][G6LCCfg.VLEN-1:0]          ord_pc_val;
     for (genvar gk = 0; gk < ORD_N; gk++) begin : gen_ord
       localparam int unsigned GC2 = gk % NCHUNK;
       localparam int unsigned GRP = gk / NCHUNK;
+      wire [G6LCCfg.TRANS_ID_BITS-1:0] v_gk =
+          G6LCCfg.TRANS_ID_BITS'(GC2 * CHUNK) +
+          ((GRP < 2) ? G6LCCfg.TRANS_ID_BITS'(hi_i_q[gh][GC2])
+                     : G6LCCfg.TRANS_ID_BITS'(lo_i_q[gh][GC2]));
+      assign val[gk] = v_gk;
       assign ord[gk] = (GRP == 0) ? hige[GC2] : (GRP == 1) ? hilt[GC2] :
                        (GRP == 2) ? loge[GC2] : lolt[GC2];
-      assign val[gk] = G6LCCfg.TRANS_ID_BITS'(GC2 * CHUNK) +
-                       ((GRP < 2) ? G6LCCfg.TRANS_ID_BITS'(hi_i_q[gh][GC2])
-                                  : G6LCCfg.TRANS_ID_BITS'(lo_i_q[gh][GC2]));
-      assign r[0][gk] = ooh[gk] ? val[gk] : '0;
-    end
-    assign ooh = ord & ~ord_below(ord);
-    for (genvar l = 0; l < OLV; l++) begin : gen_lvl
-      for (genvar i = 0; i < ORD_N; i++) begin : gen_or
-        if (i < ((ORD_N + (1 << l) - 1) >> (l + 1))) begin : gen_cmp
-          if ((2 * i + 1) < ((ORD_N + (1 << l) - 1) >> l)) begin : gen_pair
-            assign r[l+1][i] = r[l][2*i] | r[l][2*i+1];
-          end else begin : gen_odd
-            assign r[l+1][i] = r[l][2*i];
-          end
-        end else begin : gen_pad
-          assign r[l+1][i] = '0;
-        end
+      assign ord_pc_ok[gk]  = mem_q_i[v_gk].issued &&
+                              (mem_q_i[v_gk].sbe.hart_id == $bits(mem_q_i[0].sbe.hart_id)'(gh));
+      assign ord_pc_val[gk] = mem_q_i[v_gk].sbe.pc;
+      if (gk == 0) begin : gen_o0
+        assign ooh[0] = ord[0];
+      end else begin : gen_on
+        assign ooh[gk] = ord[gk] & ~(|ord[gk-1:0]);
       end
     end
     assign head_valid_q[gh] = |ord;
-    assign head_slot_q[gh]  = r[OLV][0];
+    for (genvar tb = 0; tb < G6LCCfg.TRANS_ID_BITS; tb++) begin : gen_hsq_b
+      wire [ORD_N-1:0] tcol;
+      for (genvar gk = 0; gk < ORD_N; gk++) begin : gen_gk
+        assign tcol[gk] = ooh[gk] & val[gk][tb];
+      end
+      assign head_slot_q[gh][tb] = |tcol;
+    end
+    wire hv_out = |(ooh & ord_pc_ok);
+    assign sb_head_valid_o[gh] = hv_out;
+    for (genvar pb = 0; pb < G6LCCfg.VLEN; pb++) begin : gen_hpc_b
+      wire [ORD_N-1:0] pcol;
+      for (genvar gk = 0; gk < ORD_N; gk++) begin : gen_gk
+        assign pcol[gk] = ooh[gk] & ord_pc_ok[gk] & ord_pc_val[gk][pb];
+      end
+      assign sb_head_pc_o[gh][pb] = |pcol;
+    end
   end
 
-  // ------------------------------------------------------------------
-  // Combinational head (emit absolute-order form) for the commit select:
-  // two lowest-set isolations on the registered candidate vector split by
-  // a thermometer mask; the slot is encoded directly.
-  // ------------------------------------------------------------------
-  // hyp8: candidate/thermometer vectors are genvar assigns; the encode is
-  // a balanced popcount on the prefix-OR mask (index of the lowest set
-  // bit) rather than a serial accumulate.
-  logic [G6LCCfg.NR_SB_ENTRIES-1:0] ge_all;
+  // Combinational head: inline 2-level lowest-set-bit + per-bit column OR replaces sb_idx FunctionTiming (<15 FO4!)
+  wire [G6LCCfg.NR_SB_ENTRIES-1:0] ge_all;
   for (genvar gi = 0; gi < G6LCCfg.NR_SB_ENTRIES; gi++) begin : gen_ge
     assign ge_all[gi] = (G6LCCfg.TRANS_ID_BITS'(gi) >= commit_ptr_i);
   end
   for (genvar gh = 0; gh < SB_NH; gh++) begin : gen_scan_c
-    logic [G6LCCfg.NR_SB_ENTRIES-1:0] cand, hi_c, lo_c;
+    wire [G6LCCfg.NR_SB_ENTRIES-1:0] cand, hi_c, lo_c, hi_oh, lo_oh, win_oh;
     for (genvar gi = 0; gi < G6LCCfg.NR_SB_ENTRIES; gi++) begin : gen_cand
       assign cand[gi] = mem_q_i[gi].issued &&
-                        (mem_q_i[gi].sbe.hart_id ==
-                         $bits(mem_q_i[gi].sbe.hart_id)'(gh));
+                        (mem_q_i[gi].sbe.hart_id == $bits(mem_q_i[gi].sbe.hart_id)'(gh));
+      assign hi_c[gi] = cand[gi] &  ge_all[gi];
+      assign lo_c[gi] = cand[gi] & ~ge_all[gi];
+      if (gi == 0) begin : gen_f0
+        assign hi_oh[0] = hi_c[0];
+        assign lo_oh[0] = lo_c[0];
+      end else begin : gen_fn
+        localparam int unsigned G_BLK = gi / 8;
+        localparam int unsigned G_REM = gi % 8;
+        wire hi_prev_blk = (G_BLK == 0) ? 1'b0 : (|hi_c[G_BLK*8-1:0]);
+        wire lo_prev_blk = (G_BLK == 0) ? 1'b0 : (|lo_c[G_BLK*8-1:0]);
+        wire hi_prev_rem = (G_REM == 0) ? 1'b0 : (|hi_c[gi-1:G_BLK*8]);
+        wire lo_prev_rem = (G_REM == 0) ? 1'b0 : (|lo_c[gi-1:G_BLK*8]);
+        assign hi_oh[gi] = hi_c[gi] & ~(hi_prev_blk | hi_prev_rem);
+        assign lo_oh[gi] = lo_c[gi] & ~(lo_prev_blk | lo_prev_rem);
+      end
     end
-    assign hi_c = cand & ge_all;
-    assign lo_c = cand & ~ge_all;
+    wire any_hi = ((|hi_c[15:0]) | (|hi_c[31:16])) |
+                  ((G6LCCfg.NR_SB_ENTRIES > 32) ? ((|hi_c[G6LCCfg.NR_SB_ENTRIES-1:32])) : 1'b0);
+    assign win_oh = any_hi ? hi_oh : lo_oh;
     assign head_valid_c_o[gh] = |cand;
-    assign head_slot_c_o[gh]  = G6LCCfg.TRANS_ID_BITS'(
-        (|hi_c) ? sb_idx(hi_c) : sb_idx(lo_c));
-  end
-
-  // Outputs: registered head -> PC mux + valid.
-  for (genvar gh = 0; gh < SB_NH; gh++) begin : gen_head_out
-    assign sb_head_valid_o[gh] =
-        head_valid_q[gh] &&
-        mem_q_i[head_slot_q[gh]].issued &&
-        (mem_q_i[head_slot_q[gh]].sbe.hart_id ==
-         $bits(mem_q_i[head_slot_q[gh]].sbe.hart_id)'(gh));
-    assign sb_head_pc_o[gh] =
-        sb_head_valid_o[gh] ? mem_q_i[head_slot_q[gh]].sbe.pc : '0;
+    for (genvar tb = 0; tb < G6LCCfg.TRANS_ID_BITS; tb++) begin : gen_hsc_b
+      wire [G6LCCfg.NR_SB_ENTRIES-1:0] scol;
+      for (genvar gi = 0; gi < G6LCCfg.NR_SB_ENTRIES; gi++) begin : gen_gi
+        assign scol[gi] = ((gi >> tb) & 1) ? win_oh[gi] : 1'b0;
+      end
+      assign head_slot_c_o[gh][tb] = |scol;
+    end
   end
 
 //pragma translate_off

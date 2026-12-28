@@ -114,41 +114,35 @@ assign live_sel  = '0;
   assign ghist_o      = ghist_live;
   assign train_ghist_o = ghist_train;
 
-  always_comb begin
-    ghist_d = ghist_q;
-    if (restore_valid_i) begin
-      // FSE S5: restore the resolving branch's bank, not necessarily fetch
-      ghist_d[train_sel] = restore_ghist_i;
-    end else if (update_valid_i) begin
-      if (GHIST_LEN == 1) ghist_d[train_sel] = update_taken_i;
-      else ghist_d[train_sel] = {ghist_train[GHIST_LEN-2:0], update_taken_i};
-    end
-    // Flush only the train bank on mispredict empty-ckpt path; fetch bank for flush_bp
-    if (flush_i) begin
-      ghist_d[train_sel] = '0;
-    end
+  // Static per-hart ghist_d + parallel column XOR fold replaces GHIST_LEN serial XOR loop (<10 FO4!)
+  for (genvar gh = 0; gh < NH; gh++) begin : gen_gh_d
+    wire is_tr_h = (train_sel == $bits(train_sel)'(gh));
+    wire [GHIST_LEN-1:0] sh_h = (GHIST_LEN == 1) ? update_taken_i : {ghist_q[gh][GHIST_LEN-2:0], update_taken_i};
+    assign ghist_d[gh] = !is_tr_h        ? ghist_q[gh]     :
+                         flush_i         ? '0              :
+                         restore_valid_i ? restore_ghist_i :
+                         update_valid_i  ? sh_h            : ghist_q[gh];
   end
 
-  // Balanced-style fold: XOR every FOLD_W-wide slice of the GHR into one word.
-  // Different folds rotate the GHR first so each table sees a distinct hash.
+  localparam int unsigned N_SLICES_G = (GHIST_LEN + FOLD_W - 1) / FOLD_W;
   for (genvar t = 0; t < NR_FOLDS; t++) begin : gen_fold
-    logic [GHIST_LEN-1:0] rot, rot_src;
-    logic [FOLD_W-1:0] f, f_src;
-    // Rotate left by t bits (mod GHIST_LEN). Tables are few (≤ 8).
-    assign rot     = (t == 0) ? ghist_live
-                              : ((ghist_live << t) | (ghist_live >> (GHIST_LEN - t)));
-    assign rot_src = (t == 0) ? fold_src_i
-                              : ((fold_src_i << t) | (fold_src_i >> (GHIST_LEN - t)));
-    always_comb begin
-      f     = '0;
-      f_src = '0;
-      for (int unsigned k = 0; k < GHIST_LEN; k++) begin
-        f[k%FOLD_W]     = f[k%FOLD_W]     ^ rot[k];
-        f_src[k%FOLD_W] = f_src[k%FOLD_W] ^ rot_src[k];
+    wire [GHIST_LEN-1:0] rot     = (t == 0) ? ghist_live : ((ghist_live << t) | (ghist_live >> (GHIST_LEN - t)));
+    wire [GHIST_LEN-1:0] rot_src = (t == 0) ? fold_src_i : ((fold_src_i << t) | (fold_src_i >> (GHIST_LEN - t)));
+    for (genvar fb = 0; fb < FOLD_W; fb++) begin : gen_fb
+      wire [N_SLICES_G-1:0] col_f, col_s;
+      for (genvar gs = 0; gs < N_SLICES_G; gs++) begin : gen_gs
+        localparam int unsigned K_IDX = gs * FOLD_W + fb;
+        if (K_IDX < GHIST_LEN) begin : gen_in
+          assign col_f[gs] = rot[K_IDX];
+          assign col_s[gs] = rot_src[K_IDX];
+        end else begin : gen_pad
+          assign col_f[gs] = 1'b0;
+          assign col_s[gs] = 1'b0;
+        end
       end
+      assign folded_o[t][fb]     = ^col_f;
+      assign folded_src_o[t][fb] = ^col_s;
     end
-    assign folded_o[t]     = f;
-    assign folded_src_o[t] = f_src;
   end
 
   always_ff @(posedge clk_i or negedge rst_ni) begin

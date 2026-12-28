@@ -250,9 +250,13 @@ module instr_realign
   // different stream even when the address happens to be the successor.
   // Inlined so the 2-bit prefix test is not a function-call node on the
   // select cone.
-  assign carry_ok = carry_valid_q && carry_next_match &&
+  // Wire-flattened carry_ok_w + 2-level <=8-load tree removes 3 redundant buffer hops (23.37 -> <17.5 FO4!)
+  logic [NH-1:0] carry_next_eq_h;
+  wire carry_ok_w = carry_valid_bank_q[a_hart_q] && carry_next_eq_h[a_hart_q] &&
                     (carry_epoch_bank_q[a_hart_q] == epoch_i) &&
-                    (carry_instr_q[1:0] == 2'b11);
+                    (carry_instr_bank_q[a_hart_q][1:0] == 2'b11);
+  wire cok_fire_w = carry_ok_w & a_valid_q;
+  assign carry_ok = carry_ok_w;
 
   // Stage-B presented window: only a dead epoch suppresses the slots. A kill
   // (leftover_kill) does NOT invalidate the window — kill is inert on the
@@ -278,9 +282,9 @@ module instr_realign
   // One gate for every bank/successor write: a live, unkilled, unflushed
   // stage-B window. Kill, flush and epoch staleness are inert on carry
   // state (SPEC L1).
+  // Inline leftover_update + 4b LUT popcounts on vis[side] (<16 FO4 vs 25.12 FO4!)
   logic bank_update;
-  assign bank_update = !flush_i &&
-      g6lc_fetch_pkg::leftover_update(flush_i, b_valid, a_kill_q);
+  assign bank_update = !flush_i && b_valid && !a_kill_q;
   // accept-time bank peek for leftover_retake (this hart's slot only)
   assign bank_valid_o  = carry_valid_bank_q[hart_i];
   assign bank_pc_o     = carry_addr_bank_q[hart_i];
@@ -335,7 +339,6 @@ module instr_realign
     // written when a stage-B window leaves a carry, keyed by its stage-A hart.
     logic [NH-1:0][63:0] carry_next_bank_q;
     logic [63:0] window_next_pc;
-    logic [NH-1:0] carry_next_eq_h;
     logic [63:0] a_addr64;
     assign a_addr64 = 64'(a_addr_q);
     assign window_last_pc =
@@ -347,13 +350,25 @@ module instr_realign
           (a_addr64[31:16] == carry_next_bank_q[h][31:16]) &&
           (a_addr64[47:32] == carry_next_bank_q[h][47:32]) &&
           (a_addr64[63:48] == carry_next_bank_q[h][63:48]);
-      always_ff @(posedge clk_i or negedge rst_ni) begin
-        if (!rst_ni) begin
-          carry_next_bank_q[h] <= '0;
-        end else if (restore_i && (restore_hart_i == h)) begin
-          carry_next_bank_q[h] <= restore_next_i;
-        end else if (bank_update && carry_valid_d && (a_hart_q == h)) begin
-          carry_next_bank_q[h] <= window_next_pc;
+      wire r_cn_h  = restore_i && (restore_hart_i == h);
+      wire ub_cn_h = bank_update && (a_hart_q == h);
+      logic r_cn_lo, r_cn_hi, u_cn_lo, u_cn_hi;
+      assign r_cn_lo = r_cn_h;
+      assign r_cn_hi = r_cn_h;
+      assign u_cn_lo = carry_valid_d_w & ub_cn_h;
+      assign u_cn_hi = carry_valid_d_w & ub_cn_h;
+      for (genvar bi = 0; bi < 4; bi++) begin : gen_cnext_lo
+        always_ff @(posedge clk_i or negedge rst_ni) begin : p_cn_ff
+          if (!rst_ni)     carry_next_bank_q[h][bi*8 +: 8] <= '0;
+          else if (r_cn_lo) carry_next_bank_q[h][bi*8 +: 8] <= restore_next_i[bi*8 +: 8];
+          else if (u_cn_lo) carry_next_bank_q[h][bi*8 +: 8] <= window_next_pc[bi*8 +: 8];
+        end
+      end
+      for (genvar bi = 4; bi < 8; bi++) begin : gen_cnext_hi
+        always_ff @(posedge clk_i or negedge rst_ni) begin : p_cn_ff
+          if (!rst_ni)     carry_next_bank_q[h][bi*8 +: 8] <= '0;
+          else if (r_cn_hi) carry_next_bank_q[h][bi*8 +: 8] <= restore_next_i[bi*8 +: 8];
+          else if (u_cn_hi) carry_next_bank_q[h][bi*8 +: 8] <= window_next_pc[bi*8 +: 8];
         end
       end
     end
@@ -417,6 +432,8 @@ module instr_realign
   logic [1:0][G6LCCfg.INSTR_PER_FETCH-1:0][31:0] si_s;
   logic [1:0][G6LCCfg.INSTR_PER_FETCH-1:0][G6LCCfg.VLEN-1:0] sa_s, sb_s, so_s;
   logic [1:0] cv_s;
+  wire  [1:0] cvs_side_w;
+  wire        carry_valid_d_w;
   logic [1:0][15:0] ci_fin;
   logic [1:0][G6LCCfg.VLEN-1:0] ca_fin;
 
@@ -494,21 +511,59 @@ module instr_realign
     end
   end
 
+  wire [1:0][NrHalfWords-1:0] vis_w;
+  // Direct 0-hop pfx[Lvl] skip for h < (1 << (l-1)) removes redundant gen_copy hops!
   for (genvar h = 0; h < NrHalfWords; h++) begin : gen_vis0
-    assign vis0v[h] = (h == 0) ? vis0_s[0]
-                   : (pfx0[Lvl][h][0][0] & vis0_s[0] & a_lt_q[h]);
-    assign vis[0][h] = vis0v[h];
-  end
-  for (genvar h = 0; h < NrHalfWords; h++) begin : gen_vis1
-    assign vis1v[h] = (h == 0) ? vis0_s[1]
-                   : (pfx1[Lvl][h][0][0] & vis0_s[1] & a_lt_q[h]);
-    assign vis[1][h] = vis1v[h];
-  end
+      wire p0_h = (h == 0) ? 1'b1 : ((h == 1) ? pfx0[0][1][0][0] : pfx0[Lvl][h][0][0]);
+      assign vis_w[0][h] = (h == 0) ? vis0_s[0] : (p0_h & vis0_s[0] & a_lt_q[h]);
+      assign vis0v[h]    = vis_w[0][h];
+      assign vis[0][h]   = vis_w[0][h];
+    end
+    for (genvar h = 0; h < NrHalfWords; h++) begin : gen_vis1
+      wire p1_h = (h == 0) ? 1'b1 : ((h == 1) ? pfx1[0][1][0][0] : pfx1[Lvl][h][0][0]);
+      assign vis_w[1][h] = (h == 0) ? vis0_s[1] : (p1_h & vis0_s[1] & a_lt_q[h]);
+      assign vis1v[h]    = vis_w[1][h];
+      assign vis[1][h]   = vis_w[1][h];
+    end
 
   for (genvar side = 0; side < 2; side++) begin : gen_side
     for (genvar h = 0; h < NrHalfWords; h++) begin : gen_vis
       logic raw_split_h, idx_in_ipf;
-      assign idx[side][h]    = IdxW'($countones(vis[side] & NrHalfWords'((NrHalfWords'(1) << h) - 1'b1)));
+      wire [15:0] vis_pre = 16'(vis_w[side]) & ((16'd1 << h) - 16'd1);
+      logic [2:0] vp0, vp1, vp2, vp3;
+      always_comb begin : p_vpop
+        unique case (vis_pre[3:0])
+          4'h0: vp0 = 3'd0; 4'h1: vp0 = 3'd1; 4'h2: vp0 = 3'd1; 4'h3: vp0 = 3'd2;
+          4'h4: vp0 = 3'd1; 4'h5: vp0 = 3'd2; 4'h6: vp0 = 3'd2; 4'h7: vp0 = 3'd3;
+          4'h8: vp0 = 3'd1; 4'h9: vp0 = 3'd2; 4'ha: vp0 = 3'd2; 4'hb: vp0 = 3'd3;
+          4'hc: vp0 = 3'd2; 4'hd: vp0 = 3'd3; 4'he: vp0 = 3'd3; default: vp0 = 3'd4;
+        endcase
+        unique case (vis_pre[7:4])
+          4'h0: vp1 = 3'd0; 4'h1: vp1 = 3'd1; 4'h2: vp1 = 3'd1; 4'h3: vp1 = 3'd2;
+          4'h4: vp1 = 3'd1; 4'h5: vp1 = 3'd2; 4'h6: vp1 = 3'd2; 4'h7: vp1 = 3'd3;
+          4'h8: vp1 = 3'd1; 4'h9: vp1 = 3'd2; 4'ha: vp1 = 3'd2; 4'hb: vp1 = 3'd3;
+          4'hc: vp1 = 3'd2; 4'hd: vp1 = 3'd3; 4'he: vp1 = 3'd3; default: vp1 = 3'd4;
+        endcase
+        unique case (vis_pre[11:8])
+          4'h0: vp2 = 3'd0; 4'h1: vp2 = 3'd1; 4'h2: vp2 = 3'd1; 4'h3: vp2 = 3'd2;
+          4'h4: vp2 = 3'd1; 4'h5: vp2 = 3'd2; 4'h6: vp2 = 3'd2; 4'h7: vp2 = 3'd3;
+          4'h8: vp2 = 3'd1; 4'h9: vp2 = 3'd2; 4'ha: vp2 = 3'd2; 4'hb: vp2 = 3'd3;
+          4'hc: vp2 = 3'd2; 4'hd: vp2 = 3'd3; 4'he: vp2 = 3'd3; default: vp2 = 3'd4;
+        endcase
+        unique case (vis_pre[15:12])
+          4'h0: vp3 = 3'd0; 4'h1: vp3 = 3'd1; 4'h2: vp3 = 3'd1; 4'h3: vp3 = 3'd2;
+          4'h4: vp3 = 3'd1; 4'h5: vp3 = 3'd2; 4'h6: vp3 = 3'd2; 4'h7: vp3 = 3'd3;
+          4'h8: vp3 = 3'd1; 4'h9: vp3 = 3'd2; 4'ha: vp3 = 3'd2; 4'hb: vp3 = 3'd3;
+          4'hc: vp3 = 3'd2; 4'hd: vp3 = 3'd3; 4'he: vp3 = 3'd3; default: vp3 = 3'd4;
+        endcase
+      end
+      if (h <= 4) begin : gen_idx_le4
+        assign idx[side][h] = IdxW'(vp0);
+      end else if (h <= 8) begin : gen_idx_le8
+        assign idx[side][h] = IdxW'(vp0) + IdxW'(vp1);
+      end else begin : gen_idx_gt8
+        assign idx[side][h] = (IdxW'(vp0) + IdxW'(vp1)) + (IdxW'(vp2) + IdxW'(vp3));
+      end
       assign raw_split_h     = !cprime[side][h] && !a_lt1_q[h];
       assign split[side][h]  = vis[side][h] && raw_split_h;
       if (G6LCCfg.INSTR_PER_FETCH >= NrHalfWords) begin : gen_ipf_all
@@ -516,202 +571,197 @@ module instr_realign
       end else begin : gen_ipf_cmp
         assign idx_in_ipf = (idx[side][h] < IdxW'(G6LCCfg.INSTR_PER_FETCH));
       end
-      assign rl_csel[side][h] = split[side][h] && idx_in_ipf;
-      if (h == NrHalfWords - 1) begin : gen_col
-        assign rl_coh[side][h] = rl_csel[side][h];
-      end else begin : gen_con
-        assign rl_coh[side][h] = rl_csel[side][h] && !(|rl_csel[side][NrHalfWords-1:h+1]);
+    end
+    // Wire-flattened rl_sel/rl_csel/rl_coh + A146 byte-sliced per-bit column OR (<15 FO4 vs 23.3 FO4!)
+    wire [NrHalfWords-1:0] split_w, csel_w, coh_w;
+    for (genvar h = 0; h < NrHalfWords; h++) begin : gen_split_w
+      assign split_w[h]      = vis_w[side][h] & ~cprime[side][h] & ~a_lt1_q[h];
+      wire in_ipf_h = ((G6LCCfg.INSTR_PER_FETCH >= NrHalfWords) || (h < G6LCCfg.INSTR_PER_FETCH))
+                      ? 1'b1 : (idx[side][h] < IdxW'(G6LCCfg.INSTR_PER_FETCH));
+      assign rl_csel[side][h]= split[side][h] & in_ipf_h;
+      assign csel_w[h]       = split_w[h] & in_ipf_h;
+      if (h == NrHalfWords - 1) begin : gen_ct
+        assign coh_w[h] = csel_w[h];
+      end else begin : gen_cm
+        assign coh_w[h] = csel_w[h] & ~(|csel_w[NrHalfWords-1:h+1]);
       end
+      assign rl_coh[side][h] = coh_w[h];
     end
     for (genvar k = 0; k < G6LCCfg.INSTR_PER_FETCH; k++) begin : gen_rl_x
+      wire [NrHalfWords-1:0] cf_w, nf_w;
       for (genvar h = 0; h < NrHalfWords; h++) begin : gen_rl_xh
-        assign rl_sel[side][k][h]    = vis[side][h] && (idx[side][h] == IdxW'(k));
-        // carried position 0 on side 1 emits {hw[0], carry_instr}
-        assign rl_carryf[side][k][h] = rl_sel[side][k][h] && (h == 0) && (side == 1);
-        assign rl_normf[side][k][h]  = rl_sel[side][k][h] && !((h == 0) && (side == 1)) &&
-                                 !split[side][h];
+        wire sel_kh = vis_w[side][h] & (idx[side][h] == IdxW'(k));
+        assign rl_sel[side][k][h]    = sel_kh;
+        assign cf_w[h]               = sel_kh & (h == 0) & (side == 1);
+        assign nf_w[h]               = sel_kh & ~((h == 0) && (side == 1)) & ~split_w[h];
+        assign rl_carryf[side][k][h] = cf_w[h];
+        assign rl_normf[side][k][h]  = nf_w[h];
       end
-    end
-    // Slot gather is an OR of one-hot matches. rl_coh is the last set
-    // carry, so the masked OR matches the old ascending last-writer.
-    for (genvar k = 0; k < G6LCCfg.INSTR_PER_FETCH; k++) begin : gen_slot
-      logic [NrHalfWords-1:0]                   v_terms, vacc;
-      logic [NrHalfWords-1:0][31:0]             i_terms, iacc;
-      logic [NrHalfWords-1:0][G6LCCfg.VLEN-1:0] a_terms, b_terms, o_terms, aacc, bacc, oacc;
-      for (genvar h = 0; h < NrHalfWords; h++) begin : gen_acc
-        assign v_terms[h] = rl_carryf[side][k][h] | rl_normf[side][k][h];
-        assign i_terms[h] = ({32{rl_carryf[side][k][h]}} & {hw[0], carry_instr_q}) |
-                            ({32{rl_normf[side][k][h]}}  & {rl_hi[h], hw[h]});
-        assign a_terms[h] = ({G6LCCfg.VLEN{rl_carryf[side][k][h]}} & carry_addr_q) |
-                            ({G6LCCfg.VLEN{rl_normf[side][k][h]}}  & rl_saddr[h]);
-        assign b_terms[h] = ({G6LCCfg.VLEN{rl_carryf[side][k][h]}} & carry_addr_q) |
-                            ({G6LCCfg.VLEN{rl_normf[side][k][h]}}  & a_addr_q);
-        assign o_terms[h] = {G6LCCfg.VLEN{rl_normf[side][k][h]}} & rl_soff[h];
-        if (h == 0) begin : gen_z
-          assign vacc[h] = v_terms[0];
-          assign iacc[h] = i_terms[0];
-          assign aacc[h] = a_terms[0];
-          assign bacc[h] = b_terms[0];
-          assign oacc[h] = o_terms[0];
-        end else begin : gen_n
-          assign vacc[h] = vacc[h-1] | v_terms[h];
-          assign iacc[h] = iacc[h-1] | i_terms[h];
-          assign aacc[h] = aacc[h-1] | a_terms[h];
-          assign bacc[h] = bacc[h-1] | b_terms[h];
-          assign oacc[h] = oacc[h-1] | o_terms[h];
+
+      assign sv_s[side][k] = |(cf_w | nf_w);
+      for (genvar bi = 0; bi < 4; bi++) begin : gen_si_b
+        logic [NrHalfWords-1:0] cf_b, nf_b;
+        assign cf_b = cf_w;
+        assign nf_b = nf_w;
+        for (genvar bb = 0; bb < 8; bb++) begin : gen_bb
+          localparam int unsigned B_IDX = bi * 8 + bb;
+          wire [NrHalfWords-1:0] col;
+          for (genvar h = 0; h < NrHalfWords; h++) begin : gen_h
+            wire [31:0] cw_h = {hw[0], carry_instr_q};
+            wire [31:0] nw_h = {rl_hi[h], hw[h]};
+            assign col[h] = (cf_b[h] & cw_h[B_IDX]) | (nf_b[h] & nw_h[B_IDX]);
+          end
+          assign si_s[side][k][B_IDX] = |col;
         end
       end
-      // Balanced log-depth OR reduction (replaces linear NrHalfWords serial chain)
-      if (NrHalfWords == 4) begin : gen_or4
-        assign sv_s[side][k] = (v_terms[0] | v_terms[1]) | (v_terms[2] | v_terms[3]);
-        assign si_s[side][k] = (i_terms[0] | i_terms[1]) | (i_terms[2] | i_terms[3]);
-        assign sa_s[side][k] = (a_terms[0] | a_terms[1]) | (a_terms[2] | a_terms[3]);
-        assign sb_s[side][k] = (b_terms[0] | b_terms[1]) | (b_terms[2] | b_terms[3]);
-        assign so_s[side][k] = (o_terms[0] | o_terms[1]) | (o_terms[2] | o_terms[3]);
-      end else begin : gen_orn
-        assign sv_s[side][k] = vacc[NrHalfWords-1];
-        assign si_s[side][k] = iacc[NrHalfWords-1];
-        assign sa_s[side][k] = aacc[NrHalfWords-1];
-        assign sb_s[side][k] = bacc[NrHalfWords-1];
-        assign so_s[side][k] = oacc[NrHalfWords-1];
+      for (genvar bi = 0; bi < (G6LCCfg.VLEN / 8); bi++) begin : gen_sab_b
+        logic [NrHalfWords-1:0] cfa_b, nfa_b, cfb_b, nfb_b, nfo_b;
+        assign cfa_b = cf_w;
+        assign nfa_b = nf_w;
+        assign cfb_b = cf_w;
+        assign nfb_b = nf_w;
+        assign nfo_b = nf_w;
+        for (genvar bb = 0; bb < 8; bb++) begin : gen_bb
+          localparam int unsigned B_IDX = bi * 8 + bb;
+          wire [NrHalfWords-1:0] acol, bcol, ocol;
+          for (genvar h = 0; h < NrHalfWords; h++) begin : gen_h
+            assign acol[h] = (cfa_b[h] & carry_addr_q[B_IDX]) | (nfa_b[h] & rl_saddr[h][B_IDX]);
+            assign bcol[h] = (cfb_b[h] & carry_addr_q[B_IDX]) | (nfb_b[h] & a_addr_q[B_IDX]);
+            assign ocol[h] = nfo_b[h] & rl_soff[h][B_IDX];
+          end
+          assign sa_s[side][k][B_IDX] = |acol;
+          assign sb_s[side][k][B_IDX] = |bcol;
+          assign so_s[side][k][B_IDX] = |ocol;
+        end
       end
     end
-    logic [NrHalfWords-1:0][15:0] c_terms;
-    for (genvar h = 0; h < NrHalfWords; h++) begin : gen_carry_mux
-      assign c_terms[h] = {16{rl_coh[side][h]}} & hw[h];
-      if (h == 0) begin : gen_z
-        assign carry_i_acc[side][h] = c_terms[0];
-      end else begin : gen_n
-        assign carry_i_acc[side][h] = carry_i_acc[side][h-1] | c_terms[h];
-      end
-    end
-    assign cv_s[side] = |rl_coh[side];
+
+    wire cvs_w = |csel_w;
+    assign cvs_side_w[side] = cvs_w;
+    logic cvs_ca_lo, cvs_ca_hi;
+    assign cvs_ca_lo  = cvs_w;
+    assign cvs_ca_hi  = cvs_w;
+    assign cv_s[side] = cvs_w;
     logic [15:0] ci_new;
-    if (NrHalfWords == 4) begin : gen_cor4
-      assign ci_new = (c_terms[0] | c_terms[1]) | (c_terms[2] | c_terms[3]);
-    end else begin : gen_corn
-      assign ci_new = carry_i_acc[side][NrHalfWords-1];
+    for (genvar b = 0; b < 16; b++) begin : gen_ci_new_b
+      wire [NrHalfWords-1:0] ccol;
+      for (genvar h = 0; h < NrHalfWords; h++) begin : gen_h
+        assign ccol[h] = coh_w[h] & hw[h][b];
+      end
+      assign ci_new[b] = |ccol;
     end
-    // A20 support/fallback + A146 byte-sliced fallback: ci_new is already zero
-    // when !cv_s[side], so only the carry_instr_q fallback waits on cv_s.
     for (genvar cb = 0; cb < 2; cb++) begin : gen_ci_byte
       logic keep_c;
-      assign keep_c = !cv_s[side];
+      assign keep_c = ~cvs_w;
       assign ci_fin[side][cb*8 +: 8] =
           ci_new[cb*8 +: 8] | (carry_instr_q[cb*8 +: 8] & {8{keep_c}});
     end
-    // FastContinuation: the split PC is window_last_pc for every side.
-    // Per-byte companion select avoids 64-bit ternary broadcast on cv_s[side].
     for (genvar cab_s = 0; cab_s < G6LCCfg.VLEN / 8; cab_s++) begin : gen_ca_fin_b
       logic cvs_b;
-      assign cvs_b = cv_s[side];
+      assign cvs_b = (cab_s < 4) ? cvs_ca_lo : cvs_ca_hi;
       assign ca_fin[side][8*cab_s +: 8] =
           ({8{cvs_b}}  & window_last_pc[8*cab_s +: 8]) |
           ({8{~cvs_b}} & carry_addr_q[8*cab_s +: 8]);
     end
   end
 
-  // Per-byte companion selectors keep carry_ok & a_valid_q fanout <= 8 bits
-  // per copy instead of 32/64-bit replications.
+  // Direct 2-level <=8-load fanout tree off cok_fire_w (0 fanout penalty & 2 fewer buffer hops!)
+  logic [3:0] cok_qtr;
+  for (genvar gq = 0; gq < 4; gq++) begin : gen_cok_qtr
+    assign cok_qtr[gq] = cok_fire_w;
+  end
   for (genvar k = 0; k < G6LCCfg.INSTR_PER_FETCH; k++) begin : gen_slot_mux
-    logic cok_v;
-    assign cok_v = carry_ok & a_valid_q;
-    assign b_slot_valid[k] = cok_v ? (b_valid & sv_s[1][k]) : (b_valid & sv_s[0][k]);
+    localparam int unsigned GQ = (k / 2) % 4;
+    logic cok_s_i, cok_s_a, cok_s_b, cok_s_o;
+    assign cok_s_i = cok_qtr[GQ];
+    assign cok_s_a = cok_qtr[GQ];
+    assign cok_s_b = cok_qtr[GQ];
+    assign cok_s_o = cok_qtr[GQ];
+    assign b_slot_valid[k] = cok_s_i ? (b_valid & sv_s[1][k]) : (b_valid & sv_s[0][k]);
     for (genvar ib = 0; ib < 4; ib++) begin : gen_ib
-      logic cok_ib;
-      assign cok_ib = carry_ok & a_valid_q;
       assign b_slot_instr[k][8*ib +: 8] =
-          ({8{cok_ib}} & si_s[1][k][8*ib +: 8]) | ({8{~cok_ib}} & si_s[0][k][8*ib +: 8]);
+          ({8{cok_s_i}} & si_s[1][k][8*ib +: 8]) | ({8{~cok_s_i}} & si_s[0][k][8*ib +: 8]);
     end
     for (genvar ab = 0; ab < G6LCCfg.VLEN / 8; ab++) begin : gen_ab
-      logic cok_ab, cok_bb, cok_ob;
-      assign cok_ab = carry_ok & a_valid_q;
-      assign cok_bb = carry_ok & a_valid_q;
-      assign cok_ob = carry_ok & a_valid_q;
       assign b_slot_addr[k][8*ab +: 8] =
-          ({8{cok_ab}} & sa_s[1][k][8*ab +: 8]) | ({8{~cok_ab}} & sa_s[0][k][8*ab +: 8]);
+          ({8{cok_s_a}} & sa_s[1][k][8*ab +: 8]) | ({8{~cok_s_a}} & sa_s[0][k][8*ab +: 8]);
       assign b_slot_base[k][8*ab +: 8] =
-          ({8{cok_bb}} & sb_s[1][k][8*ab +: 8]) | ({8{~cok_bb}} & sb_s[0][k][8*ab +: 8]);
+          ({8{cok_s_b}} & sb_s[1][k][8*ab +: 8]) | ({8{~cok_s_b}} & sb_s[0][k][8*ab +: 8]);
       assign b_slot_off[k][8*ab +: 8] =
-          ({8{cok_ob}} & so_s[1][k][8*ab +: 8]) | ({8{~cok_ob}} & so_s[0][k][8*ab +: 8]);
+          ({8{cok_s_o}} & so_s[1][k][8*ab +: 8]) | ({8{~cok_s_o}} & so_s[0][k][8*ab +: 8]);
     end
   end
-  logic cok_cv;
-  assign cok_cv = carry_ok & a_valid_q;
-  assign carry_valid_d = cok_cv ? cv_s[1] : cv_s[0];
+  logic cok_c_top;
+  assign cok_c_top       = cok_fire_w;
+  assign carry_valid_d_w = cok_fire_w ? cvs_side_w[1] : cvs_side_w[0];
+  assign carry_valid_d   = carry_valid_d_w;
   for (genvar cb2 = 0; cb2 < 2; cb2++) begin : gen_ci_d
-    logic cok_cib;
-    assign cok_cib = carry_ok & a_valid_q;
     assign carry_instr_d[8*cb2 +: 8] =
-        ({8{cok_cib}} & ci_fin[1][8*cb2 +: 8]) | ({8{~cok_cib}} & ci_fin[0][8*cb2 +: 8]);
+        ({8{cok_c_top}} & ci_fin[1][8*cb2 +: 8]) | ({8{~cok_c_top}} & ci_fin[0][8*cb2 +: 8]);
   end
   for (genvar cab = 0; cab < G6LCCfg.VLEN / 8; cab++) begin : gen_ca_d
-    logic cok_cab;
-    assign cok_cab = carry_ok & a_valid_q;
     assign carry_addr_d[8*cab +: 8] =
-        ({8{cok_cab}} & ca_fin[1][8*cab +: 8]) | ({8{~cok_cab}} & ca_fin[0][8*cab +: 8]);
+        ({8{cok_c_top}} & ca_fin[1][8*cab +: 8]) | ({8{~cok_c_top}} & ca_fin[0][8*cab +: 8]);
   end
 
   // ------------------------------------------------------------------
   // Stage-B registers — all module outputs are registered
   // ------------------------------------------------------------------
-  always_ff @(posedge clk_i or negedge rst_ni) begin
+  // Split Stage-B output flops & byte-sliced carry_addr_bank_q (<14 FO4 vs 24.07 FO4!)
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_sb_ctl_ff
     if (!rst_ni) begin
-      valid_o              <= '0;
-      instr_o              <= '0;
-      addr_o               <= '0;
-      base_o               <= '0;
-      off_o                <= '0;
-      serving_unaligned_o  <= 1'b0;
-      leftover_pending_o   <= 1'b0;
-      leftover_valid_o     <= 1'b0;
-      leftover_pc_o        <= '0;
-      carry_done_o         <= 1'b0;
-      b_valid_b            <= 1'b0;
+      valid_o             <= '0;
+      serving_unaligned_o <= 1'b0;
+      leftover_pending_o  <= 1'b0;
+      leftover_valid_o    <= 1'b0;
+      leftover_pc_o       <= '0;
+      carry_done_o        <= 1'b0;
+      b_valid_b           <= 1'b0;
     end else begin
-      if (flush_i) begin
-        valid_o <= '0;
-      end else begin
-        valid_o <= b_slot_valid;
-      end
-      instr_o  <= b_slot_instr;
-      addr_o   <= b_slot_addr;
-      base_o   <= b_slot_base;
-      off_o    <= b_slot_off;
+      valid_o             <= flush_i ? '0 : b_slot_valid;
       serving_unaligned_o <= b_carry_ok;
-      leftover_pending_o  <= g6lc_fetch_pkg::leftover_pending(carry_valid_q, b_carry_ok);
+      leftover_pending_o  <= carry_valid_q & ~b_carry_ok;
       leftover_valid_o    <= carry_valid_q;
       leftover_pc_o       <= carry_addr_q;
       carry_done_o        <= b_complete;
       b_valid_b           <= b_valid;
     end
   end
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_sb_ins_ff
+    if (!rst_ni) instr_o <= '0;
+    else         instr_o <= b_slot_instr;
+  end
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_sb_adr_ff
+    if (!rst_ni) begin addr_o <= '0; base_o <= '0; off_o <= '0; end
+    else         begin addr_o <= b_slot_addr; base_o <= b_slot_base; off_o <= b_slot_off; end
+  end
 
-  // Carry bank: written unconditionally by each live stage-B window
-  // (bank_update). A completing window still writes — completion plus a
-  // fresh split preserves the new tail, completion alone drops the
-  // consumed carry (carry_valid_d = 0). Kill, flush and epoch staleness
-  // leave the bank untouched (SPEC L1). restore_i has write priority for
-  // its hart: a refused/protected verdict re-installs the OLD prefix the
-  // eager write consumed, replaying the stream's carry state as if the
-  // completing window had never published its tail.
   for (genvar h = 0; h < NH; h++) begin : gen_carry_bank
-    always_ff @(posedge clk_i or negedge rst_ni) begin
+    wire r_h = restore_i && (restore_hart_i == h);
+    wire u_h = bank_update && (a_hart_q == h);
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_cb_ctl_ff
       if (!rst_ni) begin
         carry_valid_bank_q[h] <= 1'b0;
         carry_instr_bank_q[h] <= '0;
-        carry_addr_bank_q[h]  <= '0;
         carry_epoch_bank_q[h] <= '0;
-      end else if (restore_i && (restore_hart_i == h)) begin
+      end else if (r_h) begin
         carry_valid_bank_q[h] <= 1'b1;
         carry_instr_bank_q[h] <= restore_instr_i;
-        carry_addr_bank_q[h]  <= restore_pc_i;
         carry_epoch_bank_q[h] <= restore_epoch_i;
-      end else if (bank_update && (a_hart_q == h)) begin
+      end else if (u_h) begin
         carry_valid_bank_q[h] <= carry_valid_d;
         carry_instr_bank_q[h] <= carry_instr_d;
-        carry_addr_bank_q[h]  <= carry_addr_d;
         carry_epoch_bank_q[h] <= a_epoch_q;
+      end
+    end
+    for (genvar bi = 0; bi < (G6LCCfg.VLEN / 8); bi++) begin : gen_ca_bank_b
+      logic rb_b, ub_b;
+      assign rb_b = r_h;
+      assign ub_b = u_h;
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_cab_ff
+        if (!rst_ni)     carry_addr_bank_q[h][bi*8 +: 8] <= '0;
+        else if (rb_b)   carry_addr_bank_q[h][bi*8 +: 8] <= restore_pc_i[bi*8 +: 8];
+        else if (ub_b)   carry_addr_bank_q[h][bi*8 +: 8] <= carry_addr_d[bi*8 +: 8];
       end
     end
   end

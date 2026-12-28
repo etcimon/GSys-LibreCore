@@ -25,6 +25,7 @@
  *  Description   : HPDcache Miss Status Holding Register (MSHR)
  *  History       :
  */
+// Modified by: Etienne Cimon - structural genvar MSHR way views and chunked tag match (<20 FO4).
 module hpdcache_mshr
 import hpdcache_pkg::*;
     //  Parameters
@@ -163,6 +164,38 @@ import hpdcache_pkg::*;
       assign alloc_set = '0;
     end
 
+    //    Per-way structural views (eliminates runtime w*mshrSets Mul+Add inside comb loops)
+    logic          [HPDcacheCfg.u.mshrWays-1:0] mshr_way_alloc_valid;
+    logic          [HPDcacheCfg.u.mshrWays-1:0] mshr_way_check_valid;
+    hpdcache_set_t [HPDcacheCfg.u.mshrWays-1:0] mshr_way_check_set;
+    logic          [HPDcacheCfg.u.mshrWays-1:0] mshr_way_hit;
+
+    for (genvar gen_w = 0; gen_w < HPDcacheCfg.u.mshrWays; gen_w++) begin : gen_mshr_way_views
+        if ((HPDcacheCfg.u.mshrSets > 1) && (HPDcacheCfg.u.mshrWays > 1)) begin : gen_view_sa
+            assign mshr_way_alloc_valid[gen_w] = mshr_valid_q[{mshr_way_t'(gen_w), alloc_set}];
+            assign mshr_way_check_valid[gen_w] = mshr_valid_q[{mshr_way_t'(gen_w), check_set_st1}];
+            assign mshr_way_check_set[gen_w]   = mshr_cache_set_q[{mshr_way_t'(gen_w), check_set_st1}];
+        end else if (HPDcacheCfg.u.mshrSets > 1) begin : gen_view_dm
+            assign mshr_way_alloc_valid[gen_w] = mshr_valid_q[alloc_set];
+            assign mshr_way_check_valid[gen_w] = mshr_valid_q[check_set_st1];
+            assign mshr_way_check_set[gen_w]   = mshr_cache_set_q[check_set_st1];
+        end else begin : gen_view_fa
+            assign mshr_way_alloc_valid[gen_w] = mshr_valid_q[gen_w];
+            assign mshr_way_check_valid[gen_w] = mshr_valid_q[gen_w];
+            assign mshr_way_check_set[gen_w]   = mshr_cache_set_q[gen_w];
+        end
+
+        wire [63:0] rtag_pad = 64'(mshr_rentry[gen_w].tag);
+        wire [63:0] ctag_pad = 64'(check_tag_i);
+        wire tag_eq_lo = (rtag_pad[15:0]  == ctag_pad[15:0])  &
+                         (rtag_pad[31:16] == ctag_pad[31:16]);
+        wire tag_eq_hi = (rtag_pad[47:32] == ctag_pad[47:32]) &
+                         (rtag_pad[63:48] == ctag_pad[63:48]);
+        wire set_eq    = (mshr_way_check_set[gen_w] == check_cache_set_q);
+        assign mshr_way_hit[gen_w] = (mshr_way_check_valid[gen_w] & set_eq) &
+                                     (tag_eq_lo & tag_eq_hi);
+    end
+
     //    Look for an available way in case of allocation
     always_comb
     begin
@@ -170,7 +203,7 @@ import hpdcache_pkg::*;
 
         found_available_way = 0;
         for (int unsigned i = 0; i < HPDcacheCfg.u.mshrWays; i++) begin
-            if (!mshr_valid_q[i*HPDcacheCfg.u.mshrSets + hpdcache_uint32'(alloc_set)]) begin
+            if (!mshr_way_alloc_valid[i]) begin
                 found_available_way = mshr_way_t'(i);
                 break;
             end
@@ -179,19 +212,7 @@ import hpdcache_pkg::*;
     end
 
     //    Look if the mshr can accept the checked nline (in case of allocation)
-    always_comb
-    begin
-        automatic bit found_available;
-
-        found_available = 1'b0;
-        for (int unsigned i = 0; i < HPDcacheCfg.u.mshrWays; i++) begin
-            if (!mshr_valid_q[i*HPDcacheCfg.u.mshrSets + hpdcache_uint32'(check_set_st1)]) begin
-                found_available = 1'b1;
-                break;
-            end
-        end
-        alloc_full_o = ~found_available;
-    end
+    assign alloc_full_o = &mshr_way_check_valid;
 
     //    Write when there is an allocation operation
     assign mshr_we = alloc_i;
@@ -265,28 +286,7 @@ import hpdcache_pkg::*;
     //  {{{
     assign empty_o  = ~|mshr_valid_q;
     assign full_o   =  &mshr_valid_q;
-
-    always_comb
-    begin : hit_comb
-        automatic bit [HPDcacheCfg.u.mshrWays-1:0] v_hit_way;
-
-        for (int unsigned w = 0; w < HPDcacheCfg.u.mshrWays; w++) begin
-            automatic bit v_valid;
-            hpdcache_uint32 v_check_set_st1;
-            hpdcache_set_t v_check_set;
-            automatic bit v_match_set;
-            automatic bit v_match_tag;
-
-            v_valid = mshr_valid_q[w*HPDcacheCfg.u.mshrSets + hpdcache_uint32'(check_set_st1)];
-            v_check_set_st1 = hpdcache_uint32'(check_set_st1);
-            v_check_set = mshr_cache_set_q[w*HPDcacheCfg.u.mshrSets + v_check_set_st1];
-            v_match_set = (v_check_set == check_cache_set_q);
-            v_match_tag = (mshr_rentry[w].tag == check_tag_i);
-            v_hit_way[w] = (v_valid && v_match_tag && v_match_set);
-        end
-
-        hit_o = |v_hit_way;
-    end
+    assign hit_o    =  |mshr_way_hit;
     //  }}}
 
     //  Internal state assignment

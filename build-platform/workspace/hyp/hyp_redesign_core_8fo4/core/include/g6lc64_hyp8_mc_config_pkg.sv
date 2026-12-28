@@ -124,7 +124,10 @@ package g6lc_config_pkg;
   localparam G6LCConfigWtDcacheMshrDepth = 1;
   localparam G6LCConfigWtDcacheLoadPorts = 1;
 
-  localparam G6LCConfigNrScoreboardEntries = 128;  // hyp8-mc: match derived RobEntries (NrIssuePorts*16 = 128)
+  // Keep MC8 at the DeepSpec floor. The 128-slot experiment repeatedly hit
+  // the speculative-store replay timeout on OpenSBI stack restores. The ROB
+  // still derives 128 entries from issue width, independently of this limit.
+  localparam G6LCConfigNrScoreboardEntries = 64;
 
   localparam G6LCConfigNrLoadPipeRegs = 1;
   localparam G6LCConfigNrStorePipeRegs = 0;

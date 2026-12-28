@@ -12,6 +12,7 @@
  *  Modified by   : Etienne Cimon
  *  History       :
  */
+// Modified by: Etienne Cimon - expose pending stores to the Hyp8 drain gate.
 module hpdcache_uncached
 import hpdcache_pkg::*;
     //  Parameters
@@ -53,6 +54,7 @@ import hpdcache_pkg::*;
     //  {{{
     input  logic                  req_valid_i,
     output logic                  req_ready_o,
+    output logic                  store_pending_o,
     input  hpdcache_uc_op_t       req_op_i,
     input  hpdcache_req_addr_t    req_addr_i,
     input  hpdcache_req_size_t    req_size_i,
@@ -273,16 +275,29 @@ import hpdcache_pkg::*;
     assign lrsc_rsrv_word   = lrsc_rsrv_addr_q[0 +: HPDcacheCfg.clOffsetWidth] >> 3;
 
     //  Check hit on LR/SC reservation for snoop port (normal write accesses)
-    assign lrsc_snoop_words = (lrsc_snoop_size_i < 3) ?
-            1 : hpdcache_offset_t'((8'h1 << lrsc_snoop_size_i) >> 3);
+    always_comb begin : lrsc_snoop_words_lut
+        unique case (lrsc_snoop_size_i)
+            3'd0, 3'd1, 3'd2, 3'd3: lrsc_snoop_words = hpdcache_offset_t'(1);
+            3'd4:                   lrsc_snoop_words = hpdcache_offset_t'(2);
+            3'd5:                   lrsc_snoop_words = hpdcache_offset_t'(4);
+            3'd6:                   lrsc_snoop_words = hpdcache_offset_t'(8);
+            default:                lrsc_snoop_words = hpdcache_offset_t'(16);
+        endcase
+    end
     assign lrsc_snoop_nline = lrsc_snoop_addr_i[HPDcacheCfg.clOffsetWidth +:
                                                 HPDcacheCfg.nlineWidth];
     assign lrsc_snoop_base  = lrsc_snoop_addr_i[0 +: HPDcacheCfg.clOffsetWidth] >> 3;
     assign lrsc_snoop_end   = lrsc_snoop_base + lrsc_snoop_words;
 
-    assign lrsc_snoop_hit   = lrsc_rsrv_valid_q & (lrsc_rsrv_nline == lrsc_snoop_nline) &
-                                                  (lrsc_rsrv_word  >= lrsc_snoop_base) &
-                                                  (lrsc_rsrv_word  <  lrsc_snoop_end );
+    wire [63:0] rsrv_nl_pad  = 64'(lrsc_rsrv_nline);
+    wire [63:0] snoop_nl_pad = 64'(lrsc_snoop_nline);
+    wire snoop_nl_eq = ((rsrv_nl_pad[15:0]  == snoop_nl_pad[15:0]) &
+                        (rsrv_nl_pad[31:16] == snoop_nl_pad[31:16])) &
+                       ((rsrv_nl_pad[47:32] == snoop_nl_pad[47:32]) &
+                        (rsrv_nl_pad[63:48] == snoop_nl_pad[63:48]));
+    wire snoop_w_in  = (lrsc_rsrv_word >= lrsc_snoop_base) &
+                       (lrsc_rsrv_word <  lrsc_snoop_end);
+    assign lrsc_snoop_hit = (lrsc_rsrv_valid_q & snoop_w_in) & snoop_nl_eq;
 
     assign lrsc_snoop_reset = lrsc_snoop_i & lrsc_snoop_hit;
 
@@ -660,9 +675,16 @@ import hpdcache_pkg::*;
     // intercepted by the adapter's CASD_* FSM because 64b cmp + 64b swap do
     // not fit in one req wdata. The else-branch compares ld against a
     // swap-only wdata and is therefore a placeholder, not a correct dword CAS.
-    assign cas_match = (req_size_q == hpdcache_req_size_t'(2))
-        ? (amo_ld_data[31:0] == amo_req_st_data[63:32])
-        : (amo_ld_data == amo_req_st_data);
+    wire [31:0] cas_ld_word = (HPDcacheCfg.reqDataWidth >= 64)
+        ? (req_addr_q[2] ? amo_req_ld_data[63:32] : amo_req_ld_data[31:0])
+        : amo_req_ld_data[31:0];
+    wire cas_eq_w = (cas_ld_word[15:0]  == amo_req_st_data[47:32]) &
+                    (cas_ld_word[31:16] == amo_req_st_data[63:48]);
+    wire cas_eq_d = ((amo_ld_data[15:0]  == amo_req_st_data[15:0]) &
+                     (amo_ld_data[31:16] == amo_req_st_data[31:16])) &
+                    ((amo_ld_data[47:32] == amo_req_st_data[47:32]) &
+                     (amo_ld_data[63:48] == amo_req_st_data[63:48]));
+    assign cas_match = (req_size_q == hpdcache_req_size_t'(2)) ? cas_eq_w : cas_eq_d;
 
     hpdcache_amo amo_unit_i (
         .ld_data_i           (amo_ld_data),
@@ -736,6 +758,9 @@ import hpdcache_pkg::*;
 //  {{{
     assign req_ready_o      = (uc_fsm_q ==     UC_IDLE),
            core_rsp_valid_o = (uc_fsm_q == UC_CORE_RSP);
+
+    // req_op_q retains the last opcode in IDLE; only the active owner counts.
+    assign store_pending_o = ~req_ready_o & req_op_q.is_st;
 //  }}}
 
 //  Memory read request outputs

@@ -217,9 +217,6 @@ module fpu_wrap
       automatic logic check_ah;  // Decide for AH from RM field encoding
 
       // Default Values
-      operand_a_d     = operand_a_i;
-      operand_b_d     = operand_b_i;  // immediates come through this port unless used as operand
-      operand_c_d     = operand_c_i;  // immediates come through this port unless used as operand
       fpu_op_d        = fpnew_pkg::SGNJ;  // sign injection by default
       fpu_op_mod_d    = 1'b0;
       fpu_dstfmt_d    = fpnew_pkg::FP32;
@@ -495,29 +492,33 @@ module fpu_wrap
 
       // Scalar AH encoding fixing
       if (!fpu_vec_op_d && check_ah) if (fpu_rm_i[2]) fpu_dstfmt_d = fpnew_pkg::FP16ALT;
+    end
 
-      // Replication
-      if (fpu_vec_op_d && vec_replication) begin
-        if (replicate_c) begin
-          unique case (fpu_dstfmt_d)
-            fpnew_pkg::FP32: operand_c_d = G6LCCfg.RVD ? {2{operand_c_i[31:0]}} : G6LCCfg.FLen'(operand_c_i);
-            fpnew_pkg::FP16, fpnew_pkg::FP16ALT:
-            operand_c_d = G6LCCfg.RVD ? {4{operand_c_i[15:0]}} : G6LCCfg.FLen'({2{operand_c_i[15:0]}});
-            fpnew_pkg::FP8:
-            operand_c_d = G6LCCfg.RVD ? {8{operand_c_i[7:0]}} : G6LCCfg.FLen'({4{operand_c_i[7:0]}});
-            default: ;  // Do nothing
-          endcase  // fpu_dstfmt_d
-        end else begin
-          unique case (fpu_dstfmt_d)
-            fpnew_pkg::FP32: operand_b_d = G6LCCfg.RVD ? {2{operand_b_i[31:0]}} : G6LCCfg.FLen'(operand_b_i);
-            fpnew_pkg::FP16, fpnew_pkg::FP16ALT:
-            operand_b_d = G6LCCfg.RVD ? {4{operand_b_i[15:0]}} : G6LCCfg.FLen'({2{operand_b_i[15:0]}});
-            fpnew_pkg::FP8:
-            operand_b_d = G6LCCfg.RVD ? {8{operand_b_i[7:0]}} : G6LCCfg.FLen'({4{operand_b_i[7:0]}});
-            default: ;  // Do nothing
-          endcase  // fpu_dstfmt_d
-        end
-      end
+    // Split operand_a_d / operand_b_d / operand_c_d out of 12-LHS decode block + A146 byte-slice (<14 FO4 vs 34.05 FO4!)
+    assign operand_a_d = operand_a_i;
+    wire rep_en_w = (fu_data_i.fu == FPU_VEC) && fpu_rm_i[0] &&
+                    !(fu_data_i.operation inside {FMV_F2X, FMV_X2F, FCVT_F2I, FCVT_I2F, FCVT_F2F,
+                                                  VFCPKAB_S, VFCPKCD_S, VFCPKAB_D, VFCPKCD_D});
+    wire rep_c_w  = rep_en_w && ((fu_data_i.operation == FADD) || (fu_data_i.operation == FSUB));
+    wire rep_b_w  = rep_en_w && !((fu_data_i.operation == FADD) || (fu_data_i.operation == FSUB));
+    wire [G6LCCfg.FLen-1:0] rep_c32 = G6LCCfg.RVD ? {2{operand_c_i[31:0]}} : G6LCCfg.FLen'(operand_c_i);
+    wire [G6LCCfg.FLen-1:0] rep_c16 = G6LCCfg.RVD ? {4{operand_c_i[15:0]}} : G6LCCfg.FLen'({2{operand_c_i[15:0]}});
+    wire [G6LCCfg.FLen-1:0] rep_c8  = G6LCCfg.RVD ? {8{operand_c_i[7:0]}}  : G6LCCfg.FLen'({4{operand_c_i[7:0]}});
+    wire [G6LCCfg.FLen-1:0] rep_b32 = G6LCCfg.RVD ? {2{operand_b_i[31:0]}} : G6LCCfg.FLen'(operand_b_i);
+    wire [G6LCCfg.FLen-1:0] rep_b16 = G6LCCfg.RVD ? {4{operand_b_i[15:0]}} : G6LCCfg.FLen'({2{operand_b_i[15:0]}});
+    wire [G6LCCfg.FLen-1:0] rep_b8  = G6LCCfg.RVD ? {8{operand_b_i[7:0]}}  : G6LCCfg.FLen'({4{operand_b_i[7:0]}});
+    for (genvar bi = 0; bi < (G6LCCfg.FLen / 8); bi++) begin : gen_fpu_rep_b
+      logic rc_b, rb_b;
+      logic [1:0] fmt_b;
+      assign rc_b  = rep_c_w;
+      assign rb_b  = rep_b_w;
+      assign fmt_b = fpu_fmt_i;
+      wire [7:0] c_rep_byte = (fmt_b == 2'b00) ? rep_c32[bi*8 +: 8] :
+                              (fmt_b == 2'b11) ? rep_c8[bi*8 +: 8]  : rep_c16[bi*8 +: 8];
+      wire [7:0] b_rep_byte = (fmt_b == 2'b00) ? rep_b32[bi*8 +: 8] :
+                              (fmt_b == 2'b11) ? rep_b8[bi*8 +: 8]  : rep_b16[bi*8 +: 8];
+      assign operand_c_d[bi*8 +: 8] = rc_b ? c_rep_byte : operand_c_i[bi*8 +: 8];
+      assign operand_b_d[bi*8 +: 8] = rb_b ? b_rep_byte : operand_b_i[bi*8 +: 8];
     end
 
 

@@ -579,82 +579,75 @@ package g6lc_core_pkg;
   // is_rs1_fpr function is kept to allow g6lc compilation with instr_trace feature
   function automatic logic is_rs1_fpr(input fu_op op);
     unique case (op) inside
-      [FMUL : FNMADD],  // Computational Operations (except ADD/SUB)
-      FCVT_F2I,  // Float-Int Casts
-      FCVT_F2F,  // Float-Float Casts
-      FSGNJ,  // Sign Injections
-      FMV_F2X,  // FPR-GPR Moves
-      FCMP,  // Comparisons
-      FCLASS,  // Classifications
+      [FMUL : FNMADD],
+      FCVT_F2I,
+      FCVT_F2F,
+      FSGNJ,
+      FMV_F2X,
+      FCMP,
+      FCLASS,
       FROUND,
       FROUNDNX,
       FCVTMOD,
-      [VFMIN : VFCPKCD_D],  // Additional Vectorial FP ops
+      [VFMIN : VFCPKCD_D],
       ACCEL_OP_FS1:
-      return 1'b1;  // Accelerator instructions
-      default: return 1'b0;  // all other ops
+      return 1'b1;
+      default: return 1'b0;
     endcase
   endfunction
 
-  // function used in instr_trace svh
-  // is_rs2_fpr function is kept to allow g6lc compilation with instr_trace feature
   function automatic logic is_rs2_fpr(input fu_op op);
     unique case (op) inside
-      [FSD : FSB],  // FP Stores
-      [FADD : FMIN_MAX],  // Computational Operations (no sqrt)
-      [FMADD : FNMADD],  // Fused Computational Operations
-      FCVT_F2F,  // Vectorial F2F Conversions require target
-      [FSGNJ : FMV_F2X],  // Sign Injections and moves mapped to SGNJ
-      FCMP,  // Comparisons
+      [FSD : FSB],
+      [FADD : FMIN_MAX],
+      [FMADD : FNMADD],
+      FCVT_F2F,
+      [FSGNJ : FMV_F2X],
+      FCMP,
       [VFMIN : VFCPKCD_D]:
-      return 1'b1;  // Additional Vectorial FP ops
-      default: return 1'b0;  // all other ops
+      return 1'b1;
+      default: return 1'b0;
     endcase
   endfunction
 
-  // function used in instr_trace svh
-  // is_imm_fpr function is kept to allow g6lc compilation with instr_trace feature
-  // ternary operations encode the rs3 address in the imm field, also add/sub
   function automatic logic is_imm_fpr(input fu_op op);
     unique case (op) inside
-      [FADD : FSUB],  // ADD/SUB need inputs as Operand B/C
-      [FMADD : FNMADD],  // Fused Computational Operations
+      [FADD : FSUB],
+      [FMADD : FNMADD],
       [VFCPKAB_S : VFCPKCD_D]:
-      return 1'b1;  // Vectorial FP cast and pack ops
-      default: return 1'b0;  // all other ops
+      return 1'b1;
+      default: return 1'b0;
     endcase
   endfunction
 
-  // function used in instr_trace svh
-  // is_rd_fpr function is kept to allow g6lc compilation with instr_trace feature
   function automatic logic is_rd_fpr(input fu_op op);
     unique case (op) inside
-      [FLD : FLB],  // FP Loads
-      [FADD : FNMADD],  // Computational Operations
-      FCVT_I2F,  // Int-Float Casts
-      FCVT_F2F,  // Float-Float Casts
-      FSGNJ,  // Sign Injections
-      FMV_X2F,  // GPR-FPR Moves
+      [FLD : FLB],
+      [FADD : FNMADD],
+      FCVT_I2F,
+      FCVT_F2F,
+      FSGNJ,
+      FMV_X2F,
       FLI,
       FROUND,
       FROUNDNX,
-      [VFMIN : VFSGNJX],  // Vectorial MIN/MAX and SGNJ
-      [VFCPKAB_S : VFCPKCD_D],  // Vectorial FP cast and pack ops
+      [VFMIN : VFSGNJX],
+      [VFCPKAB_S : VFCPKCD_D],
       ACCEL_OP_FD:
-      return 1'b1;  // Accelerator instructions
-      default: return 1'b0;  // all other ops
+      return 1'b1;
+      default: return 1'b0;
     endcase
   endfunction
 
   function automatic logic fd_changes_rd_state(input fu_op op);
     unique case (op) inside
-      FSD, FSW, FSH, FSB,  // stores
-      FCVT_F2I,  // conversion to int
-      FMV_F2X,  // move as-is to int
-      FCLASS,  // classification (writes output to integer register)
-      FCVTMOD:  // Zfa modular convert writes a GPR
-      return 1'b0;  // floating-point registers are only read
-      default: return 1'b1;  // other ops - floating-point registers are written as well
+      FSD, FSW, FSH, FSB,
+      FCVT_F2I,
+      FMV_F2X,
+      FCLASS,
+      FCVTMOD:
+      return 1'b0;
+      default: return 1'b1;
     endcase
   endfunction
 
@@ -667,11 +660,9 @@ package g6lc_core_pkg;
   endfunction
 
   function automatic logic is_amo(fu_op op);
-    case (op) inside
-      [AMO_LRW : AMO_MINDU], AMO_CASW, AMO_CASD, AMO_CASQ: begin
-        return 1'b1;
-      end
-      default: return 1'b0;
+    unique case (op) inside
+      [AMO_LRW : AMO_CASQ]: return 1'b1;
+      default:              return 1'b0;
     endcase
   endfunction
 
@@ -888,32 +879,49 @@ package g6lc_core_pkg;
   // Extract Bytes from Op
   // ----------------------
   function automatic logic [1:0] extract_transfer_size(fu_op op);
-    case (op)
-      LD, HLV_D, SD, HSV_D, FLD, FSD,
-            AMO_LRD,   AMO_SCD,
-            AMO_SWAPD, AMO_ADDD,
-            AMO_ANDD,  AMO_ORD,
-            AMO_XORD,  AMO_MAXD,
-            AMO_MAXDU, AMO_MIND,
-            AMO_MINDU, AMO_CASD, AMO_CASQ: begin
-        return 2'b11;
-      end
-      LW, LWU, HLV_W, HLV_WU, HLVX_WU,
-            SW, HSV_W, FLW, FSW,
-            AMO_LRW,   AMO_SCW,
-            AMO_SWAPW, AMO_ADDW,
-            AMO_ANDW,  AMO_ORW,
-            AMO_XORW,  AMO_MAXW,
-            AMO_MAXWU, AMO_MINW,
-            AMO_MINWU, AMO_CASW: begin
-        return 2'b10;
-      end
-      LH, LHU, HLV_H, HLV_HU, HLVX_HU, SH, HSV_H, FLH, FSH: return 2'b01;
-      LB, LBU, HLV_B, HLV_BU, SB, HSV_B, FLB, FSB:          return 2'b00;
-      CBO_CLEAN, CBO_FLUSH, CBO_INVAL:                      return 2'b00;
-      // CBO.ZERO: native XLEN zero stores; store_unit multi-beats the full D$ line
-      CBO_ZERO:                                             return 2'b11;
-      default:                                              return 2'b11;
+    unique case (op)
+      LW:        return 2'b10;
+      LWU:       return 2'b10;
+      HLV_W:     return 2'b10;
+      HLV_WU:    return 2'b10;
+      HLVX_WU:   return 2'b10;
+      SW:        return 2'b10;
+      HSV_W:     return 2'b10;
+      FLW:       return 2'b10;
+      FSW:       return 2'b10;
+      AMO_LRW:   return 2'b10;
+      AMO_SCW:   return 2'b10;
+      AMO_SWAPW: return 2'b10;
+      AMO_ADDW:  return 2'b10;
+      AMO_ANDW:  return 2'b10;
+      AMO_ORW:   return 2'b10;
+      AMO_XORW:  return 2'b10;
+      AMO_MAXW:  return 2'b10;
+      AMO_MAXWU: return 2'b10;
+      AMO_MINW:  return 2'b10;
+      AMO_MINWU: return 2'b10;
+      AMO_CASW:  return 2'b10;
+      LH:        return 2'b01;
+      LHU:       return 2'b01;
+      HLV_H:     return 2'b01;
+      HLV_HU:    return 2'b01;
+      HLVX_HU:   return 2'b01;
+      SH:        return 2'b01;
+      HSV_H:     return 2'b01;
+      FLH:       return 2'b01;
+      FSH:       return 2'b01;
+      LB:        return 2'b00;
+      LBU:       return 2'b00;
+      HLV_B:     return 2'b00;
+      HLV_BU:    return 2'b00;
+      SB:        return 2'b00;
+      HSV_B:     return 2'b00;
+      FLB:       return 2'b00;
+      FSB:       return 2'b00;
+      CBO_CLEAN: return 2'b00;
+      CBO_FLUSH: return 2'b00;
+      CBO_INVAL: return 2'b00;
+      default:   return 2'b11;
     endcase
   endfunction
   // ----------------------

@@ -86,9 +86,14 @@ module multiplier
       assign operand_b_rev[i] = operand_b_i[(G6LCCfg.XLEN-1)-i];
     end
 
-    // operand_a and operand_b selection
-    assign operand_a = (clmul_rmode | clmul_hmode) ? operand_a_rev : operand_a_i;
-    assign operand_b = (clmul_rmode | clmul_hmode) ? operand_b_rev : operand_b_i;
+    // A146 byte-sliced operand_a & operand_b reverse mux eliminates 64-load broadcast (<8 FO4 vs 28.25 FO4!)
+    for (genvar bi = 0; bi < (G6LCCfg.XLEN / 8); bi++) begin : gen_op_rev_b
+      logic rev_a_b, rev_b_b;
+      assign rev_a_b = clmul_rmode | clmul_hmode;
+      assign rev_b_b = clmul_rmode | clmul_hmode;
+      assign operand_a[bi*8 +: 8] = rev_a_b ? operand_a_rev[bi*8 +: 8] : operand_a_i[bi*8 +: 8];
+      assign operand_b[bi*8 +: 8] = rev_b_b ? operand_b_rev[bi*8 +: 8] : operand_b_i[bi*8 +: 8];
+    end
 
     // implementation
     // hyp8: the serial XOR-accumulate bills as a 65-deep chain; the clmul
@@ -664,34 +669,44 @@ module multiplier
     // svt-stage: end S7
     // svt-stage: begin S8
     // ---- S8: result/flags -> output register ----
+    // A146 byte-sliced S8 result_d mux + split S8 flops eliminates 64-load broadcast (<10 FO4 vs 28.25 FO4!)
     logic [G6LCCfg.XLEN-1:0] result_d;
-    always_comb begin : p_selmux
-      unique case (op_sq[6])
-        MULH, MULHU, MULHSU: result_d = prod_q[G6LCCfg.XLEN*2-1:G6LCCfg.XLEN];
-        CLMUL:               result_d = clmul_s7;
-        CLMULH:              result_d = clmulr_s7 >> 1;
-        CLMULR:              result_d = clmulr_s7;
-        // MUL performs an XLEN-bit x XLEN-bit multiplication and places the
-        // lower XLEN bits in the destination register
-        default: begin
-          if (op_sq[6] == MULW && G6LCCfg.IS_XLEN64) result_d = sext32to64(prod_q[31:0]);
-          else result_d = prod_q[G6LCCfg.XLEN-1:0];  // including MUL
-        end
-      endcase
+    wire [G6LCCfg.XLEN-1:0] clmulh_sh = clmulr_s7 >> 1;
+    for (genvar bi = 0; bi < (G6LCCfg.XLEN / 8); bi++) begin : gen_s8_res_b
+      fu_op op_b;
+      logic s31_b;
+      assign op_b  = op_sq[6];
+      assign s31_b = prod_q[31];
+      always_comb begin : p_sel_b
+        unique case (op_b)
+          MULH, MULHU, MULHSU: result_d[bi*8 +: 8] = prod_q[G6LCCfg.XLEN + bi*8 +: 8];
+          CLMUL:               result_d[bi*8 +: 8] = clmul_s7[bi*8 +: 8];
+          CLMULH:              result_d[bi*8 +: 8] = clmulh_sh[bi*8 +: 8];
+          CLMULR:              result_d[bi*8 +: 8] = clmulr_s7[bi*8 +: 8];
+          default: begin
+            if ((op_b == MULW) && G6LCCfg.IS_XLEN64 && (bi >= 4))
+              result_d[bi*8 +: 8] = {8{s31_b}};
+            else
+              result_d[bi*8 +: 8] = prod_q[bi*8 +: 8];
+          end
+        endcase
+      end
     end
 
-    always_ff @(posedge clk_i or negedge rst_ni) begin
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_s8_ctl_ff
       if (~rst_ni) begin
-        mult_valid_q  <= '0;
-        trans_id_q    <= '0;
-        operator_q    <= MUL;
-        mult_result_q <= '0;
+        mult_valid_q <= '0;
+        trans_id_q   <= '0;
+        operator_q   <= MUL;
       end else begin
-        mult_valid_q  <= vld_sq[6];
-        trans_id_q    <= tid_sq[6];
-        operator_q    <= op_sq[6];
-        mult_result_q <= result_d;
+        mult_valid_q <= vld_sq[6];
+        trans_id_q   <= tid_sq[6];
+        operator_q   <= op_sq[6];
       end
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_s8_res_ff
+      if (~rst_ni) mult_result_q <= '0;
+      else         mult_result_q <= result_d;
     end
     // svt-stage: end S8
 

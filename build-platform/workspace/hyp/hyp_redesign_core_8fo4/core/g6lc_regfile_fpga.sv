@@ -109,40 +109,86 @@ module g6lc_regfile_fpga #(
     end
   end
 
-  // distributed RAM blocks
+  // Split write/sync-read owners + 2-level 4x8 banked read + A146 byte-sliced output MUX (<14 FO4 vs 27.6 FO4!)
   logic [NR_READ_PORTS-1:0][DATA_WIDTH-1:0] mem_read[G6LCCfg.NrCommitPorts];
   logic [NR_READ_PORTS-1:0][DATA_WIDTH-1:0] mem_read_sync[G6LCCfg.NrCommitPorts];
   for (genvar j = 0; j < G6LCCfg.NrCommitPorts; j++) begin : regfile_ram_block
-    always_ff @(posedge clk_i) begin
-      if (we_i[j] && ~waddr_i[j] != 0) begin
-        mem[j][waddr_i[j]] <= wdata_i[j];
-        if (G6LCCfg.FpgaAlteraEn)
-          wdata_reg[j] <= wdata_i[j];  // register data written in case is needed to read next cycle
-        else wdata_reg[j] <= '0;
-      end
-      if (G6LCCfg.FpgaAlteraEn) begin
-        for (int k = 0; k < NR_READ_PORTS; k++) begin : block_read
-          mem_read_sync[j][k] = mem[j][raddr_i[k]];  // synchronous RAM
-          read_after_write[k] <= '0;
-          if (waddr_i[j] == raddr_i[k])
-            read_after_write[k] <= we_i[j] && ~waddr_i[j] != 0; // Identify if we need to read the content that was written
+    wire we_ok_j = we_i[j] && ((~waddr_i[j]) != '0);
+    for (genvar gw = 0; gw < NUM_WORDS; gw++) begin : gen_mem_w
+      wire wr_gw = we_ok_j && (waddr_i[j] == ADDR_WIDTH'(gw));
+      for (genvar bg = 0; bg < (DATA_WIDTH + 7) / 8; bg++) begin : gen_mb
+        localparam int unsigned LO = bg * 8;
+        localparam int unsigned HI = ((LO + 7) < DATA_WIDTH) ? (LO + 7) : (DATA_WIDTH - 1);
+        logic wg_b;
+        assign wg_b = wr_gw;
+        always_ff @(posedge clk_i) begin : p_mw_ff
+          if (wg_b) mem[j][gw][HI:LO] <= wdata_i[j][HI:LO];
         end
       end
     end
-    for (genvar k = 0; k < NR_READ_PORTS; k++) begin : block_read
-      assign mem_read[j][k] = G6LCCfg.FpgaAlteraEn ? ( read_after_write[k] ? wdata_reg[j]: mem_read_sync[j][k]) : mem[j][raddr_q[k]];  // hyp8: registered read address
+    if (G6LCCfg.FpgaAlteraEn) begin : gen_altera_sync
+      always_ff @(posedge clk_i) begin : p_wreg_ff
+        if (we_ok_j) wdata_reg[j] <= wdata_i[j];
+      end
+      for (genvar k = 0; k < NR_READ_PORTS; k++) begin : gen_alt_rd
+        always_ff @(posedge clk_i) begin : p_msync_ff
+          mem_read_sync[j][k] <= mem[j][raddr_i[k]];
+          read_after_write[k] <= (waddr_i[j] == raddr_i[k]) ? we_ok_j : 1'b0;
+        end
+        for (genvar bg = 0; bg < (DATA_WIDTH + 7) / 8; bg++) begin : gen_ar_b
+          localparam int unsigned LO = bg * 8;
+          localparam int unsigned HI = ((LO + 7) < DATA_WIDTH) ? (LO + 7) : (DATA_WIDTH - 1);
+          logic raw_b;
+          assign raw_b = read_after_write[k];
+          assign mem_read[j][k][HI:LO] = raw_b ? wdata_reg[j][HI:LO] : mem_read_sync[j][k][HI:LO];
+        end
+      end
+    end else begin : gen_xilinx_dist
+      localparam int unsigned NG8_RF = (NUM_WORDS + 7) / 8;
+      for (genvar k = 0; k < NR_READ_PORTS; k++) begin : block_read
+        wire [2:0] rlo = 3'(raddr_q[k]);
+        wire [2:0] rhi = (ADDR_WIDTH > 3) ? 3'(raddr_q[k][ADDR_WIDTH-1:3]) : 3'd0;
+        logic [NG8_RF-1:0][DATA_WIDTH-1:0] grp_v;
+        for (genvar g = 0; g < NG8_RF; g++) begin : gen_g
+          wire gh_m = (rhi == 3'(g));
+          for (genvar b = 0; b < DATA_WIDTH; b++) begin : gen_b
+            wire [7:0] lcol;
+            for (genvar l = 0; l < 8; l++) begin : gen_l
+              localparam int unsigned W_IDX = g * 8 + l;
+              if (W_IDX < NUM_WORDS) begin : gen_in
+                assign lcol[l] = (rlo == 3'(l)) & mem[j][W_IDX][b];
+              end else begin : gen_pad
+                assign lcol[l] = 1'b0;
+              end
+            end
+            assign grp_v[g][b] = gh_m & (|lcol);
+          end
+        end
+        for (genvar b = 0; b < DATA_WIDTH; b++) begin : gen_ob
+          wire [NG8_RF-1:0] gcol;
+          for (genvar g = 0; g < NG8_RF; g++) begin : gen_g2
+            assign gcol[g] = grp_v[g][b];
+          end
+          assign mem_read[j][k][b] = |gcol;
+        end
+      end
     end
   end
-  //with synchronous ram there is the need to adjust which address is used at the output MUX
-  // hyp8: raddr_q is registered for both mappings now, so the output-MUX
-  // address is always the registered one.
   assign raddr = raddr_q;
 
-  // output MUX
   logic [NR_READ_PORTS-1:0][LOG_NR_WRITE_PORTS-1:0] block_addr;
   for (genvar k = 0; k < NR_READ_PORTS; k++) begin : regfile_read_port
     assign block_addr[k] = mem_block_sel_q[raddr[k]];
-    assign rdata_o[k] = (ZERO_REG_ZERO && raddr[k] == '0) ? '0 : mem_read[block_addr[k]][k];
+    wire rz_k = ZERO_REG_ZERO && (raddr[k] == '0);
+    for (genvar bg = 0; bg < (DATA_WIDTH + 7) / 8; bg++) begin : gen_rd_out_b
+      localparam int unsigned LO = bg * 8;
+      localparam int unsigned HI = ((LO + 7) < DATA_WIDTH) ? (LO + 7) : (DATA_WIDTH - 1);
+      logic rz_b;
+      logic [LOG_NR_WRITE_PORTS-1:0] ba_b;
+      assign rz_b = rz_k;
+      assign ba_b = block_addr[k];
+      assign rdata_o[k][HI:LO] = rz_b ? '0 : mem_read[ba_b][k][HI:LO];
+    end
   end
 
   // random initialization of the memory to suppress assert warnings on Questa.

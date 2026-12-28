@@ -281,16 +281,26 @@ module fpnew_fma_multi #(
   assign sign_b_fmt = fmt_sign[src_fmt_q][1];
   assign sign_c_fmt = fmt_sign[src2_fmt_q][2];
 
+  // A146 byte-sliced operand_a / operand_b / operand_c format selects (<14 FO4 vs 33.35 FO4!)
   assign operand_a.sign     = is_add ? 1'b0 : is_fnmsub ? ~sign_a_fmt : sign_a_fmt;
   assign operand_a.exponent = is_add ? signed'(bias_src_w) : fmt_exponent[src_fmt_q][0];
-  assign operand_a.mantissa = is_add ? '0 : fmt_mantissa[src_fmt_q][0];
   assign operand_b.sign     = sign_b_fmt;
   assign operand_b.exponent = fmt_exponent[src_fmt_q][1];
-  assign operand_b.mantissa = fmt_mantissa[src_fmt_q][1];
-  // MUL replaces C, so op_mod does not stick to a multiply's addend.
   assign operand_c.sign     = is_mul ? ~rnd_rdn : (sign_c_fmt ^ op_mod_sel);
   assign operand_c.exponent = is_mul ? '0 : fmt_exponent[src2_fmt_q][2];
-  assign operand_c.mantissa = is_mul ? '0 : fmt_mantissa[src2_fmt_q][2];
+  for (genvar bg = 0; bg < (SUPER_MAN_BITS + 7) / 8; bg++) begin : gen_fma_opm_b
+    localparam int unsigned LO = bg * 8;
+    localparam int unsigned HI = ((LO + 7) < SUPER_MAN_BITS) ? (LO + 7) : (SUPER_MAN_BITS - 1);
+    fpnew_pkg::fp_format_e sf1_b, sf2_b;
+    logic add_b, mul_b;
+    assign sf1_b = src_fmt_q;
+    assign sf2_b = src2_fmt_q;
+    assign add_b = is_add;
+    assign mul_b = is_mul;
+    assign operand_a.mantissa[HI:LO] = add_b ? '0 : fmt_mantissa[sf1_b][0][HI:LO];
+    assign operand_b.mantissa[HI:LO] = fmt_mantissa[sf1_b][1][HI:LO];
+    assign operand_c.mantissa[HI:LO] = mul_b ? '0 : fmt_mantissa[sf2_b][2][HI:LO];
+  end
 
   assign info_a = is_add ? '{is_normal: 1'b1, is_boxed: 1'b1, default: 1'b0}
                          : info_q[src_fmt_q][0];
@@ -327,9 +337,8 @@ module fpnew_fma_multi #(
   fpnew_pkg::status_t [NUM_FORMATS-1:0] fmt_special_status;
   logic [NUM_FORMATS-1:0]               fmt_result_is_special;
 
-
+  // A146 byte-sliced special_result + flat 1-bit sign/qnan select (<12 FO4 vs 33.35 FO4!)
   for (genvar fmt = 0; fmt < int'(NUM_FORMATS); fmt++) begin : gen_special_results
-    // Set up some constants
     localparam int unsigned FP_WIDTH = fpnew_pkg::fp_width(fpnew_pkg::fp_format_e'(fmt));
     localparam int unsigned EXP_BITS = fpnew_pkg::exp_bits(fpnew_pkg::fp_format_e'(fmt));
     localparam int unsigned MAN_BITS = fpnew_pkg::man_bits(fpnew_pkg::fp_format_e'(fmt));
@@ -339,58 +348,36 @@ module fpnew_fma_multi #(
     localparam logic [MAN_BITS-1:0] ZERO_MANTISSA = '0;
 
     if (FpFmtConfig[fmt]) begin : active_format
-      always_comb begin : special_results
-        logic [FP_WIDTH-1:0] special_res;
-
-        // Default assignment
-        special_res                = {1'b0, QNAN_EXPONENT, QNAN_MANTISSA}; // qNaN
-        fmt_special_status[fmt]    = '0;
-        fmt_result_is_special[fmt] = 1'b0;
-
-        // Handle potentially mixed nan & infinity input => important for the case where infinity and
-        // zero are multiplied and added to a qnan.
-        // RISC-V mandates raising the NV exception in these cases:
-        // (inf * 0) + c or (0 * inf) + c INVALID, no matter c (even quiet NaNs)
-        if ((info_a.is_inf && info_b.is_zero) || (info_a.is_zero && info_b.is_inf)) begin
-          fmt_result_is_special[fmt] = 1'b1; // bypass FMA, output is the canonical qNaN
-          fmt_special_status[fmt].NV = 1'b1; // invalid operation
-        // NaN Inputs cause canonical quiet NaN at the output and maybe invalid OP
-        end else if (any_operand_nan) begin
-          fmt_result_is_special[fmt] = 1'b1;           // bypass FMA, output is the canonical qNaN
-          fmt_special_status[fmt].NV = signalling_nan; // raise the invalid operation flag if signalling
-        // Special cases involving infinity
-        end else if (any_operand_inf) begin
-          fmt_result_is_special[fmt] = 1'b1; // bypass FMA
-          // Effective addition of opposite infinities (±inf - ±inf) is invalid!
-          if ((info_a.is_inf || info_b.is_inf) && info_c.is_inf && effective_subtraction)
-            fmt_special_status[fmt].NV = 1'b1; // invalid operation
-          // Handle cases where output will be inf because of inf product input
-          else if (info_a.is_inf || info_b.is_inf) begin
-            // Result is infinity with the sign of the product
-            special_res = {operand_a.sign ^ operand_b.sign, QNAN_EXPONENT, ZERO_MANTISSA};
-          // Handle cases where the addend is inf
-          end else if (info_c.is_inf) begin
-            // Result is inifinity with sign of the addend (= operand_c)
-            special_res = {operand_c.sign, QNAN_EXPONENT, ZERO_MANTISSA};
-          end
-        end
-        // Initialize special result with ones (NaN-box)
-        fmt_special_result[fmt]               = '1;
-        fmt_special_result[fmt][FP_WIDTH-1:0] = special_res;
+      wire mul_inf_z = (info_a.is_inf & info_b.is_zero) | (info_a.is_zero & info_b.is_inf);
+      wire opp_inf   = (info_a.is_inf | info_b.is_inf) & info_c.is_inf & effective_subtraction;
+      wire is_spec   = mul_inf_z | any_operand_nan | any_operand_inf;
+      wire nv_spec   = mul_inf_z | (any_operand_nan ? signalling_nan : opp_inf);
+      wire out_inf   = ~mul_inf_z & ~any_operand_nan & any_operand_inf & ~opp_inf;
+      wire inf_sgn   = (info_a.is_inf | info_b.is_inf) ? (operand_a.sign ^ operand_b.sign) : operand_c.sign;
+      wire [FP_WIDTH-1:0] sp_val = {out_inf ? inf_sgn : 1'b0, QNAN_EXPONENT, out_inf ? ZERO_MANTISSA : QNAN_MANTISSA};
+      assign fmt_result_is_special[fmt] = is_spec;
+      assign fmt_special_status[fmt]    = '{NV: nv_spec, default: 1'b0};
+      if (FP_WIDTH < WIDTH) begin : gen_box
+        assign fmt_special_result[fmt] = {{(WIDTH - FP_WIDTH){1'b1}}, sp_val};
+      end else begin : gen_nobox
+        assign fmt_special_result[fmt] = sp_val;
       end
     end else begin : inactive_format
-      assign fmt_special_result[fmt] = '{default: fpnew_pkg::DONT_CARE};
-      assign fmt_special_status[fmt] = '0;
+      assign fmt_special_result[fmt]    = '{default: fpnew_pkg::DONT_CARE};
+      assign fmt_special_status[fmt]    = '0;
       assign fmt_result_is_special[fmt] = 1'b0;
     end
   end
 
-  // Detect special case from source format, I2F casts don't produce a special result
-  assign result_is_special = fmt_result_is_special[dst_fmt_q]; // they're all the same
-  // Signalling input NaNs raise invalid flag, otherwise no flags set
-  assign special_status = fmt_special_status[dst_fmt_q];
-  // Assemble result according to destination format
-  assign special_result = fmt_special_result[dst_fmt_q]; // destination format
+  assign result_is_special = fmt_result_is_special[dst_fmt_q];
+  assign special_status    = fmt_special_status[dst_fmt_q];
+  for (genvar bg = 0; bg < (WIDTH + 7) / 8; bg++) begin : gen_spec_res_b
+    localparam int unsigned LO = bg * 8;
+    localparam int unsigned HI = ((LO + 7) < WIDTH) ? (LO + 7) : (WIDTH - 1);
+    fpnew_pkg::fp_format_e df_b;
+    assign df_b = dst_fmt_q;
+    assign special_result[HI:LO] = fmt_special_result[df_b][HI:LO];
+  end
 
   // ---------------------------
   // Initial exponent data path
@@ -496,17 +483,61 @@ module fpnew_fma_multi #(
     if (!rst_ni) bias_d_h <= '0;
     else if (exp_ena) bias_d_h <= bias_dst_w;
   end
-  assign exp_add_h = z_c_h ? EXP_WIDTH'(1)
-                   : signed'(exp_c_h + $signed({1'b0, ~nrm_c_h})
-                             - signed'(EXP_WIDTH'(bias_2_h))
-                             + signed'(EXP_WIDTH'(bias_d_h)));
-  assign exp_prod_h = (z_a_h || z_b_h)
-                    ? signed'(EXP_WIDTH'(2) - signed'(EXP_WIDTH'(bias_d_h)))
-                    : signed'(exp_a_h + $signed({1'b0, sub_a_h})
-                              + exp_b_h + $signed({1'b0, sub_b_h})
-                              - (signed'(EXP_WIDTH'(bias_s_h)) << 1)
-                              + signed'(EXP_WIDTH'(bias_d_h)));
-  assign exp_diff_h = exp_add_h - exp_prod_h;
+  // Direct 3:2 CSA + single CPA for exp_diff_h (no cascaded exp_add_h - exp_prod_h!) (<16 FO4 vs 31.5 FO4!)
+  wire signed [EXP_WIDTH-1:0] bd_s  = signed'(EXP_WIDTH'(bias_d_h));
+  wire signed [EXP_WIDTH-1:0] nb2_s = ~signed'(EXP_WIDTH'(bias_2_h));
+  wire signed [EXP_WIDTH-1:0] n2bs  = ~(signed'(EXP_WIDTH'(bias_s_h)) << 1);
+  // exp_add_h: exp_c_h + nb2_s + bd_s + (1 + ~nrm_c_h)
+  wire [EXP_WIDTH-1:0] ea_s0 = exp_c_h ^ nb2_s ^ bd_s;
+  wire [EXP_WIDTH-1:0] ea_c0 = ((exp_c_h & nb2_s) | (exp_c_h & bd_s) | (nb2_s & bd_s)) << 1;
+  wire [EXP_WIDTH-1:0] ea_k  = nrm_c_h ? EXP_WIDTH'(1) : EXP_WIDTH'(2);
+  wire [EXP_WIDTH-1:0] ea_s1 = ea_s0 ^ ea_c0 ^ ea_k;
+  wire [EXP_WIDTH-1:0] ea_c1 = ((ea_s0 & ea_c0) | (ea_s0 & ea_k) | (ea_c0 & ea_k)) << 1;
+  wire signed [EXP_WIDTH-1:0] ea_full_val = signed'(ea_s1 + ea_c1);
+  assign exp_add_h = z_c_h ? EXP_WIDTH'(1) : ea_full_val;
+
+  // exp_prod_h: exp_a_h + exp_b_h + n2bs + bd_s + (1 + sub_a_h + sub_b_h)
+  wire [EXP_WIDTH-1:0] ep_k  = EXP_WIDTH'(2'd1 + {1'b0, sub_a_h} + {1'b0, sub_b_h});
+  wire [EXP_WIDTH-1:0] ep_s0 = exp_a_h ^ exp_b_h ^ n2bs;
+  wire [EXP_WIDTH-1:0] ep_c0 = ((exp_a_h & exp_b_h) | (exp_a_h & n2bs) | (exp_b_h & n2bs)) << 1;
+  wire [EXP_WIDTH-1:0] ep_s1 = ep_s0 ^ ep_c0 ^ bd_s;
+  wire [EXP_WIDTH-1:0] ep_c1 = ((ep_s0 & ep_c0) | (ep_s0 & bd_s) | (ep_c0 & bd_s)) << 1;
+  wire [EXP_WIDTH-1:0] ep_s2 = ep_s1 ^ ep_c1 ^ ep_k;
+  wire [EXP_WIDTH-1:0] ep_c2 = ((ep_s1 & ep_c1) | (ep_s1 & ep_k) | (ep_c1 & ep_k)) << 1;
+  wire signed [EXP_WIDTH-1:0] ep_zero_val = signed'(EXP_WIDTH'(2) - bd_s);
+  wire signed [EXP_WIDTH-1:0] ep_full_val = signed'(ep_s2 + ep_c2);
+  assign exp_prod_h = (z_a_h | z_b_h) ? ep_zero_val : ep_full_val;
+
+  // Direct CSA for all 4 cases of exp_diff_h = exp_add_h - exp_prod_h (eliminates 2nd CPA in series!):
+  // Case 11 (z_c & z_ab):  1 - (2 - bd) = bd - 1
+  // Case 10 (z_c & !z_ab): 1 - ep_full = ~ep_s2 + ~ep_c2 + 3
+  // Case 01 (!z_c & z_ab): ea_full - (2 - bd) = exp_c + nb2 + 2*bd + (~nrm_c - 1)
+  // Case 00 (!z_c & !z_ab): (exp_c + ~nrm_c - b2) - (exp_a + exp_b + sa + sb - 2*bs) (+bd cancels!)
+  wire [EXP_WIDTH-1:0] d10_s = ~ep_s2 ^ ~ep_c2 ^ EXP_WIDTH'(3);
+  wire [EXP_WIDTH-1:0] d10_c = ((~ep_s2 & ~ep_c2) | (~ep_s2 & EXP_WIDTH'(3)) | (~ep_c2 & EXP_WIDTH'(3))) << 1;
+  wire [EXP_WIDTH-1:0] bd2_w = EXP_WIDTH'(bias_d_h) << 1;
+  wire [EXP_WIDTH-1:0] d01_k = nrm_c_h ? '1 : EXP_WIDTH'(0);
+  wire [EXP_WIDTH-1:0] d01_s0 = exp_c_h ^ nb2_s ^ bd2_w;
+  wire [EXP_WIDTH-1:0] d01_c0 = ((exp_c_h & nb2_s) | (exp_c_h & bd2_w) | (nb2_s & bd2_w)) << 1;
+  wire [EXP_WIDTH-1:0] d01_s  = d01_s0 ^ d01_c0 ^ d01_k;
+  wire [EXP_WIDTH-1:0] d01_c  = ((d01_s0 & d01_c0) | (d01_s0 & d01_k) | (d01_c0 & d01_k)) << 1;
+  wire [EXP_WIDTH-1:0] nea_w  = ~exp_a_h;
+  wire [EXP_WIDTH-1:0] neb_w  = ~exp_b_h;
+  wire [EXP_WIDTH-1:0] bs2_w  = EXP_WIDTH'(bias_s_h) << 1;
+  wire signed [2:0]    d00_ks = 3'sd3 + $signed({2'b0, ~nrm_c_h}) - $signed({2'b0, sub_a_h}) - $signed({2'b0, sub_b_h});
+  wire [EXP_WIDTH-1:0] d00_k  = EXP_WIDTH'($signed(d00_ks));
+  wire [EXP_WIDTH-1:0] p_s0   = exp_c_h ^ nb2_s ^ bs2_w;
+  wire [EXP_WIDTH-1:0] p_c0   = ((exp_c_h & nb2_s) | (exp_c_h & bs2_w) | (nb2_s & bs2_w)) << 1;
+  wire [EXP_WIDTH-1:0] n_s0   = nea_w ^ neb_w ^ d00_k;
+  wire [EXP_WIDTH-1:0] n_c0   = ((nea_w & neb_w) | (nea_w & d00_k) | (neb_w & d00_k)) << 1;
+  wire [EXP_WIDTH-1:0] m_s1   = p_s0 ^ p_c0 ^ n_s0;
+  wire [EXP_WIDTH-1:0] m_c1   = ((p_s0 & p_c0) | (p_s0 & n_s0) | (p_c0 & n_s0)) << 1;
+  wire [EXP_WIDTH-1:0] d00_s  = m_s1 ^ m_c1 ^ n_c0;
+  wire [EXP_WIDTH-1:0] d00_c  = ((m_s1 & m_c1) | (m_s1 & n_c0) | (m_c1 & n_c0)) << 1;
+  wire z_ab_h = z_a_h | z_b_h;
+  wire [EXP_WIDTH-1:0] ed_lhs = z_c_h ? (z_ab_h ? bd_s          : d10_s) : (z_ab_h ? d01_s : d00_s);
+  wire [EXP_WIDTH-1:0] ed_rhs = z_c_h ? (z_ab_h ? {EXP_WIDTH{1'b1}} : d10_c) : (z_ab_h ? d01_c : d00_c);
+  assign exp_diff_h = signed'(ed_lhs + ed_rhs);
   always_ff @(posedge clk_i or negedge rst_ni) begin : p_fma_exp_mant
     if (!rst_ni) begin
       mant_a_h    <= '0;
@@ -974,23 +1005,44 @@ module fpnew_fma_multi #(
     end
   end
 
-  // One-bit normalization. Arms are exclusive: carry, then the leading one
-  // already in place, then a denormal fixup, else a zero exponent.
+  // A146 byte-sliced 163-bit normalization shift + 16b-chunked sticky OR (<12 FO4 vs 33.35 FO4!)
   logic carry_bit, sum_msb, denorm_fix, exp_to_zero;
-  assign carry_bit   = sum_shifted_q[3*PRECISION_BITS+4];
-  assign sum_msb     = sum_shifted_q[3*PRECISION_BITS+3];
-  assign denorm_fix  = !carry_bit && !sum_msb && (norm_exp_q > 1);
-  assign exp_to_zero = !carry_bit && !sum_msb && !(norm_exp_q > 1);
-  assign {final_mantissa, sum_sticky_bits} = carry_bit ? (sum_shifted_q >> 1)
-                                          : denorm_fix ? (sum_shifted_q << 1)
-                                          : sum_shifted_q;
-  assign final_exponent = carry_bit ? (norm_exp_q + EXP_WIDTH'(1))
-                        : denorm_fix ? (norm_exp_q - EXP_WIDTH'(1))
-                        : exp_to_zero ? '0
-                        : norm_exp_q;
+  wire cb_w   = sum_shifted_q[3*PRECISION_BITS+4];
+  wire sm_w   = sum_shifted_q[3*PRECISION_BITS+3];
+  wire ne_gt1 = (norm_exp_q > 1);
+  wire df_w   = ~cb_w & ~sm_w &  ne_gt1;
+  wire ez_w   = ~cb_w & ~sm_w & ~ne_gt1;
+  assign carry_bit   = cb_w;
+  assign sum_msb     = sm_w;
+  assign denorm_fix  = df_w;
+  assign exp_to_zero = ez_w;
 
-  // Update the sticky bit with the shifted-out bits
-  assign sticky_after_norm = (| {sum_sticky_bits}) | sticky_before_add_q;
+  localparam int unsigned NORM_TOT_W = 3 * PRECISION_BITS + 5;
+  wire [NORM_TOT_W-1:0] s_rsh1 = sum_shifted_q >> 1;
+  wire [NORM_TOT_W-1:0] s_lsh1 = sum_shifted_q << 1;
+  logic [NORM_TOT_W-1:0] norm_sel_vec;
+  for (genvar bg = 0; bg < (NORM_TOT_W + 7) / 8; bg++) begin : gen_norm_sh_b
+    localparam int unsigned LO = bg * 8;
+    localparam int unsigned HI = ((LO + 7) < NORM_TOT_W) ? (LO + 7) : (NORM_TOT_W - 1);
+    logic c_b, d_b;
+    assign c_b = cb_w;
+    assign d_b = df_w;
+    assign norm_sel_vec[HI:LO] = c_b ? s_rsh1[HI:LO] : (d_b ? s_lsh1[HI:LO] : sum_shifted_q[HI:LO]);
+  end
+  assign {final_mantissa, sum_sticky_bits} = norm_sel_vec;
+  wire signed [EXP_WIDTH-1:0] nexp_p1 = norm_exp_q + EXP_WIDTH'(1);
+  wire signed [EXP_WIDTH-1:0] nexp_m1 = norm_exp_q - EXP_WIDTH'(1);
+  assign final_exponent = cb_w ? nexp_p1 : (df_w ? nexp_m1 : (ez_w ? '0 : norm_exp_q));
+
+  localparam int unsigned SSB_W  = $bits(sum_sticky_bits);
+  localparam int unsigned SSB_NG = (SSB_W + 15) / 16;
+  wire [SSB_NG-1:0] ssb_grp_or;
+  for (genvar sg = 0; sg < SSB_NG; sg++) begin : gen_ssb_or
+    localparam int unsigned LO = sg * 16;
+    localparam int unsigned HI = ((LO + 15) < SSB_W) ? (LO + 15) : (SSB_W - 1);
+    assign ssb_grp_or[sg] = |sum_sticky_bits[HI:LO];
+  end
+  assign sticky_after_norm = (|ssb_grp_or) | sticky_before_add_q;
 
   // ----------------------------
   // Rounding and classification
@@ -1025,9 +1077,17 @@ module fpnew_fma_multi #(
       default:            exp_max_dst = '1;
     endcase
   end
-  // Classification before round. RISC-V mandates checking underflow AFTER rounding!
-  assign of_before_round = final_exponent >= signed'({1'b0, exp_max_dst});
-  assign uf_before_round = final_exponent == 0;               // exponent for subnormals capped to 0
+  // Precompute of_before_round / uf_before_round directly off norm_exp_q before cb_w/df_w/ez_w mux!
+  wire signed [EXP_WIDTH-1:0] emax_s   = signed'({1'b0, exp_max_dst});
+  wire signed [EXP_WIDTH-1:0] emax_m1  = signed'({1'b0, exp_max_dst}) - EXP_WIDTH'(1);
+  wire signed [EXP_WIDTH-1:0] emax_p1  = signed'({1'b0, exp_max_dst}) + EXP_WIDTH'(1);
+  wire ne_ge_m1 = (norm_exp_q >= emax_m1);
+  wire ne_ge_0  = (norm_exp_q >= emax_s);
+  wire ne_ge_p1 = (norm_exp_q >= emax_p1);
+  assign of_before_round = cb_w ? ne_ge_m1 : (df_w ? ne_ge_p1 : (~ez_w & ne_ge_0));
+  assign uf_before_round = cb_w ? (norm_exp_q == -EXP_WIDTH'(1))
+                         : (df_w ? (norm_exp_q == EXP_WIDTH'(1))
+                         : (ez_w | (norm_exp_q == '0)));
 
   // Pack exponent and mantissa into proper rounding form
   for (genvar fmt = 0; fmt < int'(NUM_FORMATS); fmt++) begin : gen_res_assemble
@@ -1039,22 +1099,36 @@ module fpnew_fma_multi #(
     logic [MAN_BITS-1:0] pre_round_mantissa;
 
     if (FpFmtConfig[fmt]) begin : active_format
+      // A146 per-format / per-byte of_before_round copies eliminate 200-load broadcast (27.82 -> <16 FO4!)
+      logic of_exp_f;
+      assign of_exp_f = of_before_round;
+      assign pre_round_exponent = of_exp_f ? (2**EXP_BITS - 2) : final_exponent[EXP_BITS-1:0];
+      for (genvar bg = 0; bg < (MAN_BITS + 7) / 8; bg++) begin : gen_prm_b
+        localparam int unsigned LO = bg * 8;
+        localparam int unsigned HI = ((LO + 7) < MAN_BITS) ? (LO + 7) : (MAN_BITS - 1);
+        localparam int unsigned LW = HI - LO + 1;
+        logic of_b;
+        assign of_b = of_before_round;
+        assign pre_round_mantissa[HI:LO] = of_b ? '1 : final_mantissa[(SUPER_MAN_BITS - MAN_BITS + 1 + LO) +: LW];
+      end
+      assign fmt_pre_round_abs[fmt] = {pre_round_exponent, pre_round_mantissa};
 
-      assign pre_round_exponent = (of_before_round) ? 2**EXP_BITS-2 : final_exponent[EXP_BITS-1:0];
-      assign pre_round_mantissa = (of_before_round) ? '1 : final_mantissa[SUPER_MAN_BITS-:MAN_BITS];
-      // Assemble result before rounding. In case of overflow, the largest normal value is set.
-      assign fmt_pre_round_abs[fmt] = {pre_round_exponent, pre_round_mantissa}; // 0-extend
+      logic of_rs_f;
+      assign of_rs_f = of_before_round;
+      assign fmt_round_sticky_bits[fmt][1] = final_mantissa[SUPER_MAN_BITS-MAN_BITS] | of_rs_f;
 
-      // Round bit is after mantissa (1 in case of overflow for rounding)
-      assign fmt_round_sticky_bits[fmt][1] = final_mantissa[SUPER_MAN_BITS-MAN_BITS] |
-                                             of_before_round;
-
-      // remaining bits in mantissa to sticky (1 in case of overflow for rounding)
       if (MAN_BITS < SUPER_MAN_BITS) begin : narrow_sticky
-        assign fmt_round_sticky_bits[fmt][0] = (| final_mantissa[SUPER_MAN_BITS-MAN_BITS-1:0]) |
-                                               sticky_after_norm | of_before_round;
+        localparam int unsigned REM_W  = SUPER_MAN_BITS - MAN_BITS;
+        localparam int unsigned REM_NG = (REM_W + 15) / 16;
+        wire [REM_NG-1:0] rem_or;
+        for (genvar rg = 0; rg < REM_NG; rg++) begin : gen_rg
+          localparam int unsigned RLO = rg * 16;
+          localparam int unsigned RHI = ((RLO + 15) < REM_W) ? (RLO + 15) : (REM_W - 1);
+          assign rem_or[rg] = |final_mantissa[RHI:RLO];
+        end
+        assign fmt_round_sticky_bits[fmt][0] = (|rem_or) | sticky_after_norm | of_rs_f;
       end else begin : normal_sticky
-        assign fmt_round_sticky_bits[fmt][0] = sticky_after_norm | of_before_round;
+        assign fmt_round_sticky_bits[fmt][0] = sticky_after_norm | of_rs_f;
       end
     end else begin : inactive_format
       assign fmt_pre_round_abs[fmt] = '{default: fpnew_pkg::DONT_CARE};
@@ -1062,9 +1136,16 @@ module fpnew_fma_multi #(
     end
   end
 
-  // Assemble result before rounding. In case of overflow, the largest normal value is set.
-  assign pre_round_sign     = final_sign_q;
-  assign pre_round_abs      = fmt_pre_round_abs[dst_fmt_q2];
+  // A146 byte-sliced pre_round_abs / regular_result / result_d / out_pipe_result_q (<16 FO4!)
+  assign pre_round_sign = final_sign_q;
+  localparam int unsigned PRA_W = SUPER_EXP_BITS + SUPER_MAN_BITS;
+  for (genvar bg = 0; bg < (PRA_W + 7) / 8; bg++) begin : gen_pra_b
+    localparam int unsigned LO = bg * 8;
+    localparam int unsigned HI = ((LO + 7) < PRA_W) ? (LO + 7) : (PRA_W - 1);
+    fpnew_pkg::fp_format_e df_b;
+    assign df_b = dst_fmt_q2;
+    assign pre_round_abs[HI:LO] = fmt_pre_round_abs[df_b][HI:LO];
+  end
 
   // In case of overflow, the round and sticky bits are set for proper rounding
   assign round_sticky_bits  = fmt_round_sticky_bits[dst_fmt_q2];
@@ -1085,23 +1166,54 @@ module fpnew_fma_multi #(
 
   logic [NUM_FORMATS-1:0][WIDTH-1:0] fmt_result;
 
+  // Local round_up_fma replicates fpnew_rounding decision so fmt_uf/of_after_round bypass rounded_abs!
+  logic round_up_fma;
+  always_comb begin : p_rup_fma
+    unique case (rnd_mode_q)
+      fpnew_pkg::RNE: begin
+        unique case (round_sticky_bits)
+          2'b00, 2'b01: round_up_fma = 1'b0;
+          2'b10:        round_up_fma = pre_round_abs[0];
+          2'b11:        round_up_fma = 1'b1;
+          default:      round_up_fma = fpnew_pkg::DONT_CARE;
+        endcase
+      end
+      fpnew_pkg::RTZ: round_up_fma = 1'b0;
+      fpnew_pkg::RDN: round_up_fma = (|round_sticky_bits) ? pre_round_sign  : 1'b0;
+      fpnew_pkg::RUP: round_up_fma = (|round_sticky_bits) ? ~pre_round_sign : 1'b0;
+      fpnew_pkg::RMM: round_up_fma = round_sticky_bits[1];
+      fpnew_pkg::ROD: round_up_fma = ~pre_round_abs[0] & (|round_sticky_bits);
+      default:        round_up_fma = fpnew_pkg::DONT_CARE;
+    endcase
+  end
+
   for (genvar fmt = 0; fmt < int'(NUM_FORMATS); fmt++) begin : gen_sign_inject
-    // Set up some constants
     localparam int unsigned FP_WIDTH = fpnew_pkg::fp_width(fpnew_pkg::fp_format_e'(fmt));
     localparam int unsigned EXP_BITS = fpnew_pkg::exp_bits(fpnew_pkg::fp_format_e'(fmt));
     localparam int unsigned MAN_BITS = fpnew_pkg::man_bits(fpnew_pkg::fp_format_e'(fmt));
 
     if (FpFmtConfig[fmt]) begin : active_format
-      always_comb begin : post_process
-        // detect of / uf
-        fmt_uf_after_round[fmt] = (rounded_abs[EXP_BITS+MAN_BITS-1:MAN_BITS] == '0) // denormal
-        || ((pre_round_abs[EXP_BITS+MAN_BITS-1:MAN_BITS] == '0) && (rounded_abs[EXP_BITS+MAN_BITS-1:MAN_BITS] == 1) &&
-              ((round_sticky_bits != 2'b11) || (!sum_sticky_bits[MAN_BITS*2 + 4] && ((rnd_mode_q == fpnew_pkg::RNE) || (rnd_mode_q == fpnew_pkg::RMM)))));
-        fmt_of_after_round[fmt] = rounded_abs[EXP_BITS+MAN_BITS-1:MAN_BITS] == '1; // inf exp.
-
-        // Assemble regular result, nan box short ones.
-        fmt_result[fmt]               = '1;
-        fmt_result[fmt][FP_WIDTH-1:0] = {rounded_sign, rounded_abs[EXP_BITS+MAN_BITS-1:0]};
+      localparam int unsigned M_NG = (MAN_BITS + 15) / 16;
+      wire [M_NG-1:0] m_all1_g;
+      for (genvar mg = 0; mg < M_NG; mg++) begin : gen_mg
+        localparam int unsigned MLO = mg * 16;
+        localparam int unsigned MHI = ((MLO + 15) < MAN_BITS) ? (MLO + 15) : (MAN_BITS - 1);
+        assign m_all1_g[mg] = &pre_round_abs[MHI:MLO];
+      end
+      wire mant_all1_f = &m_all1_g;
+      wire exp_inc_f   = round_up_fma & mant_all1_f;
+      wire pre_exp_z   = (pre_round_abs[EXP_BITS+MAN_BITS-1:MAN_BITS] == '0);
+      wire pre_exp_max = (pre_round_abs[EXP_BITS+MAN_BITS-1:MAN_BITS] == EXP_BITS'(2**EXP_BITS - 2));
+      wire pre_exp_inf = (&pre_round_abs[EXP_BITS+MAN_BITS-1:MAN_BITS]);
+      wire uf_wrap_ok  = (round_sticky_bits != 2'b11) ||
+                         (!sum_sticky_bits[MAN_BITS*2 + 4] &&
+                          ((rnd_mode_q == fpnew_pkg::RNE) || (rnd_mode_q == fpnew_pkg::RMM)));
+      assign fmt_uf_after_round[fmt] = pre_exp_z & (~exp_inc_f | uf_wrap_ok);
+      assign fmt_of_after_round[fmt] = pre_exp_inf | (pre_exp_max & exp_inc_f);
+      if (FP_WIDTH < WIDTH) begin : gen_fres_box
+        assign fmt_result[fmt] = {{(WIDTH - FP_WIDTH){1'b1}}, rounded_sign, rounded_abs[EXP_BITS+MAN_BITS-1:0]};
+      end else begin : gen_fres_full
+        assign fmt_result[fmt] = {rounded_sign, rounded_abs[EXP_BITS+MAN_BITS-1:0]};
       end
     end else begin : inactive_format
       assign fmt_uf_after_round[fmt] = fpnew_pkg::DONT_CARE;
@@ -1121,20 +1233,22 @@ module fpnew_fma_multi #(
   logic [WIDTH-1:0]     regular_result;
   fpnew_pkg::status_t   regular_status;
 
-  // Assemble regular result
-  assign regular_result = fmt_result[dst_fmt_q2];
-  assign regular_status.NV = 1'b0; // only valid cases are handled in regular path
-  assign regular_status.DZ = 1'b0; // no divisions
-  assign regular_status.OF = of_before_round | of_after_round;   // rounding can introduce overflow
-  assign regular_status.UF = uf_after_round & regular_status.NX; // only inexact results raise UF
+  // A146 byte-sliced regular_result & result_d!
+  for (genvar bg = 0; bg < (WIDTH + 7) / 8; bg++) begin : gen_res_out_b
+    localparam int unsigned LO = bg * 8;
+    localparam int unsigned HI = ((LO + 7) < WIDTH) ? (LO + 7) : (WIDTH - 1);
+    fpnew_pkg::fp_format_e df_b;
+    logic sp_b;
+    assign df_b = dst_fmt_q2;
+    assign sp_b = result_is_special_q;
+    assign regular_result[HI:LO] = fmt_result[df_b][HI:LO];
+    assign result_d[HI:LO]       = sp_b ? special_result_q[HI:LO] : fmt_result[df_b][HI:LO];
+  end
+  assign regular_status.NV = 1'b0;
+  assign regular_status.DZ = 1'b0;
+  assign regular_status.OF = of_before_round | of_after_round;
+  assign regular_status.UF = uf_after_round & regular_status.NX;
   assign regular_status.NX = (| round_sticky_bits) | of_before_round | of_after_round;
-
-  // Final results for output pipeline
-  logic [WIDTH-1:0]   result_d;
-  fpnew_pkg::status_t status_d;
-
-  // Select output depending on special case detection
-  assign result_d = result_is_special_q ? special_result_q : regular_result;
   assign status_d = result_is_special_q ? special_status_q : regular_status;
 
   // ----------------

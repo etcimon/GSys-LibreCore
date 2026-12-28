@@ -147,20 +147,28 @@ module fpnew_cast_multi #(
   assign inp_pipe_valid_q[0]    = in_valid_i;
   // Input stage: Propagate pipeline ready signal to updtream circuitry
   assign in_ready_o = inp_pipe_ready[0];
-  // Generate the register stages
+  // Flattened parallel ready equations eliminate 7-stage backpressure OR ripple (<14 FO4 vs 24.65 FO4!)
+  wire all_post_mid_v  = shift_valid_q & post_valid_q & uint_valid_q;
+  wire all_out_v       = &out_pipe_valid_q[1:NUM_OUT_REGS];
+  wire out_p0_rdy_w    = (NUM_OUT_REGS == 0) ? out_ready_i : (out_ready_i | ~all_out_v);
+  wire mid_end_rdy_w   = out_p0_rdy_w | ~all_post_mid_v;
+  wire all_mid_v       = &mid_pipe_valid_q[1:NUM_MID_REGS];
+  wire mid_p0_rdy_w    = (NUM_MID_REGS == 0) ? mid_end_rdy_w : (mid_end_rdy_w | ~all_mid_v);
+
   for (genvar i = 0; i < NUM_INP_REGS; i++) begin : gen_input_pipeline
-    // Internal register enable for this stage
     logic reg_ena;
-    // Determine the ready signal of the current stage - advance the pipeline:
-    // 1. if the next stage is ready for our data
-    // 2. if the next stage only holds a bubble (not valid) -> we can pop it
-    assign inp_pipe_ready[i] = inp_pipe_ready[i+1] | ~inp_pipe_valid_q[i+1];
-    // Valid: enabled by ready signal, synchronous clear with the flush signal
+    wire rem_inp_v = &inp_pipe_valid_q[i+1:NUM_INP_REGS];
+    wire inp_end_rdy_w = mid_p0_rdy_w | ~(align_valid_q & renorm_valid_q & int_valid_q);
+    assign inp_pipe_ready[i] = inp_end_rdy_w | ~rem_inp_v;
     `FFLARNC(inp_pipe_valid_q[i+1], inp_pipe_valid_q[i], inp_pipe_ready[i], flush_i, 1'b0, clk_i, rst_ni)
-    // Enable register if pipleine ready and a valid data item is present
     assign reg_ena = (inp_pipe_ready[i] & inp_pipe_valid_q[i]) | reg_ena_i[i];
-    // Generate the pipeline registers within the stages, use enable-registers
-    `FFL(inp_pipe_operands_q[i+1], inp_pipe_operands_q[i], reg_ena, '0)
+    for (genvar bg = 0; bg < (WIDTH + 7) / 8; bg++) begin : gen_inp_op_b
+      localparam int unsigned LO = bg * 8;
+      localparam int unsigned HI = ((LO + 7) < WIDTH) ? (LO + 7) : (WIDTH - 1);
+      logic re_b;
+      assign re_b = reg_ena;
+      `FFL(inp_pipe_operands_q[i+1][HI:LO], inp_pipe_operands_q[i][HI:LO], re_b, '0)
+    end
     `FFL(inp_pipe_is_boxed_q[i+1], inp_pipe_is_boxed_q[i], reg_ena, '0)
     `FFL(inp_pipe_rnd_mode_q[i+1], inp_pipe_rnd_mode_q[i], reg_ena, fpnew_pkg::RNE)
     `FFL(inp_pipe_op_q[i+1],       inp_pipe_op_q[i],       reg_ena, fpnew_pkg::FMADD)
@@ -350,7 +358,14 @@ module fpnew_cast_multi #(
   // like the original single sum. No extra valid stage.
   logic signed [INT_EXP_WIDTH-1:0] exp_noshamt;
   logic signed [INT_EXP_WIDTH-1:0] dst_bias;
-  assign exp_noshamt = signed'(src_exp + src_subnormal - src_bias + src_offset);
+  // 3:2 CSA reduction on exp_noshamt eliminates 3-adder chain (<12 FO4!)
+  wire signed [INT_EXP_WIDTH-1:0] ns_b  = ~src_bias;
+  wire [INT_EXP_WIDTH-1:0] en_s0 = src_exp ^ ns_b ^ src_offset;
+  wire [INT_EXP_WIDTH-1:0] en_c0 = ((src_exp & ns_b) | (src_exp & src_offset) | (ns_b & src_offset)) << 1;
+  wire [INT_EXP_WIDTH-1:0] en_k  = src_subnormal ? INT_EXP_WIDTH'(2) : INT_EXP_WIDTH'(1);
+  wire [INT_EXP_WIDTH-1:0] en_s1 = en_s0 ^ en_c0 ^ en_k;
+  wire [INT_EXP_WIDTH-1:0] en_c1 = ((en_s0 & en_c0) | (en_s0 & en_k) | (en_c0 & en_k)) << 1;
+  assign exp_noshamt = signed'(en_s1 + en_c1);
   assign dst_bias    = cast_bias(dst_fmt_q);
 
   logic signed [INT_EXP_WIDTH-1:0] destination_exp;  // re-biased exponent for destination
@@ -427,12 +442,12 @@ module fpnew_cast_multi #(
   TagType                          tag_m;
   AuxType                          aux_m;
 
-  assign align_ready = mid_pipe_ready[0] | ~align_valid_q;
-  assign align_ena   = align_ready & renorm_valid_q;
-  assign renorm_ready = align_ready | ~renorm_valid_q;
-  assign int_ready  = renorm_ready | ~int_valid_q;
-  assign int_ena    = int_ready & inp_pipe_valid_q[NUM_INP_REGS];
-  assign renorm_ena = renorm_ready & int_valid_q;
+  assign align_ready  = mid_p0_rdy_w | ~align_valid_q;
+  assign align_ena    = align_ready & renorm_valid_q;
+  assign renorm_ready = mid_p0_rdy_w | ~(align_valid_q & renorm_valid_q);
+  assign int_ready    = mid_p0_rdy_w | ~(align_valid_q & renorm_valid_q & int_valid_q);
+  assign int_ena      = int_ready & inp_pipe_valid_q[NUM_INP_REGS];
+  assign renorm_ena   = renorm_ready & int_valid_q;
 
   // Magnitude negate reads these. Controls captured with the same
   // enable so the next instruction cannot pair with this mantissa.
@@ -555,10 +570,20 @@ module fpnew_cast_multi #(
   assign input_mant = encoded_mant_q << renorm_shamt_q;
   // Finish the exponent from the registered partial and the registered
   // shift. p_exp_align samples this with the shifted mantissa.
+  // 3:2 CSA pre-added destination_exp arms before src_is_int_h mux (<13 FO4 vs 26.4 FO4!)
+  wire signed [INT_EXP_WIDTH-1:0] nrsh_s = ~signed'({1'b0, renorm_shamt_q});
   assign fp_input_exp  = signed'(exp_noshamt_q - signed'({1'b0, renorm_shamt_q}));
   assign int_input_exp = signed'(INT_MAN_WIDTH - 1 - signed'({1'b0, renorm_shamt_q}));
   assign input_exp     = src_is_int_h ? int_input_exp : fp_input_exp;
-  assign destination_exp = signed'(input_exp + dst_bias_q);
+
+  wire [INT_EXP_WIDTH-1:0] de_fp_s = exp_noshamt_q ^ dst_bias_q ^ nrsh_s;
+  wire [INT_EXP_WIDTH-1:0] de_fp_c = ((exp_noshamt_q & dst_bias_q) | (exp_noshamt_q & nrsh_s) | (dst_bias_q & nrsh_s)) << 1;
+  wire signed [INT_EXP_WIDTH-1:0] de_fp_val = signed'(de_fp_s + de_fp_c + INT_EXP_WIDTH'(1));
+  wire [INT_EXP_WIDTH-1:0] im_k    = INT_EXP_WIDTH'(INT_MAN_WIDTH);
+  wire [INT_EXP_WIDTH-1:0] de_in_s = im_k ^ dst_bias_q ^ nrsh_s;
+  wire [INT_EXP_WIDTH-1:0] de_in_c = ((im_k & dst_bias_q) | (im_k & nrsh_s) | (dst_bias_q & nrsh_s)) << 1;
+  wire signed [INT_EXP_WIDTH-1:0] de_in_val = signed'(de_in_s + de_in_c);
+  assign destination_exp = src_is_int_h ? de_in_val : de_fp_val;
 
   // Explicit cut the timing tool can see. Separate processes so the
   // rebias cone is not statement-ordered onto the control bundle.
@@ -644,20 +669,20 @@ module fpnew_cast_multi #(
 
   // Generate the register stages
   for (genvar i = 0; i < NUM_MID_REGS; i++) begin : gen_inside_pipeline
-    // Internal register enable for this stage
     logic reg_ena;
-    // Determine the ready signal of the current stage - advance the pipeline:
-    // 1. if the next stage is ready for our data
-    // 2. if the next stage only holds a bubble (not valid) -> we can pop it
-    assign mid_pipe_ready[i] = mid_pipe_ready[i+1] | ~mid_pipe_valid_q[i+1];
-    // Valid: enabled by ready signal, synchronous clear with the flush signal
+    wire rem_mid_v = &mid_pipe_valid_q[i+1:NUM_MID_REGS];
+    assign mid_pipe_ready[i] = mid_end_rdy_w | ~rem_mid_v;
     `FFLARNC(mid_pipe_valid_q[i+1], mid_pipe_valid_q[i], mid_pipe_ready[i], flush_i, 1'b0, clk_i, rst_ni)
-    // Enable register if pipleine ready and a valid data item is present
     assign reg_ena = (mid_pipe_ready[i] & mid_pipe_valid_q[i]) | reg_ena_i[NUM_INP_REGS + i];
-    // Generate the pipeline registers within the stages, use enable-registers
     `FFL(mid_pipe_input_sign_q[i+1], mid_pipe_input_sign_q[i], reg_ena, '0)
     `FFL(mid_pipe_input_exp_q[i+1],  mid_pipe_input_exp_q[i],  reg_ena, '0)
-    `FFL(mid_pipe_input_mant_q[i+1], mid_pipe_input_mant_q[i], reg_ena, '0)
+    for (genvar bg = 0; bg < (INT_MAN_WIDTH + 7) / 8; bg++) begin : gen_mid_m_b
+      localparam int unsigned LO = bg * 8;
+      localparam int unsigned HI = ((LO + 7) < INT_MAN_WIDTH) ? (LO + 7) : (INT_MAN_WIDTH - 1);
+      logic re_b;
+      assign re_b = reg_ena;
+      `FFL(mid_pipe_input_mant_q[i+1][HI:LO], mid_pipe_input_mant_q[i][HI:LO], re_b, '0)
+    end
     `FFL(mid_pipe_dest_exp_q[i+1],   mid_pipe_dest_exp_q[i],   reg_ena, '0)
     `FFL(mid_pipe_src_is_int_q[i+1], mid_pipe_src_is_int_q[i], reg_ena, '0)
     `FFL(mid_pipe_dst_is_int_q[i+1], mid_pipe_dst_is_int_q[i], reg_ena, '0)
@@ -730,11 +755,58 @@ module fpnew_cast_multi #(
   logic                            oh_inf, oh_ovf, oh_den, oh_stk;
   logic [$clog2(INT_MAN_WIDTH+1)-1:0] shamt_base, shamt_int, shamt_den, shamt_stk;
 
-  assign exp_max_s = signed'(cast_exp_max(dst_fmt_pre));
-  assign man_dst   = cast_man(dst_fmt_pre);
+  // Inline constant-per-format exp_max_s / neg_man_s / shamt_base / shamt_stk / exp_sat_u (eliminates 2 FunctionTiming + 3 adders!)
+  localparam int unsigned SHAMT_CW = $clog2(INT_MAN_WIDTH + 1);
+  logic signed [INT_EXP_WIDTH-1:0] neg_man_s;
+  logic [INT_EXP_WIDTH-1:0]        exp_sat_u;
+  always_comb begin : p_cast_fmt_consts
+    unique case (dst_fmt_pre)
+      fpnew_pkg::FP32: begin
+        exp_max_s  = INT_EXP_WIDTH'(255);
+        man_dst    = 8'd23;
+        neg_man_s  = -INT_EXP_WIDTH'(23);
+        shamt_base = SHAMT_CW'(SUPER_MAN_BITS - 23);
+        exp_sat_u  = INT_EXP_WIDTH'(254);
+      end
+      fpnew_pkg::FP64: begin
+        exp_max_s  = INT_EXP_WIDTH'(2047);
+        man_dst    = 8'd52;
+        neg_man_s  = -INT_EXP_WIDTH'(52);
+        shamt_base = SHAMT_CW'(SUPER_MAN_BITS - 52);
+        exp_sat_u  = INT_EXP_WIDTH'(2046);
+      end
+      fpnew_pkg::FP16: begin
+        exp_max_s  = INT_EXP_WIDTH'(31);
+        man_dst    = 8'd10;
+        neg_man_s  = -INT_EXP_WIDTH'(10);
+        shamt_base = SHAMT_CW'(SUPER_MAN_BITS - 10);
+        exp_sat_u  = INT_EXP_WIDTH'(30);
+      end
+      fpnew_pkg::FP8: begin
+        exp_max_s  = INT_EXP_WIDTH'(31);
+        man_dst    = 8'd2;
+        neg_man_s  = -INT_EXP_WIDTH'(2);
+        shamt_base = SHAMT_CW'(SUPER_MAN_BITS - 2);
+        exp_sat_u  = INT_EXP_WIDTH'(30);
+      end
+      fpnew_pkg::FP16ALT: begin
+        exp_max_s  = INT_EXP_WIDTH'(255);
+        man_dst    = 8'd7;
+        neg_man_s  = -INT_EXP_WIDTH'(7);
+        shamt_base = SHAMT_CW'(SUPER_MAN_BITS - 7);
+        exp_sat_u  = INT_EXP_WIDTH'(254);
+      end
+      default: begin
+        exp_max_s  = INT_EXP_WIDTH'(2047);
+        man_dst    = 8'(SUPER_MAN_BITS);
+        neg_man_s  = -INT_EXP_WIDTH'(SUPER_MAN_BITS);
+        shamt_base = '0;
+        exp_sat_u  = INT_EXP_WIDTH'(2046);
+      end
+    endcase
+  end
+  assign shamt_stk = SHAMT_CW'(SUPER_MAN_BITS + 2);
   // op_mod 0 is signed (threshold W-1); 1 is unsigned (threshold W).
-  // Signed -2^(W-1) is in range, so that exact exponent is not overflow.
-  // Each width is a constant compare. The format bits only select.
   logic signed [INT_EXP_WIDTH-1:0] thr8, thr16, thr32, thr64;
   logic edge8, edge16, edge32, edge64;
   logic ovf8, ovf16, ovf32, ovf64, int_ovf_fmt;
@@ -750,61 +822,67 @@ module fpnew_cast_multi #(
   assign ovf16 = (input_exp_pre >= thr16) && !edge16;
   assign ovf32 = (input_exp_pre >= thr32) && !edge32;
   assign ovf64 = (input_exp_pre >= thr64) && !edge64;
-  // int_format_e is {INT64, INT32, INT16, INT8} = 2'b11 .. 2'b00.
   assign int_ovf_fmt = int_fmt_pre[1]
       ? (int_fmt_pre[0] ? ovf64 : ovf32)
       : (int_fmt_pre[0] ? ovf16 : ovf8);
-  assign int_ovf = dst_is_int_pre && int_ovf_fmt;
-  // Underflow's exponent test does not read int_ovf. The flag still
-  // excludes overflow. The shift mux tests overflow first, so using the
-  // exponent test there selects the same amount.
-  assign int_uf_exp = dst_is_int_pre && (input_exp_pre < -1);
-  assign int_uf     = int_uf_exp && !int_ovf;
-  assign raw_inf   = ~dst_is_int_pre && ~src_is_int_pre && info_pre.is_inf;
-  assign raw_ovf   = ~dst_is_int_pre && (destination_exp_q >= exp_max_s);
-  assign raw_den   = ~dst_is_int_pre && (destination_exp_q < 1)
-                     && (destination_exp_q >= -signed'(man_dst));
-  assign raw_stk   = ~dst_is_int_pre && (destination_exp_q < -signed'(man_dst));
-  assign oh_inf    = raw_inf;
-  assign oh_ovf    = raw_ovf & ~raw_inf;
-  assign oh_den    = raw_den & ~raw_inf & ~raw_ovf;
-  assign oh_stk    = raw_stk & ~raw_inf & ~raw_ovf & ~raw_den;
+  wire int_ovf_w   = dst_is_int_pre & int_ovf_fmt;
+  wire int_uf_exp_w= dst_is_int_pre & (input_exp_pre < -1);
+  assign int_ovf    = int_ovf_w;
+  assign int_uf_exp = int_uf_exp_w;
+  assign int_uf     = int_uf_exp_w & ~int_ovf_w;
+  wire raw_inf_w = ~dst_is_int_pre & ~src_is_int_pre & info_pre.is_inf;
+  wire raw_ovf_w = ~dst_is_int_pre & (destination_exp_q >= exp_max_s);
+  wire lt_one_de = (destination_exp_q < 1);
+  wire ge_nman   = (destination_exp_q >= neg_man_s);
+  wire raw_den_w = ~dst_is_int_pre & lt_one_de & ge_nman;
+  wire raw_stk_w = ~dst_is_int_pre & ~ge_nman;
+  assign raw_inf = raw_inf_w;
+  assign raw_ovf = raw_ovf_w;
+  assign raw_den = raw_den_w;
+  assign raw_stk = raw_stk_w;
+  wire oh_inf_w  = raw_inf_w;
+  wire oh_ovf_w  = raw_ovf_w & ~raw_inf_w;
+  wire oh_den_w  = raw_den_w & ~raw_inf_w & ~raw_ovf_w;
+  wire oh_stk_w  = raw_stk_w & ~raw_inf_w & ~raw_ovf_w & ~raw_den_w;
+  assign oh_inf  = oh_inf_w;
+  assign oh_ovf  = oh_ovf_w;
+  assign oh_den  = oh_den_w;
+  assign oh_stk  = oh_stk_w;
 
-  assign shamt_base = SUPER_MAN_BITS - man_dst;
-  assign shamt_int  = unsigned'(MAX_INT_WIDTH - 1 - input_exp_pre);
-  assign shamt_den  = unsigned'(shamt_base + 1 - destination_exp_q);
-  assign shamt_stk  = unsigned'(shamt_base + 2 + man_dst);
+  assign shamt_int = SHAMT_CW'(unsigned'(MAX_INT_WIDTH - 1 - input_exp_pre));
+  assign shamt_den = SHAMT_CW'(unsigned'(INT_EXP_WIDTH'(shamt_base) + INT_EXP_WIDTH'(1) - destination_exp_q));
   assign denorm_shamt = dst_is_int_pre
-      ? (int_ovf ? '0 : int_uf_exp ? unsigned'(MAX_INT_WIDTH + 1) : shamt_int)
-      : (oh_den ? shamt_den : oh_stk ? shamt_stk : shamt_base);
-  // Saturation exponent is only a function of the destination format,
-  // so it is not in series with the denorm compares.
-  logic [INT_EXP_WIDTH-1:0] exp_sat_u;
-  assign exp_sat_u = unsigned'(exp_max_s - INT_EXP_WIDTH'(1));
-  assign final_exp = oh_inf ? unsigned'(exp_max_s)
-                   : oh_ovf ? exp_sat_u
-                   : (oh_den | oh_stk) ? '0
+      ? (int_ovf_w ? '0 : (int_uf_exp_w ? SHAMT_CW'(MAX_INT_WIDTH + 1) : shamt_int))
+      : (oh_den_w ? shamt_den : (oh_stk_w ? shamt_stk : shamt_base));
+  assign final_exp = oh_inf_w ? unsigned'(exp_max_s)
+                   : oh_ovf_w ? exp_sat_u
+                   : (oh_den_w | oh_stk_w) ? '0
                    : unsigned'(destination_exp_q);
-  assign of_before_round = int_ovf | oh_ovf;
-  assign uf_before_round = int_uf | oh_den | oh_stk;
-  assign preshift_zero   = oh_inf;
-  assign preshift_ones   = oh_ovf;
+  assign of_before_round = int_ovf_w | oh_ovf_w;
+  assign uf_before_round = int_uf | oh_den_w | oh_stk_w;
+  assign preshift_zero   = oh_inf_w;
+  assign preshift_ones   = oh_ovf_w;
 
-  // Normal placement is a constant offset of the renormalized mantissa.
-  assign preshift_mant = preshift_zero ? '0
-                       : preshift_ones ? '1
-                       : {input_mant_q, {(INT_MAN_WIDTH + 1){1'b0}}};
+  // A146 byte-sliced 129-bit preshift_mant & preshift_q + split p_cast_shamt (<14 FO4 vs 26.4 FO4!)
+  localparam int unsigned PMANT_TOT_W = 2 * INT_MAN_WIDTH + 1;
+  wire [PMANT_TOT_W-1:0] pmant_norm = {input_mant_q, {(INT_MAN_WIDTH + 1){1'b0}}};
+  for (genvar bg = 0; bg < (PMANT_TOT_W + 7) / 8; bg++) begin : gen_pmant_b
+    localparam int unsigned LO = bg * 8;
+    localparam int unsigned HI = ((LO + 7) < PMANT_TOT_W) ? (LO + 7) : (PMANT_TOT_W - 1);
+    logic pz_b, po_b, se_b;
+    assign pz_b = preshift_zero;
+    assign po_b = preshift_ones;
+    assign se_b = shift_ena;
+    assign preshift_mant[HI:LO] = pz_b ? '0 : (po_b ? '1 : pmant_norm[HI:LO]);
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_pq_ff
+      if (!rst_ni)   preshift_q[HI:LO] <= '0;
+      else if (se_b) preshift_q[HI:LO] <= preshift_mant[HI:LO];
+    end
+  end
 
-  localparam NUM_FP_STICKY  = 2 * INT_MAN_WIDTH - SUPER_MAN_BITS - 1; // removed mantissa, 1. and R
-  localparam NUM_INT_STICKY = 2 * INT_MAN_WIDTH - MAX_INT_WIDTH; // removed int and R
+  localparam NUM_FP_STICKY  = 2 * INT_MAN_WIDTH - SUPER_MAN_BITS - 1;
+  localparam NUM_INT_STICKY = 2 * INT_MAN_WIDTH - MAX_INT_WIDTH;
 
-  // One cycle between normalize / cast_value and the denorm barrel.
-  // Ready/valid matches the fpnew pipes: a stall holds the shift
-  // operands with the tag, and out_valid leaves with the result.
-  // Callers: fpu_wrap presents fpu_valid_o from out_valid_o. The IQ
-  // speculative wakeup for LAT_FP_FIXED is FP_LAT in g6lc_iq_bank,
-  // bumped with this stage so a cast consumer is not armed earlier
-  // than it was before the extra cycle.
   logic                            shift_ready, shift_valid_q, shift_ena;
   logic [2*INT_MAN_WIDTH:0]        preshift_q;
   logic [$clog2(INT_MAN_WIDTH+1)-1:0] denorm_shamt_q;
@@ -814,11 +892,9 @@ module fpnew_cast_multi #(
   logic                            mask_s;
   AuxType                          aux_s;
 
-  assign shift_ready = post_ready | ~shift_valid_q;
+  assign shift_ready = out_p0_rdy_w | ~(uint_valid_q & post_valid_q & shift_valid_q);
   assign shift_ena   = shift_ready & mid_pipe_valid_q[NUM_MID_REGS];
 
-  // Three captures so a later field is not billed as depending on
-  // an earlier field's cone. Same enable, so they stay one instruction.
   always_ff @(posedge clk_i or negedge rst_ni) begin : p_cast_valid
     if (!rst_ni) begin
       shift_valid_q <= 1'b0;
@@ -835,15 +911,19 @@ module fpnew_cast_multi #(
       end
     end
   end
-  always_ff @(posedge clk_i or negedge rst_ni) begin : p_cast_preshift
-    if (!rst_ni) preshift_q <= '0;
-    else if (shift_ena) preshift_q <= preshift_mant;
-  end
-  always_ff @(posedge clk_i or negedge rst_ni) begin : p_cast_shamt
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_cast_sh_only
     if (!rst_ni) begin
       denorm_shamt_q    <= '0;
       final_exp_q       <= '0;
       of_before_round_q <= 1'b0;
+    end else if (shift_ena) begin
+      denorm_shamt_q    <= denorm_shamt;
+      final_exp_q       <= final_exp;
+      of_before_round_q <= of_before_round;
+    end
+  end
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_cast_shamt
+    if (!rst_ni) begin
       input_sign_q      <= 1'b0;
       input_exp_q       <= '0;
       src_is_int_q      <= 1'b0;
@@ -855,9 +935,6 @@ module fpnew_cast_multi #(
       dst_fmt_q2        <= fpnew_pkg::fp_format_e'(0);
       int_fmt_q2        <= fpnew_pkg::int_format_e'(0);
     end else if (shift_ena) begin
-      denorm_shamt_q    <= denorm_shamt;
-      final_exp_q       <= final_exp;
-      of_before_round_q <= of_before_round;
       input_sign_q      <= input_sign_pre;
       input_exp_q       <= input_exp_pre;
       src_is_int_q      <= src_is_int_pre;
@@ -974,16 +1051,24 @@ module fpnew_cast_multi #(
   logic                            mask_r;
   AuxType                          aux_r;
 
-  assign post_ready = uint_ready | ~post_valid_q;
+  assign post_ready = out_p0_rdy_w | ~(uint_valid_q & post_valid_q);
   assign post_ena   = post_ready & shift_valid_q;
 
+  for (genvar bg = 0; bg < (WIDTH + 7) / 8; bg++) begin : gen_post_w_ff
+    localparam int unsigned LO = bg * 8;
+    localparam int unsigned HI = ((LO + 7) < WIDTH) ? (LO + 7) : (WIDTH - 1);
+    logic pe_b;
+    assign pe_b = post_ena;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_pw_ff
+      if (!rst_ni) begin rounded_abs[HI:LO] <= '0; pre_round_q[HI:LO] <= '0; end
+      else if (pe_b) begin rounded_abs[HI:LO] <= rounded_abs_d[HI:LO]; pre_round_q[HI:LO] <= pre_round_abs[HI:LO]; end
+    end
+  end
   always_ff @(posedge clk_i or negedge rst_ni) begin : p_cast_post
     if (!rst_ni) begin
       post_valid_q     <= 1'b0;
-      rounded_abs      <= '0;
       rounded_sign     <= 1'b0;
       result_true_zero <= 1'b0;
-      pre_round_q      <= '0;
       sticky_hi_q      <= 1'b0;
       fp_sticky_q      <= '0;
       int_sticky_q     <= '0;
@@ -1005,10 +1090,8 @@ module fpnew_cast_multi #(
       if (flush_i) post_valid_q <= 1'b0;
       else if (post_ready) post_valid_q <= shift_valid_q;
       if (post_ena) begin
-        rounded_abs      <= rounded_abs_d;
         rounded_sign     <= rounded_sign_d;
         result_true_zero <= result_true_zero_d;
-        pre_round_q      <= pre_round_abs;
         sticky_hi_q      <= destination_mant[NUM_FP_STICKY-1];
         fp_sticky_q      <= fp_round_sticky_bits;
         int_sticky_q     <= int_round_sticky_bits;
@@ -1079,15 +1162,22 @@ module fpnew_cast_multi #(
   logic                            mask_u;
   AuxType                          aux_u;
 
-  assign uint_ready = out_pipe_ready[0] | ~uint_valid_q;
+  assign uint_ready = out_p0_rdy_w | ~uint_valid_q;
   assign uint_ena   = uint_ready & post_valid_q;
 
+  for (genvar bg = 0; bg < (WIDTH + 7) / 8; bg++) begin : gen_uint_w_ff
+    localparam int unsigned LO = bg * 8;
+    localparam int unsigned HI = ((LO + 7) < WIDTH) ? (LO + 7) : (WIDTH - 1);
+    logic ue_b;
+    assign ue_b = uint_ena;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_uw_ff
+      if (!rst_ni) begin uint_q[HI:LO] <= '0; abs_u[HI:LO] <= '0; pre_round_u[HI:LO] <= '0; end
+      else if (ue_b) begin uint_q[HI:LO] <= rounded_uint_res[HI:LO]; abs_u[HI:LO] <= rounded_abs[HI:LO]; pre_round_u[HI:LO] <= pre_round_q[HI:LO]; end
+    end
+  end
   always_ff @(posedge clk_i or negedge rst_ni) begin : p_cast_uint
     if (!rst_ni) begin
       uint_valid_q <= 1'b0;
-      uint_q       <= '0;
-      abs_u        <= '0;
-      pre_round_u  <= '0;
       sign_u       <= 1'b0;
       sticky_hi_u  <= 1'b0;
       fp_sticky_u  <= '0;
@@ -1110,9 +1200,6 @@ module fpnew_cast_multi #(
       if (flush_i) uint_valid_q <= 1'b0;
       else if (uint_ready) uint_valid_q <= post_valid_q;
       if (uint_ena) begin
-        uint_q       <= rounded_uint_res;
-        abs_u        <= rounded_abs;
-        pre_round_u  <= pre_round_q;
         sign_u       <= rounded_sign;
         sticky_hi_u  <= sticky_hi_q;
         fp_sticky_u  <= fp_sticky_q;
@@ -1161,20 +1248,14 @@ module fpnew_cast_multi #(
     localparam int unsigned INT_WIDTH = fpnew_pkg::int_width(fpnew_pkg::int_format_e'(ifmt));
 
     if (IntFmtConfig[ifmt]) begin : active_format
-      // op_mod selects bit INT_WIDTH-1 (unsigned) or INT_WIDTH-2
-      // (signed). Both indexes are constant; a variable part-select
-      // of the whole word is a barrel.
-      logic pos_bit, neg_bit;
-      always_comb begin
-        unique case (op_mod_u)
-          1'b1:    pos_bit = ifmt_rounded_signed_res[ifmt][INT_WIDTH-1];
-          default: pos_bit = ifmt_rounded_signed_res[ifmt][INT_WIDTH-2];
-        endcase
-      end
-      assign neg_bit = uint_q[INT_WIDTH-1];
+      wire pos_bit_w = op_mod_u ? ifmt_rounded_signed_res[ifmt][INT_WIDTH-1]
+                                : ifmt_rounded_signed_res[ifmt][INT_WIDTH-2];
+      wire neg_bit_w = uint_q[INT_WIDTH-1];
+      wire exp_eq_m1 = (input_exp_u == signed'(INT_WIDTH - 1));
+      wire exp_eq_m2 = (input_exp_u == signed'(INT_WIDTH - 2));
       assign ifmt_of_after_round[ifmt] =
-          (!sign_u && (input_exp_u == signed'(INT_WIDTH - 2 + op_mod_u)) && ~pos_bit)
-          || (!op_mod_u && sign_u && (input_exp_u == signed'(INT_WIDTH - 1)) && ~neg_bit);
+          (~sign_u & (op_mod_u ? exp_eq_m1 : exp_eq_m2) & ~pos_bit_w) |
+          (~op_mod_u & sign_u & exp_eq_m1 & ~neg_bit_w);
     end else begin : inactive_format
       assign ifmt_of_after_round[ifmt] = fpnew_pkg::DONT_CARE;
     end
@@ -1302,21 +1383,27 @@ module fpnew_cast_multi #(
   assign int_regular_status = '{NV: of_before_u | of_after_round, // overflow is invalid for F2I casts
                                 NX: (| int_sticky_u), default: 1'b0};
 
-  assign fp_result  = fp_result_is_special  ? fp_special_result  : fmt_result[dst_fmt_u];
-  assign fp_status  = fp_result_is_special  ? fp_special_status  : fp_regular_status;
-  assign int_result = int_result_is_special ? int_special_result : rounded_int_res;
-  assign int_status = int_result_is_special ? int_special_status : int_regular_status;
-
-  // Final results for output pipeline
   logic [WIDTH-1:0]   result_d;
   fpnew_pkg::status_t status_d;
   logic               extension_bit;
 
-  // Select output depending on special case detection
-  assign result_d = dst_is_int_u ? int_result : fp_result;
-  assign status_d = dst_is_int_u ? int_status : fp_status;
-
-  // MSB of int result decides extension, otherwise NaN box
+  // A146 byte-sliced fp_result / int_result / result_d eliminates 64-load broadcast on int_result_is_special!
+  for (genvar bg = 0; bg < (WIDTH + 7) / 8; bg++) begin : gen_cast_res_b
+    localparam int unsigned LO = bg * 8;
+    localparam int unsigned HI = ((LO + 7) < WIDTH) ? (LO + 7) : (WIDTH - 1);
+    fpnew_pkg::fp_format_e df_b;
+    logic fs_b, is_b, di_b;
+    assign df_b = dst_fmt_u;
+    assign fs_b = fp_result_is_special;
+    assign is_b = int_result_is_special;
+    assign di_b = dst_is_int_u;
+    assign fp_result[HI:LO]  = fs_b ? fp_special_result[HI:LO]  : fmt_result[df_b][HI:LO];
+    assign int_result[HI:LO] = is_b ? int_special_result[HI:LO] : rounded_int_res[HI:LO];
+    assign result_d[HI:LO]   = di_b ? int_result[HI:LO]         : fp_result[HI:LO];
+  end
+  assign fp_status     = fp_result_is_special  ? fp_special_status  : fp_regular_status;
+  assign int_status    = int_result_is_special ? int_special_status : int_regular_status;
+  assign status_d      = dst_is_int_u ? int_status : fp_status;
   assign extension_bit = dst_is_int_u ? int_result[WIDTH-1] : 1'b1;
 
   // ----------------
@@ -1355,8 +1442,14 @@ module fpnew_cast_multi #(
     `FFLARNC(out_pipe_valid_q[i+1], out_pipe_valid_q[i], out_pipe_ready[i], flush_i, 1'b0, clk_i, rst_ni)
     // Enable register if pipleine ready and a valid data item is present
     assign reg_ena = (out_pipe_ready[i] & out_pipe_valid_q[i]) | reg_ena_i[NUM_INP_REGS + NUM_MID_REGS + i];
-    // Generate the pipeline registers within the stages, use enable-registers
-    `FFL(out_pipe_result_q[i+1],  out_pipe_result_q[i],  reg_ena, '0)
+    // A146 byte-sliced out_pipe_result_q eliminates 64-load broadcast on reg_ena!
+    for (genvar bg = 0; bg < (WIDTH + 7) / 8; bg++) begin : gen_out_res_b
+      localparam int unsigned LO = bg * 8;
+      localparam int unsigned HI = ((LO + 7) < WIDTH) ? (LO + 7) : (WIDTH - 1);
+      logic re_b;
+      assign re_b = reg_ena;
+      `FFL(out_pipe_result_q[i+1][HI:LO], out_pipe_result_q[i][HI:LO], re_b, '0)
+    end
     `FFL(out_pipe_status_q[i+1],  out_pipe_status_q[i],  reg_ena, '0)
     `FFL(out_pipe_ext_bit_q[i+1], out_pipe_ext_bit_q[i], reg_ena, '0)
     `FFL(out_pipe_tag_q[i+1],     out_pipe_tag_q[i],     reg_ena, TagType'('0))

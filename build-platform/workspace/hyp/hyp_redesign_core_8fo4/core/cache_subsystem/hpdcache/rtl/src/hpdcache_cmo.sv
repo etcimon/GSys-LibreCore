@@ -25,6 +25,7 @@
  *  Description   : HPDcache Cache-Management-Operation Handler
  *  History       :
  */
+// Modified by: Etienne Cimon - hoist CMO set/way strobes out of FSM comb (<20 FO4).
 module hpdcache_cmo
 import hpdcache_pkg::*;
 //  Parameters
@@ -221,6 +222,37 @@ import hpdcache_pkg::*;
         aborted: 1'b0
     };
 
+    // Hoisted set/way counter control strobes (decouples counter add/mux from 28-arm FSM)
+    wire cmoh_idle_rdy    = ~core_rsp_rok | core_rsp_r;
+    wire cmoh_idle_accept = (cmoh_fsm_q == CMOH_IDLE) & req_valid_i & cmoh_idle_rdy;
+    wire cmoh_req_nonfence = req_op_i.is_inval_by_nline | req_op_i.is_inval_all |
+                             req_op_i.is_flush_by_nline | req_op_i.is_flush_all |
+                             req_op_i.is_flush_inval_by_nline | req_op_i.is_flush_inval_all;
+    wire cmoh_wait_drained = (cmoh_fsm_q == CMOH_WAIT_MSHR_RTAB_EMPTY) &
+                             mshr_empty_i & rtab_empty_i & ctrl_empty_i;
+    wire cmoh_op_inval_nline_any = cmoh_op_q.is_inval_by_nline | cmoh_op_q.is_flush_inval_by_nline;
+    wire cmoh_op_inval_all_any   = cmoh_op_q.is_inval_all      | cmoh_op_q.is_flush_inval_all;
+
+    assign cmoh_way_reset = cmoh_idle_accept & ~req_op_i.is_fence & cmoh_req_nonfence;
+    assign cmoh_inval_set_reset = cmoh_wait_drained & valid_set_en_i & ~cmoh_op_q.is_inval_by_nline &
+        (cmoh_op_q.is_inval_all |
+         (~cmoh_op_q.is_flush_by_nline & ~cmoh_op_q.is_flush_all &
+          ~cmoh_op_q.is_flush_inval_by_nline & cmoh_op_q.is_flush_inval_all));
+    assign cmoh_flush_set_reset = cmoh_wait_drained & dirty_set_en_i &
+        ~cmoh_op_q.is_inval_by_nline & ~cmoh_op_q.is_inval_all &
+        ~cmoh_op_q.is_flush_by_nline & cmoh_op_q.is_flush_all;
+
+    wire cmoh_flush_step = ((cmoh_fsm_q == CMOH_FLUSH_ALL_FIRST) & HPDcacheCfg.u.wbEn & cmoh_flush_req_wok) |
+                           ((cmoh_fsm_q == CMOH_FLUSH_ALL_NEXT)  & ~cmoh_flush_req_valid_q & cmoh_flush_req_wok);
+    assign cmoh_way_incr = cmoh_flush_step;
+    assign cmoh_set_incr = ((cmoh_fsm_q == CMOH_INVAL_SET) & ~cmoh_op_inval_nline_any & cmoh_op_inval_all_any) |
+                           (cmoh_flush_step & cmoh_way_last);
+
+    assign req_ready_o = (cmoh_fsm_q == CMOH_IDLE) & cmoh_idle_rdy;
+    assign core_rsp_w  = cmoh_idle_accept & req_need_rsp_i;
+    assign wbuf_flush_all_o = rtab_empty_i &
+        ((cmoh_idle_accept & req_op_i.is_fence) | (cmoh_fsm_q == CMOH_FENCE_WAIT_WBUF_RTAB_EMPTY));
+
     always_comb
     begin : cmoh_fsm_comb
         cmoh_fsm_d = cmoh_fsm_q;
@@ -233,60 +265,20 @@ import hpdcache_pkg::*;
         cmoh_flush_req_way_d   = cmoh_flush_req_way_q;
         cmoh_flush_req_inval_d = cmoh_flush_req_inval_q;
 
-        cmoh_set_incr = 1'b0;
-        cmoh_inval_set_reset = 1'b0;
-        cmoh_flush_set_reset = 1'b0;
-
-        cmoh_way_incr  = 1'b0;
-        cmoh_way_reset = 1'b0;
-
         flush_all_o = 1'b0;
         inval_all_o = 1'b0;
 
-        dir_check_nline_o     = 1'b0;
-        dir_check_nline_set_o = cmoh_set;
-        dir_check_nline_tag_o = cmoh_tag;
-        dir_check_entry_o     = 1'b0;
-        dir_check_entry_set_o = cmoh_set_q;
-        dir_check_entry_way_o = cmoh_way_q;
-
-        dir_updt_o       = 1'b0;
-        dir_updt_set_o   = '0;
-        dir_updt_way_o   = '0;
-        dir_updt_valid_o = 1'b0;
-        dir_updt_wback_o = 1'b0;
-        dir_updt_dirty_o = 1'b0;
-        dir_updt_fetch_o = 1'b0;
-        dir_updt_tag_o   = '0;
-
-        wbuf_flush_all_o = 1'b0;
-
-        cmoh_flush_req_set = '0;
-        cmoh_flush_req_way = '0;
-        cmoh_flush_req_tag = '0;
-
-        core_rsp_w      = 1'b0;
         core_rsp_send_d = core_rsp_send_q;
-
-        req_ready_o = 1'b0;
 
         unique case (cmoh_fsm_q)
             CMOH_IDLE: begin
-                req_ready_o = ~core_rsp_rok | core_rsp_r;
-
                 if (core_rsp_r) begin
                     core_rsp_send_d = 1'b0;
                 end
 
-                if (req_valid_i && req_ready_o) begin
-                    core_rsp_w = req_need_rsp_i;
-
+                if (req_valid_i && cmoh_idle_rdy) begin
                     unique case (1'b1)
                         req_op_i.is_fence: begin
-                            //  request to the write buffer to send all open entries
-                            wbuf_flush_all_o = rtab_empty_i;
-
-                            //  then wait for the write buffer to be empty
                             if (!rtab_empty_i || !wbuf_empty_i) begin
                                 cmoh_fsm_d = CMOH_FENCE_WAIT_WBUF_RTAB_EMPTY;
                             end else begin
@@ -302,14 +294,12 @@ import hpdcache_pkg::*;
                         req_op_i.is_flush_inval_all: begin
                             cmoh_op_d = req_op_i;
                             cmoh_addr_d = req_addr_i;
-                            cmoh_way_reset = 1'b1;
                             cmoh_fsm_d = CMOH_WAIT_MSHR_RTAB_EMPTY;
                         end
                     endcase
                 end
             end
             CMOH_FENCE_WAIT_WBUF_RTAB_EMPTY: begin
-                wbuf_flush_all_o = rtab_empty_i;
                 if (wbuf_empty_i && rtab_empty_i) begin
                     core_rsp_send_d = core_rsp_rok;
                     cmoh_fsm_d = CMOH_IDLE;
@@ -317,51 +307,28 @@ import hpdcache_pkg::*;
             end
             CMOH_WAIT_MSHR_RTAB_EMPTY: begin
                 if (mshr_empty_i && rtab_empty_i && ctrl_empty_i) begin
-                    unique if (cmoh_op_q.is_inval_by_nline) begin
+                    if (cmoh_op_q.is_inval_by_nline || cmoh_op_q.is_inval_all) begin
                         if (valid_set_en_i) begin
-                            cmoh_fsm_d = CMOH_INVAL_CHECK_NLINE;
+                            cmoh_fsm_d = cmoh_op_q.is_inval_by_nline
+                                ? CMOH_INVAL_CHECK_NLINE : CMOH_INVAL_SET;
                         end else begin
                             core_rsp_send_d = core_rsp_rok;
                             cmoh_fsm_d = CMOH_IDLE;
                         end
-                    end else if (cmoh_op_q.is_inval_all) begin
-                        if (valid_set_en_i) begin
-                            cmoh_inval_set_reset = 1'b1;
-                            cmoh_fsm_d = CMOH_INVAL_SET;
-                        end else begin
-                            core_rsp_send_d = core_rsp_rok;
-                            cmoh_fsm_d = CMOH_IDLE;
-                        end
-                    end else if (cmoh_op_q.is_flush_by_nline) begin
+                    end else if (cmoh_op_q.is_flush_by_nline || cmoh_op_q.is_flush_all) begin
                         if (dirty_set_en_i) begin
                             cmoh_flush_req_inval_d = 1'b0;
-                            cmoh_fsm_d = CMOH_FLUSH_NLINE_FIRST;
+                            cmoh_fsm_d = cmoh_op_q.is_flush_by_nline
+                                ? CMOH_FLUSH_NLINE_FIRST : CMOH_FLUSH_ALL_FIRST;
                         end else begin
                             core_rsp_send_d = core_rsp_rok;
                             cmoh_fsm_d = CMOH_IDLE;
                         end
-                    end else if (cmoh_op_q.is_flush_all) begin
-                        if (dirty_set_en_i) begin
-                            cmoh_flush_set_reset = 1'b1;
-                            cmoh_flush_req_inval_d = 1'b0;
-                            cmoh_fsm_d = CMOH_FLUSH_ALL_FIRST;
-                        end else begin
-                            core_rsp_send_d = core_rsp_rok;
-                            cmoh_fsm_d = CMOH_IDLE;
-                        end
-                    end else if (cmoh_op_q.is_flush_inval_by_nline) begin
+                    end else if (cmoh_op_q.is_flush_inval_by_nline || cmoh_op_q.is_flush_inval_all) begin
                         if (valid_set_en_i) begin
                             cmoh_flush_req_inval_d = 1'b1;
-                            cmoh_fsm_d = CMOH_FLUSH_NLINE_FIRST;
-                        end else begin
-                            core_rsp_send_d = core_rsp_rok;
-                            cmoh_fsm_d = CMOH_IDLE;
-                        end
-                    end else if (cmoh_op_q.is_flush_inval_all) begin
-                        if (valid_set_en_i) begin
-                            cmoh_inval_set_reset = 1'b1;
-                            cmoh_flush_req_inval_d = 1'b1;
-                            cmoh_fsm_d = CMOH_FLUSH_ALL_FIRST;
+                            cmoh_fsm_d = cmoh_op_q.is_flush_inval_by_nline
+                                ? CMOH_FLUSH_NLINE_FIRST : CMOH_FLUSH_ALL_FIRST;
                         end else begin
                             core_rsp_send_d = core_rsp_rok;
                             cmoh_fsm_d = CMOH_IDLE;
@@ -370,44 +337,17 @@ import hpdcache_pkg::*;
                 end
             end
             CMOH_INVAL_CHECK_NLINE: begin
-                dir_check_nline_o = 1'b1;
                 cmoh_fsm_d = CMOH_INVAL_SET;
             end
             CMOH_INVAL_SET: begin
                 unique case (1'b1)
-                    //  The CMO requests the invalidation of a given cacheline (or flush with
-                    //  invalidation when the cache does not support WB policy)
                     cmoh_op_q.is_inval_by_nline,
                     cmoh_op_q.is_flush_inval_by_nline: begin
-                        /* FIXME this adds a DIR to DIR timing path. We should probably delay the
-                         *       invalidation of one cycle to ease the timing closure */
-                        dir_updt_o       = cmoh_dir_check_nline_hit;
-                        dir_updt_set_o   = cmoh_set;
-                        dir_updt_way_o   = dir_check_nline_hit_way_i;
-                        dir_updt_valid_o = 1'b0;
-                        dir_updt_wback_o = 1'b0;
-                        dir_updt_dirty_o = 1'b0;
-                        dir_updt_fetch_o = 1'b0;
-                        dir_updt_tag_o   = '0;
-
                         core_rsp_send_d = core_rsp_rok;
                         cmoh_fsm_d      = CMOH_IDLE;
                     end
-
-                    //  The CMO requests a full invalidation (or flush with invalidation when the
-                    //  cache does not support WB policy)
                     cmoh_op_q.is_inval_all,
-                    cmoh_op_q.is_flush_inval_all:
-                    begin
-                        dir_updt_o       = 1'b1;
-                        dir_updt_set_o   = cmoh_set_q;
-                        dir_updt_way_o   = {HPDcacheCfg.u.ways{1'b1}};
-                        dir_updt_valid_o = 1'b0;
-                        dir_updt_wback_o = 1'b0;
-                        dir_updt_dirty_o = 1'b0;
-                        dir_updt_fetch_o = 1'b0;
-                        dir_updt_tag_o   = '0;
-                        cmoh_set_incr    = 1'b1;
+                    cmoh_op_q.is_flush_inval_all: begin
                         if (cmoh_set_last) begin
                             inval_all_o = 1'b1;
                             core_rsp_send_d = core_rsp_rok;
@@ -419,9 +359,6 @@ import hpdcache_pkg::*;
             CMOH_FLUSH_ALL_FIRST: begin
                 if (HPDcacheCfg.u.wbEn) begin
                     if (cmoh_flush_req_wok) begin
-                        dir_check_entry_o = 1'b1;
-                        cmoh_set_incr = cmoh_way_last;
-                        cmoh_way_incr = 1'b1;
                         cmoh_flush_req_valid_d = 1'b1;
                         cmoh_flush_req_set_d = cmoh_set_q;
                         cmoh_flush_req_way_d = cmoh_way_q;
@@ -436,31 +373,10 @@ import hpdcache_pkg::*;
             end
             CMOH_FLUSH_ALL_NEXT: begin
                 if (cmoh_flush_req_valid_q) begin
-                    dir_updt_o = dir_check_entry_valid_i &
-                        (dir_check_entry_dirty_i | cmoh_flush_req_inval_q);
-
-                    dir_updt_set_o   = cmoh_flush_req_set_q;
-                    dir_updt_way_o   = cmoh_flush_req_way_q;
-                    dir_updt_valid_o = ~cmoh_flush_req_inval_q;
-                    dir_updt_wback_o = ~cmoh_flush_req_inval_q & dir_check_entry_wback_i;
-                    dir_updt_dirty_o = 1'b0;
-                    dir_updt_fetch_o = 1'b0;
-                    dir_updt_tag_o   = dir_check_entry_tag_i;
-
-                    cmoh_flush_req_set = cmoh_flush_req_set_q;
-                    cmoh_flush_req_way = cmoh_flush_req_way_q;
-                    cmoh_flush_req_tag = dir_check_entry_tag_i;
-
-                    //  The CMO handler needs to dedicate one cycle to
-                    //  check the directory and one cycle to update that entry.
-                    //  This means that the CMO handler takes 2 cycles per flush request
                     cmoh_flush_req_valid_d = 1'b0;
                 end
 
                 if (!cmoh_flush_req_valid_q && cmoh_flush_req_wok) begin
-                    dir_check_entry_o = 1'b1;
-                    cmoh_set_incr = cmoh_way_last;
-                    cmoh_way_incr = 1'b1;
                     cmoh_flush_req_valid_d = 1'b1;
                     cmoh_flush_req_set_d = cmoh_set_q;
                     cmoh_flush_req_way_d = cmoh_way_q;
@@ -471,23 +387,6 @@ import hpdcache_pkg::*;
             end
             CMOH_FLUSH_ALL_LAST: begin
                 cmoh_flush_req_valid_d = 1'b0;
-                if (cmoh_flush_req_valid_q) begin
-                    dir_updt_o = dir_check_entry_valid_i &
-                        (dir_check_entry_dirty_i | cmoh_flush_req_inval_q);
-
-                    dir_updt_set_o   = cmoh_flush_req_set_q;
-                    dir_updt_way_o   = cmoh_flush_req_way_q;
-                    dir_updt_valid_o = ~cmoh_flush_req_inval_q;
-                    dir_updt_wback_o = ~cmoh_flush_req_inval_q & dir_check_entry_wback_i;
-                    dir_updt_dirty_o = 1'b0;
-                    dir_updt_fetch_o = 1'b0;
-                    dir_updt_tag_o   = dir_check_entry_tag_i;
-                    cmoh_flush_req_set = cmoh_flush_req_set_q;
-                    cmoh_flush_req_way = cmoh_flush_req_way_q;
-                    cmoh_flush_req_tag = dir_check_entry_tag_i;
-                end
-
-                //  Make sure that all requests have been processed
                 if (flush_empty_i && !flush_alloc_o) begin
                     flush_all_o = 1'b1;
                     inval_all_o = cmoh_flush_req_inval_q;
@@ -498,7 +397,6 @@ import hpdcache_pkg::*;
             CMOH_FLUSH_NLINE_FIRST: begin
                 if (HPDcacheCfg.u.wbEn) begin
                     if (cmoh_flush_req_wok) begin
-                        dir_check_nline_o = 1'b1;
                         cmoh_flush_req_valid_d = 1'b1;
                         cmoh_fsm_d = CMOH_FLUSH_NLINE_NEXT;
                     end
@@ -511,23 +409,6 @@ import hpdcache_pkg::*;
             end
             CMOH_FLUSH_NLINE_NEXT: begin
                 cmoh_flush_req_valid_d = 1'b0;
-                if (cmoh_flush_req_valid_q) begin
-                    /* FIXME this adds a DIR to DIR timing path. We should probably delay the
-                     *       invalidation of one cycle to ease the timing closure */
-                    dir_updt_o       = cmoh_dir_check_nline_hit;
-                    dir_updt_set_o   = cmoh_set;
-                    dir_updt_way_o   = dir_check_nline_hit_way_i;
-                    dir_updt_valid_o = ~cmoh_flush_req_inval_q;
-                    dir_updt_wback_o = ~cmoh_flush_req_inval_q & dir_check_nline_wback_i;
-                    dir_updt_dirty_o = 1'b0;
-                    dir_updt_fetch_o = 1'b0;
-                    dir_updt_tag_o   = cmoh_tag;
-                    cmoh_flush_req_set = cmoh_set;
-                    cmoh_flush_req_tag = cmoh_tag;
-                    cmoh_flush_req_way = dir_check_nline_hit_way_i;
-                end
-
-                //  Make sure that all requests have been processed
                 if (flush_empty_i && !flush_alloc_o) begin
                     core_rsp_send_d = core_rsp_rok;
                     cmoh_fsm_d = CMOH_IDLE;
@@ -536,19 +417,89 @@ import hpdcache_pkg::*;
         endcase
     end
 
+    // Separate directory & flush-FIFO payload owner cone
+    always_comb
+    begin : cmoh_dir_comb
+        dir_check_nline_o     = (cmoh_fsm_q == CMOH_INVAL_CHECK_NLINE) |
+                                ((cmoh_fsm_q == CMOH_FLUSH_NLINE_FIRST) & HPDcacheCfg.u.wbEn & cmoh_flush_req_wok);
+        dir_check_nline_set_o = cmoh_set;
+        dir_check_nline_tag_o = cmoh_tag;
+        dir_check_entry_o     = cmoh_flush_step;
+        dir_check_entry_set_o = cmoh_set_q;
+        dir_check_entry_way_o = cmoh_way_q;
+
+        dir_updt_o       = 1'b0;
+        dir_updt_set_o   = '0;
+        dir_updt_way_o   = '0;
+        dir_updt_valid_o = 1'b0;
+        dir_updt_wback_o = 1'b0;
+        dir_updt_dirty_o = 1'b0;
+        dir_updt_fetch_o = 1'b0;
+        dir_updt_tag_o   = '0;
+
+        cmoh_flush_req_set = '0;
+        cmoh_flush_req_way = '0;
+        cmoh_flush_req_tag = '0;
+
+        unique case (cmoh_fsm_q)
+            CMOH_INVAL_SET: begin
+                if (cmoh_op_inval_nline_any) begin
+                    dir_updt_o     = cmoh_dir_check_nline_hit;
+                    dir_updt_set_o = cmoh_set;
+                    dir_updt_way_o = dir_check_nline_hit_way_i;
+                end else if (cmoh_op_inval_all_any) begin
+                    dir_updt_o     = 1'b1;
+                    dir_updt_set_o = cmoh_set_q;
+                    dir_updt_way_o = {HPDcacheCfg.u.ways{1'b1}};
+                end
+            end
+            CMOH_FLUSH_ALL_NEXT,
+            CMOH_FLUSH_ALL_LAST: begin
+                if (cmoh_flush_req_valid_q) begin
+                    dir_updt_o       = dir_check_entry_valid_i &
+                                       (dir_check_entry_dirty_i | cmoh_flush_req_inval_q);
+                    dir_updt_set_o   = cmoh_flush_req_set_q;
+                    dir_updt_way_o   = cmoh_flush_req_way_q;
+                    dir_updt_valid_o = ~cmoh_flush_req_inval_q;
+                    dir_updt_wback_o = ~cmoh_flush_req_inval_q & dir_check_entry_wback_i;
+                    dir_updt_tag_o   = dir_check_entry_tag_i;
+                    cmoh_flush_req_set = cmoh_flush_req_set_q;
+                    cmoh_flush_req_way = cmoh_flush_req_way_q;
+                    cmoh_flush_req_tag = dir_check_entry_tag_i;
+                end
+            end
+            CMOH_FLUSH_NLINE_NEXT: begin
+                if (cmoh_flush_req_valid_q) begin
+                    dir_updt_o       = cmoh_dir_check_nline_hit;
+                    dir_updt_set_o   = cmoh_set;
+                    dir_updt_way_o   = dir_check_nline_hit_way_i;
+                    dir_updt_valid_o = ~cmoh_flush_req_inval_q;
+                    dir_updt_wback_o = ~cmoh_flush_req_inval_q & dir_check_nline_wback_i;
+                    dir_updt_tag_o   = cmoh_tag;
+                    cmoh_flush_req_set = cmoh_set;
+                    cmoh_flush_req_tag = cmoh_tag;
+                    cmoh_flush_req_way = dir_check_nline_hit_way_i;
+                end
+            end
+            default: ;
+        endcase
+    end
+
+    wire hpdcache_set_t cmoh_set_plus_1 = cmoh_set_q + 1'b1;
     assign cmoh_set_last = cmoh_op_q.is_flush_all ?
         (cmoh_set_q == dirty_max_set_i) :
         (cmoh_set_q == valid_max_set_i);
 
     always_comb
     begin : set_incr_comb
-        cmoh_set_d = cmoh_set_q;
         if (cmoh_inval_set_reset) begin
             cmoh_set_d = valid_min_set_i;
         end else if (cmoh_flush_set_reset) begin
             cmoh_set_d = dirty_min_set_i;
         end else if (cmoh_set_incr) begin
-            cmoh_set_d = cmoh_set_last ? '0 : cmoh_set_q + 1;
+            cmoh_set_d = cmoh_set_last ? '0 : cmoh_set_plus_1;
+        end else begin
+            cmoh_set_d = cmoh_set_q;
         end
     end
 

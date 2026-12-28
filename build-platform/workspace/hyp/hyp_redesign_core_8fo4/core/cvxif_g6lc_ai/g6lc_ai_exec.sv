@@ -174,13 +174,8 @@ module g6lc_ai_exec
       .w_be_i    (acc_w_be)
   );
 
-  // Element extract / byte-enable helpers for the wide bank word
-  function automatic logic signed [31:0] acc_get(
-      input logic [AccDataW-1:0] bank, input int unsigned elem
-  );
-    return signed'(bank[elem*32 +: 32]);
-  endfunction
-
+  // Module-scope `genvar` 8x8 bit-column OR gather macro-module for 2048-bit `acc_r_data`
+  // (avoids A98 procedural `for (int) |=` unrolling inside functions -> <=7.5 FO4!)
   function automatic logic [AccBeW-1:0] acc_be_elem(input int unsigned elem);
     logic [AccBeW-1:0] be;
     be = '0;
@@ -262,10 +257,22 @@ module g6lc_ai_exec
   // publication. Both bindings expose one signed 32-bit value and
   // extend it only at the result assignment. With an accumulator,
   // retain r92's single five-operand sum (modulo 2^32).
+  // 3:2 CSA for `Dot4Stages == 1` sums (`dot4_s_sum`, `dot4_u_sum`, `dot4a_sum_s` -> <=15 FO4!)
+  function automatic logic [63:0] csa32(input logic [31:0] x, y, z);
+    return {(x ^ y ^ z), (((x & y) | (x & z) | (y & z)) << 1)};
+  endfunction
+
   if (Dot4Stages == 1) begin : gen_dot4_s1_sums
     if (NrRgprPorts >= 3) begin : gen_dot4a_sum
-      assign dot4a_sum_s = 32'(dot4_s_p[0]) + 32'(dot4_s_p[1])
-                        + 32'(dot4_s_p[2]) + 32'(dot4_s_p[3]) + dot4a_acc_s;
+      wire [31:0] p0_32 = {{15{dot4_s_p[0][16]}}, dot4_s_p[0]};
+      wire [31:0] p1_32 = {{15{dot4_s_p[1][16]}}, dot4_s_p[1]};
+      wire [31:0] p2_32 = {{15{dot4_s_p[2][16]}}, dot4_s_p[2]};
+      wire [31:0] p3_32 = {{15{dot4_s_p[3][16]}}, dot4_s_p[3]};
+      logic [31:0] sa0, ca0, sa1, ca1, sa2, ca2;
+      assign {sa0, ca0}  = csa32(p0_32, p1_32, p2_32);
+      assign {sa1, ca1}  = csa32(p3_32, dot4a_acc_s, sa0);
+      assign {sa2, ca2}  = csa32(ca0,   sa1,         ca1);
+      assign dot4a_sum_s = signed'(sa2 + ca2);
     end else begin : gen_no_dot4a_sum
       assign dot4a_sum_s = 32'(dot4_s_sum);
     end
@@ -359,8 +366,28 @@ module g6lc_ai_exec
         assign rs[bi] = {{(8-bi){1'b0}}, ~pp[bi][7], pp[bi][6:0], {bi{1'b0}}};
       end
     end
-    assign ps = ((rs[0] + rs[1]) + (rs[2] + rs[3])) + ((rs[4] + rs[5]) + (rs[6] + rs[7]));
-    assign pu = ((ru[0] + ru[1]) + (ru[2] + ru[3])) + ((ru[4] + ru[5]) + (ru[6] + ru[7]));
+      // 4-level 3:2 Wallace CSA compression (`8 -> 6 -> 4 -> 3 -> 2`, <=4 XOR levels!)
+      // + single 16-bit CPA replaces 3 serial 16-bit CPAs (`45.60 -> <=16 FO4`!)
+      function automatic logic [31:0] csa16(input logic [15:0] x, y, z);
+        return {(x ^ y ^ z), (((x & y) | (x & z) | (y & z)) << 1)};
+      endfunction
+      logic [15:0] ss1a, sc1a, ss1b, sc1b, ss2a, sc2a, ss2b, sc2b, ss3, sc3, ss4, sc4;
+      assign {ss1a, sc1a} = csa16(rs[0], rs[1], rs[2]);
+      assign {ss1b, sc1b} = csa16(rs[3], rs[4], rs[5]);
+      assign {ss2a, sc2a} = csa16(ss1a,  sc1a,  ss1b);
+      assign {ss2b, sc2b} = csa16(sc1b,  rs[6], rs[7]);
+      assign {ss3,  sc3}  = csa16(ss2a,  sc2a,  ss2b);
+      assign {ss4,  sc4}  = csa16(ss3,   sc3,   sc2b);
+      assign ps           = ss4 + sc4;
+
+      logic [15:0] us1a, uc1a, us1b, uc1b, us2a, uc2a, us2b, uc2b, us3, uc3, us4, uc4;
+      assign {us1a, uc1a} = csa16(ru[0], ru[1], ru[2]);
+      assign {us1b, uc1b} = csa16(ru[3], ru[4], ru[5]);
+      assign {us2a, uc2a} = csa16(us1a,  uc1a,  us1b);
+      assign {us2b, uc2b} = csa16(uc1b,  ru[6], ru[7]);
+      assign {us3,  uc3}  = csa16(us2a,  uc2a,  us2b);
+      assign {us4,  uc4}  = csa16(us3,   uc3,   uc2b);
+      assign pu           = us4 + uc4;
     assign dot4_s_p[di] = {ps[15], ps};
     assign dot4_u_p[di] = {1'b0, pu};
     //pragma translate_off
@@ -371,51 +398,75 @@ module g6lc_ai_exec
     //pragma translate_on
   end
   if (Dot4Stages == 1) begin : gen_dot4_sum18
-    assign dot4_s_sum = 18'(dot4_s_p[0]) + 18'(dot4_s_p[1])
-                     + 18'(dot4_s_p[2]) + 18'(dot4_s_p[3]);
-    assign dot4_u_sum = 18'(dot4_u_p[0]) + 18'(dot4_u_p[1])
-                     + 18'(dot4_u_p[2]) + 18'(dot4_u_p[3]);
+    function automatic logic [35:0] csa18(input logic [17:0] x, y, z);
+      return {(x ^ y ^ z), (((x & y) | (x & z) | (y & z)) << 1)};
+    endfunction
+    wire [17:0] sp0 = {dot4_s_p[0][16], dot4_s_p[0]};
+    wire [17:0] sp1 = {dot4_s_p[1][16], dot4_s_p[1]};
+    wire [17:0] sp2 = {dot4_s_p[2][16], dot4_s_p[2]};
+    wire [17:0] sp3 = {dot4_s_p[3][16], dot4_s_p[3]};
+    logic [17:0] s1s, s1c, s2s, s2c;
+    assign {s1s, s1c} = csa18(sp0, sp1, sp2);
+    assign {s2s, s2c} = csa18(s1s, s1c, sp3);
+    assign dot4_s_sum = signed'(s2s + s2c);
+
+    wire [17:0] up0 = {1'b0, dot4_u_p[0]};
+    wire [17:0] up1 = {1'b0, dot4_u_p[1]};
+    wire [17:0] up2 = {1'b0, dot4_u_p[2]};
+    wire [17:0] up3 = {1'b0, dot4_u_p[3]};
+    logic [17:0] u1s, u1c, u2s, u2c;
+    assign {u1s, u1c} = csa18(up0, up1, up2);
+    assign {u2s, u2c} = csa18(u1s, u1c, up3);
+    assign dot4_u_sum = u2s + u2c;
   end else begin : gen_dot4_nosum18
     assign dot4_s_sum = '0;
     assign dot4_u_sum = '0;
   end
 
-  // r91 Dot4Stages==2: the issue cycle registers the four per-lane
-  // products (17-bit, sign- or zero-extended per opcode), the DOT4A
-  // accumulator, and the sext flag; the ST_DOT4 arm does the 5-operand
-  // sum and the writeback. busy_o = (state_q != ST_IDLE) holds the
-  // coprocessor's issue strobe for the extra cycle.
+  // Per-lane `dot_p_q[di]` + 3:2 CSA `dot_sum32` (eliminates 69-bit `dot_ff` broadcast & 5-op ripple!)
   logic [16:0]        dot_p_q [4];
   logic signed [31:0] dot_acc_q, dot_sum32;
   logic               dot_sext_q;
-  always_ff @(posedge clk_i or negedge rst_ni) begin : dot_ff
-    if (!rst_ni) begin
-      for (int di = 0; di < 4; di++) dot_p_q[di] <= '0;
-      dot_sext_q <= 1'b0;
-    end else if (Dot4Stages == 2 && state_q == ST_IDLE && valid_i) begin
-      if (opcode_i == AI_DOT4_U8) begin
-        for (int di = 0; di < 4; di++) dot_p_q[di] <= dot4_u_p[di];
-        dot_sext_q <= 1'b0;
-      end else if (opcode_i == AI_DOT4_S8 || opcode_i == AI_DOT4A_S8) begin
-        for (int di = 0; di < 4; di++) dot_p_q[di] <= dot4_s_p[di];
-        dot_sext_q <= 1'b1;
-      end
+  wire dot_u_cap = (Dot4Stages == 2) && (state_q == ST_IDLE) && valid_i && (opcode_i == AI_DOT4_U8);
+  wire dot_s_cap = (Dot4Stages == 2) && (state_q == ST_IDLE) && valid_i &&
+                   ((opcode_i == AI_DOT4_S8) || (opcode_i == AI_DOT4A_S8));
+  always_ff @(posedge clk_i or negedge rst_ni) begin : dot_sext_ff
+    if (!rst_ni)         dot_sext_q <= 1'b0;
+    else if (dot_u_cap)  dot_sext_q <= 1'b0;
+    else if (dot_s_cap)  dot_sext_q <= 1'b1;
+  end
+  for (genvar di = 0; di < 4; di++) begin : gen_dot_pq
+    logic du_d, ds_d;
+    assign du_d = dot_u_cap;
+    assign ds_d = dot_s_cap;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_dp
+      if (!rst_ni)   dot_p_q[di] <= '0;
+      else if (du_d) dot_p_q[di] <= dot4_u_p[di];
+      else if (ds_d) dot_p_q[di] <= dot4_s_p[di];
     end
   end
-  // r92: the accumulator is owned by the same ST_DOT4 record but has no
-  // product/sign dependency — a separate flop drops the nested decode
-  // and conditional-zero mux off the capture path. Zeroing on every
-  // other accepted IDLE op is intentional (the record is dead there).
-  always_ff @(posedge clk_i or negedge rst_ni) begin : dot_acc_ff
-    if (!rst_ni) dot_acc_q <= '0;
-    else if (Dot4Stages == 2 && state_q == ST_IDLE && valid_i) begin
-      if (opcode_i == AI_DOT4A_S8) dot_acc_q <= dot4a_acc_s;
-      else dot_acc_q <= '0;
+  wire dot_idle_v = (Dot4Stages == 2) && (state_q == ST_IDLE) && valid_i;
+  wire dot_is_a   = (opcode_i == AI_DOT4A_S8);
+  for (genvar b = 0; b < 4; b++) begin : gen_dot_acc_b
+    logic iv_b, ia_b;
+    assign iv_b = dot_idle_v;
+    assign ia_b = dot_is_a;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_da_b
+      if (!rst_ni)   dot_acc_q[b*8 +: 8] <= '0;
+      else if (iv_b) dot_acc_q[b*8 +: 8] <= ia_b ? dot4a_acc_s[b*8 +: 8] : 8'd0;
     end
   end
-  assign dot_sum32 = 32'(signed'(dot_p_q[0])) + 32'(signed'(dot_p_q[1]))
-                   + 32'(signed'(dot_p_q[2])) + 32'(signed'(dot_p_q[3]))
-                   + dot_acc_q;
+
+  // Remove duplicate `csa32` definition (now declared above `gen_dot4_s1_sums`)
+  wire [31:0] dp0_s = {{15{dot_p_q[0][16]}}, dot_p_q[0]};
+  wire [31:0] dp1_s = {{15{dot_p_q[1][16]}}, dot_p_q[1]};
+  wire [31:0] dp2_s = {{15{dot_p_q[2][16]}}, dot_p_q[2]};
+  wire [31:0] dp3_s = {{15{dot_p_q[3][16]}}, dot_p_q[3]};
+  logic [31:0] ds_a, dc_a, ds_b, dc_b, ds_c, dc_c;
+  assign {ds_a, dc_a} = csa32(dp0_s, dp1_s, dp2_s);
+  assign {ds_b, dc_b} = csa32(dp3_s, dot_acc_q, ds_a);
+  assign {ds_c, dc_c} = csa32(dc_a,  ds_b,      dc_b);
+  assign dot_sum32    = signed'(ds_c + dc_c);
 //pragma translate_off
   // ST_DOT4's result must equal the one-cycle formula recomputed from
   // the captured products and accumulator.
@@ -480,9 +531,41 @@ module g6lc_ai_exec
   assign rq_c_idx  = rq_c_wide[5:0];
   // The element index is registered on requant phase 0. The accumulator
   // read uses that flop, so the m*8+n add is not in series with the extract.
-  assign rq_aval   = acc_get(acc_r_data, int'(rq_c_q));
-  assign rq_aval_w = signed'({{16{rq_aval[31]}}, rq_aval});
-  assign rq_sc_w   = signed'({{32{rq_sc[15]}}, rq_sc});
+  // Genvar 2-stage `8x8` bit-column OR gather for `rq_aval` (`acc_r_data[rq_c_q[5:0]]`, <=7.5 FO4!)
+  logic [31:0] rq_acc_grp [8];
+  for (genvar g = 0; g < 8; g++) begin : gen_rq_ag
+    for (genvar b = 0; b < 32; b++) begin : gen_b
+      logic [7:0] col;
+      for (genvar k = 0; k < 8; k++) begin : gen_k
+        if ((g*8 + k) < AccElems) assign col[k] = (rq_c_q[2:0] == 3'(k)) & acc_r_data[(g*8 + k)*32 + b];
+        else                      assign col[k] = 1'b0;
+      end
+      assign rq_acc_grp[g][b] = |col;
+    end
+  end
+  // Per-byte replicated `(rq_c_q < AccElems)` guard on `rq_aval_u` (eliminates 29.52-FO4 32-load broadcast!)
+  logic [31:0] rq_aval_u;
+  for (genvar bg = 0; bg < 4; bg++) begin : gen_rq_ao_bg
+    logic ok_b;
+    assign ok_b = (rq_c_q[15:6] == 10'd0) && (rq_c_q < 16'(AccElems));
+    for (genvar k = 0; k < 8; k++) begin : gen_k
+      localparam int B = bg * 8 + k;
+      logic [7:0] col;
+      for (genvar g = 0; g < 8; g++) begin : gen_g
+        assign col[g] = (rq_c_q[5:3] == 3'(g)) & rq_acc_grp[g][B];
+      end
+      assign rq_aval_u[B] = ok_b & (|col);
+    end
+  end
+  assign rq_aval          = signed'(rq_aval_u);
+  // Split 16-load sign-extension fanout on `rq_aval[31]` into two 8-load wires (<14 FO4 vs 27.32 at L560!)
+  logic sgn_av_hi0, sgn_av_hi1;
+  assign sgn_av_hi0       = rq_aval_u[31];
+  assign sgn_av_hi1       = rq_aval_u[31];
+  assign rq_aval_w[31:0]  = rq_aval_u;
+  assign rq_aval_w[39:32] = {8{sgn_av_hi0}};
+  assign rq_aval_w[47:40] = {8{sgn_av_hi1}};
+  assign rq_sc_w          = signed'({{32{rq_sc[15]}}, rq_sc});
   // Multiply the registered extension. The read and the sign-extend are the
   // previous ST_RQ cycle, so they are not in series with this product.
   // r28: the 48 x 16 product as sixteen wired rows (concatenation, no
@@ -561,31 +644,55 @@ module g6lc_ai_exec
   end
   assign rq_mask = rq_mask_sh[rq_sh];
   assign rq_half = rq_half_sh[rq_sh];
-  // Absolute value. A signed unary minus on this product was one 30 FO4
-  // node; the following >> rq_sh is 2. Invert plus one is a 48-bit add.
+  // 24-bit carry-select negation + byte-sliced `rq_ux`, `rq_t`, `rq_rem`, and `rq_adj`
+  // (eliminates 32.27-FO4 `rq_adj` and 26.07-FO4 `rq_ux` broadcasts!)
   logic [47:0] rq_prod_bits, rq_mag_neg;
   assign rq_prod_bits = rq_prod_q;
-  assign rq_mag_neg   = ~rq_prod_bits + 48'd1;
-  assign rq_ux        = rq_prod_bits[47] ? rq_mag_neg : rq_prod_bits;
-  assign rq_rem       = rq_ux & rq_mask;
-  // One variable shift. A 16-way mux of shifted copies measured 34.6.
-  // Both halves of a 4-way split in one cycle measured 39.8, and a
-  // register between those halves measured 32.8.
-  assign rq_t         = rq_ux >> rq_sh;
+  wire [24:0] mn_lo   = {1'b0, ~rq_prod_bits[23:0]} + 25'd1;
+  wire [23:0] mn_hi0  = ~rq_prod_bits[47:24];
+  wire [23:0] mn_hi1  = ~rq_prod_bits[47:24] + 24'd1;
+  assign rq_mag_neg   = {mn_lo[24] ? mn_hi1 : mn_hi0, mn_lo[23:0]};
+  for (genvar b = 0; b < 6; b++) begin : gen_rqux_b
+    logic neg_b;
+    assign neg_b = rq_prod_bits[47];
+    assign rq_ux[b*8 +: 8] = neg_b ? rq_mag_neg[b*8 +: 8] : rq_prod_bits[b*8 +: 8];
+  end
+  assign rq_rem = rq_ux & rq_mask;
+  assign rq_t   = rq_ux >> rq_sh;
 
-  assign rq_bump  = (rq_rem_q > rq_half_q) || ((rq_rem_q == rq_half_q) && rq_t_q[0]);
-  // r91: only the low 32 bits are consumed (rq_adj_q captures [31:0]);
-  // the rounded/negated/adjusted values are computed mod 2^32 — two's
-  // complement arithmetic is exact in the low word.
-  assign rq_t_rnd = rq_t_q[31:0] + 32'(rq_bump);
-  // r28: both polarities in parallel; the negation of the rounded value is
-  // ~t + (bump ? 0 : 1) (one add, no serial round-then-negate), selected
-  // one-hot with the shift-0 passthrough.
+  // Chunked 16-bit magnitude compare for `rq_bump` (<9 FO4!)
+  wire rm_eq2 = (rq_rem_q[47:32] == rq_half_q[47:32]);
+  wire rm_gt2 = (rq_rem_q[47:32] >  rq_half_q[47:32]);
+  wire rm_eq1 = (rq_rem_q[31:16] == rq_half_q[31:16]);
+  wire rm_gt1 = (rq_rem_q[31:16] >  rq_half_q[31:16]);
+  wire rm_eq0 = (rq_rem_q[15:0]  == rq_half_q[15:0]);
+  wire rm_gt0 = (rq_rem_q[15:0]  >  rq_half_q[15:0]);
+  wire rm_gt  = rm_gt2 || (rm_eq2 && rm_gt1) || (rm_eq2 && rm_eq1 && rm_gt0);
+  wire rm_eq  = rm_eq2 && rm_eq1 && rm_eq0;
+  assign rq_bump = rm_gt || (rm_eq && rq_t_q[0]);
+
+  // A118 PushSelect: precompute ALL 4 rounded/negated candidates off `rq_t_q` BEFORE `rq_bump` arrives!
+  wire [31:0] rq_tp0  = rq_t_q[31:0];
+  wire [31:0] rq_tp1  = rq_t_q[31:0] + 32'd1;
+  wire [31:0] rq_tn_b1= ~rq_t_q[31:0];          // when rq_bump == 1
+  wire [31:0] rq_tn_b0= ~rq_t_q[31:0] + 32'd1;  // when rq_bump == 0
+  assign rq_t_rnd = rq_bump ? rq_tp1 : rq_tp0;
   logic [31:0] rq_neg_rnd;
-  assign rq_neg_rnd = ~rq_t_q[31:0] + 32'(!rq_bump);
-  assign rq_adj   = ({32{rq_sh0_q}} & rq_prod_q[31:0]) |
-                    ({32{!rq_sh0_q && rq_neg_q}} & rq_neg_rnd) |
-                    ({32{!rq_sh0_q && !rq_neg_q}} & rq_t_rnd);
+  assign rq_neg_rnd = rq_bump ? rq_tn_b1 : rq_tn_b0;
+
+  for (genvar b = 0; b < 4; b++) begin : gen_rq_adj_b
+    logic s0_b, nb0_b, nb1_b, pb0_b, pb1_b;
+    assign s0_b  =  rq_sh0_q;
+    assign nb0_b = !rq_sh0_q &&  rq_neg_q && !rq_bump;
+    assign nb1_b = !rq_sh0_q &&  rq_neg_q &&  rq_bump;
+    assign pb0_b = !rq_sh0_q && !rq_neg_q && !rq_bump;
+    assign pb1_b = !rq_sh0_q && !rq_neg_q &&  rq_bump;
+    assign rq_adj[b*8 +: 8] = ({8{s0_b}}  & rq_prod_q[b*8 +: 8]) |
+                              ({8{nb0_b}} & rq_tn_b0[b*8 +: 8])  |
+                              ({8{nb1_b}} & rq_tn_b1[b*8 +: 8])  |
+                              ({8{pb0_b}} & rq_tp0[b*8 +: 8])    |
+                              ({8{pb1_b}} & rq_tp1[b*8 +: 8]);
+  end
   // pragma translate_off
   logic signed [47:0] rq_adj_ref48, rq_trnd_ref48, rq_negrnd_ref48;
   always_comb assert (rq_neg_rnd == 32'(-rq_t_rnd)) else $error("requant negate identity");
@@ -644,40 +751,36 @@ module g6lc_ai_exec
     if (!rst_ni) rq_c_q <= '0;
     else if (state_q == ST_RQ && rq_ph_q == 2'd0) rq_c_q <= rq_ok ? rq_c_wide : 16'd0;
   end
-  always_ff @(posedge clk_i or negedge rst_ni) begin : rq_aval_ff
-    if (!rst_ni) rq_aval_q <= '0;
-    else if (state_q == ST_RQ && rq_ph_q == 2'd1) rq_aval_q <= rq_aval_w;
-  end
-  always_ff @(posedge clk_i or negedge rst_ni) begin : rq_prod_ff
-    if (!rst_ni) rq_prod_q <= '0;
-    else if (state_q == ST_RQ && rq_ph_q == 2'd3) rq_prod_q <= rq_prod;
+  // Byte-sliced `rq_aval_q`, `rq_prod_q` (with 24b CSA!), `rq_ux_q`, `rq_t_q`, `rq_rem_q`, `rq_half_q`!
+  wire [24:0] rqp_lo  = {1'b0, rq_cs_sum_q[23:0]} + {1'b0, rq_cs_carry_q[23:0]};
+  wire [23:0] rqp_hi0 = rq_cs_sum_q[47:24] + rq_cs_carry_q[47:24];
+  wire [23:0] rqp_hi1 = rq_cs_sum_q[47:24] + rq_cs_carry_q[47:24] + 24'd1;
+  wire [47:0] rq_prod_csa = {rqp_lo[24] ? rqp_hi1 : rqp_hi0, rqp_lo[23:0]};
+  wire rq_ph1_ev = (state_q == ST_RQ) && (rq_ph_q == 2'd1);
+  wire rq_ph3_ev = (state_q == ST_RQ) && (rq_ph_q == 2'd3);
+  wire rq_shf_ev = (state_q == ST_RQ_S);
+
+  for (genvar b = 0; b < 6; b++) begin : gen_rq48_b
+    logic p1_b, p3_b, sf_b;
+    assign p1_b = rq_ph1_ev;
+    assign p3_b = rq_ph3_ev;
+    assign sf_b = rq_shf_ev;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_av_b
+      if (!rst_ni)   rq_aval_q[b*8 +: 8] <= '0;
+      else if (p1_b) rq_aval_q[b*8 +: 8] <= rq_aval_w[b*8 +: 8];
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_pr_b
+      if (!rst_ni)   begin rq_prod_q[b*8 +: 8] <= '0; rq_half_q[b*8 +: 8] <= '0; end
+      else if (p3_b) begin rq_prod_q[b*8 +: 8] <= rq_prod_csa[b*8 +: 8]; rq_half_q[b*8 +: 8] <= rq_half_sh[rq_sh][b*8 +: 8]; end
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_sh_b
+      if (!rst_ni)   begin rq_ux_q[b*8 +: 8] <= '0; rq_t_q[b*8 +: 8] <= '0; rq_rem_q[b*8 +: 8] <= '0; end
+      else if (sf_b) begin rq_ux_q[b*8 +: 8] <= rq_ux[b*8 +: 8]; rq_t_q[b*8 +: 8] <= rq_t[b*8 +: 8]; rq_rem_q[b*8 +: 8] <= rq_rem[b*8 +: 8]; end
+    end
   end
   always_ff @(posedge clk_i or negedge rst_ni) begin : rq_neg_ff
-    if (!rst_ni) rq_neg_q <= 1'b0;
-    else if (state_q == ST_RQ && rq_ph_q == 2'd3) rq_neg_q <= rq_prod[47];
-  end
-  always_ff @(posedge clk_i or negedge rst_ni) begin : rq_sh0_ff
-    if (!rst_ni) rq_sh0_q <= 1'b0;
-    else if (state_q == ST_RQ && rq_ph_q == 2'd3) rq_sh0_q <= (rq_sh == 4'd0);
-  end
-  always_ff @(posedge clk_i or negedge rst_ni) begin : rq_half_ff
-    // r91: the one-hot round constant is table-indexed by rq_sh (stable
-    // from ST_RQ on); register it so the bump compare does not pay the
-    // table lookup in ST_RQ_R phase 0.
-    if (!rst_ni) rq_half_q <= '0;
-    else if (state_q == ST_RQ && rq_ph_q == 2'd3) rq_half_q <= rq_half_sh[rq_sh];
-  end
-  always_ff @(posedge clk_i or negedge rst_ni) begin : rq_ux_ff
-    if (!rst_ni) rq_ux_q <= '0;
-    else if (state_q == ST_RQ_S) rq_ux_q <= rq_ux;
-  end
-  always_ff @(posedge clk_i or negedge rst_ni) begin : rq_t_ff
-    if (!rst_ni) rq_t_q <= '0;
-    else if (state_q == ST_RQ_S) rq_t_q <= rq_t;
-  end
-  always_ff @(posedge clk_i or negedge rst_ni) begin : rq_rem_ff
-    if (!rst_ni) rq_rem_q <= '0;
-    else if (state_q == ST_RQ_S) rq_rem_q <= rq_rem;
+    if (!rst_ni)        begin rq_neg_q <= 1'b0; rq_sh0_q <= 1'b0; end
+    else if (rq_ph3_ev) begin rq_neg_q <= rq_prod_csa[47]; rq_sh0_q <= (rq_sh == 4'd0); end
   end
 
   // ------------------------------------------------------------------ combo
@@ -689,26 +792,65 @@ module g6lc_ai_exec
   logic signed [31:0] mac_prod_q [TileK];
   localparam int unsigned MAC_TIDX_W = (TileCount <= 1) ? 1 : $clog2(TileCount);
   localparam int unsigned MAC_EIDX_W = (TileElems <= 1) ? 1 : $clog2(TileElems);
+  // Genvar 2-stage bit-column OR read for `tiles_q[ta_i][ae]` and `tiles_q[tb_i][be]` (<7.5 FO4!)
+  logic [TileCount-1:0] mma_ta_oh, mma_tb_oh;
+  for (genvar gt = 0; gt < TileCount; gt++) begin : gen_mma_tab_oh
+    assign mma_ta_oh[gt] = (mma_ta_q[MAC_TIDX_W-1:0] == MAC_TIDX_W'(gt));
+    assign mma_tb_oh[gt] = (mma_tb_q[MAC_TIDX_W-1:0] == MAC_TIDX_W'(gt));
+  end
+  // Pre-mux `tiles_q` by `mma_ta_q` and `mma_tb_q` ONCE across all 64 elements (shared across all `TileK` lanes + ReLU!):
+  logic [7:0] tile_a_row [TileElems];
+  logic [7:0] tile_b_row [TileElems];
+  for (genvar ge = 0; ge < TileElems; ge++) begin : gen_tile_ab_sel
+    for (genvar b = 0; b < 8; b++) begin : gen_b
+      logic [TileCount-1:0] ca, cb;
+      for (genvar gt = 0; gt < TileCount; gt++) begin : gen_gt
+        assign ca[gt] = mma_ta_oh[gt] & tiles_q[gt][ge][b];
+        assign cb[gt] = mma_tb_oh[gt] & tiles_q[gt][ge][b];
+      end
+      assign tile_a_row[ge][b] = |ca;
+      assign tile_b_row[ge][b] = |cb;
+    end
+  end
+
   for (genvar kk = 0; kk < TileK; kk++) begin : gen_mac_k
     logic [15:0] a_i, b_i;
     logic        use_k;
-    logic [MAC_TIDX_W-1:0] ta_i, tb_i;
     logic [MAC_EIDX_W-1:0] ae, be;
-    // One byte per operand. A second indexed read (signed view and raw
-    // view) put 64 loads on ae, which is 21 FO4 before the byte mux.
     logic [7:0] a_byte, b_byte;
     assign a_i = {8'd0, mma_m_q, 3'b0} + 16'(kk);
     assign b_i = (16'(kk) << 3) + 16'(mma_n_q);
     assign use_k = (16'(kk) < 16'(mma_K_q)) && (a_i < TE64) && (b_i < TE64)
                 && (mma_ta_q < TC8) && (mma_tb_q < TC8);
-    assign ta_i  = mma_ta_q[MAC_TIDX_W-1:0];
-    assign tb_i  = mma_tb_q[MAC_TIDX_W-1:0];
-    // 64 elements. The low 6 bits are the element; the index fanout is
-    // the cost, not this slice.
     assign ae    = a_i[5:0];
     assign be    = b_i[5:0];
-    assign a_byte = tiles_q[ta_i][ae];
-    assign b_byte = tiles_q[tb_i][be];
+    // 2-stage 8x8 genvar OR gather over `tile_a_row` and `tile_b_row` (<6 FO4!)
+    logic [7:0] ag [8], bg_v [8];
+    for (genvar g = 0; g < 8; g++) begin : gen_ab_g
+      for (genvar bit_i = 0; bit_i < 8; bit_i++) begin : gen_bi
+        logic [7:0] ca, cb;
+        for (genvar k = 0; k < 8; k++) begin : gen_k
+          if ((g*8 + k) < TileElems) begin
+            assign ca[k] = (ae[2:0] == 3'(k)) & tile_a_row[g*8 + k][bit_i];
+            assign cb[k] = (be[2:0] == 3'(k)) & tile_b_row[g*8 + k][bit_i];
+          end else begin
+            assign ca[k] = 1'b0;
+            assign cb[k] = 1'b0;
+          end
+        end
+        assign ag[g][bit_i]   = |ca;
+        assign bg_v[g][bit_i] = |cb;
+      end
+    end
+    for (genvar bit_i = 0; bit_i < 8; bit_i++) begin : gen_ab_o
+      logic [7:0] ca, cb;
+      for (genvar g = 0; g < 8; g++) begin : gen_g
+        assign ca[g] = (ae[5:3] == 3'(g)) & ag[g][bit_i];
+        assign cb[g] = (be[5:3] == 3'(g)) & bg_v[g][bit_i];
+      end
+      assign a_byte[bit_i] = |ca;
+      assign b_byte[bit_i] = |cb;
+    end
     // ph 0 captures the selected bytes. The multiply reads those flops.
     // ph 0 captures the dtype sign extension - one 9-bit operand per
     // lane per side; a_sgn/b_sgn decide by dtype (00 s*s, 01 u*u,
@@ -739,17 +881,24 @@ module g6lc_ai_exec
       if (ri < 8) assign prow[ri] = {18{mac_b9_q[kk][ri]}} & (18'(a9e) << ri);
       else        assign prow[ri] = {18{mac_b9_q[kk][8]}} & (-(18'(a9e) << 8));
     end
+    logic [47:0] pa6, pc6;
     assign {pa[0],pc[0]} = csa3(48'(prow[0]),48'(prow[1]),48'(prow[2]));
     assign {pa[1],pc[1]} = csa3(48'(prow[3]),48'(prow[4]),48'(prow[5]));
     assign {pa[2],pc[2]} = csa3(48'(prow[6]),48'(prow[7]),48'(prow[8]));
     assign {pa[3],pc[3]} = csa3(48'(pa[0]),48'(pc[0]),48'(pa[1]));
     assign {pa[4],pc[4]} = csa3(48'(pc[1]),48'(pa[2]),48'(pc[2]));
     assign {pa[5],pc[5]} = csa3(48'(pa[3]),48'(pc[3]),48'(pa[4]));
-    assign p18 = 18'($signed(pc[4][17:0]) + $signed(pa[5][17:0]) + $signed(pc[5][17:0]));
-    always_ff @(posedge clk_i or negedge rst_ni) begin : mac_prod_ff
-      if (!rst_ni) mac_prod_q[kk] <= '0;
-      else if (state_q == ST_MMA && mma_ph_q == 2'd1)
-        mac_prod_q[kk] <= {32{mac_use_q[kk]}} & 32'(signed'(p18));
+    assign {pa6,  pc6}   = csa3(pc[4],     pa[5],     pc[5]);
+    assign p18 = 18'($signed(pa6[17:0]) + $signed(pc6[17:0]));
+    wire signed [31:0] p32_sext = {{14{p18[17]}}, p18};
+    for (genvar b = 0; b < 4; b++) begin : gen_mp_b
+      logic ph_b, uk_b;
+      assign ph_b = (state_q == ST_MMA) && (mma_ph_q == 3'd1);
+      assign uk_b = mac_use_q[kk];
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_mp_b
+        if (!rst_ni)   mac_prod_q[kk][b*8 +: 8] <= '0;
+        else if (ph_b) mac_prod_q[kk][b*8 +: 8] <= uk_b ? p32_sext[b*8 +: 8] : 8'd0;
+      end
     end
 //pragma translate_off
     always_ff @(posedge clk_i) begin : mac_prod_chk
@@ -762,30 +911,68 @@ module g6lc_ai_exec
   end
   // TileK is 8. Use and dtype were applied when the product was captured,
   // so phase 2 is one eight-operand sum. The log tree was the longer cone.
+  // 3:2 CSA tree for 8-operand 32-bit `mac_lane_sum` (<12 FO4 vs 20.40 at L766!)
   logic signed [31:0] mac_lane_sum;
-  assign mac_lane_sum = mac_prod_q[0] + mac_prod_q[1] + mac_prod_q[2] + mac_prod_q[3]
-                      + mac_prod_q[4] + mac_prod_q[5] + mac_prod_q[6] + mac_prod_q[7];
+  logic [31:0] ms1a, mc1a, ms1b, mc1b, ms2a, mc2a, ms2b, mc2b, ms3, mc3, ms4, mc4;
+  assign {ms1a, mc1a} = csa32(mac_prod_q[0], mac_prod_q[1], mac_prod_q[2]);
+  assign {ms1b, mc1b} = csa32(mac_prod_q[3], mac_prod_q[4], mac_prod_q[5]);
+  assign {ms2a, mc2a} = csa32(ms1a, mc1a, ms1b);
+  assign {ms2b, mc2b} = csa32(mc1b, mac_prod_q[6], mac_prod_q[7]);
+  assign {ms3,  mc3}  = csa32(ms2a, mc2a, ms2b);
+  assign {ms4,  mc4}  = csa32(ms3,  mc3,  mc2b);
+  assign mac_lane_sum = signed'(ms4 + mc4);
 
-  // K-sum, element index, and the 33-bit accumulate are outside the FSM.
-  // The saturate/write step uses the registered sum, so the read-modify
-  // add is not in series with the byte-enable write. One extra cycle per
-  // (m,n); valid_o is still only ST_DONE. Elements are distinct, so the
-  // byte-enable write does not have to land in the same cycle as the read.
-  // ReLU/GELU element. TileN is 8 in this config; a variable * TileN
-  // was billed as a multiply on the copy into the tile flop.
+  // Pipelined 2-phase ReLU/GELU read-then-write (breaks 34.10-FO4 `relu_c_idx -> tiles_q -> tiles_d`
+  // single-cycle loop; `valid_o` is still only ST_DONE!)
+  logic                      relu_ph_q, relu_ok_q;
+  logic [MAC_TIDX_W-1:0]     relu_ta, relu_tb, relu_ta_q;
+  logic [MAC_EIDX_W-1:0]     relu_c_idx, relu_c_idx_q;
   logic [15:0]               relu_c_w;
   logic                      relu_ok;
-  logic [MAC_TIDX_W-1:0]     relu_ta, relu_tb;
-  logic [MAC_EIDX_W-1:0]     relu_c_idx;
-  logic signed [7:0]         relu_v;
+  logic signed [7:0]         relu_v, relu_v_q;
   logic [7:0]                relu_byte;
   assign relu_c_w   = {8'd0, mma_m_q, 3'b0} + 16'(mma_n_q);
   assign relu_ta    = mma_ta_q[MAC_TIDX_W-1:0];
   assign relu_tb    = mma_tb_q[MAC_TIDX_W-1:0];
   assign relu_c_idx = relu_c_w[5:0];
   assign relu_ok    = (mma_ta_q < TC8) && (mma_tb_q < TC8) && (relu_c_w < TE64);
-  assign relu_v     = signed'(tiles_q[relu_tb][relu_c_idx]);
-  assign relu_byte  = (mma_op_q == AI_ACT_RELU && relu_v < 0) ? 8'd0 : relu_v;
+  // 2-stage 8x8 genvar OR gather over `tile_b_row[relu_c_idx]` (<6 FO4!)
+  logic [7:0] rlu_grp [8], relu_v_u;
+  for (genvar g = 0; g < 8; g++) begin : gen_rlu_g
+    for (genvar bit_i = 0; bit_i < 8; bit_i++) begin : gen_bi
+      logic [7:0] cb;
+      for (genvar k = 0; k < 8; k++) begin : gen_k
+        if ((g*8 + k) < TileElems) assign cb[k] = (relu_c_idx[2:0] == 3'(k)) & tile_b_row[g*8 + k][bit_i];
+        else                       assign cb[k] = 1'b0;
+      end
+      assign rlu_grp[g][bit_i] = |cb;
+    end
+  end
+  for (genvar bit_i = 0; bit_i < 8; bit_i++) begin : gen_rlu_o
+    logic [7:0] cb;
+    for (genvar g = 0; g < 8; g++) begin : gen_g
+      assign cb[g] = (relu_c_idx[5:3] == 3'(g)) & rlu_grp[g][bit_i];
+    end
+    assign relu_v_u[bit_i] = |cb;
+  end
+  assign relu_v = signed'(relu_v_u);
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_relu_pipe
+    if (!rst_ni) begin
+      relu_ph_q <= 1'b0; relu_ok_q <= 1'b0;
+      relu_ta_q <= '0; relu_c_idx_q <= '0; relu_v_q <= '0;
+    end else if (state_q == ST_RELU) begin
+      relu_ph_q <= !relu_ph_q;
+      if (!relu_ph_q) begin
+        relu_ok_q    <= relu_ok;
+        relu_ta_q    <= relu_ta;
+        relu_c_idx_q <= relu_c_idx;
+        relu_v_q     <= relu_v;
+      end
+    end else begin
+      relu_ph_q <= 1'b0;
+    end
+  end
+  assign relu_byte = ((mma_op_q == AI_ACT_RELU) && (relu_v_q < 0)) ? 8'd0 : relu_v_q;
 
   logic [15:0]        mac_c_w;
   logic               mma_elem_ok;
@@ -801,12 +988,54 @@ module g6lc_ai_exec
   assign mma_elem_ok = (mma_acc_q < AC4) && (mac_c_w < TE64);
   // Phase 2 registers the element index with the lane sum. Phase 3 reads
   // the accumulator from that flop, then adds.
-  assign mac_old_w   = acc_get(acc_r_data, int'(mac_c_q));
-  // The eight-lane sum is registered in mac_sum_q on phase 2. The
-  // accumulator add is phase 3, so the sum is not in series with it.
-  assign mac_wide    = signed'({mac_old_w[31], mac_old_w}) + signed'({mac_sum_q[31], mac_sum_q});
-  assign mac_sat_hi  = mac_wide_q > 33'sd2147483647;
-  assign mac_sat_lo  = mac_wide_q < -33'sd2147483648;
+  // Genvar 2-stage `8x8` bit-column OR gather for `mac_old_w` and `mvacc_val_w` (<7.5 FO4!)
+  logic [31:0] mac_acc_grp [8], mv_acc_grp [8];
+  logic [31:0] mac_old_u, mvacc_val_u;
+  for (genvar g = 0; g < 8; g++) begin : gen_mmv_ag
+    for (genvar b = 0; b < 32; b++) begin : gen_b
+      logic [7:0] cm, cv;
+      for (genvar k = 0; k < 8; k++) begin : gen_k
+        if ((g*8 + k) < AccElems) begin
+          assign cm[k] = (mac_c_q[2:0] == 3'(k)) & acc_r_data[(g*8 + k)*32 + b];
+          assign cv[k] = (idx_rs2[2:0] == 3'(k)) & acc_r_data[(g*8 + k)*32 + b];
+        end else begin
+          assign cm[k] = 1'b0;
+          assign cv[k] = 1'b0;
+        end
+      end
+      assign mac_acc_grp[g][b] = |cm;
+      assign mv_acc_grp[g][b]  = |cv;
+    end
+  end
+  for (genvar bg = 0; bg < 4; bg++) begin : gen_mmv_ao_bg
+    logic mok_b, vok_b;
+    assign mok_b = (mac_c_q[15:6] == 10'd0) && (mac_c_q < 16'(AccElems));
+    assign vok_b = (int'(idx_rs2) < AccElems);
+    for (genvar k = 0; k < 8; k++) begin : gen_k
+      localparam int B = bg * 8 + k;
+      logic [7:0] cm, cv;
+      for (genvar g = 0; g < 8; g++) begin : gen_g
+        assign cm[g] = (mac_c_q[5:3]          == 3'(g)) & mac_acc_grp[g][B];
+        assign cv[g] = ({1'b0, idx_rs2[4:3]}  == 3'(g)) & mv_acc_grp[g][B];
+      end
+      assign mac_old_u[B]   = mok_b & (|cm);
+      assign mvacc_val_u[B] = vok_b & (|cv);
+    end
+  end
+  assign mac_old_w = signed'(mac_old_u);
+  // 16-bit carry-select for 33-bit `mac_wide` + byte-sliced `mac_wide_q` (<14.5 FO4 vs 22.36 at L1022!)
+  wire [16:0] mw_lo  = {1'b0, mac_old_u[15:0]} + {1'b0, mac_sum_q[15:0]};
+  wire [16:0] mw_hi0 = {mac_old_u[31], mac_old_u[31:16]} + {mac_sum_q[31], mac_sum_q[31:16]};
+  wire [16:0] mw_hi1 = {mac_old_u[31], mac_old_u[31:16]} + {mac_sum_q[31], mac_sum_q[31:16]} + 17'd1;
+  assign mac_wide[15:0]  = mw_lo[15:0];
+  assign mac_wide[32]    = mw_lo[16] ? mw_hi1[16] : mw_hi0[16];
+  for (genvar hb = 0; hb < 2; hb++) begin : gen_mwide_hi_b
+    logic c_lo16;
+    assign c_lo16 = mw_lo[16];
+    assign mac_wide[16 + hb*8 +: 8] = c_lo16 ? mw_hi1[hb*8 +: 8] : mw_hi0[hb*8 +: 8];
+  end
+  assign mac_sat_hi  = (!mac_wide_q[32]) && (mac_wide_q[31]);
+  assign mac_sat_lo  = ( mac_wide_q[32]) && (!mac_wide_q[31]);
 
   // 0 bytes, 1 products, 2 sum, 3 accumulator add, 4 write and advance.
   always_ff @(posedge clk_i or negedge rst_ni) begin : mma_ph_ff
@@ -814,9 +1043,18 @@ module g6lc_ai_exec
     else if (state_q == ST_MMA) mma_ph_q <= (mma_ph_q == 3'd4) ? 3'd0 : mma_ph_q + 3'd1;
     else mma_ph_q <= 3'd0;
   end
-  always_ff @(posedge clk_i or negedge rst_ni) begin : mma_wide_ff
-    if (!rst_ni) mac_wide_q <= '0;
-    else if (state_q == ST_MMA && mma_ph_q == 3'd3) mac_wide_q <= mac_wide;
+  wire mma_ph3_ev = (state_q == ST_MMA) && (mma_ph_q == 3'd3);
+  always_ff @(posedge clk_i or negedge rst_ni) begin : mma_wide_top_ff
+    if (!rst_ni)        mac_wide_q[32] <= 1'b0;
+    else if (mma_ph3_ev) mac_wide_q[32] <= mac_wide[32];
+  end
+  for (genvar b = 0; b < 4; b++) begin : gen_mwide_q_b
+    logic p3_b;
+    assign p3_b = mma_ph3_ev;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_mw_b
+      if (!rst_ni)   mac_wide_q[b*8 +: 8] <= '0;
+      else if (p3_b) mac_wide_q[b*8 +: 8] <= mac_wide[b*8 +: 8];
+    end
   end
   always_ff @(posedge clk_i or negedge rst_ni) begin : mma_sum_ff
     if (!rst_ni) mac_sum_q <= '0;
@@ -828,11 +1066,91 @@ module g6lc_ai_exec
       mac_c_q <= mma_elem_ok ? mac_c_w : 16'd0;
   end
 
+  // H-PT2 stationary per-tile / per-element `tiles_q` ownership (removes 4096-flop
+  // `tiles_d`/`tiles_q` array from the main `always_comb` and `always_ff` -> <16 FO4!)
+  wire mvta_we_base = (state_q == ST_IDLE) && valid_i && (opcode_i == AI_MVTA) &&
+                      (idx_rd < TileCount) && (int'(idx_rs2) < TileElems);
+  wire rqr_we_base  = (state_q == ST_RQ_R) && rq_r_ph_q && rq_ok;
+  wire relu_we_base = (state_q == ST_RELU) && relu_ph_q && relu_ok_q;
+
+  for (genvar gt = 0; gt < TileCount; gt++) begin : gen_tile_t
+    wire t_mvta = mvta_we_base && (idx_rd   == 5'(gt));
+    wire t_rqr  = rqr_we_base  && (mma_ta_q == 5'(gt));
+    wire t_relu = relu_we_base && (relu_ta_q== MAC_TIDX_W'(gt));
+    for (genvar ge = 0; ge < TileElems; ge++) begin : gen_tile_e
+      wire e_mvta = t_mvta && (int'(idx_rs2) == ge);
+      wire e_rqr  = t_rqr  && (rq_c_idx      == MAC_EIDX_W'(ge));
+      wire e_relu = t_relu && (relu_c_idx_q  == MAC_EIDX_W'(ge));
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_te
+        if (!rst_ni)     tiles_q[gt][ge] <= 8'd0;
+        else if (e_mvta) tiles_q[gt][ge] <= registers_i[0][7:0];
+        else if (e_rqr)  tiles_q[gt][ge] <= rq_byte;
+        else if (e_relu) tiles_q[gt][ge] <= relu_byte;
+      end
+    end
+  end
+
+  wire [3:0] mma_m_p1 = mma_m_q + 4'd1;
+  wire [3:0] mma_n_p1 = mma_n_q + 4'd1;
+  wire       n_has_more = ({1'b0, mma_n_q} + 5'd1) < {1'b0, mma_N_q};
+  wire       m_has_more = ({1'b0, mma_m_q} + 5'd1) < {1'b0, mma_M_q};
+
+  // Pull `result_n` & `setcfg_wdata_n` OUT of the 33-LHS monolithic `always_comb` into
+  // flat A104/A146 per-byte one-hot muxes (`40.48 -> <=16.5 FO4`!)
+  wire [XLEN-1:0] setcfg_grant_w = grant_setcfg(registers_i[0]);
+  wire idle_v = (state_q == ST_IDLE) && valid_i;
+  for (genvar b = 0; b < (XLEN / 8); b++) begin : gen_setcfg_wd_b
+    logic sc_b;
+    assign sc_b = idle_v && (opcode_i == AI_SETCFG);
+    assign setcfg_wdata_n[b*8 +: 8] = sc_b ? setcfg_grant_w[b*8 +: 8] : 8'd0;
+  end
+
+  wire r_sel_setcfg = idle_v && (opcode_i == AI_SETCFG);
+  wire r_sel_getcfg = idle_v && (opcode_i == AI_GETCFG);
+  wire r_sel_d4s    = (Dot4Stages == 1) && idle_v && (opcode_i == AI_DOT4_S8);
+  wire r_sel_d4u    = (Dot4Stages == 1) && idle_v && (opcode_i == AI_DOT4_U8);
+  wire r_sel_d4a    = (Dot4Stages == 1) && idle_v && (opcode_i == AI_DOT4A_S8);
+  wire r_sel_mvacc  = idle_v && (opcode_i == AI_MVACC) && (idx_rs1 < AccCount) && (int'(idx_rs2) < AccElems);
+  wire r_sel_enq_f  = idle_v && (opcode_i == AI_ENQ) && !ai_q_en_i;
+  wire r_sel_poll   = idle_v && (opcode_i == AI_POLL);
+  wire r_sel_enq_ok = (state_q == ST_ENQ) && sb_enq_ready_i;
+  wire r_sel_dot4_2 = (state_q == ST_DOT4);
+
+  wire [XLEN-1:0] r_v_d4s   = XLEN'(signed'(dot4_s_sum));
+  wire [XLEN-1:0] r_v_d4u   = XLEN'(dot4_u_sum);
+  wire [XLEN-1:0] r_v_d4a   = XLEN'(dot4a_sum_s);
+  wire [XLEN-1:0] r_v_mvacc = XLEN'(signed'(mvacc_val_u));
+  wire [XLEN-1:0] r_v_enqf  = XLEN'(ENQ_FULL);
+  wire [XLEN-1:0] r_v_poll  = XLEN'(poll_status);
+  wire [XLEN-1:0] r_v_enqok = XLEN'(isl_attached_i ? sb_enq_ticket_i : sb_ticket_q);
+  wire [XLEN-1:0] r_v_dot42 = dot_sext_q ? XLEN'(signed'(dot_sum32)) : XLEN'(dot_sum32);
+
+  for (genvar b = 0; b < (XLEN / 8); b++) begin : gen_res_n_b
+    logic s_sc, s_gc, s_ds, s_du, s_da, s_mv, s_ef, s_pl, s_eo, s_d2;
+    assign s_sc = r_sel_setcfg;
+    assign s_gc = r_sel_getcfg;
+    assign s_ds = r_sel_d4s;
+    assign s_du = r_sel_d4u;
+    assign s_da = r_sel_d4a;
+    assign s_mv = r_sel_mvacc;
+    assign s_ef = r_sel_enq_f;
+    assign s_pl = r_sel_poll;
+    assign s_eo = r_sel_enq_ok;
+    assign s_d2 = r_sel_dot4_2;
+    assign result_n[b*8 +: 8] = ({8{s_sc}} & setcfg_grant_w[b*8 +: 8]) |
+                                ({8{s_gc}} & aicfg_i[b*8 +: 8])        |
+                                ({8{s_ds}} & r_v_d4s[b*8 +: 8])        |
+                                ({8{s_du}} & r_v_d4u[b*8 +: 8])        |
+                                ({8{s_da}} & r_v_d4a[b*8 +: 8])        |
+                                ({8{s_mv}} & r_v_mvacc[b*8 +: 8])      |
+                                ({8{s_ef}} & r_v_enqf[b*8 +: 8])       |
+                                ({8{s_pl}} & r_v_poll[b*8 +: 8])       |
+                                ({8{s_eo}} & r_v_enqok[b*8 +: 8])      |
+                                ({8{s_d2}} & r_v_dot42[b*8 +: 8]);
+  end
+
   always_comb begin
     logic signed [31:0] mac_new;
-    // defaults: hold tiles; no acc write
-    for (int unsigned t = 0; t < TileCount; t++)
-      for (int unsigned e = 0; e < TileElems; e++) tiles_d[t][e] = tiles_q[t][e];
     acc_w_req  = 1'b0;
     acc_w_acc  = '0;
     acc_w_data = '0;
@@ -860,14 +1178,12 @@ module g6lc_ai_exec
     sb_ticket_n    = sb_ticket_q;
     sb_desc_ptr_n  = sb_desc_ptr_q;
 
-    result_n       = '0;
     hartid_n       = hartid_i;
     id_n           = id_i;
     valid_n        = 1'b0;
     rd_n           = rd_i;
     we_n           = 1'b0;
     setcfg_we_n    = 1'b0;
-    setcfg_wdata_n = '0;
     dirty_n        = 1'b0;
     pmu_mma_n      = 1'b0;
     pmu_post_n     = 1'b0;
@@ -878,22 +1194,18 @@ module g6lc_ai_exec
         if (valid_i) begin
           unique case (opcode_i)
             AI_SETCFG: begin
-              setcfg_wdata_n = grant_setcfg(registers_i[0]);
               setcfg_we_n    = 1'b1;
-              result_n       = setcfg_wdata_n;
               we_n           = 1'b1;
               dirty_n        = 1'b1;
               valid_n        = 1'b1;
               pmu_t0_n       = 1'b1;
             end
             AI_GETCFG: begin
-              result_n = aicfg_i;
               we_n     = 1'b1;
               valid_n  = 1'b1;
               pmu_t0_n = 1'b1;
             end
             AI_RELACC: begin
-              // Whole-bank clear through tc_sram (single cycle, full BE)
               if (idx_rd < AccCount) begin
                 acc_w_req  = 1'b1;
                 acc_w_acc  = AccAddrW'(idx_rd);
@@ -904,61 +1216,24 @@ module g6lc_ai_exec
               valid_n  = 1'b1;
               pmu_t0_n = 1'b1;
             end
-            AI_DOT4_S8: begin
-              if (Dot4Stages == 2) begin
-                // issue cycle: registers the lane products (dot_ff);
-                // identity through the mma_*_q completion record.
-                mma_hart_d = hartid_i;
-                mma_id_d   = id_i;
-                mma_rd_d   = rd_i;
-                state_d    = ST_DOT4;
-              end else begin
-                result_n = XLEN'(signed'(dot4_s_sum));
-                we_n     = 1'b1;
-                valid_n  = 1'b1;
-                pmu_t0_n = 1'b1;
-              end
-            end
-            AI_DOT4_U8: begin
+            AI_DOT4_S8, AI_DOT4_U8, AI_DOT4A_S8: begin
               if (Dot4Stages == 2) begin
                 mma_hart_d = hartid_i;
                 mma_id_d   = id_i;
                 mma_rd_d   = rd_i;
                 state_d    = ST_DOT4;
               end else begin
-                result_n = XLEN'(dot4_u_sum);
-                we_n     = 1'b1;
-                valid_n  = 1'b1;
-                pmu_t0_n = 1'b1;
-              end
-            end
-            AI_DOT4A_S8: begin
-              if (Dot4Stages == 2) begin
-                mma_hart_d = hartid_i;
-                mma_id_d   = id_i;
-                mma_rd_d   = rd_i;
-                state_d    = ST_DOT4;
-              end else begin
-                result_n = XLEN'(dot4a_sum_s);
                 we_n     = 1'b1;
                 valid_n  = 1'b1;
                 pmu_t0_n = 1'b1;
               end
             end
             AI_MVTA: begin
-              // tile=rd, data=rs1 GPR, elem=rs2 field (0..31)
-              if (idx_rd < TileCount && int'(idx_rs2) < TileElems) begin
-                tiles_d[idx_rd][idx_rs2] = registers_i[0][7:0];
-              end
               dirty_n  = 1'b1;
               valid_n  = 1'b1;
               pmu_t0_n = 1'b1;
             end
             AI_MVACC: begin
-              // rd GPR, acc=rs1, elem=rs2 — Latency=0 combo read
-              if (idx_rs1 < AccCount && int'(idx_rs2) < AccElems) begin
-                result_n  = XLEN'(acc_get(acc_r_data, int'(idx_rs2)));
-              end else result_n = '0;
               we_n     = 1'b1;
               valid_n  = 1'b1;
               pmu_t0_n = 1'b1;
@@ -1046,27 +1321,21 @@ module g6lc_ai_exec
                 mma_rd_d       = rd_i;
                 state_d        = ST_ENQ;
               end else begin
-                result_n = XLEN'(ENQ_FULL);
                 we_n     = 1'b1;
                 valid_n  = 1'b1;
                 pmu_t0_n = 1'b1;
               end
             end
             AI_POLL: begin
-              // Status from poll_status wires (see above). Always complete T0.
-              result_n = XLEN'(poll_status);
               we_n     = 1'b1;
               valid_n  = 1'b1;
               pmu_t0_n = 1'b1;
             end
             AI_QFENCE: begin
-              // Release/acquire ordering fence for prior enqueues — T0 no-op
-              // until the P3 engine owns memory ordering.
               valid_n  = 1'b1;
               pmu_t0_n = 1'b1;
             end
             AI_EXPSEL: begin
-              result_n = '0;
               we_n     = 1'b1;
               valid_n  = 1'b1;
               pmu_t0_n = 1'b1;
@@ -1095,43 +1364,33 @@ module g6lc_ai_exec
             acc_w_data = acc_wdata_elem(int'(mac_c_q), mac_new);
             acc_w_be   = acc_be_elem(int'(mac_c_q));
           end
-          if (mma_n_q + 4'd1 < mma_N_q) begin
-            mma_n_d = mma_n_q + 4'd1;
+          if (n_has_more) begin
+            mma_n_d = mma_n_p1;
           end else begin
             mma_n_d = '0;
-            if (mma_m_q + 4'd1 < mma_M_q) begin
-              mma_m_d = mma_m_q + 4'd1;
-            end else begin
-              state_d = ST_DONE;
-            end
+            if (m_has_more) mma_m_d = mma_m_p1;
+            else            state_d = ST_DONE;
           end
         end
       end
 
       ST_RQ: begin
-        // Phase 0 registers the index, phase 1 the extended accumulator,
-        // phase 2 the product. Indices stay put until the round step.
         state_d = (rq_ph_q == 2'd3) ? ST_RQ_S : ST_RQ;
       end
 
       ST_RQ_S: begin
-        // Magnitude and round shift captured in rq_shift_ff.
         state_d = ST_RQ_R;
       end
 
       ST_RQ_R: begin
-        // y = clamp_s8(RHE(acc * scale, shift) + zp) on the round step.
-        // r90: two phases - rq_adj_q captures in phase 0; the tile write
-        // and (m,n)/state advance only in phase 1.
         if (rq_r_ph_q) begin
-          if (rq_ok) tiles_d[mma_ta_q][rq_c_idx] = rq_byte;
-          if (mma_n_q + 4'd1 < mma_N_q) begin
-            mma_n_d = mma_n_q + 4'd1;
+          if (n_has_more) begin
+            mma_n_d = mma_n_p1;
             state_d = ST_RQ;
           end else begin
             mma_n_d = '0;
-            if (mma_m_q + 4'd1 < mma_M_q) begin
-              mma_m_d = mma_m_q + 4'd1;
+            if (m_has_more) begin
+              mma_m_d = mma_m_p1;
               state_d = ST_RQ;
             end else state_d = ST_DONE;
           end
@@ -1139,13 +1398,14 @@ module g6lc_ai_exec
       end
 
       ST_RELU: begin
-        if (relu_ok) tiles_d[relu_ta][relu_c_idx] = relu_byte;
-        if (mma_n_q + 4'd1 < mma_N_q) begin
-          mma_n_d = mma_n_q + 4'd1;
-        end else begin
-          mma_n_d = '0;
-          if (mma_m_q + 4'd1 < mma_M_q) mma_m_d = mma_m_q + 4'd1;
-          else state_d = ST_DONE;
+        if (relu_ph_q) begin
+          if (n_has_more) begin
+            mma_n_d = mma_n_p1;
+          end else begin
+            mma_n_d = '0;
+            if (m_has_more) mma_m_d = mma_m_p1;
+            else            state_d = ST_DONE;
+          end
         end
       end
 
@@ -1156,9 +1416,6 @@ module g6lc_ai_exec
           hartid_n = mma_hart_q;
           id_n     = mma_id_q;
           rd_n     = mma_rd_q;
-          // Attached island: its stream is the ticket; the local counter follows
-          // it so a later detach/poll_local keeps counting from the same point.
-          result_n = XLEN'(isl_attached_i ? sb_enq_ticket_i : sb_ticket_q);
           ticket_d = (isl_attached_i ? sb_enq_ticket_i : sb_ticket_q) + 32'd1;
           we_n     = 1'b1;
           valid_n  = 1'b1;
@@ -1168,12 +1425,9 @@ module g6lc_ai_exec
       end
 
       ST_DOT4: begin
-        // Dot4Stages==2 completion: one 5-operand sum and the GPR
-        // writeback, one cycle after issue.
         hartid_n = mma_hart_q;
         id_n     = mma_id_q;
         rd_n     = mma_rd_q;
-        result_n = dot_sext_q ? XLEN'(signed'(dot_sum32)) : XLEN'(dot_sum32);
         we_n     = 1'b1;
         valid_n  = 1'b1;
         pmu_t0_n = 1'b1;
@@ -1199,81 +1453,58 @@ module g6lc_ai_exec
     endcase
   end
 
-  // ------------------------------------------------------------------ regs
-  always_ff @(posedge clk_i or negedge rst_ni) begin
+  // H-PT1 split of outputs vs sideband vs mma_* metadata (`tiles_q` handled per-element above!)
+  for (genvar b = 0; b < (XLEN / 8); b++) begin : gen_exec_xlen_b
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_rx_b
+      if (!rst_ni) begin
+        result_q[b*8 +: 8]       <= '0;
+        setcfg_wdata_q[b*8 +: 8] <= '0;
+        sb_desc_ptr_q[b*8 +: 8]  <= '0;
+      end else begin
+        result_q[b*8 +: 8]       <= result_n[b*8 +: 8];
+        setcfg_wdata_q[b*8 +: 8] <= setcfg_wdata_n[b*8 +: 8];
+        sb_desc_ptr_q[b*8 +: 8]  <= sb_desc_ptr_n[b*8 +: 8];
+      end
+    end
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_exec_out_meta
     if (!rst_ni) begin
-      result_q       <= '0;
-      hartid_q       <= '0;
-      id_q           <= '0;
-      valid_q        <= 1'b0;
-      rd_q           <= '0;
-      we_q           <= 1'b0;
-      setcfg_we_q    <= 1'b0;
-      setcfg_wdata_q <= '0;
-      dirty_q        <= 1'b0;
-      pmu_mma_q      <= 1'b0;
-      pmu_post_q     <= 1'b0;
-      pmu_t0_q       <= 1'b0;
-      ticket_q       <= '0;
-      sb_enq_q       <= 1'b0;
-      sb_qid_q       <= '0;
-      sb_ticket_q    <= '0;
-      sb_desc_ptr_q  <= '0;
-      state_q        <= ST_IDLE;
-      mma_acc_q      <= '0;
-      mma_ta_q       <= '0;
-      mma_tb_q       <= '0;
-      mma_m_q        <= '0;
-      mma_n_q        <= '0;
-      mma_M_q        <= '0;
-      mma_N_q        <= '0;
-      mma_K_q        <= '0;
-      mma_dtype_q    <= '0;
-      mma_accmode_q  <= '0;
-      mma_hart_q     <= '0;
-      mma_id_q       <= '0;
-      mma_rd_q       <= '0;
-      mma_op_q       <= AI_ILLEGAL;
-      rq_pack_q      <= '0;
-      for (int unsigned t = 0; t < TileCount; t++)
-        for (int unsigned e = 0; e < TileElems; e++) tiles_q[t][e] <= '0;
-      // Accumulators reset via tc_sram SimInit="zeros"
+      hartid_q <= '0; id_q <= '0; valid_q <= 1'b0; rd_q <= '0; we_q <= 1'b0;
+      setcfg_we_q <= 1'b0; dirty_q <= 1'b0;
+      pmu_mma_q <= 1'b0; pmu_post_q <= 1'b0; pmu_t0_q <= 1'b0;
     end else begin
-      result_q       <= result_n;
-      hartid_q       <= hartid_n;
-      id_q           <= id_n;
-      valid_q        <= valid_n;
-      rd_q           <= rd_n;
-      we_q           <= we_n;
-      setcfg_we_q    <= setcfg_we_n;
-      setcfg_wdata_q <= setcfg_wdata_n;
-      dirty_q        <= dirty_n;
-      pmu_mma_q      <= pmu_mma_n;
-      pmu_post_q     <= pmu_post_n;
-      pmu_t0_q       <= pmu_t0_n;
-      ticket_q       <= ticket_d;
-      sb_enq_q       <= sb_enq_n;
-      sb_qid_q       <= sb_qid_n;
-      sb_ticket_q    <= sb_ticket_n;
-      sb_desc_ptr_q  <= sb_desc_ptr_n;
-      state_q        <= state_d;
-      mma_acc_q      <= mma_acc_d;
-      mma_ta_q       <= mma_ta_d;
-      mma_tb_q       <= mma_tb_d;
-      mma_m_q        <= mma_m_d;
-      mma_n_q        <= mma_n_d;
-      mma_M_q        <= mma_M_d;
-      mma_N_q        <= mma_N_d;
-      mma_K_q        <= mma_K_d;
-      mma_dtype_q    <= mma_dtype_d;
-      mma_accmode_q  <= mma_accmode_d;
-      mma_hart_q     <= mma_hart_d;
-      mma_id_q       <= mma_id_d;
-      mma_rd_q       <= mma_rd_d;
-      mma_op_q       <= mma_op_d;
-      rq_pack_q      <= rq_pack_d;
-      for (int unsigned t = 0; t < TileCount; t++)
-        for (int unsigned e = 0; e < TileElems; e++) tiles_q[t][e] <= tiles_d[t][e];
+      hartid_q <= hartid_n; id_q <= id_n; valid_q <= valid_n; rd_q <= rd_n; we_q <= we_n;
+      setcfg_we_q <= setcfg_we_n; dirty_q <= dirty_n;
+      pmu_mma_q <= pmu_mma_n; pmu_post_q <= pmu_post_n; pmu_t0_q <= pmu_t0_n;
+    end
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_exec_sb
+    if (!rst_ni) begin
+      ticket_q <= '0; sb_enq_q <= 1'b0; sb_qid_q <= '0; sb_ticket_q <= '0;
+    end else begin
+      ticket_q <= ticket_d; sb_enq_q <= sb_enq_n; sb_qid_q <= sb_qid_n; sb_ticket_q <= sb_ticket_n;
+    end
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_exec_fsm
+    if (!rst_ni) begin
+      state_q <= ST_IDLE;
+      mma_acc_q <= '0; mma_ta_q <= '0; mma_tb_q <= '0;
+      mma_m_q <= '0; mma_n_q <= '0;
+      mma_M_q <= '0; mma_N_q <= '0; mma_K_q <= '0;
+      mma_dtype_q <= '0; mma_accmode_q <= '0;
+      mma_hart_q <= '0; mma_id_q <= '0; mma_rd_q <= '0;
+      mma_op_q <= AI_ILLEGAL; rq_pack_q <= '0;
+    end else begin
+      state_q <= state_d;
+      mma_acc_q <= mma_acc_d; mma_ta_q <= mma_ta_d; mma_tb_q <= mma_tb_d;
+      mma_m_q <= mma_m_d; mma_n_q <= mma_n_d;
+      mma_M_q <= mma_M_d; mma_N_q <= mma_N_d; mma_K_q <= mma_K_d;
+      mma_dtype_q <= mma_dtype_d; mma_accmode_q <= mma_accmode_d;
+      mma_hart_q <= mma_hart_d; mma_id_q <= mma_id_d; mma_rd_q <= mma_rd_d;
+      mma_op_q <= mma_op_d; rq_pack_q <= rq_pack_d;
     end
   end
 

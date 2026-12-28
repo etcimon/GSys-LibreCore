@@ -62,37 +62,25 @@ import hpdcache_pkg::*;
     // hpdcache_uncached; both must agree. This one only produces result_o.
     assign cas_cmp_w  = st_data_i[63:32];
     assign cas_swap_w = st_data_i[31:0];
-    always_comb begin
-        // Word: compare prepared low half to cmp.
-        // On match, replicate swap into both halves; the downstream BE
-        // (cas_word_be) selects the addressed lane, so the lane that is
-        // written gets swap and we avoid another address decode here.
-        if (ld_data_i[31:0] == cas_cmp_w)
-            cas_result = {cas_swap_w, cas_swap_w};
-        else
-            // Mismatch: AMOCAS returns the old memory value.
-            cas_result = ld_data_i;
-    end
+    wire cas_w_eq = (ld_data_i[15:0]  == cas_cmp_w[15:0]) &
+                    (ld_data_i[31:16] == cas_cmp_w[31:16]);
+    assign cas_result = cas_w_eq ? {cas_swap_w, cas_swap_w} : ld_data_i;
 
-    always_comb
-    begin : amo_compute_comb
-        unique case (1'b1)
-            op_i.is_amo_lr   : result_o = ld_data_i;
-            op_i.is_amo_sc   : result_o = st_data_i;
-            op_i.is_amo_swap : result_o = st_data_i;
-            op_i.is_amo_add  : result_o = sum;
-            op_i.is_amo_and  : result_o = ld_data_i & st_data_i;
-            op_i.is_amo_or   : result_o = ld_data_i | st_data_i;
-            op_i.is_amo_xor  : result_o = ld_data_i ^ st_data_i;
-            op_i.is_amo_max  : result_o = sgt ? ld_data_i : st_data_i;
-            op_i.is_amo_maxu : result_o = ugt ? ld_data_i : st_data_i;
-            op_i.is_amo_min  : result_o = sgt ? st_data_i : ld_data_i;
-            op_i.is_amo_minu : result_o = ugt ? st_data_i : ld_data_i;
-            // AMOCAS.W (pack). cas_match in hpdcache_uncached is the only
-            // signal that may trigger the phase-1 store; result_o only feeds
-            // the store data path and does not itself allow the store.
-            op_i.is_amo_cas  : result_o = cas_result;
-            default          : result_o = '0;
-        endcase
-    end
+    wire [63:0] res_minmax = op_i.is_amo_max  ? (sgt ? ld_data_i : st_data_i) :
+                             op_i.is_amo_maxu ? (ugt ? ld_data_i : st_data_i) :
+                             op_i.is_amo_min  ? (sgt ? st_data_i : ld_data_i) :
+                                                (ugt ? st_data_i : ld_data_i);
+    wire [63:0] res_bit    = op_i.is_amo_and  ? (ld_data_i & st_data_i) :
+                             op_i.is_amo_or   ? (ld_data_i | st_data_i) :
+                                                (ld_data_i ^ st_data_i);
+    wire [63:0] res_mov    = op_i.is_amo_lr   ? ld_data_i :
+                             (op_i.is_amo_sc | op_i.is_amo_swap) ? st_data_i : sum;
+    wire sel_mov    = op_i.is_amo_lr | op_i.is_amo_sc | op_i.is_amo_swap | op_i.is_amo_add;
+    wire sel_bit    = op_i.is_amo_and | op_i.is_amo_or | op_i.is_amo_xor;
+    wire sel_minmax = op_i.is_amo_max | op_i.is_amo_maxu | op_i.is_amo_min | op_i.is_amo_minu;
+
+    assign result_o = sel_mov    ? res_mov :
+                      sel_bit    ? res_bit :
+                      sel_minmax ? res_minmax :
+                      op_i.is_amo_cas ? cas_result : '0;
 endmodule

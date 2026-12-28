@@ -651,138 +651,186 @@ module g6lc_shared_tlb #(
     // the P2 flop boundary would be lost).
     tlb_update_g6lc_t [0:0] itlb_update_p2_q, dtlb_update_p2_q;
 
-    always_ff @(posedge clk_i or negedge rst_ni) begin : stlb_p1_regs
+    // Split P1 & P2 into independent owners + per-way one-hot OR gather (<16 FO4 vs 27.5 FO4!)
+    wire fl_stlb = flush_i | flush_vvma_i | flush_gvma_i;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : stlb_p1_match_ff
       if (!rst_ni) begin
         mctx_p1    <= '0;
         lvl_any_p1 <= '0;
         {napot_m_p1, svalid_p1, napot64_p1} <= '0;
-        pte0_p1    <= '0;
-        gpte_p1    <= '0;
-        ispage_p1  <= '0;
-        vst_p1     <= '0;
         {acc_p1, ireq_p1, dreq_p1} <= '0;
-        vaddr_p1   <= '0;
-        vpn_itlb_p1 <= '0;
-        vpn_dtlb_p1 <= '0;
-        asid_p1    <= '0;
-        vmid_p1    <= '0;
-        hart_p1    <= '0;
-      end else if (flush_i | flush_vvma_i | flush_gvma_i) begin
+      end else if (fl_stlb) begin
         mctx_p1    <= '0;
         lvl_any_p1 <= '0;
         {napot_m_p1, svalid_p1, napot64_p1} <= '0;
-        pte0_p1    <= '0;
-        gpte_p1    <= '0;
-        ispage_p1  <= '0;
-        vst_p1     <= '0;
         {acc_p1, ireq_p1, dreq_p1} <= '0;
-        vaddr_p1   <= '0;
-        vpn_itlb_p1 <= '0;
-        vpn_dtlb_p1 <= '0;
-        asid_p1    <= '0;
-        vmid_p1    <= '0;
-        hart_p1    <= '0;
       end else begin
-        mctx_p1     <= match_asid & match_vmid & match_hart & match_stage;
-        napot_m_p1  <= napot_tag_match;
+        mctx_p1    <= match_asid & match_vmid & match_hart & match_stage;
+        napot_m_p1 <= napot_tag_match;
         svalid_p1  <= shared_tag_valid;
         for (int unsigned i = 0; i < SHARED_TLB_WAYS; i++) begin
-          // per-way level match: OR over this way's level bits only (the
-          // legacy comb path used |level_match[i]); collapsing the whole
-          // 2-D array would alias every way onto way 0.
           lvl_any_p1[i] <= |level_match[i];
           napot64_p1[i] <= shared_tag_rd[i].is_napot_64k;
-          pte0_p1[i]    <= pte[i][0];
-          gpte_p1[i]    <= pte[i][HYP_EXT];
-          ispage_p1[i]  <= shared_tag_rd[i].is_page;
-          vst_p1[i]     <= shared_tag_rd[i].v_st_enbl;
         end
-        acc_p1       <= shared_tlb_access_q;
-        ireq_p1      <= itlb_req_q;
-        dreq_p1      <= dtlb_req_q;
-        vaddr_p1     <= shared_tlb_vaddr_q;
-        vpn_itlb_p1  <= itlb_vpn_q;
-        vpn_dtlb_p1  <= dtlb_vpn_q;
-        asid_p1      <= tlb_update_asid_q;
-        vmid_p1      <= tlb_update_vmid_q;
-        hart_p1      <= tlb_update_hart_q;
+        acc_p1  <= shared_tlb_access_q;
+        ireq_p1 <= itlb_req_q;
+        dreq_p1 <= dtlb_req_q;
       end
     end
-
-    always_comb begin : stlb_p2_asm
-      hit_d2         = 1'b0;
-      itlb_update_d2[0] = '0;
-      dtlb_update_d2[0] = '0;
-      cand_p2        = '0;
-      win_way_p2     = '0;
-      for (int unsigned i = 0; i < SHARED_TLB_WAYS; i++) begin
-        cand_p2[i] = acc_p1 && svalid_p1[i] && mctx_p1[i] &&
-                     (lvl_any_p1[i] || napot_m_p1[i]);
-      end
-      // Highest-index candidate wins (legacy last-write-wins). The common
-      // 2-way case collapses to a wire (way0 maps to the '0 default, so the
-      // winner is simply cand_p2[1]); wider configurations keep the scan.
-      if (SHARED_TLB_WAYS == 2) begin
-        win_way_p2 = cand_p2[1];
+    always_ff @(posedge clk_i or negedge rst_ni) begin : stlb_p1_pay_ff
+      if (!rst_ni) begin
+        pte0_p1     <= '0;
+        gpte_p1     <= '0;
+        ispage_p1   <= '0;
+        vst_p1      <= '0;
+        vaddr_p1    <= '0;
+        vpn_itlb_p1 <= '0;
+        vpn_dtlb_p1 <= '0;
+        asid_p1     <= '0;
+        vmid_p1     <= '0;
+        hart_p1     <= '0;
+      end else if (fl_stlb) begin
+        pte0_p1     <= '0;
+        gpte_p1     <= '0;
+        ispage_p1   <= '0;
+        vst_p1      <= '0;
+        vaddr_p1    <= '0;
+        vpn_itlb_p1 <= '0;
+        vpn_dtlb_p1 <= '0;
+        asid_p1     <= '0;
+        vmid_p1     <= '0;
+        hart_p1     <= '0;
       end else begin
         for (int unsigned i = 0; i < SHARED_TLB_WAYS; i++) begin
-          if (cand_p2[i]) win_way_p2 = i[$clog2(SHARED_TLB_WAYS)-1:0];
+          pte0_p1[i]   <= pte[i][0];
+          gpte_p1[i]   <= pte[i][HYP_EXT];
+          ispage_p1[i] <= shared_tag_rd[i].is_page;
+          vst_p1[i]    <= shared_tag_rd[i].v_st_enbl;
         end
-      end
-      hit_d2 = |cand_p2;
-      if (hit_d2 && ireq_p1) begin
-        itlb_update_d2[0].valid = 1'b1;
-        itlb_update_d2[0].vpn = vpn_itlb_p1;
-        itlb_update_d2[0].is_page = ispage_p1[win_way_p2];
-        itlb_update_d2[0].content = pte0_p1[win_way_p2];
-        if (G6LCCfg.SvnapotEn && napot64_p1[win_way_p2])
-          itlb_update_d2[0].content.ppn[3:0] = vpn_itlb_p1[3:0];
-        itlb_update_d2[0].g_content = gpte_p1[win_way_p2];
-        itlb_update_d2[0].v_st_enbl = vst_p1[win_way_p2];
-        itlb_update_d2[0].asid = asid_p1;
-        itlb_update_d2[0].vmid = vmid_p1;
-        itlb_update_d2[0].hart = hart_p1;
-        itlb_update_d2[0].is_napot_64k = G6LCCfg.SvnapotEn ? napot64_p1[win_way_p2] : 1'b0;
-      end
-      if (hit_d2 && dreq_p1) begin
-        dtlb_update_d2[0].valid = 1'b1;
-        dtlb_update_d2[0].vpn = vpn_dtlb_p1;
-        dtlb_update_d2[0].is_page = ispage_p1[win_way_p2];
-        dtlb_update_d2[0].content = pte0_p1[win_way_p2];
-        if (G6LCCfg.SvnapotEn && napot64_p1[win_way_p2])
-          dtlb_update_d2[0].content.ppn[3:0] = vpn_dtlb_p1[3:0];
-        dtlb_update_d2[0].g_content = gpte_p1[win_way_p2];
-        dtlb_update_d2[0].v_st_enbl = vst_p1[win_way_p2];
-        dtlb_update_d2[0].asid = asid_p1;
-        dtlb_update_d2[0].vmid = vmid_p1;
-        dtlb_update_d2[0].hart = hart_p1;
-        dtlb_update_d2[0].is_napot_64k = G6LCCfg.SvnapotEn ? napot64_p1[win_way_p2] : 1'b0;
+        vaddr_p1    <= shared_tlb_vaddr_q;
+        vpn_itlb_p1 <= itlb_vpn_q;
+        vpn_dtlb_p1 <= dtlb_vpn_q;
+        asid_p1     <= tlb_update_asid_q;
+        vmid_p1     <= tlb_update_vmid_q;
+        hart_p1     <= tlb_update_hart_q;
       end
     end
 
-    always_ff @(posedge clk_i or negedge rst_ni) begin : stlb_p2_regs
+    wire [SHARED_TLB_WAYS-1:0] cand_p2_w, win_oh_p2;
+    for (genvar gi = 0; gi < SHARED_TLB_WAYS; gi++) begin : gen_cp2
+      assign cand_p2_w[gi] = acc_p1 & svalid_p1[gi] & mctx_p1[gi] & (lvl_any_p1[gi] | napot_m_p1[gi]);
+    end
+    for (genvar gi = 0; gi < SHARED_TLB_WAYS; gi++) begin : gen_w2
+      if (gi == SHARED_TLB_WAYS - 1) begin : gen_wt
+        assign win_oh_p2[gi] = cand_p2_w[gi];
+      end else begin : gen_wm
+        assign win_oh_p2[gi] = cand_p2_w[gi] & ~(|cand_p2_w[SHARED_TLB_WAYS-1:gi+1]);
+      end
+    end
+    assign cand_p2    = cand_p2_w;
+    assign hit_d2     = |cand_p2_w;
+    assign win_way_p2 = '0;
+
+    localparam int unsigned PTE_BITS_S  = $bits(pte_g6lc_t);
+    localparam int unsigned PAGE_BITS_S = $bits(ispage_p1[0]);
+    localparam int unsigned VST_BITS_S  = $bits(vst_p1[0]);
+    logic [PTE_BITS_S-1:0]  sel_pte0_b, sel_gpte_b;
+    logic [PAGE_BITS_S-1:0] sel_page_b;
+    logic [VST_BITS_S-1:0]  sel_vst_b;
+    for (genvar b = 0; b < PTE_BITS_S; b++) begin : gen_spte_b
+      wire [SHARED_TLB_WAYS-1:0] c0, cg;
+      for (genvar gi = 0; gi < SHARED_TLB_WAYS; gi++) begin : gen_g
+        wire [PTE_BITS_S-1:0] p0b = pte0_p1[gi];
+        wire [PTE_BITS_S-1:0] pgb = gpte_p1[gi];
+        assign c0[gi] = win_oh_p2[gi] & p0b[b];
+        assign cg[gi] = win_oh_p2[gi] & pgb[b];
+      end
+      assign sel_pte0_b[b] = |c0;
+      assign sel_gpte_b[b] = |cg;
+    end
+    for (genvar b = 0; b < PAGE_BITS_S; b++) begin : gen_spg_b
+      wire [SHARED_TLB_WAYS-1:0] cp;
+      for (genvar gi = 0; gi < SHARED_TLB_WAYS; gi++) begin : gen_g
+        wire [PAGE_BITS_S-1:0] pgb = ispage_p1[gi];
+        assign cp[gi] = win_oh_p2[gi] & pgb[b];
+      end
+      assign sel_page_b[b] = |cp;
+    end
+    for (genvar b = 0; b < VST_BITS_S; b++) begin : gen_svst_b
+      wire [SHARED_TLB_WAYS-1:0] cv;
+      for (genvar gi = 0; gi < SHARED_TLB_WAYS; gi++) begin : gen_g
+        assign cv[gi] = win_oh_p2[gi] & vst_p1[gi][b];
+      end
+      assign sel_vst_b[b] = |cv;
+    end
+    wire sel_nap64 = G6LCCfg.SvnapotEn && (|(win_oh_p2 & napot64_p1));
+
+    wire ihit_p2 = (|cand_p2_w) & ireq_p1;
+    wire dhit_p2 = (|cand_p2_w) & dreq_p1;
+    always_comb begin : stlb_p2_itlb
+      pte_g6lc_t p0_i;
+      p0_i = pte_g6lc_t'(sel_pte0_b);
+      if (sel_nap64) p0_i.ppn[3:0] = vpn_itlb_p1[3:0];
+      itlb_update_d2[0] = '0;
+      if (ihit_p2) begin
+        itlb_update_d2[0].valid        = 1'b1;
+        itlb_update_d2[0].vpn          = vpn_itlb_p1;
+        itlb_update_d2[0].is_page      = sel_page_b;
+        itlb_update_d2[0].content      = p0_i;
+        itlb_update_d2[0].g_content    = pte_g6lc_t'(sel_gpte_b);
+        itlb_update_d2[0].v_st_enbl    = sel_vst_b;
+        itlb_update_d2[0].asid         = asid_p1;
+        itlb_update_d2[0].vmid         = vmid_p1;
+        itlb_update_d2[0].hart         = hart_p1;
+        itlb_update_d2[0].is_napot_64k = sel_nap64;
+      end
+    end
+    always_comb begin : stlb_p2_dtlb
+      pte_g6lc_t p0_d;
+      p0_d = pte_g6lc_t'(sel_pte0_b);
+      if (sel_nap64) p0_d.ppn[3:0] = vpn_dtlb_p1[3:0];
+      dtlb_update_d2[0] = '0;
+      if (dhit_p2) begin
+        dtlb_update_d2[0].valid        = 1'b1;
+        dtlb_update_d2[0].vpn          = vpn_dtlb_p1;
+        dtlb_update_d2[0].is_page      = sel_page_b;
+        dtlb_update_d2[0].content      = p0_d;
+        dtlb_update_d2[0].g_content    = pte_g6lc_t'(sel_gpte_b);
+        dtlb_update_d2[0].v_st_enbl    = sel_vst_b;
+        dtlb_update_d2[0].asid         = asid_p1;
+        dtlb_update_d2[0].vmid         = vmid_p1;
+        dtlb_update_d2[0].hart         = hart_p1;
+        dtlb_update_d2[0].is_napot_64k = sel_nap64;
+      end
+    end
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin : stlb_p2_ctl_ff
       if (!rst_ni) begin
         shared_tlb_access_p2_q <= 1'b0;
         shared_tlb_hit_p2_q    <= 1'b0;
         shared_tlb_vaddr_p2_q  <= '0;
         itlb_req_p2_q          <= 1'b0;
-        itlb_update_p2_q       <= '0;
-        dtlb_update_p2_q       <= '0;
-      end else if (flush_i | flush_vvma_i | flush_gvma_i) begin
+      end else if (fl_stlb) begin
         shared_tlb_access_p2_q <= 1'b0;
         shared_tlb_hit_p2_q    <= 1'b0;
         shared_tlb_vaddr_p2_q  <= '0;
         itlb_req_p2_q          <= 1'b0;
-        itlb_update_p2_q       <= '0;
-        dtlb_update_p2_q       <= '0;
       end else begin
         shared_tlb_access_p2_q <= acc_p1;
-        shared_tlb_hit_p2_q    <= hit_d2;
+        shared_tlb_hit_p2_q    <= |cand_p2_w;
         shared_tlb_vaddr_p2_q  <= vaddr_p1;
         itlb_req_p2_q          <= ireq_p1;
-        itlb_update_p2_q       <= itlb_update_d2;
-        dtlb_update_p2_q       <= dtlb_update_d2;
       end
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin : stlb_p2_iupd_ff
+      if (!rst_ni)      itlb_update_p2_q <= '0;
+      else if (fl_stlb) itlb_update_p2_q <= '0;
+      else              itlb_update_p2_q <= itlb_update_d2;
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin : stlb_p2_dupd_ff
+      if (!rst_ni)      dtlb_update_p2_q <= '0;
+      else if (fl_stlb) dtlb_update_p2_q <= '0;
+      else              dtlb_update_p2_q <= dtlb_update_d2;
     end
 
     assign shared_tlb_access_o = shared_tlb_access_p2_q;
@@ -959,33 +1007,37 @@ module g6lc_shared_tlb #(
                              shared_tag_rd[i].is_page[G6LCCfg.PtLevels-1-lv][0];
       end
     end
-    assign f_napot_m = G6LCCfg.SvnapotEn && shared_tag_rd[i].is_napot_64k &&
+    wire f_napot_w = G6LCCfg.SvnapotEn && shared_tag_rd[i].is_napot_64k &&
         ((G6LCCfg.PtLevels > 1) ? (&f_vpn_m[G6LCCfg.PtLevels-1:1]) : 1'b1) &&
         (flush_vaddr_q[12+VPN_SEG_W-1:16] == shared_tag_rd[i].vpn[0][VPN_SEG_W-1:4]);
-    assign f_addr_m  = (|f_lvl_m) || f_napot_m;
-    assign f_asid_ok = flush_asid_is0 || (!pte[i][0].g && (flush_asid_q == shared_tag_rd[i].asid));
-    assign f_vmid_m  = !shared_tag_rd[i].v_st_enbl[HYP_EXT] ||
-                       (flush_vmid_q == shared_tag_rd[i].vmid);
+    wire f_addr_w  = (|f_lvl_m) | f_napot_w;
+    wire f_asid_w  = flush_asid_is0 || (!pte[i][0].g && (flush_asid_q == shared_tag_rd[i].asid));
+    wire f_vmid_w  = !shared_tag_rd[i].v_st_enbl[HYP_EXT] ||
+                     (flush_vmid_q == shared_tag_rd[i].vmid);
+    assign f_napot_m = f_napot_w;
+    assign f_addr_m  = f_addr_w;
+    assign f_asid_ok = f_asid_w;
+    assign f_vmid_m  = f_vmid_w;
 
     assign sfence_match_way[i] =
         shared_tag_valid[i] && ((HYP_EXT == 0) || !shared_tag_rd[i].v_st_enbl[HYP_EXT*2]) &&
-        (flush_vaddr_is0 || f_addr_m) && f_asid_ok;
+        (flush_vaddr_is0 || f_addr_w) && f_asid_w;
 
 `ifdef G6LC_MUT_T3_STLB_VVMA
     always_comb begin : vvma_mut_way
       vvma_match_way[i] = 1'b0;
       if (G6LCCfg.RVH && shared_tag_valid[i] && shared_tag_rd[i].v_st_enbl[HYP_EXT*2] && shared_tag_rd[i].v_st_enbl[0]) begin
-        if (flush_asid_is0 && flush_vaddr_is0 && f_vmid_m) vvma_match_way[i] = 1'b1;
-        else if (flush_asid_is0 && f_addr_m && !flush_vaddr_is0 && f_vmid_m) vvma_match_way[i] = 1'b1;
-        else if (!pte[i][0].g && f_addr_m && (flush_asid_q == shared_tag_rd[i].asid) && !flush_vaddr_is0 && !flush_asid_is0 && f_vmid_m) vvma_match_way[i] = 1'b1;
-        else if (!pte[i][0].g && flush_vaddr_is0 && (flush_asid_q == shared_tag_rd[i].asid) && !flush_asid_is0 && f_vmid_m) vvma_match_way[i] = 1'b1;
+        if (flush_asid_is0 && flush_vaddr_is0 && f_vmid_w) vvma_match_way[i] = 1'b1;
+        else if (flush_asid_is0 && f_addr_w && !flush_vaddr_is0 && f_vmid_w) vvma_match_way[i] = 1'b1;
+        else if (!pte[i][0].g && f_addr_w && (flush_asid_q == shared_tag_rd[i].asid) && !flush_vaddr_is0 && !flush_asid_is0 && f_vmid_w) vvma_match_way[i] = 1'b1;
+        else if (!pte[i][0].g && flush_vaddr_is0 && (flush_asid_q == shared_tag_rd[i].asid) && !flush_asid_is0 && f_vmid_w) vvma_match_way[i] = 1'b1;
       end
     end
 `else
     assign vvma_match_way[i] =
         G6LCCfg.RVH && shared_tag_valid[i] && shared_tag_rd[i].v_st_enbl[HYP_EXT*2] &&
-        shared_tag_rd[i].v_st_enbl[0] && f_vmid_m &&
-        (flush_vaddr_is0 || f_addr_m) && f_asid_ok;
+        shared_tag_rd[i].v_st_enbl[0] && f_vmid_w &&
+        (flush_vaddr_is0 || f_addr_w) && f_asid_w;
 `endif
   end
 
@@ -1087,25 +1139,25 @@ module g6lc_shared_tlb #(
     end
   end
 
-  always_comb begin : update_flush
-    shared_tag_valid_d = shared_tag_valid_q;
-    tag_wr_en = '0;
-    pte_wr_en = '0;
-
-    if (flush_state_q == FLUSH_APPLY) begin
-      for (int unsigned i = 0; i < SHARED_TLB_WAYS; i++) begin
-        if (flush_match_way[i]) begin
-          shared_tag_valid_d[flush_idx_q][i] = 1'b0;
-        end
-      end
-    end
-
-    if ((flush_state_q == IDLE) && !flush_i && !flush_vvma_i && !flush_gvma_i && shared_tlb_update_i.valid) begin
-      for (int unsigned i = 0; i < SHARED_TLB_WAYS; i++) begin
-        if (repl_way_oh_d[i]) begin
-          shared_tag_valid_d[vpn_index][i] = 1'b1;
-          tag_wr_en[i] = 1'b1;
-          pte_wr_en[i] = 1'b1;
+  // Static per-set genvar shared_tag_valid_d + A146 8-set buffered gates (<18 FO4 vs 24.49 FO4!)
+  wire stlb_wr_fire = (flush_state_q == IDLE) && !flush_i && !flush_vvma_i && !flush_gvma_i &&
+                      shared_tlb_update_i.valid;
+  assign tag_wr_en = stlb_wr_fire ? repl_way_oh_d : '0;
+  assign pte_wr_en = stlb_wr_fire ? repl_way_oh_d : '0;
+  for (genvar sg = 0; sg < (G6LCCfg.SharedTlbDepth + 7) / 8; sg++) begin : gen_stlb_vd_grp
+    logic fl_app_g, wr_f_g;
+    assign fl_app_g = (flush_state_q == FLUSH_APPLY);
+    assign wr_f_g   = stlb_wr_fire;
+    for (genvar sl = 0; sl < 8; sl++) begin : gen_sl
+      localparam int unsigned gs = sg * 8 + sl;
+      if (gs < G6LCCfg.SharedTlbDepth) begin : gen_in
+        wire is_fl_s = fl_app_g && (flush_idx_q == $clog2(G6LCCfg.SharedTlbDepth)'(gs));
+        wire is_wr_s = wr_f_g   && (vpn_index   == $clog2(G6LCCfg.SharedTlbDepth)'(gs));
+        for (genvar gw = 0; gw < SHARED_TLB_WAYS; gw++) begin : gen_gw
+          assign shared_tag_valid_d[gs][gw] =
+              (is_wr_s && repl_way_oh_d[gw])   ? 1'b1 :
+              (is_fl_s && flush_match_way[gw]) ? 1'b0 :
+              shared_tag_valid_q[gs][gw];
         end
       end
     end

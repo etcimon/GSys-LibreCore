@@ -1,0 +1,43 @@
+{
+  "budget_fo4": 8.0,
+  "budget_ns_on_platform": 0.17118,
+  "closes": false,
+  "disclaimer": "mapped delay in platform FO4 units — pre-layout library projection, not sign-off; estimated rows never decide closure",
+  "estimated_modules": 0,
+  "implied_mhz_at_target_fo4": 1055.7412638304695,
+  "implied_mhz_on_platform": 986.7893574767795,
+  "margin": 0.2,
+  "measured_modules": 2,
+  "measured_no_path": 0,
+  "measured_over_budget": 2,
+  "modules": [
+    {
+      "adjusted_fo4": 37.88807103633602,
+      "mapped_ns": 0.81071,
+      "module": "mc8_ready_before",
+      "over_budget": true,
+      "source": "measured"
+    },
+    {
+      "adjusted_fo4": 35.74436265918916,
+      "mapped_ns": 0.76484,
+      "module": "mc8_ready_after",
+      "over_budget": true,
+      "source": "measured"
+    }
+  ],
+  "platform": {
+    "fo4_ps": 21.3975,
+    "method": "ABC stime INV_X1 (chain8-chain4)/4",
+    "name": "Nangate45_typ_ABC_no_wire"
+  },
+  "schema_version": "adjusted-fo4.v1",
+  "target_fo4_ps": 20.0,
+  "worst": {
+    "adjusted_fo4": 37.88807103633602,
+    "mapped_ns": 0.81071,
+    "module": "mc8_ready_before",
+    "over_budget": true,
+    "source": "measured"
+  }
+}

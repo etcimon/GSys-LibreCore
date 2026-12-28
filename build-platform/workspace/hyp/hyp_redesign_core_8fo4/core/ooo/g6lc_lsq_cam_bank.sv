@@ -118,62 +118,63 @@ module g6lc_lsq_cam_bank #(
   // || (size==1 && off==7). When either access crosses, conservative 2-word
   // alignment match (same 16B aligned pair or page-boundary wrap) catches 100%
   // of cross-word overlaps with ~2 FO4 overhead.
-  logic ev_cross;
-  assign ev_cross = G6LCCfg.RVZicclsm && (
+  // Wire-flattened inline 16b-chunked word/line compare + split output flops (<14 FO4 vs 24.55 FO4!)
+  wire ev_cross = G6LCCfg.RVZicclsm && (
       (ev_size_i == 2'd3 && (|ev_addr_i[2:0])) ||
       (ev_size_i == 2'd2 && ev_addr_i[2] && (|ev_addr_i[1:0])) ||
       (ev_size_i == 2'd1 && (&ev_addr_i[2:0])));
+  wire [63:0] eva64 = 64'(ev_addr_i);
   for (genvar i = 0; i < ENTRIES; i++) begin : gen_cam_cmp
-    logic same_h, addr_ok, word_hit, ent_cross, cross_hit;
-    logic same_line, adj_w_ab, adj_w_ba;
-    assign same_h    = ev_valid_i && ent_i[i].valid && (ent_i[i].hart == ev_hart_i);
-    assign addr_ok   = same_h && ent_i[i].addr_v;
-    assign ent_cross = G6LCCfg.RVZicclsm && (
+    wire [63:0] enta64 = 64'(ent_i[i].addr);
+    wire same_h  = ev_valid_i && ent_i[i].valid && (ent_i[i].hart == ev_hart_i);
+    wire addr_ok = same_h && ent_i[i].addr_v;
+    wire ent_cross = G6LCCfg.RVZicclsm && (
         (ent_i[i].size == 2'd3 && (|ent_i[i].addr[2:0])) ||
         (ent_i[i].size == 2'd2 && ent_i[i].addr[2] && (|ent_i[i].addr[1:0])) ||
         (ent_i[i].size == 2'd1 && (&ent_i[i].addr[2:0])));
-    assign same_line = (ent_i[i].addr[G6LCCfg.PLEN-1:6] == ev_addr_i[G6LCCfg.PLEN-1:6]);
-    assign adj_w_ab  = (same_line && ((ent_i[i].addr[5:3] + 3'd1) == ev_addr_i[5:3])) ||
-                       ((&ent_i[i].addr[5:3]) && (ev_addr_i[5:3] == 3'd0));
-    assign adj_w_ba  = (same_line && ((ev_addr_i[5:3] + 3'd1) == ent_i[i].addr[5:3])) ||
-                       ((&ev_addr_i[5:3]) && (ent_i[i].addr[5:3] == 3'd0));
+    wire eq_hi = ((enta64[31:16] == eva64[31:16]) & (enta64[47:32] == eva64[47:32])) &
+                 (enta64[63:48] == eva64[63:48]);
+    wire same_line = eq_hi & (enta64[15:6] == eva64[15:6]);
+    wire same_w    = same_line & (enta64[5:3] == eva64[5:3]);
+    wire adj_w_ab  = (same_line && ((ent_i[i].addr[5:3] + 3'd1) == ev_addr_i[5:3])) ||
+                     ((&ent_i[i].addr[5:3]) && (ev_addr_i[5:3] == 3'd0));
+    wire adj_w_ba  = (same_line && ((ev_addr_i[5:3] + 3'd1) == ent_i[i].addr[5:3])) ||
+                     ((&ev_addr_i[5:3]) && (ent_i[i].addr[5:3] == 3'd0));
 `ifdef G6LC_MUT_LSQ_NO_ZICCLSM_CROSSWORD
-    assign cross_hit = 1'b0;
+    wire cross_hit = 1'b0;
 `else
-    assign cross_hit = G6LCCfg.RVZicclsm && ((ent_cross && adj_w_ab) || (ev_cross && adj_w_ba));
+    wire cross_hit = G6LCCfg.RVZicclsm && ((ent_cross && adj_w_ab) || (ev_cross && adj_w_ba));
 `endif
-    assign word_hit = addr_ok && (
-        (same_word(ent_i[i].addr, ev_addr_i) && ((ent_i[i].be & ev_be_i) != '0)) ||
-        cross_hit);
-    // Live, same hart, no address yet: it may alias when it resolves —
-    // the verdict stage combines this with age.
+    wire word_hit = addr_ok && ((same_w && (|(ent_i[i].be & ev_be_i))) || cross_hit);
     assign unres_d[i]  = same_h && !ent_i[i].addr_v;
     assign match_d[i]  = word_hit;
     assign nodata_d[i] = word_hit && !ent_i[i].data_v;
   end
 `endif
 
-  always_ff @(posedge clk_i or negedge rst_ni) begin
-    if (!rst_ni) begin
-      match_q  <= '0;
-      unres_q  <= '0;
-      nodata_q <= '0;
-      ccl_q    <= 1'b0;
-    end else if (flush_i) begin
-      match_q  <= '0;
-      unres_q  <= '0;
-      nodata_q <= '0;
-      ccl_q    <= 1'b0;
-    end else begin
-      match_q  <= match_d;
-      unres_q  <= unres_d;
-      nodata_q <= nodata_d;
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_mq_ff
+    if (!rst_ni)      match_q <= '0;
+    else if (flush_i) match_q <= '0;
+    else              match_q <= match_d;
+  end
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_uq_ff
+    if (!rst_ni)      unres_q <= '0;
+    else if (flush_i) unres_q <= '0;
+    else              unres_q <= unres_d;
+  end
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_nq_ff
+    if (!rst_ni)      nodata_q <= '0;
+    else if (flush_i) nodata_q <= '0;
+    else              nodata_q <= nodata_d;
+  end
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_cq_ff
+    if (!rst_ni)      ccl_q <= 1'b0;
+    else if (flush_i) ccl_q <= 1'b0;
 `ifdef G6LC_MUT_T1_CAMBE
-      ccl_q    <= 1'b1;
+    else              ccl_q <= 1'b1;
 `else
-      ccl_q    <= !cancelled_mask_i[ev_id_i];
+    else              ccl_q <= !cancelled_mask_i[ev_id_i];
 `endif
-    end
   end
   // r68: the mask is sampled at E (ccl_q); a cancel landing in the C cycle
   // itself would otherwise publish a match for an event the scoreboard has

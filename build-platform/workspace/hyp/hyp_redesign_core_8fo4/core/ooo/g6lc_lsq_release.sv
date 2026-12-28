@@ -96,28 +96,36 @@ module g6lc_lsq_release #(
   logic [LD_ENTRIES-1:0]                              t1_alloc_hit, t1_vld_hit;
   logic [LD_ENTRIES-1:0][G6LCCfg.NR_SB_ENTRIES-1:0]   t1_alloc_older;
   logic [LD_ENTRIES-1:0][G6LCCfg.NR_SB_ENTRIES-1:0]   t1_vld_dwait;
+  // Per-slot parallel highest-v OR gather + split unres_q / dwait_q always_ff (<15 FO4!)
   for (genvar i = 0; i < LD_ENTRIES; i++) begin : gen_hits
-    logic [NR_ALLOC-1:0] acol;
-    logic [NLD-1:0]      vcol;
+    wire [NR_ALLOC-1:0] acol;
+    wire [NLD-1:0]      vcol, vwin;
     for (genvar p = 0; p < NR_ALLOC; p++)
       assign acol[p] = ld_alloc_oh_i[p][i];
     for (genvar v = 0; v < NLD; v++)
       assign vcol[v] = vld_ld_hit_i[v][i];
-    assign t1_alloc_hit[i] = |acol;
-    assign t1_vld_hit[i]   = ld_valid_i[i] && (|vcol);
-    for (genvar b = 0; b < G6LCCfg.NR_SB_ENTRIES; b++) begin : gen_ob
-      logic [NR_ALLOC-1:0] ocol;
-      for (genvar p = 0; p < NR_ALLOC; p++)
-        assign ocol[p] = ld_alloc_oh_i[p][i] && alloc_older_i[p][b];
-      assign t1_alloc_older[i][b] = |ocol;
+    for (genvar v = 0; v < NLD; v++) begin : gen_vw
+      if (v == NLD - 1) begin : gen_vwt
+        assign vwin[v] = vcol[v];
+      end else begin : gen_vwm
+        assign vwin[v] = vcol[v] & ~(|vcol[NLD-1:v+1]);
+      end
     end
-    always_comb begin
-      t1_vld_dwait[i] = '0;
-      for (int unsigned v = 0; v < NLD; v++)
-        if (vld_ld_hit_i[v][i]) t1_vld_dwait[i] = vld_dwait_i[v];
+    assign t1_alloc_hit[i] = |acol;
+    assign t1_vld_hit[i]   = ld_valid_i[i] & (|vcol);
+    for (genvar b = 0; b < G6LCCfg.NR_SB_ENTRIES; b++) begin : gen_ob
+      wire [NR_ALLOC-1:0] ocol;
+      wire [NLD-1:0]      dcol;
+      for (genvar p = 0; p < NR_ALLOC; p++)
+        assign ocol[p] = ld_alloc_oh_i[p][i] & alloc_older_i[p][b];
+      for (genvar v = 0; v < NLD; v++)
+        assign dcol[v] = vwin[v] & vld_dwait_i[v][b];
+      assign t1_alloc_older[i][b] = |ocol;
+      assign t1_vld_dwait[i][b]   = |dcol;
     end
   end
 
+`ifdef G6LC_MUT_T1_RELEASE
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
       unres_q <= '0;
@@ -127,8 +135,6 @@ module g6lc_lsq_release #(
       dwait_q <= '0;
     end else begin
       for (int unsigned i = 0; i < LD_ENTRIES; i++) begin
-`ifdef G6LC_MUT_T1_RELEASE
-        // Review mutant: pre-T1 sequential override chain.
         unres_q[i] <= unres_q[i] & ~st_resolved_i & ~cancelled_mask_i;
         dwait_q[i] <= dwait_q[i] & ~st_data_res_i & ~cancelled_mask_i;
         if (!ld_valid_i[i] || cancelled_mask_i[ld_id_i[i]]) begin
@@ -149,37 +155,33 @@ module g6lc_lsq_release #(
             dwait_q[i] <= '0;
           end
         end
-`else
-        // hyp8 T1 item 7: exclusive arms on the precomputed 2-bit select.
-        unique case ({t1_alloc_hit[i], t1_vld_hit[i]})
-          2'b10, 2'b11: begin
-            // Allocation snapshot (the entry starts clean).
-            unres_q[i] <= t1_alloc_older[i] & ~st_resolved_i &
-                          ~cancelled_mask_i;
-            dwait_q[i] <= '0;
-          end
-          2'b01: begin
-            // Verdict set (implies ld_valid_i[i]); a cancelled entry's
-            // unres still clears, the dwait write order keeps the set.
-            unres_q[i] <= cancelled_mask_i[ld_id_i[i]] ? '0
-                        : (unres_q[i] & ~st_resolved_i & ~cancelled_mask_i);
-            dwait_q[i] <= (dwait_q[i] & ~st_data_res_i &
-                           ~cancelled_mask_i) | t1_vld_dwait[i];
-          end
-          default: begin
-            // Base per-bit clears; the dead-entry clear.
-            unres_q[i] <= (!ld_valid_i[i] || cancelled_mask_i[ld_id_i[i]])
-                        ? '0
-                        : (unres_q[i] & ~st_resolved_i & ~cancelled_mask_i);
-            dwait_q[i] <= (!ld_valid_i[i] || cancelled_mask_i[ld_id_i[i]])
-                        ? '0
-                        : (dwait_q[i] & ~st_data_res_i & ~cancelled_mask_i);
-          end
-        endcase
-`endif
       end
     end
   end
+`else
+  wire [G6LCCfg.NR_SB_ENTRIES-1:0] ur_keep_mask = ~st_resolved_i & ~cancelled_mask_i;
+  wire [G6LCCfg.NR_SB_ENTRIES-1:0] dw_keep_mask = ~st_data_res_i & ~cancelled_mask_i;
+  for (genvar i = 0; i < LD_ENTRIES; i++) begin : gen_rel_slot_ff
+    wire slot_live_i = ld_valid_i[i] && !cancelled_mask_i[ld_id_i[i]];
+    wire [G6LCCfg.NR_SB_ENTRIES-1:0] ur_next_i =
+        flush_i ? '0 :
+        t1_alloc_hit[i] ? (t1_alloc_older[i] & ur_keep_mask) :
+        (slot_live_i ? (unres_q[i] & ur_keep_mask) : '0);
+    wire [G6LCCfg.NR_SB_ENTRIES-1:0] dw_next_i =
+        (flush_i | t1_alloc_hit[i]) ? '0 :
+        t1_vld_hit[i] ? ((dwait_q[i] & dw_keep_mask) | t1_vld_dwait[i]) :
+        (slot_live_i ? (dwait_q[i] & dw_keep_mask) : '0);
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_ur_ff
+      if (!rst_ni) unres_q[i] <= '0;
+      else         unres_q[i] <= ur_next_i;
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_dw_ff
+      if (!rst_ni) dwait_q[i] <= '0;
+      else         dwait_q[i] <= dw_next_i;
+    end
+  end
+`endif
 
   //pragma translate_off
   // hyp8 T1 item 7: equivalence + exclusivity. The pre-T1 sequential

@@ -92,15 +92,22 @@ module stb_fwd
 
   function automatic logic pa_eq(input logic [G6LCCfg.PLEN-1:0] a,
                                  input logic [G6LCCfg.PLEN-1:0] b);
-    return a[G6LCCfg.PLEN-1:LANE_W] == b[G6LCCfg.PLEN-1:LANE_W];
+    logic [63:0] ap, bp;
+    ap = 64'(a[G6LCCfg.PLEN-1:LANE_W]);
+    bp = 64'(b[G6LCCfg.PLEN-1:LANE_W]);
+    return ((ap[15:0]  == bp[15:0])  & (ap[31:16] == bp[31:16])) &
+           ((ap[47:32] == bp[47:32]) & (ap[63:48] == bp[63:48]));
   endfunction
 
   function automatic logic cboz_covers(input cbo_t cop,
                                        input logic [G6LCCfg.PLEN-1:0] entry_pa,
                                        input logic [G6LCCfg.PLEN-1:0] byte_pa);
+    logic [63:0] ep, bp;
+    ep = 64'(entry_pa[G6LCCfg.PLEN-1:CBOZ_OFF_W]);
+    bp = 64'(byte_pa[G6LCCfg.PLEN-1:CBOZ_OFF_W]);
     return G6LCCfg.RVZiCboz && (cop == CBO_ZERO) &&
-           (entry_pa[G6LCCfg.PLEN-1:CBOZ_OFF_W] ==
-            byte_pa[G6LCCfg.PLEN-1:CBOZ_OFF_W]);
+           (((ep[15:0]  == bp[15:0])  & (ep[31:16] == bp[31:16])) &
+            ((ep[47:32] == bp[47:32]) & (ep[63:48] == bp[63:48])));
   endfunction
 
   // svt-stage: begin F1
@@ -150,6 +157,13 @@ module stb_fwd
   logic                             f1_pend2_match_c;
   logic [NB-1:0]                    f1_pend2_cand_c;
 
+  // Precompute narrow cache-block in-bounds mask for req_pa_i + b (replaces 27x 56-bit adders — Tree 5)
+  logic [NB-1:0] req_cboz_same_blk;
+  for (genvar b = 0; b < NB; b++) begin : gen_cboz_blk_in
+    wire [CBOZ_OFF_W:0] off_sum = {1'b0, req_pa_i[CBOZ_OFF_W-1:0]} + (CBOZ_OFF_W+1)'(b);
+    assign req_cboz_same_blk[b] = ~off_sum[CBOZ_OFF_W];
+  end
+
   for (genvar i = 0; i < DEPTH_SPEC; i++) begin : gen_f1_spec
     assign f1_spec_match_c[i] =
         spec_valid_i[i] &&
@@ -161,18 +175,9 @@ module stb_fwd
     assign f1_spec_cboz_c[i] = f1_spec_match_c[i] &&
         (G6LCCfg.RVZiCboz && spec_entries_i[i].cbo_op == CBO_ZERO);
     for (genvar b = 0; b < NB; b++) begin : gen_f1_spec_b
-      if (G6LCCfg.RVZiCboz) begin : gen_cboz
-        assign f1_spec_cand_c[i][b] =
-            (spec_entries_i[i].cbo_op == CBO_ZERO) ?
-            (f1_spec_match_c[i] &&
-             cboz_covers(spec_entries_i[i].cbo_op,
-                         spec_entries_i[i].address,
-                         req_pa_i + G6LCCfg.PLEN'(b))) :
-            (f1_spec_match_c[i] && spec_entries_i[i].be[b]);
-      end else begin : gen_plain
-        assign f1_spec_cand_c[i][b] =
-            f1_spec_match_c[i] && spec_entries_i[i].be[b];
-      end
+      wire raw_b = (G6LCCfg.RVZiCboz && (spec_entries_i[i].cbo_op == CBO_ZERO))
+                   ? req_cboz_same_blk[b] : spec_entries_i[i].be[b];
+      assign f1_spec_cand_c[i][b] = f1_spec_match_c[i] & raw_b;
     end
   end
   for (genvar i = 0; i < DEPTH_COMMIT; i++) begin : gen_f1_cmt
@@ -184,18 +189,9 @@ module stb_fwd
     assign f1_cmt_cboz_c[i] = f1_cmt_match_c[i] &&
         (G6LCCfg.RVZiCboz && cmt_entries_i[i].cbo_op == CBO_ZERO);
     for (genvar b = 0; b < NB; b++) begin : gen_f1_cmt_b
-      if (G6LCCfg.RVZiCboz) begin : gen_cboz
-        assign f1_cmt_cand_c[i][b] =
-            (cmt_entries_i[i].cbo_op == CBO_ZERO) ?
-            (f1_cmt_match_c[i] &&
-             cboz_covers(cmt_entries_i[i].cbo_op,
-                         cmt_entries_i[i].address,
-                         req_pa_i + G6LCCfg.PLEN'(b))) :
-            (f1_cmt_match_c[i] && cmt_entries_i[i].be[b]);
-      end else begin : gen_plain
-        assign f1_cmt_cand_c[i][b] =
-            f1_cmt_match_c[i] && cmt_entries_i[i].be[b];
-      end
+      wire raw_b = (G6LCCfg.RVZiCboz && (cmt_entries_i[i].cbo_op == CBO_ZERO))
+                   ? req_cboz_same_blk[b] : cmt_entries_i[i].be[b];
+      assign f1_cmt_cand_c[i][b] = f1_cmt_match_c[i] & raw_b;
     end
   end
   // pending committed transfer: same match/candidate shape as a queued
@@ -208,17 +204,9 @@ module stb_fwd
   assign f1_pend_cboz_c = f1_pend_match_c &&
       (G6LCCfg.RVZiCboz && cmt_pending_entry_i.cbo_op == CBO_ZERO);
   for (genvar b = 0; b < NB; b++) begin : gen_f1_pend_b
-    if (G6LCCfg.RVZiCboz) begin : gen_cboz
-      assign f1_pend_cand_c[b] =
-          (cmt_pending_entry_i.cbo_op == CBO_ZERO) ?
-          (f1_pend_match_c &&
-           cboz_covers(cmt_pending_entry_i.cbo_op,
-                       cmt_pending_entry_i.address,
-                       req_pa_i + G6LCCfg.PLEN'(b))) :
-          (f1_pend_match_c && cmt_pending_entry_i.be[b]);
-    end else begin : gen_plain
-      assign f1_pend_cand_c[b] = f1_pend_match_c && cmt_pending_entry_i.be[b];
-    end
+    wire raw_b = (G6LCCfg.RVZiCboz && (cmt_pending_entry_i.cbo_op == CBO_ZERO))
+                 ? req_cboz_same_blk[b] : cmt_pending_entry_i.be[b];
+    assign f1_pend_cand_c[b] = f1_pend_match_c & raw_b;
   end
 `ifdef G6LC_MUT_STQ_NO_PEND2_FWD
   assign f1_pend2_match_c = 1'b0;
@@ -240,16 +228,9 @@ module stb_fwd
     assign f1_ins_cboz_c[k] = f1_ins_match_c[k] &&
         G6LCCfg.RVZiCboz && ins_cbo_i[k] == CBO_ZERO;
     for (genvar b = 0; b < NB; b++) begin : gen_f1_ins_b
-      if (G6LCCfg.RVZiCboz) begin : gen_cboz
-        assign f1_ins_cand_c[k][b] =
-            (ins_cbo_i[k] == CBO_ZERO) ?
-            (f1_ins_match_c[k] &&
-             cboz_covers(ins_cbo_i[k], ins_pa_i[k],
-                         req_pa_i + G6LCCfg.PLEN'(b))) :
-            (f1_ins_match_c[k] && ins_be_i[k][b]);
-      end else begin : gen_plain
-        assign f1_ins_cand_c[k][b] = f1_ins_match_c[k] && ins_be_i[k][b];
-      end
+      wire raw_b = (G6LCCfg.RVZiCboz && (ins_cbo_i[k] == CBO_ZERO))
+                   ? req_cboz_same_blk[b] : ins_be_i[k][b];
+      assign f1_ins_cand_c[k][b] = f1_ins_match_c[k] & raw_b;
     end
   end
 
@@ -498,44 +479,24 @@ module stb_fwd
   // of a serial |=, and the priority select is a flat expression.
   localparam int unsigned SLV = (DEPTH_SPEC > 1) ? $clog2(DEPTH_SPEC) : 1;
   for (genvar b = 0; b < NB; b++) begin : gen_f3
-    logic [SLV:0][DEPTH_SPEC-1:0][7:0] sr;
-    for (genvar i = 0; i < DEPTH_SPEC; i++) begin : gen_st
-      // cbo.zero winners contribute '0 -- the emit masks the data
-      // explicitly rather than relying on the posted payload being zero
-      assign sr[0][i] = {8{f2_spec_win_q[b][i] && !f2_spec_cboz_q[i]}} &
-                        f2_spec_data_q[i][8*b +: 8];
-    end
-    for (genvar l = 0; l < SLV; l++) begin : gen_lvl
-      for (genvar i = 0; i < DEPTH_SPEC; i++) begin : gen_or
-        if (i < ((DEPTH_SPEC + (1 << l) - 1) >> (l + 1))) begin : gen_cmp
-          if ((2 * i + 1) < ((DEPTH_SPEC + (1 << l) - 1) >> l)) begin : gen_pair
-            assign sr[l+1][i] = sr[l][2*i] | sr[l][2*i+1];
-          end else begin : gen_odd
-            assign sr[l+1][i] = sr[l][2*i];
-          end
-        end else begin : gen_pad
-          assign sr[l+1][i] = '0;
-        end
+    logic [7:0] spec_b_val;
+    wire [DEPTH_SPEC-1:0] spec_en_b = f2_spec_win_q[b] & ~f2_spec_cboz_q;
+    for (genvar bit_k = 0; bit_k < 8; bit_k++) begin : gen_spec_bit_or
+      logic [DEPTH_SPEC-1:0] col_bits;
+      for (genvar i = 0; i < DEPTH_SPEC; i++) begin : gen_col
+        assign col_bits[i] = spec_en_b[i] & f2_spec_data_q[i][8*b + bit_k];
       end
+      assign spec_b_val[bit_k] = |col_bits;
     end
-    // arrivals win over every queued source (emit's overwrite order);
-    // the pending committed push ranks after the speculative/live
-    // sources and before the older committed queue.
-    // One mux. The four sources are arms, so their reads are not added.
-    always_comb begin
-      unique casez ({f2_ins_win_q[b] != 2'd3, |f2_spec_win_q[b],
-                     f2_pend2_cand_q[b], f2_pend_cand_q[b], f2_cmt_hit_q[b]})
-        5'b1????: f3_data[8*b +: 8] = f2_ins_cboz_q[b] ? 8'h00
-                                    : f2_ins_data_q[f2_ins_win_q[b]][8*b +: 8];
-        5'b01???: f3_data[8*b +: 8] = sr[SLV][0];
-        5'b001??: f3_data[8*b +: 8] = f2_pend2_data_q[8*b +: 8];
-        5'b0001?: f3_data[8*b +: 8] = f2_pend_cboz_q ? 8'h00
-                                    : f2_pend_data_q[8*b +: 8];
-        5'b00001: f3_data[8*b +: 8] = f2_cmt_cboz_q[b] ? 8'h00
-                                    : f2_cmt_data_q[f2_cmt_win_q[b]][8*b +: 8];
-        default:  f3_data[8*b +: 8] = '0;
-      endcase
-    end
+
+    wire [7:0] ins_b_val  = f2_ins_cboz_q[b] ? 8'h00 : f2_ins_data_q[f2_ins_win_q[b]][8*b +: 8];
+    wire [7:0] cmt_b_val  = f2_cmt_cboz_q[b] ? 8'h00 : f2_cmt_data_q[f2_cmt_win_q[b]][8*b +: 8];
+    wire [7:0] pend_b_val = f2_pend_cboz_q   ? 8'h00 : f2_pend_data_q[8*b +: 8];
+    wire [7:0] older_b    = f2_pend2_cand_q[b] ? f2_pend2_data_q[8*b +: 8] :
+                            (f2_pend_cand_q[b] ? pend_b_val :
+                             (f2_cmt_hit_q[b]  ? cmt_b_val  : 8'h00));
+    assign f3_data[8*b +: 8] = (f2_ins_win_q[b] != 2'd3) ? ins_b_val :
+                               ((|f2_spec_win_q[b])      ? spec_b_val : older_b);
   end
 
   always_ff @(posedge clk_i or negedge rst_ni) begin : p_f3

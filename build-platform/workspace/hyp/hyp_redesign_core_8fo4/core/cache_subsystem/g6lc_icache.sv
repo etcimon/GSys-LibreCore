@@ -288,14 +288,63 @@ module g6lc_icache
 // end
 // ----------------------------------------------------------------
   // END sv-timing auto-correct (balance_mux rewrite)
-assign cl_tag_d  = (areq_i.fetch_valid) ? areq_i.fetch_paddr[G6LCCfg.ICACHE_TAG_WIDTH+G6LCCfg.ICACHE_INDEX_WIDTH-1:G6LCCfg.ICACHE_INDEX_WIDTH] : cl_tag_q;
+  // Inline wire region check (zero multi-assign hop chain!)
+  wire [G6LCCfg.ICACHE_TAG_WIDTH-1:0] areq_tag_w =
+      areq_i.fetch_paddr[G6LCCfg.ICACHE_TAG_WIDTH+G6LCCfg.ICACHE_INDEX_WIDTH-1:G6LCCfg.ICACHE_INDEX_WIDTH];
+  assign cl_tag_d = areq_i.fetch_valid ? areq_tag_w : cl_tag_q;
 
-  // noncacheable if request goes to I/O space, or if cache is disabled
-  // This decode gates the hit/bypass decision, so it sits on the critical
-  // path out of the tag compare; sv-timing stages it in the corrected build.
-  assign paddr_is_nc = (~cache_en_q) | (~config_pkg::is_inside_cacheable_regions(
-      G6LCCfg, {{64 - G6LCCfg.PLEN{1'b0}}, cl_tag_d, {G6LCCfg.ICACHE_INDEX_WIDTH{1'b0}}}
-  ));
+  wire [63:0] ic_areq_pa64 = {{64 - G6LCCfg.PLEN{1'b0}}, areq_tag_w, {G6LCCfg.ICACHE_INDEX_WIDTH{1'b0}}};
+  logic [config_pkg::NrMaxRules-1:0] ic_cach_rule_hit;
+  for (genvar rk = 0; rk < config_pkg::NrMaxRules; rk++) begin : gen_ic_cach_rule
+    if (rk < G6LCCfg.NrCachedRegionRules) begin : gen_active_rule
+      localparam logic [63:0] R_BASE = G6LCCfg.CachedRegionAddrBase[rk];
+      localparam logic [63:0] R_LEN  = G6LCCfg.CachedRegionLength[rk];
+      localparam logic [64:0] R_END  = 65'(R_BASE) + 65'(R_LEN);
+      localparam bit          R_POT  = (R_LEN != 64'd0) && ((R_LEN & (R_LEN - 64'd1)) == 64'd0) &&
+                                       ((R_BASE & (R_LEN - 64'd1)) == 64'd0);
+      if (R_POT) begin : gen_pot
+        localparam logic [63:0] R_MASK = ~(R_LEN - 64'd1);
+        wire [63:0] masked_pa = ic_areq_pa64 & R_MASK;
+        assign ic_cach_rule_hit[rk] =
+            ((masked_pa[15:0]  == R_BASE[15:0])  & (masked_pa[31:16] == R_BASE[31:16])) &
+            ((masked_pa[47:32] == R_BASE[47:32]) & (masked_pa[63:48] == R_BASE[63:48]));
+      end else begin : gen_gen
+        wire ge0   = (ic_areq_pa64[15:0]  >= R_BASE[15:0]);
+        wire gt1   = (ic_areq_pa64[31:16] >  R_BASE[31:16]);
+        wire eq1   = (ic_areq_pa64[31:16] == R_BASE[31:16]);
+        wire gt2   = (ic_areq_pa64[47:32] >  R_BASE[47:32]);
+        wire eq2   = (ic_areq_pa64[47:32] == R_BASE[47:32]);
+        wire gt3   = (ic_areq_pa64[63:48] >  R_BASE[63:48]);
+        wire eq3   = (ic_areq_pa64[63:48] == R_BASE[63:48]);
+        wire is_ge = (gt3 | (eq3 & gt2)) | ((eq3 & eq2) & (gt1 | (eq1 & ge0)));
+
+        wire lt0   = (ic_areq_pa64[15:0]  <  R_END[15:0]);
+        wire lt1   = (ic_areq_pa64[31:16] <  R_END[31:16]);
+        wire e1    = (ic_areq_pa64[31:16] == R_END[31:16]);
+        wire lt2   = (ic_areq_pa64[47:32] <  R_END[47:32]);
+        wire e2    = (ic_areq_pa64[47:32] == R_END[47:32]);
+        wire lt3   = ({1'b0, ic_areq_pa64[63:48]} <  R_END[64:48]);
+        wire e3    = ({1'b0, ic_areq_pa64[63:48]} == R_END[64:48]);
+        wire is_lt = (lt3 | (e3 & lt2)) | ((e3 & e2) & (lt1 | (e1 & lt0)));
+        assign ic_cach_rule_hit[rk] = is_ge & is_lt;
+      end
+    end else begin : gen_unused_rule
+      assign ic_cach_rule_hit[rk] = 1'b0;
+    end
+  end
+  localparam bit IC_ZERO_IN_CACH =
+      ((G6LCCfg.NrCachedRegionRules > 0) && (G6LCCfg.CachedRegionAddrBase[0] == 64'h0) && (G6LCCfg.CachedRegionLength[0] != 64'h0)) ||
+      ((G6LCCfg.NrCachedRegionRules > 1) && (G6LCCfg.CachedRegionAddrBase[1] == 64'h0) && (G6LCCfg.CachedRegionLength[1] != 64'h0));
+  localparam logic IC_RESET_TAG_NC = ~IC_ZERO_IN_CACH;
+  wire areq_tag_nc = ~(|ic_cach_rule_hit);
+  logic cl_tag_nc_q, cl_tag_nc_d;
+  assign cl_tag_nc_d = areq_i.fetch_valid ? areq_tag_nc : cl_tag_nc_q;
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_tag_nc_reg
+    if (!rst_ni) cl_tag_nc_q <= IC_RESET_TAG_NC;
+    else         cl_tag_nc_q <= cl_tag_nc_d;
+  end
+  wire paddr_q_is_nc = (~cache_en_q) | cl_tag_nc_q;
+  assign paddr_is_nc = (~cache_en_q) | cl_tag_nc_d;
 
   // pass exception through
   // hyp8: in READ_V/READ_LB the exception rides the registered response record.
@@ -309,11 +358,11 @@ assign cl_tag_d  = (areq_i.fetch_valid) ? areq_i.fetch_paddr[G6LCCfg.ICACHE_TAG_
   logic fetch_accept, read_v_accept;
   logic acc0, acc1, acc2, acc3;
   logic [63:0] vaddr_bits;
-  assign read_v_accept = ((state_q == READ_V) || (state_q == READ_LB)) &&
-                         ~dreq_i.kill_s1 && ~dreq_i.kill_s2;
-  assign fetch_accept =
-      ((state_q == IDLE) && !((flush_q | flush_i) || (en_i && !cache_en_q)) && !mem_rtrn_vld_i) ||
-      read_v_accept;
+  logic idle_can_acc;
+  assign idle_can_acc  = (state_q == IDLE) & ~(flush_q | flush_i) & ~(en_i & ~cache_en_q);
+  assign read_v_accept = ((state_q == READ_V) | (state_q == READ_LB)) &
+                         ~(dreq_i.kill_s1 | dreq_i.kill_s2);
+  assign fetch_accept  = (idle_can_acc & ~mem_rtrn_vld_i) | read_v_accept;
   assign acc0 = fetch_accept & dreq_i.req;
   assign acc1 = fetch_accept & dreq_i.req;
   assign acc2 = fetch_accept & dreq_i.req;
@@ -444,287 +493,181 @@ assign cl_tag_d  = (areq_i.fetch_valid) ? areq_i.fetch_paddr[G6LCCfg.ICACHE_TAG_
   ///////////////////////////////////////////////////////
   // main control logic
   ///////////////////////////////////////////////////////
+  // Elaboration-specialized non-idempotent region check + chunked lb_va_q equality (<20 FO4)
+  wire [63:0] ic_ni_pa64 = {{64 - G6LCCfg.PLEN{1'b0}}, areq_i.fetch_paddr[G6LCCfg.PLEN-1:1], 1'b0};
+  logic [config_pkg::NrMaxRules-1:0] ic_ni_rule_hit;
+  for (genvar rk = 0; rk < config_pkg::NrMaxRules; rk++) begin : gen_ic_ni_rule
+    if (rk < G6LCCfg.NrNonIdempotentRules) begin : gen_active_ni
+      localparam logic [63:0] R_BASE = G6LCCfg.NonIdempotentAddrBase[rk];
+      localparam logic [63:0] R_LEN  = G6LCCfg.NonIdempotentLength[rk];
+      localparam logic [64:0] R_END  = 65'(R_BASE) + 65'(R_LEN);
+      localparam bit          R_POT  = (R_LEN != 64'd0) && ((R_LEN & (R_LEN - 64'd1)) == 64'd0) &&
+                                       ((R_BASE & (R_LEN - 64'd1)) == 64'd0);
+      if (R_POT) begin : gen_pot_ni
+        localparam logic [63:0] R_MASK = ~(R_LEN - 64'd1);
+        wire [63:0] mpa = ic_ni_pa64 & R_MASK;
+        assign ic_ni_rule_hit[rk] =
+            ((mpa[15:0]  == R_BASE[15:0])  & (mpa[31:16] == R_BASE[31:16])) &
+            ((mpa[47:32] == R_BASE[47:32]) & (mpa[63:48] == R_BASE[63:48]));
+      end else begin : gen_cmp_ni
+        wire ge0 = (ic_ni_pa64[15:0]  >= R_BASE[15:0]);
+        wire gt1 = (ic_ni_pa64[31:16] >  R_BASE[31:16]);
+        wire eq1 = (ic_ni_pa64[31:16] == R_BASE[31:16]);
+        wire gt2 = (ic_ni_pa64[47:32] >  R_BASE[47:32]);
+        wire eq2 = (ic_ni_pa64[47:32] == R_BASE[47:32]);
+        wire gt3 = (ic_ni_pa64[63:48] >  R_BASE[63:48]);
+        wire eq3 = (ic_ni_pa64[63:48] == R_BASE[63:48]);
+        wire is_ge = (gt3 | (eq3 & gt2)) | ((eq3 & eq2) & (gt1 | (eq1 & ge0)));
+
+        wire lt0 = (ic_ni_pa64[15:0]  <  R_END[15:0]);
+        wire lt1 = (ic_ni_pa64[31:16] <  R_END[31:16]);
+        wire e1  = (ic_ni_pa64[31:16] == R_END[31:16]);
+        wire lt2 = (ic_ni_pa64[47:32] <  R_END[47:32]);
+        wire e2  = (ic_ni_pa64[47:32] == R_END[47:32]);
+        wire lt3 = ({1'b0, ic_ni_pa64[63:48]} <  R_END[64:48]);
+        wire e3  = ({1'b0, ic_ni_pa64[63:48]} == R_END[64:48]);
+        wire is_lt = (lt3 | (e3 & lt2)) | ((e3 & e2) & (lt1 | (e1 & lt0)));
+        assign ic_ni_rule_hit[rk] = is_ge & is_lt;
+      end
+    end else begin : gen_unused_ni
+      assign ic_ni_rule_hit[rk] = 1'b0;
+    end
+  end
   logic addr_ni;
-  assign addr_ni = config_pkg::is_inside_nonidempotent_regions(
-      G6LCCfg, {{64 - G6LCCfg.PLEN{1'b0}}, areq_i.fetch_paddr[G6LCCfg.PLEN-1:1], 1'b0}
-  );
+  assign addr_ni = |ic_ni_rule_hit;
   assign hi_allow = ~areq_i.fetch_paddr[0];
   logic flush_pend;
   assign flush_pend = flush_q | flush_i;
-  assign lb_req_hit = LB_EN && lb_vld_q && cache_en_q && !flush_pend && !inv_en && !inv_q &&
-                      (dreq_i.vaddr[G6LCCfg.VLEN-1:3] == lb_va_q[G6LCCfg.VLEN-1:3]);
-  // Refill request used to be assigned inside the READ miss else-if, so the
-  // whole hit/miss priority landed on that 1-bit. Same cycle as before.
+  wire [63:0] lb_va_req_p = 64'(dreq_i.vaddr[G6LCCfg.VLEN-1:3]);
+  wire [63:0] lb_va_q_p   = 64'(lb_va_q[G6LCCfg.VLEN-1:3]);
+  wire lb_va_eq = ((lb_va_req_p[15:0]  == lb_va_q_p[15:0])  & (lb_va_req_p[31:16] == lb_va_q_p[31:16])) &
+                  ((lb_va_req_p[47:32] == lb_va_q_p[47:32]) & (lb_va_req_p[63:48] == lb_va_q_p[63:48]));
+  assign inv_en     = mem_rtrn_vld_i & (mem_rtrn_i.rtype == ICACHE_INV_REQ);
+  assign lb_req_hit = (LB_EN && lb_vld_q && cache_en_q) && !(flush_pend | inv_en | inv_q) && lb_va_eq;
+
   logic fetch_ok, hit_arm, read_miss_arm, nc_hi_req_arm;
-  assign fetch_ok = areq_i.fetch_valid &&
-      (areq_i.fetch_exception.valid || !dreq_i.spec ||
-       ((G6LCCfg.NonIdemPotenceEn && !addr_ni) || !G6LCCfg.NonIdemPotenceEn));
-  assign hit_arm = (((|cl_hit) && cache_en_q) || areq_i.fetch_exception.valid) && !inv_q;
-  assign read_miss_arm = (state_q == READ) && fetch_ok && !(flush_q | flush_i) && !hit_arm &&
-                         !dreq_i.kill_s2 && !inv_q;
-  assign nc_hi_req_arm = NC_128 && (state_q == NC_HI_REQ) && !(flush_q | flush_i) &&
+  wire ni_spec_ok   = !G6LCCfg.NonIdemPotenceEn | ~dreq_i.spec | areq_i.fetch_exception.valid | ~addr_ni;
+  assign fetch_ok   = areq_i.fetch_valid & ni_spec_ok;
+  wire any_cl_hit   = |cl_hit;
+  assign hit_arm    = ((any_cl_hit & cache_en_q) | areq_i.fetch_exception.valid) & ~inv_q;
+  assign read_miss_arm = ((state_q == READ) & ~flush_pend & ~dreq_i.kill_s2 & ~inv_q) &
+                         (fetch_ok & ~hit_arm);
+  assign nc_hi_req_arm = NC_128 && (state_q == NC_HI_REQ) && !flush_pend &&
                          !dreq_i.kill_s1 && !inv_q;
   assign mem_data_req_o = read_miss_arm | nc_hi_req_arm;
 
-  always_comb begin : p_fsm
-    // default assignment
-    state_d = state_q;
-    cache_en_d   = cache_en_q & en_i;// disabling the cache is always possible, enable needs to go via flush
-    flush_en = 1'b0;
-    cmp_en_d = 1'b0;
-    cache_rden = 1'b0;
-    cache_wren = 1'b0;
-    inv_en = 1'b0;
-    force_all_ways_d = 1'b0;
+  // Split p_fsm into independent wire/assign owners (<20 FO4 — H-PT1, zero hop inflation)
+  wire is_st_flush   = (state_q == FLUSH);
+  wire is_st_idle    = (state_q == IDLE);
+  wire is_st_read    = (state_q == READ);
+  wire is_st_read_v  = (state_q == READ_V);
+  wire is_st_read_lb = (state_q == READ_LB);
+  wire is_st_miss    = (state_q == MISS);
+  wire is_st_nchi    = (state_q == NC_HI_REQ);
+  wire is_st_kmiss   = (state_q == KILL_MISS);
 
-    // interfaces
-    dreq_o.ready = 1'b0;
-    // mem_data_req_o is the continuous assign below.
-    // performance counter
-    miss_o = 1'b0;
-    // hyp8: response record holds by default
-    // rsp_data_d / rsp_user_d / rsp_ex_d are driven standalone below (only
-    // ever consumed in single-cycle READ_V / READ_LB).
-    lb_vld_d        = lb_vld_q;
-    lb_va_d         = lb_va_q;
-    lb_data_d       = lb_data_q;
-    lb_user_d       = lb_user_q;
-    miss_hi_allow_d = miss_hi_allow_q;
-    nc_hi_d         = nc_hi_q;
-    nc_lo_d         = nc_lo_q;
+  assign flush_en   = is_st_flush;
+  assign cache_en_d = (is_st_flush & flush_done) ? en_i : (cache_en_q & en_i);
 
-    // handle invalidations unconditionally
-    // note: invals are mutually exclusive with
-    // ifills, since both arrive over the same IF
-    // however, we need to make sure below that we
-    // do not trigger a cache readout at the same time...
-    if (mem_rtrn_vld_i && mem_rtrn_i.rtype == ICACHE_INV_REQ) begin
-      inv_en = 1'b1;
-    end
+  wire idle_block    = flush_pend | (en_i & ~cache_en_q);
+  wire rv_ready_ok   = (is_st_read_v | is_st_read_lb) & ~(dreq_i.kill_s1 | dreq_i.kill_s2);
+  assign dreq_o.ready = (is_st_idle & ~idle_block & ~mem_rtrn_vld_i) | rv_ready_ok;
 
-    unique case (state_q)
-      //////////////////////////////////
-      // this clears all valid bits
-      FLUSH: begin
-        flush_en = 1'b1;
-        if (flush_done) begin
-          state_d = IDLE;
-          // if the cache was not enabled set this
-          cache_en_d = en_i;
-        end
-      end
-      //////////////////////////////////
-      // wait for an incoming request
-      IDLE: begin
-        // only enable tag comparison if cache is enabled
-        cmp_en_d = cache_en_q;
+  wire read_way_reread = G6LCCfg.WayPredEn && (G6LCCfg.ICACHE_SET_ASSOC > 1) &&
+                         any_cl_hit && !hit_data_read && !areq_i.fetch_exception.valid;
+  wire read_hit_go     = is_st_read & ~flush_pend & fetch_ok & hit_arm;
+  wire rv_next_req     = rv_ready_ok & dreq_i.req;
 
-        // handle pending flushes, or perform cache clear upon enable
-        if (flush_pend || (en_i && !cache_en_q)) begin
-          state_d = FLUSH;
-          // wait for incoming requests
-        end else begin
-          // mem requests are for sure invals here
-          if (!mem_rtrn_vld_i) begin
-            dreq_o.ready = 1'b1;
-            // we have a new request
-            if (dreq_i.req) begin
-              cache_rden = 1'b1;
-              if (lb_req_hit) begin
-                lb_vld_d   = 1'b0;
-                state_d    = READ_LB;
-              end else begin
-                state_d    = READ;
-              end
-            end
-          end
-          if (dreq_i.kill_s1) begin
-            state_d = IDLE;
-          end
-        end
-      end
-      //////////////////////////////////
-      // check whether we have a hit
-      // in case the cache is disabled,
-      // or in case the address is NC, we
-      // reuse the miss mechanism to handle
-      // the request
-      READ: begin
-        // only enable tag comparison if cache is enabled
-        cmp_en_d    = cache_en_q;
-        // readout speculatively
-        cache_rden  = cache_en_q;
+  assign force_all_ways_d = read_hit_go & read_way_reread;
+  assign cache_rden = (is_st_idle & ~idle_block & ~mem_rtrn_vld_i & dreq_i.req) |
+                      (is_st_read & (cache_en_q | (read_hit_go & read_way_reread))) |
+                      (rv_next_req & ~lb_req_hit);
+  // Compact late-select cones for miss_o, nc_lo_d, nc_hi_d, lb_*_d, and cl_req (<19 FO4!)
+  assign cmp_en_d = ((is_st_idle | is_st_read_v | is_st_read_lb) & cache_en_q) |
+                    (is_st_read & ((cache_en_q & ~read_miss_arm) |
+                                   (read_hit_go & read_way_reread)));
+  wire miss_ack_cand = (state_q == READ) & ~flush_pend & ~dreq_i.kill_s2 & ~inv_q &
+                       mem_data_ack_i & areq_i.fetch_valid & ni_spec_ok & ~hit_arm;
+  assign miss_o = (~cache_en_q | areq_tag_nc) ? 1'b0 : miss_ack_cand;
 
-        if (fetch_ok) begin
-          // check if we have to flush
-          if (flush_pend) begin
-            state_d = IDLE;
-            // we have a hit or an exception output valid result
-          end else if (((|cl_hit && cache_en_q) || areq_i.fetch_exception.valid) && !inv_q) begin
-            // U3 way-pred: if the hit is not in the predicted way and we only
-            // fetched that way, re-read all ways for one cycle (energy trade).
-            if (G6LCCfg.WayPredEn && G6LCCfg.ICACHE_SET_ASSOC > 1 && |cl_hit &&
-                !hit_data_read && !areq_i.fetch_exception.valid) begin
-              force_all_ways_d = 1'b1;
-              cache_rden       = 1'b1;
-              cmp_en_d         = 1'b1;
-              // rfix131a-04: a killed request does not re-read (it would
-              // keep its translation request up behind the kill). The kill
-              // selects last, as in the response arm below, so the re-read
-              // condition's cone is unchanged; force_all_ways stays armed
-              // and the next lookup simply reads every way.
-              state_d          = (dreq_i.kill_s1) ? IDLE : READ;
-            end else begin
-              // hyp8: capture the response record (the comb-selected data and
-              // user word for the hit way plus the fetch exception); the
-              // tag compare ran this cycle, the way/data select registers
-              // here and READ_V presents it +1 behind the token. A killed
-              // stream skips the response cycle entirely, as before.
-              if (LB_EN && !dreq_i.kill_s1 && !areq_i.fetch_exception.valid &&
-                  !paddr_is_nc && hi_allow && (cl_offset_q[3] == 1'b0)) begin
-                lb_vld_d  = 1'b1;
-                lb_va_d   = {vaddr_q[G6LCCfg.VLEN-1:4], 4'b1000};
-                lb_data_d = G6LCCfg.FETCH_WIDTH'(cl_rdata[hit_idx][127:64]);
-                lb_user_d = (G6LCCfg.FETCH_USER_EN != 32'd0)
-                            ? cl_ruser[hit_idx][64+:G6LCCfg.FETCH_USER_WIDTH] : '0;
-              end
-              state_d      = (dreq_i.kill_s1) ? IDLE : READ_V;
-              force_all_ways_d = 1'b0;
-            end
-            // we have a miss / NC transaction
-          end else if (dreq_i.kill_s2) begin
-            state_d = IDLE;
-          end else if (!inv_q) begin
-            cmp_en_d = 1'b0;
-            // only count this as a miss if the cache is enabled, and
-            // the address is cacheable
-            // send out ifill request
-            // refill request is read_miss_arm, outside this case.
-            if (mem_data_ack_i) begin
-              miss_o          = ~paddr_is_nc;
-              miss_hi_allow_d = hi_allow;
-              nc_hi_d         = 1'b0;
-              state_d         = MISS;
-            end
-          end
-          // bail out if this request is being killed (and we missed on the TLB)
-          // rfix131a-04: a killed request ends here and its translation
-          // request ends with it. The kill of a trap is the commit cycle and
-          // the privilege / translation context changes at the next edge:
-          // holding the request for the answer (the former KILL_ATRANS
-          // state) presented an old-stream address to the MMU under the new
-          // context -- an S-mode fault on a U page nobody consumed, or a
-          // walk nobody owned. The answer needs no waiting for: it is
-          // registered behind the request (pmp_data_if) and only valid for
-          // the address on the pins, and a walk this request started is
-          // dropped by the MMU's page compare (r100) like any foreign walk.
-        end else if (dreq_i.kill_s2 || flush_pend) begin
-          state_d = IDLE;
-        end
-      end
-      //////////////////////////////////
-      // hyp8: present the registered hit response (+1 behind the request's
-      // 2-bit token). This is the emit's hit-response cycle moved one stage
-      // later — the W1 request/response overlap accept lives here now, so a
-      // hit can still admit the next lookup in the response cycle.
-      READ_V, READ_LB: begin
-        cmp_en_d         = cache_en_q;
-        cache_rden       = cache_en_q;
-        state_d          = IDLE;
+  wire ifill_ack     = mem_rtrn_vld_i & (mem_rtrn_i.rtype == ICACHE_IFILL_ACK);
+  wire miss_nc_step1 = NC_128 & paddr_q_is_nc & ~vaddr_q[3] & miss_hi_allow_q & ~nc_hi_q;
+  assign cache_wren  = ifill_ack & ~paddr_q_is_nc & ~flush_pend &
+                       ((is_st_miss & ~miss_nc_step1) | is_st_kmiss);
 
-        // W1: request/response overlap. A hit-response cycle may also
-        // accept the next request: `cl_index` already keys off `vaddr_d`,
-        // which carries the arriving address while `ready & req`, so the
-        // accepted request's array read is launched in this same cycle
-        // and its verdict returns in READ next cycle (or in 1 cycle via
-        // READ_LB when hitting the latched upper half of the 128b line).
-        if (~dreq_i.kill_s1 & ~dreq_i.kill_s2) begin
-          dreq_o.ready = 1'b1;
-          if (dreq_i.req) begin
-            if (lb_req_hit) begin
-              lb_vld_d   = 1'b0;
-              state_d    = READ_LB;
-            end else begin
-              state_d    = READ;
-            end
-          end
-        end
-      end
-      //////////////////////////////////
-      // wait until the memory transaction
-      // returns. do not write to memory
-      // if the nc bit is set.
-      MISS: begin
-        // note: this is mutually exclusive with ICACHE_INV_REQ,
-        // so we do not have to check for invals here
-        if (mem_rtrn_vld_i && mem_rtrn_i.rtype == ICACHE_IFILL_ACK) begin
-          if (NC_128 && paddr_is_nc && !vaddr_q[3] && miss_hi_allow_q && !nc_hi_q) begin
-            if (dreq_i.kill_s1 || flush_pend) begin
-              nc_hi_d = 1'b0;
-              state_d = IDLE;
-            end else begin
-              nc_lo_d = mem_rtrn_i.data[63:0];
-              nc_hi_d = 1'b1;
-              state_d = NC_HI_REQ;
-            end
-          end else begin
-            nc_hi_d = 1'b0;
-            state_d = IDLE;
-            cache_wren = ~paddr_is_nc & ~flush_pend;
-            if (LB_EN && !(dreq_i.kill_s1 || flush_pend) && !paddr_is_nc && miss_hi_allow_q &&
-                (cl_offset_q[3] == 1'b0)) begin
-              lb_vld_d  = 1'b1;
-              lb_va_d   = {vaddr_q[G6LCCfg.VLEN-1:4], 4'b1000};
-              lb_data_d = G6LCCfg.FETCH_WIDTH'(mem_rtrn_i.data[127:64]);
-              lb_user_d = (G6LCCfg.FETCH_USER_EN != 32'd0)
-                          ? mem_rtrn_i.user[64+:G6LCCfg.FETCH_USER_WIDTH] : '0;
-            end
-          end
-          // bail out if this request is being killed
-        end else if (dreq_i.kill_s1 || flush_pend) begin
-          nc_hi_d = 1'b0;
-          state_d = KILL_MISS;
-        end
-      end
-      NC_HI_REQ: begin
-        if (dreq_i.kill_s1 || flush_pend) begin
-          nc_hi_d = 1'b0;
-          state_d = IDLE;
-        end else if (!inv_q && mem_data_ack_i) begin
-          state_d = MISS;
-        end
-      end
-      KILL_MISS: begin
-        if (mem_rtrn_vld_i && mem_rtrn_i.rtype == ICACHE_IFILL_ACK) begin
-          nc_hi_d = 1'b0;
-          state_d = IDLE;
-          cache_wren = ~paddr_is_nc & ~flush_pend;
-        end
-      end
-      default: begin
-        // we should never get here
-        state_d = FLUSH;
-      end
-    endcase  // state_q
+  assign miss_hi_allow_d = (read_miss_arm & mem_data_ack_i) ? hi_allow : miss_hi_allow_q;
 
-    // Inside `flush_pend || (...)`, `flush_pend` is already 0, so replacing
-    // `cache_wren` with a `flush_pend`-free raw refill write predicate is exact
-    // while removing `flush_pend -> cache_wren -> lb_vld_d` (11.2 FO4).
-    if (flush_pend || flush_en || inv_en || inv_q || !cache_en_q || !en_i ||
-        dreq_i.kill_s1 ||
-        (mem_rtrn_vld_i && (mem_rtrn_i.rtype == ICACHE_IFILL_ACK) && !paddr_is_nc &&
-         (((state_q == MISS) && !(NC_128 && !vaddr_q[3] && miss_hi_allow_q && !nc_hi_q) &&
-           !(miss_hi_allow_q && (cl_offset_q[3] == 1'b0))) ||
-          (state_q == KILL_MISS)))) begin
-      lb_vld_d = 1'b0;
-    end
+  // Lane-split nc_lo_d (4x16b) to eliminate 64-bit mux fanout penalty!
+  wire nc_lo_cap = is_st_miss & ifill_ack & miss_nc_step1 & ~(dreq_i.kill_s1 | flush_pend);
+  for (genvar gl = 0; gl < 4; gl++) begin : gen_nc_lo_lane
+    wire cap_l = nc_lo_cap;
+    assign nc_lo_d[16*gl +: 16] = cap_l ? mem_rtrn_i.data[16*gl +: 16] : nc_lo_q[16*gl +: 16];
   end
 
+  wire nc_hi_clr_noack = ((is_st_miss | is_st_nchi) & (dreq_i.kill_s1 | flush_pend)) |
+                         (is_st_kmiss & ifill_ack);
+  wire nc_hi_non_read  = (is_st_miss & ifill_ack) ? nc_lo_cap :
+                         (nc_hi_clr_noack ? 1'b0 : nc_hi_q);
+  assign nc_hi_d = (read_miss_arm & mem_data_ack_i) ? 1'b0 : nc_hi_non_read;
+
+  // Simplify lb_set_hit algebraically: hit_arm & ~fetch_ex.valid & ~paddr_is_nc
+  // === any_cl_hit & cache_en_q & ~inv_q & ~fetch_ex.valid & ~areq_tag_nc!
+  wire lb_hit_base = LB_EN & is_st_read & ~flush_pend & ~dreq_i.kill_s1 &
+                     ~areq_i.fetch_exception.valid & cache_en_q & ~inv_q &
+                     hi_allow & ~cl_offset_q[3] & ~read_way_reread;
+  wire lb_set_hit  = lb_hit_base & any_cl_hit & fetch_ok & ~areq_tag_nc;
+  wire lb_set_miss = LB_EN & is_st_miss & ifill_ack & ~miss_nc_step1 &
+                     ~(dreq_i.kill_s1 | flush_pend) & ~paddr_q_is_nc & miss_hi_allow_q & ~cl_offset_q[3];
+  wire lb_clr_all  = flush_pend | flush_en | inv_en | inv_q | ~cache_en_q | ~en_i | dreq_i.kill_s1 |
+                     (ifill_ack & ~paddr_q_is_nc &
+                      ((is_st_miss & ~miss_nc_step1 & ~(miss_hi_allow_q & ~cl_offset_q[3])) | is_st_kmiss));
+  wire lb_consume  = ((is_st_idle & ~idle_block & ~mem_rtrn_vld_i & dreq_i.req) | rv_next_req) & lb_req_hit;
+
+  assign lb_vld_d = ~lb_clr_all & (lb_set_hit | lb_set_miss | (lb_vld_q & ~lb_consume));
+  wire [G6LCCfg.VLEN-1:0] lb_va_new = {vaddr_q[G6LCCfg.VLEN-1:4], 4'b1000};
+  for (genvar gl = 0; gl < 4; gl++) begin : gen_lb_va_lane
+    wire [15:0] va_miss_or_q = lb_set_miss ? lb_va_new[16*gl +: 16] : lb_va_q[16*gl +: 16];
+    assign lb_va_d[16*gl +: 16] = lb_set_hit ? lb_va_new[16*gl +: 16] : va_miss_or_q;
+  end
+  for (genvar gl = 0; gl < (G6LCCfg.FETCH_WIDTH / 16); gl++) begin : gen_lb_data_lane
+    wire [15:0] hit_sl  = (16*gl < 64) ? hit_hi64_or[16*gl +: 16] : 16'h0;
+    wire [15:0] miss_sl = (16*gl < 64) ? mem_rtrn_i.data[64 + 16*gl +: 16] : 16'h0;
+    wire [15:0] d_m_or_q = lb_set_miss ? miss_sl : lb_data_q[16*gl +: 16];
+    assign lb_data_d[16*gl +: 16] = lb_set_hit ? hit_sl : d_m_or_q;
+  end
+  if (G6LCCfg.FETCH_USER_EN != 32'd0) begin : gen_lb_user_en
+    assign lb_user_d = lb_set_hit  ? cl_ruser[hit_idx][64+:G6LCCfg.FETCH_USER_WIDTH] :
+                       lb_set_miss ? mem_rtrn_i.user[64+:G6LCCfg.FETCH_USER_WIDTH] : lb_user_q;
+  end else begin : gen_lb_user_off
+    assign lb_user_d = '0;
+  end
+
+  always_comb begin : p_fsm
+    unique case (state_q)
+      FLUSH:    state_d = flush_done ? IDLE : FLUSH;
+      IDLE:     state_d = idle_block ? FLUSH :
+                          dreq_i.kill_s1 ? IDLE :
+                          (!mem_rtrn_vld_i && dreq_i.req) ? (lb_req_hit ? READ_LB : READ) : IDLE;
+      READ_V:   state_d = (!rv_ready_ok || !dreq_i.req) ? IDLE : (lb_req_hit ? READ_LB : READ);
+      READ_LB:  state_d = (!rv_ready_ok || !dreq_i.req) ? IDLE : (lb_req_hit ? READ_LB : READ);
+      READ:     state_d = fetch_ok ? (flush_pend ? IDLE :
+                                      hit_arm ? (dreq_i.kill_s1 ? IDLE : (read_way_reread ? READ : READ_V)) :
+                                      dreq_i.kill_s2 ? IDLE :
+                                      (!inv_q && mem_data_ack_i) ? MISS : READ)
+                                   : ((dreq_i.kill_s2 || flush_pend) ? IDLE : READ);
+      MISS:     state_d = ifill_ack ? (miss_nc_step1 ? ((dreq_i.kill_s1 || flush_pend) ? IDLE : NC_HI_REQ) : IDLE)
+                                    : ((dreq_i.kill_s1 || flush_pend) ? KILL_MISS : MISS);
+      NC_HI_REQ: state_d = (dreq_i.kill_s1 || flush_pend) ? IDLE :
+                           (!inv_q && mem_data_ack_i) ? MISS : NC_HI_REQ;
+      KILL_MISS: state_d = ifill_ack ? IDLE : KILL_MISS;
+      default:   state_d = FLUSH;
+    endcase
+  end
   assign flush_d = flush_pend & ~((state_q == FLUSH) & flush_done);
 
   assign areq_o.fetch_req = (state_q == READ) || (state_q == READ_V) ||
                             (state_q == READ_LB) || (state_q == NC_HI_REQ) ||
-                            (NC_128 && (state_q == MISS) && paddr_is_nc);
+                            (NC_128 && (state_q == MISS) && paddr_q_is_nc);
 
   always_comb begin : p_response_valid
     dreq_o.valid = 1'b0;
@@ -732,7 +675,7 @@ assign cl_tag_d  = (areq_i.fetch_valid) ? areq_i.fetch_paddr[G6LCCfg.ICACHE_TAG_
       dreq_o.valid = ~dreq_i.kill_s1;
     end else if (state_q == MISS) begin
       if (mem_rtrn_vld_i && mem_rtrn_i.rtype == ICACHE_IFILL_ACK &&
-          !(NC_128 && paddr_is_nc && !vaddr_q[3] && miss_hi_allow_q && !nc_hi_q) &&
+          !(NC_128 && paddr_q_is_nc && !vaddr_q[3] && miss_hi_allow_q && !nc_hi_q) &&
           !(dreq_i.kill_s1 || flush_pend))
         dreq_o.valid = 1'b1;
     end
@@ -828,10 +771,10 @@ assign cl_tag_d  = (areq_i.fetch_valid) ? areq_i.fetch_paddr[G6LCCfg.ICACHE_TAG_
     assign hit_data_read = 1'b1;
   end
 
-  assign cl_req = (cache_rden) ?
-      (way_pred_use ? way_pred_oh : '1) :
-      (cache_wren) ? repl_way_oh_q : '0;
-  assign cl_we = cache_wren;
+  wire [G6LCCfg.ICACHE_SET_ASSOC-1:0] rden_way_mask    = way_pred_use ? way_pred_oh : '1;
+  wire [G6LCCfg.ICACHE_SET_ASSOC-1:0] non_rden_cl_req  = cache_wren   ? repl_way_oh_q : '0;
+  assign cl_req = cache_rden ? rden_way_mask : non_rden_cl_req;
+  assign cl_we  = cache_wren;
 
 
   // find invalid cache line
@@ -859,16 +802,45 @@ assign cl_tag_d  = (areq_i.fetch_valid) ? areq_i.fetch_paddr[G6LCCfg.ICACHE_TAG_
   // tag comparison, hit generation
   ///////////////////////////////////////////////////////
 
+  logic [G6LCCfg.ICACHE_SET_ASSOC-1:0] hit_first_oh;
+  logic [63:0]                         hit_hi64_or;
+  logic [G6LCCfg.FETCH_WIDTH-1:0]      hit_sel_or;
+
   for (genvar i = 0; i < G6LCCfg.ICACHE_SET_ASSOC; i++) begin : gen_tag_cmpsel
-    assign cl_hit[i] = (cl_tag_rdata[i] == cl_tag_d) & vld_rdata[i];
+    wire [63:0] rtag_p = 64'(cl_tag_rdata[i]);
+    wire [63:0] atag_p = 64'(areq_tag_w);
+    wire [63:0] qtag_p = 64'(cl_tag_q);
+    wire eq_a = ((rtag_p[15:0]  == atag_p[15:0])  & (rtag_p[31:16] == atag_p[31:16])) &
+                ((rtag_p[47:32] == atag_p[47:32]) & (rtag_p[63:48] == atag_p[63:48]));
+    wire eq_q = ((rtag_p[15:0]  == qtag_p[15:0])  & (rtag_p[31:16] == qtag_p[31:16])) &
+                ((rtag_p[47:32] == qtag_p[47:32]) & (rtag_p[63:48] == qtag_p[63:48]));
+    assign cl_hit[i] = vld_rdata[i] & (areq_i.fetch_valid ? eq_a : eq_q);
+    if (i == 0) begin : gen_hf0
+      assign hit_first_oh[0] = cl_hit[0];
+    end else begin : gen_hfn
+      assign hit_first_oh[i] = cl_hit[i] & ~(|cl_hit[i-1:0]);
+    end
     assign cl_sel[i] = cl_rdata[i][{cl_offset_q, 3'b0}+:G6LCCfg.FETCH_WIDTH];
-    // FETCH_USER_EN==0 ties cl_user to '0; generate-gate so the variable
-    // part-select on cl_ruser is elaborated away instead of timed.
     if (G6LCCfg.FETCH_USER_EN != 32'd0) begin : gen_cl_user
       assign cl_user[i] = cl_ruser[i][{cl_offset_q, 3'b0}+:G6LCCfg.FETCH_USER_WIDTH];
     end else begin : gen_cl_user_off
       assign cl_user[i] = '0;
     end
+  end
+
+  for (genvar b = 0; b < 64; b++) begin : gen_hit_hi64_or
+    logic [G6LCCfg.ICACHE_SET_ASSOC-1:0] wb;
+    for (genvar w = 0; w < G6LCCfg.ICACHE_SET_ASSOC; w++) begin : gen_w
+      assign wb[w] = hit_first_oh[w] & cl_rdata[w][64 + b];
+    end
+    assign hit_hi64_or[b] = |wb;
+  end
+  for (genvar b = 0; b < G6LCCfg.FETCH_WIDTH; b++) begin : gen_hit_sel_or
+    logic [G6LCCfg.ICACHE_SET_ASSOC-1:0] wb;
+    for (genvar w = 0; w < G6LCCfg.ICACHE_SET_ASSOC; w++) begin : gen_w
+      assign wb[w] = hit_first_oh[w] & cl_sel[w][b];
+    end
+    assign hit_sel_or[b] = |wb;
   end
 
 
@@ -938,42 +910,29 @@ assign cl_tag_d  = (areq_i.fetch_valid) ? areq_i.fetch_paddr[G6LCCfg.ICACHE_TAG_
   end else begin : gen_dreq_data_slice_var
     assign dreq_data_slice = mem_rtrn_i.data[{cl_offset_q, 3'b0}+:G6LCCfg.FETCH_WIDTH];
   end
+  // Decouple dreq_o.data vs dreq_o.user into continuous muxes using paddr_q_is_nc (<20 FO4)
+  wire [G6LCCfg.FETCH_WIDTH-1:0] dreq_nc_data =
+      nc_hi_q    ? G6LCCfg.FETCH_WIDTH'({mem_rtrn_i.data[63:0], nc_lo_q}) :
+      vaddr_q[3] ? G6LCCfg.FETCH_WIDTH'({mem_rtrn_i.data[63:0], 64'h0})   :
+                   G6LCCfg.FETCH_WIDTH'({64'h0, mem_rtrn_i.data[63:0]});
+  wire [G6LCCfg.FETCH_WIDTH-1:0] dreq_cach_data =
+      ((G6LCCfg.FETCH_WIDTH == 128) && !miss_hi_allow_q && !vaddr_q[3])
+          ? G6LCCfg.FETCH_WIDTH'(mem_rtrn_i.data[63:0])
+          : dreq_data_slice;
+  assign dreq_data_sel = (NC_128 && paddr_q_is_nc) ? dreq_nc_data : dreq_cach_data;
+
   always_comb begin
-    // The cmp_en_q==1 hit arm was dead for dreq_o: dreq_o.valid is only high
-    // in READ_V/READ_LB (registered rsp_*) or MISS (where cmp_en_q==0), so the
-    // cl_sel[hit_idx]/cl_user[hit_idx] select was never consumed on this pin.
-    if (NC_128 && paddr_is_nc) begin
-      if (nc_hi_q) begin
-        dreq_data_sel = G6LCCfg.FETCH_WIDTH'({mem_rtrn_i.data[63:0], nc_lo_q});
-      end else if (vaddr_q[3]) begin
-        dreq_data_sel = G6LCCfg.FETCH_WIDTH'({mem_rtrn_i.data[63:0], 64'h0});
-      end else begin
-        dreq_data_sel = G6LCCfg.FETCH_WIDTH'({64'h0, mem_rtrn_i.data[63:0]});
-      end
-    end else if ((G6LCCfg.FETCH_WIDTH == 128) && !miss_hi_allow_q && !vaddr_q[3]) begin
-      dreq_data_sel = G6LCCfg.FETCH_WIDTH'(mem_rtrn_i.data[63:0]);
-    end else begin
-      dreq_data_sel = dreq_data_slice;
-    end
     dreq_user_sel = dreq_user_miss;
-    // I1 / SPEC §7: B never smuggles a sibling I$ half on user[]. A keeps G1iw/jl.
 `ifndef G6LC_FETCH_B
     if (g1iw_br)
       dreq_user_sel[16:0] = {1'b1, g1iw_other[15:0]};
     if (g1jl_cjalr)
       dreq_user_sel[33:17] = {1'b1, g1iw_other[31:16]};
 `endif
-    // hyp8: the registered response record owns the data/user pins in
-    // READ_V; every other state takes the live selection (incl. the
-    // mem_rtrn bypass on the ifill return).
-    if ((state_q == READ_V) || (state_q == READ_LB)) begin
-      dreq_o.data = rsp_data_q;
-      dreq_o.user = rsp_user_q;
-    end else begin
-      dreq_o.data = dreq_data_sel;
-      dreq_o.user = dreq_user_sel;
-    end
   end
+  wire dreq_use_rsp_q = (state_q == READ_V) | (state_q == READ_LB);
+  assign dreq_o.data = dreq_use_rsp_q ? rsp_data_q : dreq_data_sel;
+  assign dreq_o.user = dreq_use_rsp_q ? rsp_user_q : dreq_user_sel;
 
   // Standalone hit/line-buffer response staging:
   // - READ_V is ONLY entered from READ (`cmp_en_q == 1` on hit, or fetch_exception),
@@ -990,26 +949,26 @@ assign cl_tag_d  = (areq_i.fetch_valid) ? areq_i.fetch_paddr[G6LCCfg.ICACHE_TAG_
   end else begin : gen_hit_rsp_user_base_off
     assign hit_rsp_user_base = '0;
   end
+  wire rsp_zero_hi = (G6LCCfg.FETCH_WIDTH == 128) && !areq_i.fetch_exception.valid &&
+                     !hi_allow && !vaddr_q[3];
+  wire [G6LCCfg.FETCH_WIDTH-1:0] hit_rsp_masked = (G6LCCfg.FETCH_WIDTH == 128)
+      ? {rsp_zero_hi ? 64'h0 : hit_sel_or[127:64], hit_sel_or[63:0]}
+      : hit_sel_or;
+  assign hit_rsp_data_c = cmp_en_q ? hit_rsp_masked : '0;
+  // Split rsp_data_d / rsp_user_d / rsp_ex_d into independent owners (<17 FO4!)
+  wire is_rsp_read = (state_q == READ);
+  for (genvar gl = 0; gl < (G6LCCfg.FETCH_WIDTH / 16); gl++) begin : gen_rsp_data_lane
+    wire rd_l = is_rsp_read;
+    assign rsp_data_d[16*gl +: 16] = rd_l ? hit_rsp_data_c[16*gl +: 16] : lb_data_q[16*gl +: 16];
+  end
+  assign rsp_ex_d = is_rsp_read ? $bits(rsp_ex_d)'(areq_i.fetch_exception) : '0;
   always_comb begin : p_rsp_stage_sel
-    hit_rsp_data_c = cmp_en_q ? cl_sel[hit_idx] : '0;
-    if ((G6LCCfg.FETCH_WIDTH == 128) && !areq_i.fetch_exception.valid &&
-        !hi_allow && !vaddr_q[3]) begin
-      hit_rsp_data_c = G6LCCfg.FETCH_WIDTH'(hit_rsp_data_c[63:0]);
-    end
     hit_rsp_user_c = cmp_en_q ? hit_rsp_user_base : '0;
 `ifndef G6LC_FETCH_B
     if (g1iw_br)    hit_rsp_user_c[16:0]  = {1'b1, g1iw_other[15:0]};
     if (g1jl_cjalr) hit_rsp_user_c[33:17] = {1'b1, g1iw_other[31:16]};
 `endif
-    if (state_q == READ) begin
-      rsp_data_d = hit_rsp_data_c;
-      rsp_user_d = hit_rsp_user_c;
-      rsp_ex_d   = $bits(rsp_ex_d)'(areq_i.fetch_exception);
-    end else begin
-      rsp_data_d = lb_data_q;
-      rsp_user_d = lb_user_q;
-      rsp_ex_d   = '0;
-    end
+    rsp_user_d = is_rsp_read ? hit_rsp_user_c : lb_user_q;
   end
 
   ///////////////////////////////////////////////////////

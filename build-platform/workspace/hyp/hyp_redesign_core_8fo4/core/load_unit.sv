@@ -470,7 +470,11 @@ module load_unit
 // end
 // ----------------------------------------------------------------
   // END sv-timing auto-correct (balance_mux rewrite)
-assign ldbuf_full = &ldbuf_valid_q;
+  wire [7:0] ldbuf_v_grp = {&ldbuf_valid_q[31:28], &ldbuf_valid_q[27:24],
+                            &ldbuf_valid_q[23:20], &ldbuf_valid_q[19:16],
+                            &ldbuf_valid_q[15:12], &ldbuf_valid_q[11:8],
+                            &ldbuf_valid_q[7:4],   &ldbuf_valid_q[3:0]};
+  assign ldbuf_full = (&ldbuf_v_grp[3:0]) & (&ldbuf_v_grp[7:4]);
 
   //
   //  buffer of outstanding loads
@@ -500,11 +504,11 @@ assign ldbuf_full = &ldbuf_valid_q;
   // Row-local `ldbuf_valid_d[gi]` eliminates the dynamic-LHS `ldbuf_valid_d[ldbuf_windex] = 1`
   // penalty off the publish-pop path.
   for (genvar gi = 0; gi < G6LCCfg.NrLoadBufEntries; gi++) begin : gen_ldbuf_vld
-    logic alloc_gi, vld_keep_cand, vld_pop_cand;
-    assign alloc_gi      = ldbuf_w && (ldbuf_windex == ldbuf_id_t'(gi));
-    assign vld_keep_cand = alloc_gi || ldbuf_valid_q[gi];
-    assign vld_pop_cand  = alloc_gi || (ldbuf_valid_q[gi] && LDBUF_FALLTHROUGH && ldbuf_w);
-    assign ldbuf_valid_d[gi] = ldbuf_pop_oh[gi] ? vld_pop_cand : vld_keep_cand;
+    wire is_widx_gi = (ldbuf_windex == ldbuf_id_t'(gi));
+    wire vld_if_w0  = ldbuf_pop_oh[gi] ? 1'b0 : ldbuf_valid_q[gi];
+    wire vld_if_w1  = ldbuf_pop_oh[gi] ? (is_widx_gi | (ldbuf_valid_q[gi] & LDBUF_FALLTHROUGH))
+                                       : (is_widx_gi | ldbuf_valid_q[gi]);
+    assign ldbuf_valid_d[gi] = ldbuf_w ? vld_if_w1 : vld_if_w0;
   end
 
   // Flushed flags are per slot. A procedural scan that rewrote one vector
@@ -517,24 +521,27 @@ assign ldbuf_full = &ldbuf_valid_q;
   // caught exactly this on wrap-misaligned zombies).
   logic [G6LCCfg.NR_SB_ENTRIES-1:0] sb_dead;
   assign sb_dead = G6LCCfg.OoOEn ? ~sb_live_i : '0;
+  wire [G6LCCfg.NR_SB_ENTRIES-1:0] cncl_or_dead_lu = cancelled_mask_i | sb_dead;
   logic lu_cancel_new;
-  assign lu_cancel_new = ldbuf_w &&
-      (cancelled_mask_i[ldbuf_wdata.trans_id] || sb_dead[ldbuf_wdata.trans_id]);
+  assign lu_cancel_new = ldbuf_w && cncl_or_dead_lu[ldbuf_wdata.trans_id];
+  logic [G6LCCfg.NrLoadBufEntries-1:0] ldbuf_flushed_if_w0, ldbuf_flushed_if_w1;
+  logic [G6LCCfg.NrLoadBufEntries-1:0] pend0_tid_eq;
+
   for (genvar gi = 0; gi < G6LCCfg.NrLoadBufEntries; gi++) begin : gen_ldbuf_flush
-    logic old_hit, new_hit, hold, same_tid_hit;
-    assign old_hit = !flush_i && ldbuf_valid_q[gi]
-                  && (cancelled_mask_i[ldbuf_q[gi].trans_id] ||
-                      sb_dead[ldbuf_q[gi].trans_id]);
-    assign new_hit = !flush_i && lu_cancel_new && (ldbuf_windex == ldbuf_id_t'(gi));
-    assign hold    = ldbuf_flushed_q[gi] && !(ldbuf_w && (ldbuf_windex == ldbuf_id_t'(gi)));
-    // Same-trans_id replay leftover: tombstone (see ldbuf_comb). The slot
-    // stays valid so free_index cannot re-issue its data_id while the stale
-    // response is in flight; rpend/drn reclaims it when the response lands.
-    assign same_tid_hit = ldbuf_w && (ldbuf_id_t'(gi) != ldbuf_windex) &&
+    logic old_hit, same_tid_raw, widx_eq;
+    assign old_hit      = !flush_i && ldbuf_valid_q[gi] && cncl_or_dead_lu[ldbuf_q[gi].trans_id];
+    assign widx_eq      = (ldbuf_windex == ldbuf_id_t'(gi));
+    assign same_tid_raw = (ldbuf_id_t'(gi) != ldbuf_windex) &&
                           ldbuf_valid_q[gi] &&
                           (ldbuf_q[gi].trans_id == ldbuf_wdata.trans_id);
-    assign ldbuf_flushed_d[gi] = flush_i || old_hit || new_hit || hold || same_tid_hit;
+    assign ldbuf_flushed_if_w0[gi] = flush_i || old_hit || ldbuf_flushed_q[gi];
+    assign ldbuf_flushed_if_w1[gi] = flush_i || old_hit ||
+                                     (widx_eq ? cncl_or_dead_lu[ldbuf_wdata.trans_id]
+                                              : (ldbuf_flushed_q[gi] || same_tid_raw));
+    assign ldbuf_flushed_d[gi] = ldbuf_w ? ldbuf_flushed_if_w1[gi] : ldbuf_flushed_if_w0[gi];
+    assign pend0_tid_eq[gi]    = (ldbuf_q[gi].trans_id == pend_q[0].tid);
   end
+  wire pend0_tomb_match = |(pend_q[0].slot_oh & ldbuf_valid_q & pend0_tid_eq);
 
   always_ff @(posedge clk_i or negedge rst_ni) begin : ldbuf_ff
     if (!rst_ni) begin
@@ -543,81 +550,78 @@ assign ldbuf_full = &ldbuf_valid_q;
       ldbuf_last_id_q  <= '0;
       ldbuf_last_tid_q <= '0;
       ldbuf_last_oh_q  <= G6LCCfg.NrLoadBufEntries'(1);
-      ldbuf_q          <= '0;
-      rpend_q         <= '0;
-      rkill_q         <= '0;
-      rdata_q         <= '{default: '0};
-      fwd_reqed_q     <= '0;
-      fwd_seen_q      <= '0;
-      fwd_possible_q  <= '0;
-      fwd_data_q      <= '{default: '0};
-      fwd_be_q        <= '{default: '0};
-      miss_age_q      <= '0;
     end else begin
       ldbuf_flushed_q <= ldbuf_flushed_d;
       ldbuf_valid_q   <= ldbuf_valid_d;
       if (ldbuf_w) begin
-        ldbuf_last_id_q       <= ldbuf_windex;
-        ldbuf_last_tid_q      <= ldbuf_wdata.trans_id;
-        ldbuf_last_oh_q       <= G6LCCfg.NrLoadBufEntries'(1) << ldbuf_windex;
-        ldbuf_q[ldbuf_windex] <= ldbuf_wdata;
-        // fresh slot: no response captured, no forward outstanding
-        rpend_q[ldbuf_windex]        <= 1'b0;
-        rkill_q[ldbuf_windex]        <= 1'b0;
-        fwd_reqed_q[ldbuf_windex]    <= fwd_req_o.valid;
-        fwd_seen_q[ldbuf_windex]     <= 1'b0;
-        fwd_possible_q[ldbuf_windex] <= 1'b0;
+        ldbuf_last_id_q  <= ldbuf_windex;
+        ldbuf_last_tid_q <= ldbuf_wdata.trans_id;
+        ldbuf_last_oh_q  <= G6LCCfg.NrLoadBufEntries'(1) << ldbuf_windex;
       end
-      // L3: capture a response pulse into its slot; a tag killed in the
-      // same cycle marks the capture rkill so it drains without publish.
-      if (req_port_i.data_rvalid && ldbuf_valid_q[rresp_idx]) begin
-        rpend_q[rresp_idx] <= 1'b1;
-        rdata_q[rresp_idx] <= req_port_i.data_rdata;
-        rkill_q[rresp_idx] <= (rresp_idx == ldbuf_last_id_q) && req_port_o.kill_req;
-      end
+    end
+  end
+
+  // Per-slot load-buffer state registers (H-PT2 — eliminates 32-slot dynamic-LHS demux penalty!)
+  for (genvar gi = 0; gi < G6LCCfg.NrLoadBufEntries; gi++) begin : gen_ldbuf_slot_ff
+    wire w_gi    = ldbuf_w & (ldbuf_windex == ldbuf_id_t'(gi));
+    wire rval_gi = req_port_i.data_rvalid & ldbuf_valid_q[gi] & (rresp_idx == ldbuf_id_t'(gi));
 `ifdef G6LC_MUT_LU_SERIAL_TOMB
-      if (ldbuf_r) begin
-        rpend_q[ldbuf_rindex] <= 1'b0;
-        rkill_q[ldbuf_rindex] <= 1'b0;
-      end
+    wire pop_gi  = ldbuf_r & (ldbuf_rindex == ldbuf_id_t'(gi));
 `else
-      for (int unsigned i = 0; i < G6LCCfg.NrLoadBufEntries; i++) begin
-        if (ldbuf_pop_oh[i]) begin
-          rpend_q[i] <= 1'b0;
-          rkill_q[i] <= 1'b0;
-        end
-      end
+    wire pop_gi  = ldbuf_pop_oh[gi];
 `endif
-      // r51: a pending slot whose deferred exception published this
-      // cycle is tombstoned; the drn pick frees it next cycle (the
-      // publish itself carries no pop, keeping the publish gate out of
-      // the ldbuf_valid_d register cone). Under G6LC_MUT_LSU_EXPEND
-      // the FIFO never fills so pend_pop is unreachable.
-      // r100 (issue 4): the tombstone may only land on the record's own
-      // instruction — a slot freed and re-allocated since the push holds a
-      // different tid and must stay live.
-      if (pend_pop && (|(ldbuf_valid_q & pend_q[0].slot_oh)) &&
-          (ldbuf_q[pend_q[0].slot].trans_id == pend_q[0].tid)) begin
-        rkill_q <= rkill_q | pend_q[0].slot_oh;
-      end
-      // hyp8 H5: per-slot age since the D$ request grant (miss replay)
-      if (ldbuf_w) begin
-        miss_age_q[ldbuf_windex] <= LD_AGE_W'(1);
-      end
-      for (int unsigned i = 0; i < G6LCCfg.NrLoadBufEntries; i++) begin
-        if (!(ldbuf_w && (ldbuf_windex == ldbuf_id_t'(i))) &&
-            ldbuf_valid_q[i] && !rpend_q[i] &&
-            (miss_age_q[i] != {LD_AGE_W{1'b1}})) begin
-          miss_age_q[i] <= miss_age_q[i] + LD_AGE_W'(1);
+    wire tomb_gi = pend_pop & pend0_tomb_match & pend_q[0].slot_oh[gi];
+    wire fwr_gi  = fwd_rsp_i.valid & (fwd_rsp_i.tag == ldbuf_id_t'(gi));
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) begin
+        ldbuf_q[gi]        <= '0;
+        rdata_q[gi]        <= '0;
+        rpend_q[gi]        <= 1'b0;
+        rkill_q[gi]        <= 1'b0;
+        fwd_reqed_q[gi]    <= 1'b0;
+        fwd_seen_q[gi]     <= 1'b0;
+        fwd_possible_q[gi] <= 1'b0;
+        fwd_data_q[gi]     <= '0;
+        fwd_be_q[gi]       <= '0;
+      end else begin
+        if (w_gi)    ldbuf_q[gi] <= ldbuf_wdata;
+        if (rval_gi) rdata_q[gi] <= req_port_i.data_rdata;
+
+        if (pop_gi)       rpend_q[gi] <= 1'b0;
+        else if (rval_gi) rpend_q[gi] <= 1'b1;
+        else if (w_gi)    rpend_q[gi] <= 1'b0;
+
+        // Exact cycle-for-cycle priority with original whole-vector `rkill_q <= rkill_q | slot_oh`!
+        if (pend_pop && pend0_tomb_match) rkill_q[gi] <= rkill_q[gi] | pend_q[0].slot_oh[gi];
+        else if (pop_gi)                  rkill_q[gi] <= 1'b0;
+        else if (rval_gi)                 rkill_q[gi] <= (rresp_idx == ldbuf_last_id_q) && kill_req_w;
+        else if (w_gi)                    rkill_q[gi] <= 1'b0;
+
+        if (w_gi) fwd_reqed_q[gi] <= (HypCfg.StoreFwdCycles > 1) && (dtlb_hit_i || !G6LCCfg.MmuPresent);
+
+        if (fwr_gi) begin
+          fwd_seen_q[gi]     <= 1'b1;
+          fwd_data_q[gi]     <= fwd_rsp_i.data;
+          fwd_be_q[gi]       <= fwd_rsp_i.be;
+          fwd_possible_q[gi] <= fwd_rsp_i.forward_possible;
+        end else if (w_gi) begin
+          fwd_seen_q[gi]     <= 1'b0;
+          fwd_possible_q[gi] <= 1'b0;
         end
       end
-      // staged forward response lands in its requester's slot
-      if (fwd_rsp_i.valid) begin
-        fwd_seen_q[fwd_rsp_i.tag]     <= 1'b1;
-        fwd_data_q[fwd_rsp_i.tag]     <= fwd_rsp_i.data;
-        fwd_be_q[fwd_rsp_i.tag]       <= fwd_rsp_i.be;
-        fwd_possible_q[fwd_rsp_i.tag] <= fwd_rsp_i.forward_possible;
-      end
+    end
+  end
+
+  // Per-slot independent miss_age_q registers (eliminates 32-slot procedural loop in ldbuf_ff)
+  for (genvar gi = 0; gi < G6LCCfg.NrLoadBufEntries; gi++) begin : gen_miss_age_slot
+    wire alloc_age_gi = ldbuf_w && (ldbuf_windex == ldbuf_id_t'(gi));
+    wire inc_age_gi   = !alloc_age_gi && ldbuf_valid_q[gi] && !rpend_q[gi] &&
+                        (miss_age_q[gi] != {LD_AGE_W{1'b1}});
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni)            miss_age_q[gi] <= '0;
+      else if (alloc_age_gi)  miss_age_q[gi] <= LD_AGE_W'(1);
+      else if (inc_age_gi)    miss_age_q[gi] <= miss_age_q[gi] + LD_AGE_W'(1);
     end
   end
 
@@ -659,9 +663,17 @@ assign ldbuf_full = &ldbuf_valid_q;
   assign ex_same_cyc_pub = LDBUF_FALLTHROUGH
       ? ex_pub
       : (req_port_i.data_rvalid && (ldbuf_last_id_q == rresp_idx));
-  assign ex_pend_set = (state_q[LU_B_SEND_TAG] && ex_i.valid && !ex_ptw_i &&
-                        ex_pend_slot_live && !(!LU_EXPEND && ex_same_cyc_pub)) ||
-                       (LU_EXPEND && ex_pub);
+  // Boolean absorption: under LU_EXPEND==1, ex_pub implies (SEND_TAG & ex_i.valid & ~ex_ptw_i & ex_pend_slot_live)!
+  if (G6LCCfg.OoOEn) begin : gen_ex_pend_set_ooo
+    wire ex_set_base = state_q[LU_B_SEND_TAG] & ex_i.valid & ~ex_ptw_i & ~flush_i &
+                       (|(ldbuf_last_oh_q & ldbuf_valid_q & ~ldbuf_flushed_q));
+    assign ex_pend_set = cancelled_mask_i[ldbuf_last_tid_q] ? 1'b0 : ex_set_base;
+  end else if (LU_EXPEND) begin : gen_ex_pend_set_exp
+    assign ex_pend_set = state_q[LU_B_SEND_TAG] && ex_i.valid && !ex_ptw_i && ex_pend_slot_live;
+  end else begin : gen_ex_pend_set_1st
+    assign ex_pend_set = state_q[LU_B_SEND_TAG] && ex_i.valid && !ex_ptw_i &&
+                         ex_pend_slot_live && !ex_same_cyc_pub;
+  end
 `endif
 
 //pragma translate_off
@@ -690,25 +702,23 @@ assign ldbuf_full = &ldbuf_valid_q;
     pend_new.ex      = ex_i;
   end
 
-  // Row-local FIFO update eliminates dynamic-LHS `pend_d[pend_cnt_q - pend_pop]`
-  // and exposes `pend_push_at_0` directly so pend_rdy_d / pend_dead_d evaluate
-  // off flop-only slot0/slot1 candidates in parallel.
+  // Late-select pend_d[gi] on pend_pop (<16 FO4!)
   logic pend_push_at_0;
   assign pend_push_at_0 = pend_pop ? (pend_cnt_q == PEND_CNT_W'(1))
                                    : (pend_cnt_q == '0);
 
   for (genvar gi = 0; gi < G6LCCfg.NrLoadBufEntries; gi++) begin : gen_ex_pend_row
-    logic push_at_gi, wr_new_gi;
-    logic [$bits(pend_q[0])-1:0] pend_shift_bits_gi;
-    assign push_at_gi = pend_pop ? (pend_cnt_q == PEND_CNT_W'(gi + 1))
-                                 : (pend_cnt_q == PEND_CNT_W'(gi));
-    assign wr_new_gi  = ex_pend_set && push_at_gi;
+    wire [$bits(pend_q[0])-1:0] cand_pop0 =
+        (ex_pend_set && (pend_cnt_q == PEND_CNT_W'(gi))) ? pend_new : pend_q[gi];
     if (gi == G6LCCfg.NrLoadBufEntries - 1) begin : gen_top
-      assign pend_shift_bits_gi = pend_q[gi];
+      wire [$bits(pend_q[0])-1:0] cand_pop1 =
+          (ex_pend_set && (pend_cnt_q == PEND_CNT_W'(gi + 1))) ? pend_new : pend_q[gi];
+      assign pend_d[gi] = pend_pop ? cand_pop1 : cand_pop0;
     end else begin : gen_shift
-      assign pend_shift_bits_gi = pend_pop ? pend_q[gi+1] : pend_q[gi];
+      wire [$bits(pend_q[0])-1:0] cand_pop1 =
+          (ex_pend_set && (pend_cnt_q == PEND_CNT_W'(gi + 1))) ? pend_new : pend_q[gi+1];
+      assign pend_d[gi] = pend_pop ? cand_pop1 : cand_pop0;
     end
-    assign pend_d[gi] = wr_new_gi ? pend_new : pend_shift_bits_gi;
   end
 
   // Pre-select `pend_pop` outcomes BEFORE `ex_pend_set` arrives so `ex_pend_set`
@@ -719,6 +729,33 @@ assign ldbuf_full = &ldbuf_valid_q;
   assign cnt_if_set   = pend_pop ? pend_cnt_q  : pend_cnt_p1;
   assign cnt_if_noset = pend_pop ? pend_cnt_m1 : pend_cnt_q;
   assign pend_cnt_d   = ex_pend_set ? cnt_if_set : cnt_if_noset;
+
+  wire ex_pend_set_fast = ex_pend_set;
+
+  logic [G6LCCfg.NrLoadBufEntries-1:0] ldbuf_pop_if_h0, ldbuf_pop_if_h1;
+  logic [G6LCCfg.NrLoadBufEntries-1:0] ex_pend_d;
+  for (genvar gi = 0; gi < G6LCCfg.NrLoadBufEntries; gi++) begin : gen_ex_pend_d_bit
+`ifndef G6LC_MUT_LSU_EXPEND
+    wire keep_clr_gi = ex_pend_q[gi] & ~(pend_pop & pend_q[0].slot_oh[gi]);
+    wire raw_set0_gi = keep_clr_gi;
+    wire raw_set1_gi = keep_clr_gi | ldbuf_last_oh_q[gi];
+    wire vld_w0_h0   = !ldbuf_pop_if_h0[gi] & ldbuf_valid_q[gi];
+    wire vld_w0_h1   = !ldbuf_pop_if_h1[gi] & ldbuf_valid_q[gi];
+    wire vld_w1_h0   = ldbuf_pop_if_h0[gi] ? ((ldbuf_windex == ldbuf_id_t'(gi)) | (ldbuf_valid_q[gi] & LDBUF_FALLTHROUGH))
+                                           : ((ldbuf_windex == ldbuf_id_t'(gi)) | ldbuf_valid_q[gi]);
+    wire vld_w1_h1   = ldbuf_pop_if_h1[gi] ? ((ldbuf_windex == ldbuf_id_t'(gi)) | (ldbuf_valid_q[gi] & LDBUF_FALLTHROUGH))
+                                           : ((ldbuf_windex == ldbuf_id_t'(gi)) | ldbuf_valid_q[gi]);
+    wire b_w0_h0 = (ex_pend_set_fast ? raw_set1_gi : raw_set0_gi) & vld_w0_h0 & ~ldbuf_flushed_if_w0[gi];
+    wire b_w0_h1 = (ex_pend_set_fast ? raw_set1_gi : raw_set0_gi) & vld_w0_h1 & ~ldbuf_flushed_if_w0[gi];
+    wire b_w1_h0 = (ex_pend_set_fast ? raw_set1_gi : raw_set0_gi) & vld_w1_h0 & ~ldbuf_flushed_if_w1[gi];
+    wire b_w1_h1 = (ex_pend_set_fast ? raw_set1_gi : raw_set0_gi) & vld_w1_h1 & ~ldbuf_flushed_if_w1[gi];
+    wire d_w0    = head_pub ? b_w0_h1 : b_w0_h0;
+    wire d_w1    = head_pub ? b_w1_h1 : b_w1_h0;
+    assign ex_pend_d[gi] = ldbuf_w ? d_w1 : d_w0;
+`else
+    assign ex_pend_d[gi] = (!ldbuf_valid_d[gi] || ldbuf_flushed_d[gi]) ? 1'b0 : ex_pend_q[gi];
+`endif
+  end
 
   always_ff @(posedge clk_i or negedge rst_ni) begin : ex_pend_ff
     if (!rst_ni) begin
@@ -733,19 +770,7 @@ assign ldbuf_full = &ldbuf_valid_q;
       pend_cnt_q  <= pend_cnt_d;
       pend_rdy_q  <= pend_rdy_d;
       pend_dead_q <= pend_dead_d;
-`ifndef G6LC_MUT_LSU_EXPEND
-      // Vectorized per-slot ex_pend_q update: clear popped head, set newly
-      // armed ldbuf_last_oh_q, and mask by ldbuf_valid_d & ~ldbuf_flushed_d
-      // (replaces dynamic ex_pend_q[ldbuf_last_id_q] + procedural loop).
-      ex_pend_q <= (((ex_pend_q & ~(pend_pop ? pend_q[0].slot_oh : '0)) |
-                     (ex_pend_set ? ldbuf_last_oh_q : '0)) &
-                    ldbuf_valid_d & ~ldbuf_flushed_d);
-`else
-      for (int i = 0; i < G6LCCfg.NrLoadBufEntries; i++) begin
-        if (!ldbuf_valid_d[i] || ldbuf_flushed_d[i])
-          ex_pend_q[i] <= 1'b0;
-      end
-`endif
+      ex_pend_q   <= ex_pend_d;
     end
   end
 
@@ -800,22 +825,23 @@ assign ldbuf_full = &ldbuf_valid_q;
   // r127: under the staged TLB the request is also presented in the abort
   // state (tr_abort_hold below), so that state joins the capture window
   // and the r45 identity with translation_req_o keeps holding.
-  assign pa_capture_state = state_q[1] ||
-      (state_q[6] && (G6LCCfg.MmuPresent || G6LCCfg.NonIdemPotenceEn)) ||
-      ((state_q[0] || state_q[2]) && !ldbuf_full) ||
-      (LU_TLB_STAGED && state_q[LU_B_WAIT_SPEC_LOAD] && !ldbuf_full) ||
-      (LU_TLB_STAGED && state_q[LU_B_ABORT_TRANSACTION] && G6LCCfg.MmuPresent);
-  assign load_pa_now_v = valid_i && dtlb_hit_i &&
-      (!G6LCCfg.OoOEn || !cancel_hit) && pa_capture_state;
+  wire pa_cap_uncond   = state_q[1] |
+                         (state_q[6] & (G6LCCfg.MmuPresent | G6LCCfg.NonIdemPotenceEn)) |
+                         (LU_TLB_STAGED & state_q[LU_B_ABORT_TRANSACTION] & G6LCCfg.MmuPresent);
+  wire pa_cap_if_nf    = state_q[0] | state_q[2] | (LU_TLB_STAGED & state_q[LU_B_WAIT_SPEC_LOAD]);
+  assign pa_capture_state = pa_cap_uncond | (pa_cap_if_nf & ~ldbuf_full);
+  wire pa_req_hit_ok   = valid_i && dtlb_hit_i &&
+                         (!G6LCCfg.OoOEn || !(lsu_ctrl_i.is_speculative_load_miss | cancelled_mask_i[lsu_ctrl_i.trans_id]));
+  assign load_pa_now_v = pa_req_hit_ok & pa_capture_state;
+  wire pa_now_if_full0 = pa_req_hit_ok & (pa_cap_uncond | pa_cap_if_nf);
+  wire pa_now_if_full1 = pa_req_hit_ok & pa_cap_uncond;
   assign load_pa_now   = G6LCCfg.PLEN'({dtlb_ppn_i, lsu_ctrl_i.vaddr[11:0]});
   assign pa_drop = flush_i | ~valid_i | pop_ld_o;
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
       load_pa_v_q <= 1'b0;
-    end else if (pa_drop) begin
-      load_pa_v_q <= 1'b0;
-    end else if (load_pa_now_v) begin
-      load_pa_v_q <= 1'b1;
+    end else begin
+      load_pa_v_q <= ~pa_drop & (load_pa_now_v | load_pa_v_q);
     end
   end
   // r48: split the deep capture predicate off the 56-bit data register.
@@ -872,30 +898,12 @@ assign ldbuf_full = &ldbuf_valid_q;
   // still wins over the held key, and the held key over the virtual
   // address. Pop still clears the held key in the pop cycle.
   logic [55:0] pa_hold_lo, pa_out_lo;
-  logic hold_s0, hold_s1, hold_s2, hold_s3;
-  logic now_s0, now_s1, now_s2, now_s3;
-  assign hold_s0 = load_pa_v_q;
-  assign hold_s1 = load_pa_v_q;
-  assign hold_s2 = load_pa_v_q;
-  assign hold_s3 = load_pa_v_q;
-  assign now_s0 = load_pa_now_v;
-  assign now_s1 = load_pa_now_v;
-  assign now_s2 = load_pa_now_v;
-  assign now_s3 = load_pa_now_v;
   for (genvar b = 0; b < 56; b++) begin : gen_pa_bit
-    if (b < 14) begin : gen_b0
-      assign pa_hold_lo[b] = hold_s0 ? load_pa_q[b] : lsu_ctrl_i.vaddr[b];
-      assign pa_out_lo[b]  = now_s0 ? load_pa_now[b] : pa_hold_lo[b];
-    end else if (b < 28) begin : gen_b1
-      assign pa_hold_lo[b] = hold_s1 ? load_pa_q[b] : lsu_ctrl_i.vaddr[b];
-      assign pa_out_lo[b]  = now_s1 ? load_pa_now[b] : pa_hold_lo[b];
-    end else if (b < 42) begin : gen_b2
-      assign pa_hold_lo[b] = hold_s2 ? load_pa_q[b] : lsu_ctrl_i.vaddr[b];
-      assign pa_out_lo[b]  = now_s2 ? load_pa_now[b] : pa_hold_lo[b];
-    end else begin : gen_b3
-      assign pa_hold_lo[b] = hold_s3 ? load_pa_q[b] : lsu_ctrl_i.vaddr[b];
-      assign pa_out_lo[b]  = now_s3 ? load_pa_now[b] : pa_hold_lo[b];
-    end
+    wire hold_b = load_pa_v_q ? load_pa_q[b] : lsu_ctrl_i.vaddr[b];
+    wire out_f0 = pa_now_if_full0 ? load_pa_now[b] : hold_b;
+    wire out_f1 = pa_now_if_full1 ? load_pa_now[b] : hold_b;
+    assign pa_hold_lo[b] = hold_b;
+    assign pa_out_lo[b]  = ldbuf_full ? out_f1 : out_f0;
   end
   assign load_paddr_o = pa_out_lo;
   assign load_trans_id_o = lsu_ctrl_i.trans_id;
@@ -958,9 +966,47 @@ assign ldbuf_full = &ldbuf_valid_q;
   // state_d case). An exact-equivalent verdict needs the same
   // protocol answer as R7b (which cycle the shared port's PPN is this
   // load's when a held key exists); deferred to that tier. Reverted.
-  assign paddr_ni = config_pkg::is_inside_nonidempotent_regions(
-      G6LCCfg, {{52 - G6LCCfg.PPNW{1'b0}}, dtlb_ppn_i, 12'd0}
-  );
+  // Inline wire region check (zero multi-assign hop chain!)
+  wire [63:0] lu_ni_pa64 = {{52 - G6LCCfg.PPNW{1'b0}}, dtlb_ppn_i, 12'd0};
+  logic [config_pkg::NrMaxRules-1:0] lu_ni_rule_hit;
+  for (genvar rk = 0; rk < config_pkg::NrMaxRules; rk++) begin : gen_lu_ni_rule
+    if (rk < G6LCCfg.NrNonIdempotentRules) begin : gen_active_ni
+      localparam logic [63:0] R_BASE = G6LCCfg.NonIdempotentAddrBase[rk];
+      localparam logic [63:0] R_LEN  = G6LCCfg.NonIdempotentLength[rk];
+      localparam logic [64:0] R_END  = 65'(R_BASE) + 65'(R_LEN);
+      localparam bit          R_POT  = (R_LEN != 64'd0) && ((R_LEN & (R_LEN - 64'd1)) == 64'd0) &&
+                                       ((R_BASE & (R_LEN - 64'd1)) == 64'd0);
+      if (R_POT) begin : gen_pot_ni
+        localparam logic [63:0] R_MASK = ~(R_LEN - 64'd1);
+        wire [63:0] mpa = lu_ni_pa64 & R_MASK;
+        assign lu_ni_rule_hit[rk] =
+            ((mpa[15:0]  == R_BASE[15:0])  & (mpa[31:16] == R_BASE[31:16])) &
+            ((mpa[47:32] == R_BASE[47:32]) & (mpa[63:48] == R_BASE[63:48]));
+      end else begin : gen_cmp_ni
+        wire ge0   = (R_BASE[15:12] == 4'h0) ? 1'b1 : (lu_ni_pa64[15:12] >= R_BASE[15:12]);
+        wire gt1   = (lu_ni_pa64[31:16] >  R_BASE[31:16]);
+        wire eq1   = (lu_ni_pa64[31:16] == R_BASE[31:16]);
+        wire gt2   = (lu_ni_pa64[47:32] >  R_BASE[47:32]);
+        wire eq2   = (lu_ni_pa64[47:32] == R_BASE[47:32]);
+        wire gt3   = (lu_ni_pa64[63:48] >  R_BASE[63:48]);
+        wire eq3   = (lu_ni_pa64[63:48] == R_BASE[63:48]);
+        wire is_ge = (gt3 | (eq3 & gt2)) | ((eq3 & eq2) & (gt1 | (eq1 & ge0)));
+
+        wire lt0   = (R_END[15:12] == 4'h0) ? 1'b0 : (lu_ni_pa64[15:12] <  R_END[15:12]);
+        wire lt1   = (lu_ni_pa64[31:16] <  R_END[31:16]);
+        wire e1    = (lu_ni_pa64[31:16] == R_END[31:16]);
+        wire lt2   = (lu_ni_pa64[47:32] <  R_END[47:32]);
+        wire e2    = (lu_ni_pa64[47:32] == R_END[47:32]);
+        wire lt3   = ({1'b0, lu_ni_pa64[63:48]} <  R_END[64:48]);
+        wire e3    = ({1'b0, lu_ni_pa64[63:48]} == R_END[64:48]);
+        wire is_lt = (lt3 | (e3 & lt2)) | ((e3 & e2) & (lt1 | (e1 & lt0)));
+        assign lu_ni_rule_hit[rk] = is_ge & is_lt;
+      end
+    end else begin : gen_unused_ni
+      assign lu_ni_rule_hit[rk] = 1'b0;
+    end
+  end
+  assign paddr_ni = |lu_ni_rule_hit;
   assign not_commit_time = commit_tran_id_i != lsu_ctrl_i.trans_id;
   assign inflight_stores = !dcache_wbuffer_not_ni_i ||
                            (G6LCCfg.OoOEn ? !no_st_pending_i : !store_buffer_empty_i);
@@ -992,9 +1038,15 @@ assign ldbuf_full = &ldbuf_valid_q;
   // the pipelined (>1) store-buffer response the fwd_hold_* latch is stale and
   // must never satisfy a cover; gate it off here so both the live FSM and the
   // translate_off reference (which shares this wire) stay bit-exact.
-  assign st_fwd_covers = (HypCfg.StoreFwdCycles == 1) &&
-                         (G6LCCfg.CohPolicy != config_pkg::COH_OOO) &&
-                         st_fwd_valid_i && (|lsu_ctrl_i.be) && st_fwd_bytes;
+  // Pure G6LCCfg.OoOEn outer generate branch so param-map constant folding prunes 1-cycle branch!
+  if (G6LCCfg.OoOEn) begin : gen_st_fwd_ooo
+    assign st_fwd_covers = 1'b0;
+  end else if (HypCfg.StoreFwdCycles != 1) begin : gen_st_fwd_piped
+    assign st_fwd_covers = 1'b0;
+  end else begin : gen_st_fwd_1cyc
+    assign st_fwd_covers = (G6LCCfg.CohPolicy != config_pkg::COH_OOO) &&
+                           st_fwd_valid_i && (|lsu_ctrl_i.be) && st_fwd_bytes;
+  end
   // Bare enable for the page-offset forward. The compound guard was
   // the select on that state arm. Same cycle: covered and checked
   // still completes without waiting for data_rvalid.
@@ -1139,287 +1191,238 @@ assign ldbuf_full = &ldbuf_valid_q;
   // the store pipe is idle, and the page offset does not match a store
   // that still has to train. WAIT_GNT holds the request. A cancel clears it
   // in this cycle, matching the tail of load_control.
-  logic spec_issue_ok, lu_issue_now;
+  logic spec_issue_ok, lu_issue_now, data_req_w, tag_valid_w;
   assign spec_issue_ok = !G6LCCfg.SpeculativeSb || !spec_ld
                       || (dtlb_hit_i && !paddr_ni);
+  // Boolean absorption: !page_offset_matches_i implies !st_pipeline_busy!
   assign lu_issue_now = !page_offset_matches_i
                      && !(st_fwd_covers && !ld_checked_head);
-  assign req_port_o.data_req = !cancelled_request && (
-      state_q[LU_B_WAIT_GNT] ||
-      ((state_q[LU_B_IDLE] || state_q[LU_B_SEND_TAG]) && accept_req_w
-       && spec_issue_ok && !st_pipeline_busy && lu_issue_now));
+  // Late-select kill_req_w on cancelled_mask_i[ldbuf_last_tid_q] & data_req_w on paddr_ni (<16 FO4!)
+  wire lu_iss_st_ok = (state_q[LU_B_IDLE] | state_q[LU_B_SEND_TAG]) & accept_req_w;
+  wire lu_not_cncl  = !G6LCCfg.OoOEn || !(valid_i && (lsu_ctrl_i.is_speculative_load_miss | cancelled_mask_i[lsu_ctrl_i.trans_id]));
+  wire spec_ok_ni0  = !G6LCCfg.SpeculativeSb | ~spec_ld | dtlb_hit_i;
+  wire spec_ok_ni1  = !G6LCCfg.SpeculativeSb | ~spec_ld;
+  wire dreq_if_ni0  = lu_not_cncl & (state_q[LU_B_WAIT_GNT] | (lu_iss_st_ok & lu_issue_now & spec_ok_ni0));
+  wire dreq_if_ni1  = lu_not_cncl & (state_q[LU_B_WAIT_GNT] | (lu_iss_st_ok & lu_issue_now & spec_ok_ni1));
+  assign data_req_w = paddr_ni ? dreq_if_ni1 : dreq_if_ni0;
+  assign req_port_o.data_req = data_req_w;
 
-  // ---------------
-  // Load Control
-  // ---------------
-  // Kill is an OR of the state arms. It used to be assigned inside the
-  // priority default branch, so the abort arm sat behind every earlier
-  // compare. The exception publish still reads this bit in the same cycle.
   logic kill_send, kill_flush, kill_abort, kill_abort_ni, kill_req_w;
-`ifdef G6LC_MUT_LSU_EXKILL
-  assign kill_send = state_q[LU_B_SEND_TAG] && ex_i.valid;
-`else
-  assign kill_send = state_q[LU_B_SEND_TAG] && ex_i.valid &&
-      (!ex_ptw_i || flush_i || cancelled_mask_i[ldbuf_last_tid_q]);
-`endif
   assign kill_flush    = state_q[LU_B_WAIT_FLUSH];
   assign kill_abort    = state_q[LU_B_ABORT_TRANSACTION] && G6LCCfg.MmuPresent;
   assign kill_abort_ni = state_q[LU_B_ABORT_TRANSACTION_NI] && G6LCCfg.NonIdemPotenceEn;
-  assign kill_req_w    = kill_send || kill_flush || kill_abort || kill_abort_ni;
-  // BEGIN sv-timing auto-correct (balance_mux rewrite)
-  // hyp8: sv-timing BalanceMux staging removed; FSM next-state
-  // targets are literal again (the ORed arm tree was a timing
-  // artifact that collapsed every transition of a state into a
-  // single superset value).
-  always_comb begin : load_control
-    automatic logic accept_req;
-    // r127: the new-request decision shared by the IDLE and SEND_TAG arms
-    // (see below, after accept_req).
-    automatic logic idle_spec_ok, idle_c_fwd, idle_c_iss, idle_base, idle_miss;
-    automatic logic idle_p_spec, idle_p_wpo, idle_p_fwd, idle_p_wgnt, idle_p_abort, idle_p_tag,
-                    idle_p_ni, idle_p_keep, idle_pop;
-    automatic logic [9:0] idle_next;
-
-    // default assignments
-    state_d              = state_q;
-    // data_req is the continuous decode above.
-    // tag control
-    req_port_o.kill_req  = kill_req_w;
-    req_port_o.tag_valid = 1'b0;
-    req_port_o.data_be   = lsu_ctrl_i.be;
-    req_port_o.data_size = extract_transfer_size(lsu_ctrl_i.operation);
-    req_port_o.data_prot = G6LCCfg.StoramicCheckpointEn ? lsu_ctrl_i.data_prot : 3'b000;
-    pop_ld_o             = 1'b0;
-    lu_replay_o          = 1'b0;
-    st_fwd_done          = 1'b0;
-
-    // Depth-1 fall-through is not this configuration. Accept does not
-    // read the retire pop, so a new request is not in series with it.
-    accept_req = valid_i && !ldbuf_full;
-
-    // r127: IDLE and SEND_TAG take a new request with the same decision. It
-    // is formed once here as mutually exclusive predicates over inputs and
-    // store-forward terms (nothing reads state_q), and both arms assign the
-    // resulting one-hot target; it used to be a five-deep nest written out
-    // in each arm. "keep" is LU_S_IDLE in both arms. The nested form lives
-    // on in the reference FSM (rf_state_d / rf_pop_ld_o / rf_st_fwd_done),
-    // compared with this every cycle.
-    idle_spec_ok = !G6LCCfg.SpeculativeSb || !spec_ld || (dtlb_hit_i && !paddr_ni);
-    idle_c_fwd   = page_offset_matches_i && st_fwd_covers && !req_port_i.data_rvalid &&
-                   ld_checked_head;
-    idle_c_iss   = !page_offset_matches_i && !(st_fwd_covers && !ld_checked_head);
-    idle_base    = accept_req && idle_spec_ok && !st_busy_fsm;
-    idle_miss    = G6LCCfg.MmuPresent && !dtlb_hit_i;
-    idle_p_spec  = accept_req && !idle_spec_ok;
-    idle_p_fwd   = idle_base && idle_c_fwd;
-    idle_p_wpo   = (accept_req && idle_spec_ok && st_busy_fsm) ||
-                   (idle_base && !idle_c_fwd && !idle_c_iss);
-    idle_p_wgnt  = idle_base && idle_c_iss && !req_port_i.data_gnt;
-    idle_p_abort = idle_base && idle_c_iss && req_port_i.data_gnt && idle_miss;
-    idle_p_tag   = idle_base && idle_c_iss && req_port_i.data_gnt && !idle_miss && !stall_ni;
-    idle_p_ni    = idle_base && idle_c_iss && req_port_i.data_gnt && !idle_miss && stall_ni &&
-                   G6LCCfg.NonIdemPotenceEn;
-    // "keep" (stay in / return to IDLE) is formed beside the others, not
-    // as their complement: no request, the forward completion, or a
-    // granted hit held by stall_ni without the non-idempotent arm.
-    idle_p_keep  = !accept_req || idle_p_fwd ||
-                   (idle_base && idle_c_iss && req_port_i.data_gnt && !idle_miss && stall_ni &&
-                    !G6LCCfg.NonIdemPotenceEn);
-    // One predicate per state bit (positions asserted next to st_busy_fsm):
-    // {WAIT_SPEC_LOAD, WAIT_WB_EMPTY, WAIT_FLUSH, WAIT_TRANSLATION,
-    //  ABORT_TRANSACTION_NI, ABORT_TRANSACTION, WAIT_PAGE_OFFSET, SEND_TAG,
-    //  WAIT_GNT, IDLE}.
-    idle_next    = {idle_p_spec, 3'b000, idle_p_ni, idle_p_abort, idle_p_wpo, idle_p_tag,
-                    idle_p_wgnt, idle_p_keep};
-    idle_pop     = idle_p_fwd | idle_p_tag;
-
-    case (1'b1)  // hyp8: one-hot state select
-      state_q[LU_B_IDLE]: begin
-        state_d = idle_next;  // r127: shared new-request decision (above)
-        if (idle_pop) pop_ld_o = 1'b1;
-        if (idle_p_fwd) st_fwd_done = 1'b1;
-      end
-
-      // wait here for the page offset to not match anymore
-      state_q[LU_B_WAIT_PAGE_OFFSET]: begin
-        // R3a: complete from STQ forward when bytes are fully covered
-        // T39/T44: a covered load WAITS while the result port carries a D$
-        // response (data_rvalid); it never falls through to the "re-issue to
-        // D$" branch below. Pre-fix, st_pipeline_busy is 0 whenever the
-        // forward covers, so one cycle of rvalid from an unrelated load sent
-        // the covered load to WAIT_GNT and it read the line the store had not
-        // reached yet (HPDCACHE: insert_header's `ld s8,56(s1)` 29 cycles
-        // after its `sd`, the 2-hart server1 oops; the single-hart exec oops).
-`ifdef G6LC_MUT_LU_FWD_RVALID_FALLTHROUGH
-        if (fwd_final && !req_port_i.data_rvalid) begin   // review mutation: the pre-fix shape (+ hyp8 checked gate)
-          state_d     = LU_S_IDLE;
-          pop_ld_o    = 1'b1;
-          st_fwd_done = 1'b1;
+  wire kill_other      = kill_flush | kill_abort | kill_abort_ni;
+`ifdef G6LC_MUT_LSU_EXKILL
+  assign kill_send  = state_q[LU_B_SEND_TAG] && ex_i.valid;
+  assign kill_req_w = kill_send | kill_other;
 `else
-        if (fwd_final) begin // hyp8: hold until verdict-final
-          if (!req_port_i.data_rvalid) begin
-            state_d     = LU_S_IDLE;
-            pop_ld_o    = 1'b1;
-            st_fwd_done = 1'b1;
-          end
+  wire kill_if_c0   = kill_other | (state_q[LU_B_SEND_TAG] & ex_i.valid & (~ex_ptw_i | flush_i));
+  wire kill_if_c1   = kill_other | (state_q[LU_B_SEND_TAG] & ex_i.valid);
+  assign kill_send  = (state_q[LU_B_SEND_TAG] && ex_i.valid) &&
+                      ((!ex_ptw_i || flush_i) || cancelled_mask_i[ldbuf_last_tid_q]);
+  assign kill_req_w = cancelled_mask_i[ldbuf_last_tid_q] ? kill_if_c1 : kill_if_c0;
 `endif
-        end else if (st_busy_fsm && lu_replay_fire) begin
-          // T33: the only store in the way is speculative and has not left in
-          // WPO_REPLAY_AFTER cycles -- it is waiting on retirement, possibly on
-          // an older load queued behind this one. Hand this load back: the
-          // scoreboard cancels it and refetches from its PC at commit, by which
-          // time the store has committed. Linux sched_clock_noinstr deadlock.
-          state_d     = LU_S_IDLE;
-          pop_ld_o    = 1'b1;
-          lu_replay_o = 1'b1;
-        end else if (st_busy_fsm) begin
-          // hold until STQ + D$ wbuffer drain
-          state_d = LU_S_WAIT_PAGE_OFFSET;
-        end else begin
-          // No in-flight stores (or sticky match only): re-issue to D$
-          state_d = LU_S_WAIT_GNT;
-        end
-      end
+  assign tag_valid_w   = (state_q[LU_B_SEND_TAG] || state_q[LU_B_WAIT_FLUSH]) ||
+                         ((G6LCCfg.MmuPresent && state_q[LU_B_ABORT_TRANSACTION]) ||
+                          (G6LCCfg.NonIdemPotenceEn && state_q[LU_B_ABORT_TRANSACTION_NI]));
+  assign req_port_o.kill_req  = kill_req_w;
+  assign req_port_o.tag_valid = tag_valid_w;
+  assign req_port_o.data_be   = lsu_ctrl_i.be;
+  assign req_port_o.data_size = extract_transfer_size(lsu_ctrl_i.operation);
+  assign req_port_o.data_prot = G6LCCfg.StoramicCheckpointEn ? lsu_ctrl_i.data_prot : 3'b000;
 
-      state_q[LU_B_WAIT_SPEC_LOAD]: begin
-        // if we have a misspredicted speculative load
-        if (G6LCCfg.SpeculativeSb && lsu_ctrl_i.is_speculative_load_miss) begin
-          // pop load - but only if we are not getting an rvalid in here - otherwise we will over-write an incoming transaction
-          if (!req_port_i.data_rvalid) begin
-            state_d  = LU_S_IDLE;
-            pop_ld_o = 1'b1;
-          end
-          // r124: still flagged after WSL_REPLAY_AFTER cycles -- yield to the
-          // older loads behind it (see wsl_cnt_q)
-        end else if (wsl_replay_fire && spec_ld &&
-                     !req_port_i.data_rvalid) begin
-          // rfix131a-08: any load still flagged after the dwell yields --
-          // a DTLB miss (r124) or a non-idempotent address; both wait for
-          // commit time, which the loads queued behind it may be holding.
-          state_d     = LU_S_IDLE;
-          pop_ld_o    = 1'b1;
-          lu_replay_o = 1'b1;
-          // if we have a correct prediction this is now a regular load
-        end else begin
-          state_d = LU_S_IDLE;
-        end
-      end
+  // Hoist IDLE/SEND_TAG decision wires to module scope (H-PT4 — eliminates procedural chain)
+  wire lu_accept_req   = valid_i & ~ldbuf_full;
+  wire lu_idle_spec_ok = !G6LCCfg.SpeculativeSb || !spec_ld || (dtlb_hit_i && !paddr_ni);
+  wire lu_idle_c_fwd   = page_offset_matches_i && st_fwd_covers && !req_port_i.data_rvalid &&
+                         ld_checked_head;
+  wire lu_idle_c_iss   = !page_offset_matches_i && !(st_fwd_covers && !ld_checked_head);
+  wire lu_idle_base    = (lu_accept_req & ~st_busy_fsm) & lu_idle_spec_ok;
+  wire lu_idle_miss    = G6LCCfg.MmuPresent && !dtlb_hit_i;
+  wire lu_gnt_hit      = (lu_accept_req & lu_idle_c_iss & req_port_i.data_gnt & ~st_busy_fsm) &
+                         lu_idle_spec_ok & ~lu_idle_miss;
+  wire lu_idle_p_spec  = lu_accept_req & ~lu_idle_spec_ok;
+  wire lu_idle_p_fwd   = lu_idle_base  & lu_idle_c_fwd;
+  wire lu_idle_p_wpo   = (lu_accept_req & st_busy_fsm & lu_idle_spec_ok) |
+                         (lu_idle_base & ~lu_idle_c_fwd & ~lu_idle_c_iss);
+  wire lu_idle_p_wgnt  = (lu_accept_req & lu_idle_c_iss & ~req_port_i.data_gnt & ~st_busy_fsm) &
+                         lu_idle_spec_ok;
+  wire lu_idle_p_abort = (lu_accept_req & lu_idle_c_iss & req_port_i.data_gnt & ~st_busy_fsm) &
+                         lu_idle_spec_ok & lu_idle_miss;
+  wire lu_idle_p_tag   = lu_gnt_hit & ~stall_ni;
+  wire lu_idle_p_ni    = lu_gnt_hit &  stall_ni & G6LCCfg.NonIdemPotenceEn;
+  wire lu_idle_p_keep  = ~lu_accept_req | lu_idle_p_fwd |
+                         (lu_gnt_hit & stall_ni & ~G6LCCfg.NonIdemPotenceEn);
+  wire [9:0] lu_idle_next = {lu_idle_p_spec, 3'b000, lu_idle_p_ni, lu_idle_p_abort,
+                             lu_idle_p_wpo, lu_idle_p_tag, lu_idle_p_wgnt, lu_idle_p_keep};
+  wire lu_idle_pop     = lu_idle_p_fwd | lu_idle_p_tag;
 
-      state_q[LU_B_WAIT_GNT]: begin
-        // translation_req_o and data_req stay high via the decode above.
-        // we finally got a data grant
-        if (req_port_i.data_gnt) begin
-          // so we send the tag in the next cycle
-          if (G6LCCfg.MmuPresent && !dtlb_hit_i) begin
-            state_d = LU_S_ABORT_TRANSACTION; // hyp8: literal FSM target (svt balance-mux arm restored)
-          end else begin
-            if (!stall_ni) begin
-              // we got a grant and a hit on the DTLB so we can send the tag in the next cycle
-              state_d = LU_S_SEND_TAG; // hyp8: literal FSM target (svt balance-mux arm restored)
-              pop_ld_o = 1'b1;
-              // translation valid but this is to NC and the WB is not yet empty.
-            end else if (G6LCCfg.NonIdemPotenceEn) begin
-              state_d = LU_S_ABORT_TRANSACTION_NI;
-            end
-          end
+`ifdef G6LC_MUT_LU_FWD_RVALID_FALLTHROUGH
+  wire wpo_fwd_take = fwd_final & ~req_port_i.data_rvalid;
+  wire wpo_fwd_hold = 1'b0;
+`else
+  wire wpo_fwd_take = fwd_final & ~req_port_i.data_rvalid;
+  wire wpo_fwd_hold = fwd_final &  req_port_i.data_rvalid;
+`endif
+  wire wpo_rep_take = ~fwd_final & ~wpo_fwd_hold & st_busy_fsm & lu_replay_fire;
+  wire wsl_miss_pop = G6LCCfg.SpeculativeSb & lsu_ctrl_i.is_speculative_load_miss & ~req_port_i.data_rvalid;
+  wire wsl_rep_take = ~(G6LCCfg.SpeculativeSb & lsu_ctrl_i.is_speculative_load_miss) &
+                      wsl_replay_fire & spec_ld & ~req_port_i.data_rvalid;
+  wire wgnt_tag_go  = req_port_i.data_gnt & ~(G6LCCfg.MmuPresent & ~dtlb_hit_i) & ~stall_ni;
+  wire wb_ni_rep    = G6LCCfg.NonIdemPotenceEn & ni_yield & ~req_port_i.data_rvalid;
+  wire wt_ex_pop    = (G6LCCfg.MmuPresent | G6LCCfg.NonIdemPotenceEn) & ex_i.valid & ~req_port_i.data_rvalid;
 
-        end
-        // otherwise we keep waiting on our grant
-      end
-      // we know for sure that the tag we want to send is valid
+  assign st_fwd_done = ~cancelled_request &
+      (((state_q[LU_B_IDLE] | state_q[LU_B_SEND_TAG]) & lu_idle_p_fwd) |
+       (state_q[LU_B_WAIT_PAGE_OFFSET] & wpo_fwd_take));
+
+  assign lu_replay_o = ~cancelled_request &
+      ((state_q[LU_B_WAIT_PAGE_OFFSET] & wpo_rep_take) |
+       (state_q[LU_B_WAIT_SPEC_LOAD]   & wsl_rep_take) |
+       (state_q[LU_B_WAIT_WB_EMPTY]    & wb_ni_rep));
+
+  // Late-select pop_ld_o on paddr_ni (<16 FO4!)
+  wire pop_non_ni_arms = (state_q[LU_B_WAIT_PAGE_OFFSET] & (wpo_fwd_take | wpo_rep_take)) |
+                         (state_q[LU_B_WAIT_SPEC_LOAD]   & (wsl_miss_pop | wsl_rep_take)) |
+                         (state_q[LU_B_WAIT_WB_EMPTY]    & wb_ni_rep) |
+                         (state_q[LU_B_WAIT_TRANSLATION] & wt_ex_pop);
+  wire gnt_hit_ni0 = lu_accept_req & lu_idle_c_iss & req_port_i.data_gnt & ~st_busy_fsm &
+                     spec_ok_ni0 & ~lu_idle_miss;
+  wire gnt_hit_ni1 = lu_accept_req & lu_idle_c_iss & req_port_i.data_gnt & ~st_busy_fsm &
+                     spec_ok_ni1 & ~lu_idle_miss;
+  wire idle_pop_ni0 = (lu_accept_req & ~st_busy_fsm & spec_ok_ni0 & lu_idle_c_fwd) | gnt_hit_ni0;
+  wire idle_pop_ni1 = (lu_accept_req & ~st_busy_fsm & spec_ok_ni1 & lu_idle_c_fwd) |
+                      (gnt_hit_ni1 & ~(G6LCCfg.NonIdemPotenceEn & (inflight_stores | not_commit_time)));
+  wire wgnt_go_ni0  = req_port_i.data_gnt & ~lu_idle_miss;
+  wire wgnt_go_ni1  = req_port_i.data_gnt & ~lu_idle_miss &
+                      ~(G6LCCfg.NonIdemPotenceEn & (inflight_stores | not_commit_time));
+  wire pop_if_ni0   = cancelled_request | pop_non_ni_arms |
+                      ((state_q[LU_B_IDLE] | state_q[LU_B_SEND_TAG]) & idle_pop_ni0) |
+                      (state_q[LU_B_WAIT_GNT] & wgnt_go_ni0);
+  wire pop_if_ni1   = cancelled_request | pop_non_ni_arms |
+                      ((state_q[LU_B_IDLE] | state_q[LU_B_SEND_TAG]) & idle_pop_ni1) |
+                      (state_q[LU_B_WAIT_GNT] & wgnt_go_ni1);
+  assign pop_ld_o   = paddr_ni ? pop_if_ni1 : pop_if_ni0;
+
+  wire stall_ni1 = G6LCCfg.NonIdemPotenceEn & (inflight_stores | not_commit_time);
+  wire [9:0] idle_next_ni0 = {
+      lu_accept_req & ~spec_ok_ni0,
+      3'b000,
+      1'b0,
+      lu_accept_req & spec_ok_ni0 & ~st_busy_fsm & lu_idle_c_iss & req_port_i.data_gnt & lu_idle_miss,
+      (lu_accept_req & st_busy_fsm & spec_ok_ni0) | (lu_accept_req & spec_ok_ni0 & ~st_busy_fsm & ~lu_idle_c_fwd & ~lu_idle_c_iss),
+      gnt_hit_ni0,
+      lu_accept_req & spec_ok_ni0 & ~st_busy_fsm & lu_idle_c_iss & ~req_port_i.data_gnt,
+      ~lu_accept_req | (lu_accept_req & ~st_busy_fsm & spec_ok_ni0 & lu_idle_c_fwd)
+  };
+  wire [9:0] idle_next_ni1 = {
+      lu_accept_req & ~spec_ok_ni1,
+      3'b000,
+      gnt_hit_ni1 & stall_ni1 & G6LCCfg.NonIdemPotenceEn,
+      lu_accept_req & spec_ok_ni1 & ~st_busy_fsm & lu_idle_c_iss & req_port_i.data_gnt & lu_idle_miss,
+      (lu_accept_req & st_busy_fsm & spec_ok_ni1) | (lu_accept_req & spec_ok_ni1 & ~st_busy_fsm & ~lu_idle_c_fwd & ~lu_idle_c_iss),
+      gnt_hit_ni1 & ~stall_ni1,
+      lu_accept_req & spec_ok_ni1 & ~st_busy_fsm & lu_idle_c_iss & ~req_port_i.data_gnt,
+      ~lu_accept_req | (lu_accept_req & ~st_busy_fsm & spec_ok_ni1 & lu_idle_c_fwd) | (gnt_hit_ni1 & stall_ni1 & ~G6LCCfg.NonIdemPotenceEn)
+  };
+  wire [9:0] wgnt_next_ni0 = req_port_i.data_gnt
+      ? (lu_idle_miss ? LU_S_ABORT_TRANSACTION : LU_S_SEND_TAG)
+      : state_q;
+  wire [9:0] wgnt_next_ni1 = req_port_i.data_gnt
+      ? (lu_idle_miss ? LU_S_ABORT_TRANSACTION :
+         (!stall_ni1 ? LU_S_SEND_TAG : (G6LCCfg.NonIdemPotenceEn ? LU_S_ABORT_TRANSACTION_NI : state_q)))
+      : state_q;
+
+  logic [9:0] raw_lu_state_ni0, raw_lu_state_ni1;
+  always_comb begin : load_control
+    raw_lu_state_ni0 = state_q;
+    raw_lu_state_ni1 = state_q;
+    case (1'b1)
+      state_q[LU_B_IDLE],
       state_q[LU_B_SEND_TAG]: begin
-        req_port_o.tag_valid = 1'b1;
-        // r127: the next request is decided exactly as in IDLE (this arm's
-        // default target was LU_S_IDLE too).
-        state_d = idle_next;
-        if (idle_pop) pop_ld_o = 1'b1;
-        if (idle_p_fwd) st_fwd_done = 1'b1;
-        // ----------
-        // Exception
-        // ----------
-        // N1d: ex_i (g6lc_mmu_exception) is shared between LSU requesters.
-        // A registered-path exception (misaligned, permission, PMP) at
-        // SEND_TAG is this load's own fault and kills the tag as upstream did.
-        // A PTW-broadcast exception (ex_ptw_i) belongs to a different walk —
-        // this load already resolved its translation — so it must not kill a
-        // surviving load's tag; that would drop it silently: no result, no
-        // phys_valid, no cancel — phys_pending then masks the commit head
-        // forever. Flush/cancel still kill: the entry is being squashed.
+        raw_lu_state_ni0 = idle_next_ni0;
+        raw_lu_state_ni1 = idle_next_ni1;
       end
-
-      state_q[LU_B_WAIT_FLUSH]: begin
-        // the D$ arbiter will take care of presenting this to the memory only in case we
-        // have an outstanding request
-        req_port_o.tag_valid = 1'b1;
-        // we've killed the current request so we can go back to idle
-        state_d = LU_S_IDLE;
-      end
-
-      // These states are one-hot, so each is its own case item. A priority
-      // if of all of them in default billed the arms as one chain.
-      state_q[LU_B_ABORT_TRANSACTION]: begin
-        if (G6LCCfg.MmuPresent) begin
-          req_port_o.tag_valid = 1'b1;
-          state_d = LU_S_WAIT_TRANSLATION;
+      state_q[LU_B_WAIT_PAGE_OFFSET]: begin
+        if (wpo_fwd_take || wpo_rep_take) begin
+          raw_lu_state_ni0 = LU_S_IDLE;
+          raw_lu_state_ni1 = LU_S_IDLE;
+        end else if (wpo_fwd_hold || st_busy_fsm) begin
+          raw_lu_state_ni0 = LU_S_WAIT_PAGE_OFFSET;
+          raw_lu_state_ni1 = LU_S_WAIT_PAGE_OFFSET;
         end else begin
-          state_d = LU_S_IDLE;
+          raw_lu_state_ni0 = LU_S_WAIT_GNT;
+          raw_lu_state_ni1 = LU_S_WAIT_GNT;
         end
+      end
+      state_q[LU_B_WAIT_SPEC_LOAD]: begin
+        if (G6LCCfg.SpeculativeSb && lsu_ctrl_i.is_speculative_load_miss) begin
+          if (!req_port_i.data_rvalid) begin
+            raw_lu_state_ni0 = LU_S_IDLE;
+            raw_lu_state_ni1 = LU_S_IDLE;
+          end
+        end else begin
+          raw_lu_state_ni0 = LU_S_IDLE;
+          raw_lu_state_ni1 = LU_S_IDLE;
+        end
+      end
+      state_q[LU_B_WAIT_GNT]: begin
+        raw_lu_state_ni0 = wgnt_next_ni0;
+        raw_lu_state_ni1 = wgnt_next_ni1;
+      end
+      state_q[LU_B_WAIT_FLUSH]: begin
+        raw_lu_state_ni0 = LU_S_IDLE;
+        raw_lu_state_ni1 = LU_S_IDLE;
+      end
+      state_q[LU_B_ABORT_TRANSACTION]: begin
+        raw_lu_state_ni0 = G6LCCfg.MmuPresent ? LU_S_WAIT_TRANSLATION : LU_S_IDLE;
+        raw_lu_state_ni1 = G6LCCfg.MmuPresent ? LU_S_WAIT_TRANSLATION : LU_S_IDLE;
       end
       state_q[LU_B_ABORT_TRANSACTION_NI]: begin
-        if (G6LCCfg.NonIdemPotenceEn) begin
-          req_port_o.tag_valid = 1'b1;
-          state_d = LU_S_WAIT_WB_EMPTY;
-        end else begin
-          state_d = LU_S_IDLE;
-        end
+        raw_lu_state_ni0 = G6LCCfg.NonIdemPotenceEn ? LU_S_WAIT_WB_EMPTY : LU_S_IDLE;
+        raw_lu_state_ni1 = G6LCCfg.NonIdemPotenceEn ? LU_S_WAIT_WB_EMPTY : LU_S_IDLE;
       end
       state_q[LU_B_WAIT_WB_EMPTY]: begin
         if (G6LCCfg.NonIdemPotenceEn && ni_yield) begin
-          // rfix131a-08: not the commit head -- hand the load back (the
-          // request was killed in ABORT_TRANSACTION_NI the cycle before)
           if (!req_port_i.data_rvalid) begin
-            state_d     = LU_S_IDLE;
-            pop_ld_o    = 1'b1;
-            lu_replay_o = 1'b1;
+            raw_lu_state_ni0 = LU_S_IDLE;
+            raw_lu_state_ni1 = LU_S_IDLE;
           end
         end else if (G6LCCfg.NonIdemPotenceEn && dcache_wbuffer_not_ni_i) begin
-          state_d = LU_S_WAIT_TRANSLATION;
+          raw_lu_state_ni0 = LU_S_WAIT_TRANSLATION;
+          raw_lu_state_ni1 = LU_S_WAIT_TRANSLATION;
         end else begin
-          state_d = LU_S_IDLE;
+          raw_lu_state_ni0 = LU_S_IDLE;
+          raw_lu_state_ni1 = LU_S_IDLE;
         end
       end
       state_q[LU_B_WAIT_TRANSLATION]: begin
         if (G6LCCfg.MmuPresent || G6LCCfg.NonIdemPotenceEn) begin
-          if (dtlb_hit_i) state_d = LU_S_WAIT_GNT;
-          // Exception wins over the TLB hit in the same cycle.
           if (ex_i.valid) begin
-            state_d  = LU_S_IDLE;
-            pop_ld_o = ~req_port_i.data_rvalid;
+            raw_lu_state_ni0 = LU_S_IDLE;
+            raw_lu_state_ni1 = LU_S_IDLE;
+          end else if (dtlb_hit_i) begin
+            raw_lu_state_ni0 = LU_S_WAIT_GNT;
+            raw_lu_state_ni1 = LU_S_WAIT_GNT;
           end
         end else begin
-          state_d = LU_S_IDLE;
+          raw_lu_state_ni0 = LU_S_IDLE;
+          raw_lu_state_ni1 = LU_S_IDLE;
         end
       end
       default: begin
-        state_d = LU_S_IDLE;
+        raw_lu_state_ni0 = LU_S_IDLE;
+        raw_lu_state_ni1 = LU_S_IDLE;
       end
     endcase
-
-    if (cancelled_request) begin
-      // data_req is cleared by the continuous decode above.
-      st_fwd_done = 1'b0;
-      pop_ld_o = 1'b1;
-      state_d = LU_S_IDLE;
-    end
-
-    // if we just flushed and the queue is not empty or we are getting an rvalid this cycle wait in an extra stage
-    if (flush_i) begin
-      state_d = LU_S_WAIT_FLUSH;
-    end
   end
+  wire [9:0] st_d_ni0 = flush_i ? LU_S_WAIT_FLUSH : (cancelled_request ? LU_S_IDLE : raw_lu_state_ni0);
+  wire [9:0] st_d_ni1 = flush_i ? LU_S_WAIT_FLUSH : (cancelled_request ? LU_S_IDLE : raw_lu_state_ni1);
+  assign state_d      = paddr_ni ? st_d_ni1 : st_d_ni0;
 
-  // track the load data for later usage
-  assign ldbuf_w = req_port_o.data_req & req_port_i.data_gnt;
+  // Direct 1-hop ldbuf_w off paddr_ni (avoids extra data_req_w assign hop!)
+  assign ldbuf_w = paddr_ni ? (dreq_if_ni1 & req_port_i.data_gnt)
+                            : (dreq_if_ni0 & req_port_i.data_gnt);
 
   if (G6LCCfg.CohPolicy == config_pkg::COH_OOO) begin : gen_phys_owner
     logic pending_q;
@@ -1531,12 +1534,15 @@ assign ldbuf_full = &ldbuf_valid_q;
   logic [NLD-1:0] pub_ok, pub_slot_rdy, pub_ok_dbg;
   logic [NLD-1:0] slot_rdy_nr, chk_live_ok;
   for (genvar i = 0; i < NLD; i++) begin : gen_pub_ok
-    assign slot_rdy_nr[i]  = (ldbuf_valid_q[i] & ~ldbuf_flushed_q[i]) &
-                             (~rkill_q[i] & ~ex_pend_q[i] & (~fwd_reqed_q[i] | fwd_seen_q[i]));
-    assign pub_slot_rdy[i] = rpend_q[i] & slot_rdy_nr[i];
-    assign chk_live_ok[i]  = ld_checked_i[ldbuf_q[i].trans_id] & ~sb_dead[ldbuf_q[i].trans_id];
-    assign pub_ok[i]       = pub_slot_rdy[i] & chk_live_ok[i];
-    assign pub_ok_dbg[i]   = pub_slot_rdy[i] & chk_live_ok[i];
+    wire rdy_nr_i   = (ldbuf_valid_q[i] & ~ldbuf_flushed_q[i]) &
+                      (~rkill_q[i] & ~ex_pend_q[i] & (~fwd_reqed_q[i] | fwd_seen_q[i]));
+    wire chk_ok_i   = ld_checked_i[ldbuf_q[i].trans_id] &
+                      (G6LCCfg.OoOEn ? sb_live_i[ldbuf_q[i].trans_id] : 1'b1);
+    assign slot_rdy_nr[i]  = rdy_nr_i;
+    assign pub_slot_rdy[i] = rpend_q[i] & rdy_nr_i;
+    assign chk_live_ok[i]  = chk_ok_i;
+    assign pub_ok[i]       = (rpend_q[i] & rdy_nr_i) & chk_ok_i;
+    assign pub_ok_dbg[i]   = (rpend_q[i] & rdy_nr_i) & chk_ok_i;
   end
   // IqGrantWake early-wake (load_rvalid_early_v_o / rve_fire) is disabled:
   // it fires at T predicting the T+1 publish, but that publish can still be
@@ -1661,34 +1667,30 @@ assign ldbuf_full = &ldbuf_valid_q;
   // to +2. Gated to the ex_pub push (ex_pub ⇒ rresp_idx ==
   // ldbuf_last_id_q == pend_new.slot) so deferred records keep their
   // exact capture+2 readiness; dead under ==1.
-  logic [G6LCCfg.NrLoadBufEntries-1:0] live_rpend_oh;
-  assign live_rpend_oh = (LU_EXPEND && ex_pub)
-                         ? (G6LCCfg.NrLoadBufEntries'(1) << rresp_idx)
-                         : '0;
-  // Pre-evaluate `ex_pend_set=1` vs `ex_pend_set=0` cases of `pend_rdy_d` and
-  // `pend_dead_d` off `pend_pop` first so `ex_pend_set` drives a single 2:1 mux.
-  logic pend_rdy_s0, pend_rdy_s1, pend_rdy_new;
-  logic rdy_if_set, rdy_if_noset;
-  logic dead0_noset, dead0_set, dead1_noset, dead1_set, dead_if_set, dead_if_noset;
-  assign pend_rdy_s0  = |((rpend_q | live_rpend_oh) & pend_q[0].slot_oh);
-  assign pend_rdy_new = |((rpend_q | live_rpend_oh) & pend_new.slot_oh);
-  assign dead0_noset  = !(|(ex_pend_q & pend_q[0].slot_oh));
-  assign dead0_set    = dead0_noset && !(pend_q[0].slot_oh == pend_new.slot_oh);
+  // Direct 1-hop wire muxes for pend_rdy_d / pend_dead_d off pend_pop (<16 FO4!)
+  wire [G6LCCfg.NrLoadBufEntries-1:0] live_rpend_oh_w =
+      (LU_EXPEND && ex_pub) ? (G6LCCfg.NrLoadBufEntries'(1) << rresp_idx) : '0;
+  wire [G6LCCfg.NrLoadBufEntries-1:0] rpend_comb_w = rpend_q | live_rpend_oh_w;
+  wire pend_rdy_s0_w  = |(rpend_comb_w & pend_q[0].slot_oh);
+  wire pend_rdy_new_w = |(rpend_comb_w & pend_new.slot_oh);
+  wire dead0_noset_w  = !(|(ex_pend_q & pend_q[0].slot_oh));
+  wire dead0_set_w    = dead0_noset_w && (pend_q[0].slot != pend_new.slot);
+  wire pend_rdy_s1_w, dead1_noset_w, dead1_set_w;
   if (G6LCCfg.NrLoadBufEntries > 1) begin : gen_pend_s1
-    assign pend_rdy_s1 = |((rpend_q | live_rpend_oh) & pend_q[1].slot_oh);
-    assign dead1_noset = !(|(ex_pend_q & pend_q[1].slot_oh));
-    assign dead1_set   = dead1_noset && !(pend_q[1].slot_oh == pend_new.slot_oh);
+    assign pend_rdy_s1_w = |(rpend_comb_w & pend_q[1].slot_oh);
+    assign dead1_noset_w = !(|(ex_pend_q & pend_q[1].slot_oh));
+    assign dead1_set_w   = dead1_noset_w && (pend_q[1].slot != pend_new.slot);
   end else begin : gen_pend_s1_1
-    assign pend_rdy_s1 = pend_rdy_s0;
-    assign dead1_noset = dead0_noset;
-    assign dead1_set   = dead0_set;
+    assign pend_rdy_s1_w = pend_rdy_s0_w;
+    assign dead1_noset_w = dead0_noset_w;
+    assign dead1_set_w   = dead0_set_w;
   end
-  assign rdy_if_noset  = pend_pop      ? pend_rdy_s1  : pend_rdy_s0;
-  assign rdy_if_set    = pend_push_at_0 ? pend_rdy_new : rdy_if_noset;
-  assign dead_if_noset = pend_pop      ? dead1_noset  : dead0_noset;
-  assign dead_if_set   = pend_push_at_0 ? 1'b0        : (pend_pop ? dead1_set : dead0_set);
-  assign pend_rdy_d    = ex_pend_set ? rdy_if_set  : rdy_if_noset;
-  assign pend_dead_d   = ex_pend_set ? dead_if_set : dead_if_noset;
+  wire rdy_pop0_w  = ex_pend_set ? ((pend_cnt_q == '0)             ? pend_rdy_new_w : pend_rdy_s0_w) : pend_rdy_s0_w;
+  wire rdy_pop1_w  = ex_pend_set ? ((pend_cnt_q == PEND_CNT_W'(1)) ? pend_rdy_new_w : pend_rdy_s1_w) : pend_rdy_s1_w;
+  wire dead_pop0_w = ex_pend_set ? ((pend_cnt_q == '0)             ? 1'b0           : dead0_set_w)   : dead0_noset_w;
+  wire dead_pop1_w = ex_pend_set ? ((pend_cnt_q == PEND_CNT_W'(1)) ? 1'b0           : dead1_set_w)   : dead1_noset_w;
+  assign pend_rdy_d  = pend_pop ? rdy_pop1_w  : rdy_pop0_w;
+  assign pend_dead_d = pend_pop ? dead_pop1_w : dead_pop0_w;
   // r51 state gate: a pending publish must never race the FSM-head
   // publish arms below (translation fault, speculative write-off, STQ
   // forward completion — the combinational trans_id_o overrides in
@@ -1708,15 +1710,19 @@ assign ldbuf_full = &ldbuf_valid_q;
   // publish select starts from two dedicated flops instead of the widely
   // read state vector. Same value every cycle (asserted below).
   logic pend_st_set_q, pend_st_nwpo_q;
+  wire pend_set_ni0 = st_d_ni0[LU_B_SEND_TAG] | st_d_ni0[LU_B_ABORT_TRANSACTION] |
+                      st_d_ni0[LU_B_ABORT_TRANSACTION_NI] | st_d_ni0[LU_B_WAIT_FLUSH] |
+                      st_d_ni0[LU_B_WAIT_WB_EMPTY];
+  wire pend_set_ni1 = st_d_ni1[LU_B_SEND_TAG] | st_d_ni1[LU_B_ABORT_TRANSACTION] |
+                      st_d_ni1[LU_B_ABORT_TRANSACTION_NI] | st_d_ni1[LU_B_WAIT_FLUSH] |
+                      st_d_ni1[LU_B_WAIT_WB_EMPTY];
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
       pend_st_set_q  <= 1'b0;  // reset state is LU_S_IDLE
       pend_st_nwpo_q <= 1'b1;
     end else begin
-      pend_st_set_q  <= state_d[LU_B_SEND_TAG] | state_d[LU_B_ABORT_TRANSACTION] |
-                        state_d[LU_B_ABORT_TRANSACTION_NI] | state_d[LU_B_WAIT_FLUSH] |
-                        state_d[LU_B_WAIT_WB_EMPTY];
-      pend_st_nwpo_q <= !state_d[LU_B_WAIT_PAGE_OFFSET];
+      pend_st_set_q  <= paddr_ni ? pend_set_ni1 : pend_set_ni0;
+      pend_st_nwpo_q <= paddr_ni ? ~st_d_ni1[LU_B_WAIT_PAGE_OFFSET] : ~st_d_ni0[LU_B_WAIT_PAGE_OFFSET];
     end
   end
   assign pend_state_ok = pend_st_set_q | (!valid_i && pend_st_nwpo_q);
@@ -1751,32 +1757,37 @@ assign ldbuf_full = &ldbuf_valid_q;
     if (j == 0) assign pub_select_oh[j] = pub_oh[j] || !pub_any;
     else        assign pub_select_oh[j] = pub_oh[j];
   end
-  for (genvar j = 0; j < PLEAVES; j++) begin : gen_pub_leaf
-    if (j < NLD) begin : gen_real_leaf
-      pub_payload_t slot_payload;
-      assign slot_payload.meta = ldbuf_q[j];
-      for (genvar b = 0; b < G6LCCfg.XLEN / 8; b++) begin : gen_leaf_word
-        assign slot_payload.word[b*8 +: 8] =
-            (fwd_possible_q[j] && fwd_be_q[j][b])
-                ? fwd_data_q[j][b*8 +: 8]
-                : rdata_q[j][b*8 +: 8];
-      end
-      assign pub_itree[PLEAVES+j] = pub_oh[j] ? LD_IDX_W'(j) : '0;
-      assign drn_itree[PLEAVES+j] = drn_oh[j] ? LD_IDX_W'(j) : '0;
-      assign pub_ptree[PLEAVES+j] = pub_select_oh[j] ? slot_payload : '0;
-    end else begin : gen_pad_leaf
-      assign pub_itree[PLEAVES+j] = '0;
-      assign drn_itree[PLEAVES+j] = '0;
-      assign pub_ptree[PLEAVES+j] = '0;
+  // Direct per-bit column OR-gather for pub_itree[1] / drn_itree[1] / pub_ptree[1]
+  // (eliminates 5-level self-indexed pub_ptree[2*n] array makespan!)
+  localparam int unsigned PAYLOAD_W = $bits(pub_payload_t);
+  logic [NLD-1:0][PAYLOAD_W-1:0] slot_payload_bits;
+  for (genvar j = 0; j < NLD; j++) begin : gen_pub_leaf_bits
+    pub_payload_t sp_j;
+    assign sp_j.meta = ldbuf_q[j];
+    for (genvar b = 0; b < G6LCCfg.XLEN / 8; b++) begin : gen_leaf_word
+      assign sp_j.word[b*8 +: 8] =
+          (fwd_possible_q[j] && fwd_be_q[j][b]) ? fwd_data_q[j][b*8 +: 8] : rdata_q[j][b*8 +: 8];
     end
+    assign slot_payload_bits[j] = sp_j;
   end
-  for (genvar n = 1; n < PLEAVES; n++) begin : gen_pub_node
-    assign pub_itree[n] = pub_itree[2*n] | pub_itree[2*n+1];
-    assign drn_itree[n] = drn_itree[2*n] | drn_itree[2*n+1];
-    assign pub_ptree[n] = pub_ptree[2*n] | pub_ptree[2*n+1];
+  logic [PAYLOAD_W-1:0] pub_root_bits;
+  for (genvar pb = 0; pb < PAYLOAD_W; pb++) begin : gen_pub_root_bit
+    wire [NLD-1:0] pcol;
+    for (genvar j = 0; j < NLD; j++) begin : gen_pj
+      assign pcol[j] = pub_select_oh[j] & slot_payload_bits[j][pb];
+    end
+    assign pub_root_bits[pb] = |pcol;
   end
-  assign pub_idx_w   = pub_itree[1];
-  assign drn_idx_w   = drn_itree[1];
+  assign pub_ptree[1] = pub_payload_t'(pub_root_bits);
+  for (genvar ib = 0; ib < LD_IDX_W; ib++) begin : gen_idx_root_bit
+    wire [NLD-1:0] pi_col, di_col;
+    for (genvar j = 0; j < NLD; j++) begin : gen_ij
+      assign pi_col[j] = ((j >> ib) & 1) ? pub_oh[j] : 1'b0;
+      assign di_col[j] = ((j >> ib) & 1) ? drn_oh[j] : 1'b0;
+    end
+    assign pub_idx_w[ib] = |pi_col;
+    assign drn_idx_w[ib] = |di_col;
+  end
   assign ldbuf_rdata = pub_ptree[1].meta;
   // A140: direct per-bit OR-gather for publish trans_id off one-hot pub_oh
   // (bypasses pub_select_oh -> 120b pub_ptree on trans_id_o).
@@ -1806,8 +1817,8 @@ assign ldbuf_full = &ldbuf_valid_q;
   assign last_slot_tid  = ldbuf_last_tid_q;
   assign ex_pub_slot_ok = (req_port_i.data_rvalid && !flush_i) &&
                           (last_slot_live && !cancelled_mask_i[last_slot_tid]);
-  assign ex_ctx_ok  = (ldbuf_last_id_q == rresp_idx) &&
-                      ex_i.valid && !ex_ptw_i && state_q[LU_B_SEND_TAG];
+  assign ex_ctx_ok = (ldbuf_last_id_q == rresp_idx) &&
+                     ex_i.valid && !ex_ptw_i && state_q[LU_B_SEND_TAG];
   //pragma translate_off
   logic ex_slot_ok, rf_ex_ctx_ok;
   assign ex_slot_ok     = req_port_i.data_rvalid && ldbuf_valid_q[rresp_idx] &&
@@ -1826,110 +1837,134 @@ assign ldbuf_full = &ldbuf_valid_q;
   //pragma translate_on
   assign ex_pub = ex_pub_slot_ok && ex_ctx_ok;
 
-  // F15: the three FSM-head completion arms below (translation fault,
-  // mispredicted-speculative write-off, STQ-forward completion) override
-  // valid_o/trans_id_o unconditionally. Their !data_rvalid guards came
-  // from the in-order core where publish == rvalid; under hyp8 L5 a
-  // slot publishes >=1 cycle after its rvalid (once ld_checked_i is
-  // final), so the data publish pick can coincide with a head
-  // completion — the slot would be popped while its completion is
-  // never presented (a lost load writeback). The data arm yields to
-  // the head arms; the head arms themselves are unchanged.
   logic head_pub_wt, head_pub_spec, head_pub_fwd, head_pub;
   logic pub_fire;
-  assign head_pub_wt   = (G6LCCfg.MmuPresent || G6LCCfg.NonIdemPotenceEn) &&
-                         state_q[LU_B_WAIT_TRANSLATION] &&
-                         !req_port_i.data_rvalid && ex_i.valid && valid_i &&
-                         !cancelled_request;
-  assign head_pub_spec = G6LCCfg.SpeculativeSb &&
-                         state_q[LU_B_WAIT_SPEC_LOAD] &&
-                         lsu_ctrl_i.is_speculative_load_miss &&
-                         !req_port_i.data_rvalid && valid_i &&
-                         !cancelled_request;
-  // F15b: shallow superset of st_fwd_done built from registered state
-  // and port signals only (the FSM output itself is the deepest
-  // load_control product and dragged the pop path to 42.0 FO4).
-  // IDLE arm: st_fwd_done implies accept_req && !st_pipeline_busy &&
-  // page_offset_matches_i && st_fwd_covers && !data_rvalid &&
-  // ld_checked_head in state_q[IDLE] ⊂ this predicate; the
-  // WAIT_PAGE_OFFSET arm implies fwd_final && !data_rvalid =
-  // st_fwd_covers && ld_checked_head && !data_rvalid in state_q[WPO]
-  // ⊂ this predicate. st_fwd_done |-> head_pub_fwd is asserted in the
-  // translate_off block; the data arm merely yields a few extra rare
-  // cycles — a one-cycle delay for the slot, never a loss.
-  assign head_pub_fwd  = !req_port_i.data_rvalid && st_fwd_covers &&
-                         ld_checked_head &&
-                         (state_q[LU_B_IDLE] || state_q[LU_B_WAIT_PAGE_OFFSET]);
-  assign head_pub      = head_pub_wt | head_pub_spec | head_pub_fwd;
+  if (G6LCCfg.OoOEn) begin : gen_head_pub_ooo
+    wire head_wt_base = (G6LCCfg.MmuPresent | G6LCCfg.NonIdemPotenceEn) &
+                        state_q[LU_B_WAIT_TRANSLATION] & ~req_port_i.data_rvalid &
+                        ex_i.valid & valid_i & ~lsu_ctrl_i.is_speculative_load_miss;
+    assign head_pub_wt   = cancelled_mask_i[lsu_ctrl_i.trans_id] ? 1'b0 : head_wt_base;
+    assign head_pub_spec = 1'b0;
+    assign head_pub_fwd  = 1'b0;
+    assign head_pub      = head_pub_wt;
+  end else begin : gen_head_pub_ino
+    assign head_pub_wt   = (G6LCCfg.MmuPresent || G6LCCfg.NonIdemPotenceEn) &&
+                           state_q[LU_B_WAIT_TRANSLATION] &&
+                           !req_port_i.data_rvalid && ex_i.valid && valid_i &&
+                           !cancelled_request;
+    assign head_pub_spec = G6LCCfg.SpeculativeSb &&
+                           state_q[LU_B_WAIT_SPEC_LOAD] &&
+                           lsu_ctrl_i.is_speculative_load_miss &&
+                           !req_port_i.data_rvalid && valid_i &&
+                           !cancelled_request;
+    assign head_pub_fwd  = !req_port_i.data_rvalid && st_fwd_covers &&
+                           ld_checked_head &&
+                           (state_q[LU_B_IDLE] || state_q[LU_B_WAIT_PAGE_OFFSET]);
+    assign head_pub      = head_pub_wt | head_pub_spec | head_pub_fwd;
+  end
 `ifdef G6LC_MUT_LU_PUB_COLLIDE
-  // MUTANT: the pre-F15 ungated pick — a head completion steals a
-  // popped slot's completion.
   assign pub_fire = pub_any;
 `else
   assign pub_fire = pub_any && !head_pub;
 `endif
 
-  // r76 L5 one-hot arms (A22 exclusive arms / A104 OneHotSelect): the
-  // 7-arm last-writer-wins chain below was a 41-FO4 independent-LHS
-  // bundle. These predicates reproduce the chain's win/lose order
-  // exactly — pend > expub > data for the slot arms (EXPEND mutant
-  // swaps data over expub and drops pend), the FSM-head completions
-  // override the presented fields (never the pops), and drn pops only
-  // when no slot arm did.
   logic a_pend, a_expub, a_data, a_drn, a_head;
+  // Pure G6LCCfg.OoOEn outer generate branch so param-map constant folding prunes 1-stage branch!
+  if (G6LCCfg.OoOEn) begin : gen_lu_expend_ooo
+    assign a_pend  = ex_pend_sel;
+    assign a_expub = 1'b0;
+    assign a_data  = pub_fire && !a_pend;
+    assign a_drn   = drn_any && (a_pend || !pub_fire);
+  end else if (LU_EXPEND) begin : gen_lu_expend_on
+    assign a_pend  = ex_pend_sel;
+    assign a_expub = 1'b0;
+    assign a_data  = pub_fire && !a_pend;
+    assign a_drn   = drn_any && (a_pend || !pub_fire);
+  end else begin : gen_lu_expend_off
+  `ifdef G6LC_MUT_LSU_EXPEND
+    assign a_pend  = 1'b0;
+    assign a_data  = pub_fire;
+    assign a_expub = ex_pub && !a_data;
+  `else
+    assign a_pend  = ex_pend_sel;
+    assign a_expub = ex_pub && !a_pend;
+    assign a_data  = pub_fire && !a_pend && !ex_pub;
+    assign a_drn   = drn_any && (a_pend || (!ex_pub && !pub_fire));
+  `endif
+  end
+  assign a_head = head_pub;
 `ifdef G6LC_MUT_LSU_EXPEND
-  assign a_pend  = 1'b0;
-  assign a_data  = pub_fire;
-  assign a_expub = ex_pub && !a_data;
-`else
-  assign a_pend  = ex_pend_sel;
-  assign a_expub = !LU_EXPEND && ex_pub && !a_pend;
-  // r84: the a_expub reads in the data/drain masks are LU_EXPEND
-  // ternaries so the constant fold drops the ex_pub cone from the
-  // output path under ==2 (under ==1 each folds to !a_expub).
-  // r127: the same win/lose order written on the raw requests, so the
-  // data and drain arms are not in series behind the expub arm:
-  //   data = pub_fire & !pend & !expub        = pub_fire & !pend & !ex_pub
-  //   drn  = drn_any & !expub & !data
-  //        = drn_any & (pend | (!ex_pub & !pub_fire))
-  // (ex_pub terms drop under LU_EXPEND, as before).
-  assign a_data  = pub_fire && !a_pend && (LU_EXPEND ? 1'b1 : !ex_pub);
-  assign a_drn   = drn_any &&
-                   (a_pend || ((LU_EXPEND ? 1'b1 : !ex_pub) && !pub_fire));
-`endif
-  assign a_head = head_pub;        // wt | spec | fwd (fwd = st_fwd_done)
-`ifdef G6LC_MUT_LSU_EXPEND
-  assign a_drn  = drn_any && (LU_EXPEND ? 1'b1 : !a_expub) && !a_data;
+  if (!G6LCCfg.OoOEn) begin : gen_mut_drn_ino
+    if (!LU_EXPEND) begin : gen_mut_drn_off
+      assign a_drn = drn_any && !a_expub && !a_data;
+    end
+  end
 `endif
   for (genvar gi = 0; gi < G6LCCfg.NrLoadBufEntries; gi++) begin : gen_pop_oh
-    // Parallel tombstone drain: ready flushed/killed ldbuf slots need no
-    // writeback port and are disjoint from pub_ok/ex_pub, so free ALL ready
-    // tombstones immediately (even while a_data or a_expub publishes) to
-    // relieve post-flush ldbuf_full stalls (305k cycles in r127m).
-    // `pub_oh[gi]` already implies `pub_any == 1`, so `pub_oh[gi] && a_data_allow`
-    // is tautologically identical to `a_data && pub_oh[gi]` without `pub_any -> pub_fire`!
 `ifdef G6LC_MUT_LU_SERIAL_TOMB
-    assign ldbuf_pop_oh[gi] =
-        ((LU_EXPEND ? 1'b0 : a_expub) && (ldbuf_id_t'(rresp_idx) == ldbuf_id_t'(gi))) |
-        (a_data && pub_oh[gi]) |
-        (a_drn  && drn_oh[gi]);
+    if (G6LCCfg.OoOEn) begin : gen_stomb_ooo
+      assign ldbuf_pop_if_h0[gi] = (!a_pend && pub_oh[gi]) | (drn_any && (a_pend || !pub_any) && drn_oh[gi]);
+      assign ldbuf_pop_if_h1[gi] = drn_any && drn_oh[gi];
+      assign ldbuf_pop_oh[gi]    = head_pub ? ldbuf_pop_if_h1[gi] : ldbuf_pop_if_h0[gi];
+    end else begin : gen_stomb_ino
+      assign ldbuf_pop_if_h0[gi] =
+          ((LU_EXPEND ? 1'b0 : a_expub) && (ldbuf_id_t'(rresp_idx) == ldbuf_id_t'(gi))) |
+          (!a_pend && (LU_EXPEND ? 1'b1 : !ex_pub) && pub_oh[gi]) |
+          (drn_any && (a_pend || ((LU_EXPEND ? 1'b1 : !ex_pub) && !pub_any)) && drn_oh[gi]);
+      assign ldbuf_pop_if_h1[gi] =
+          ((LU_EXPEND ? 1'b0 : a_expub) && (ldbuf_id_t'(rresp_idx) == ldbuf_id_t'(gi))) |
+          (drn_any && (a_pend || (LU_EXPEND ? 1'b1 : !ex_pub)) && drn_oh[gi]);
+      assign ldbuf_pop_oh[gi] = head_pub ? ldbuf_pop_if_h1[gi] : ldbuf_pop_if_h0[gi];
+    end
 `else
   `ifdef G6LC_MUT_LSU_EXPEND
-    assign ldbuf_pop_oh[gi] =
-        ((LU_EXPEND ? 1'b0 : a_expub) && (ldbuf_id_t'(rresp_idx) == ldbuf_id_t'(gi))) |
-        (a_data && pub_oh[gi]) |
-        drn_ok[gi];
+    if (G6LCCfg.OoOEn) begin : gen_mexp_ooo
+      assign ldbuf_pop_if_h0[gi] = pub_oh[gi] | drn_ok[gi];
+      assign ldbuf_pop_if_h1[gi] = drn_ok[gi];
+      assign ldbuf_pop_oh[gi]    = head_pub ? ldbuf_pop_if_h1[gi] : ldbuf_pop_if_h0[gi];
+    end else begin : gen_mexp_ino
+      assign ldbuf_pop_if_h0[gi] =
+          ((LU_EXPEND ? 1'b0 : a_expub) && (ldbuf_id_t'(rresp_idx) == ldbuf_id_t'(gi))) |
+          pub_oh[gi] | drn_ok[gi];
+      assign ldbuf_pop_if_h1[gi] =
+          ((LU_EXPEND ? 1'b0 : a_expub) && (ldbuf_id_t'(rresp_idx) == ldbuf_id_t'(gi))) |
+          drn_ok[gi];
+      assign ldbuf_pop_oh[gi] = head_pub ? ldbuf_pop_if_h1[gi] : ldbuf_pop_if_h0[gi];
+    end
   `else
     logic a_data_allow;
+    if (G6LCCfg.OoOEn) begin : gen_allow_ooo
+      assign ldbuf_pop_if_h0[gi] = (!a_pend && pub_oh[gi]) | drn_ok[gi];
     `ifdef G6LC_MUT_LU_NO_HEAD_GATE
-      assign a_data_allow = !a_pend && (LU_EXPEND ? 1'b1 : !ex_pub);
+      assign a_data_allow        = !a_pend;
+      assign ldbuf_pop_if_h1[gi] = ldbuf_pop_if_h0[gi];
     `else
-      assign a_data_allow = !head_pub && !a_pend && (LU_EXPEND ? 1'b1 : !ex_pub);
+      assign a_data_allow        = !head_pub && !a_pend;
+      assign ldbuf_pop_if_h1[gi] = drn_ok[gi];
     `endif
-    assign ldbuf_pop_oh[gi] =
-        ((LU_EXPEND ? 1'b0 : a_expub) && (ldbuf_id_t'(rresp_idx) == ldbuf_id_t'(gi))) |
-        (a_data_allow && pub_oh[gi]) |
-        drn_ok[gi];
+      assign ldbuf_pop_oh[gi] = head_pub ? ldbuf_pop_if_h1[gi] : ldbuf_pop_if_h0[gi];
+    end else if (LU_EXPEND) begin : gen_allow_exp
+      assign ldbuf_pop_if_h0[gi] = (!a_pend && pub_oh[gi]) | drn_ok[gi];
+    `ifdef G6LC_MUT_LU_NO_HEAD_GATE
+      assign a_data_allow        = !a_pend;
+      assign ldbuf_pop_if_h1[gi] = ldbuf_pop_if_h0[gi];
+    `else
+      assign a_data_allow        = !head_pub && !a_pend;
+      assign ldbuf_pop_if_h1[gi] = drn_ok[gi];
+    `endif
+      assign ldbuf_pop_oh[gi] = head_pub ? ldbuf_pop_if_h1[gi] : ldbuf_pop_if_h0[gi];
+    end else begin : gen_allow_noexp
+      wire ex_hit_gi = a_expub && (ldbuf_id_t'(rresp_idx) == ldbuf_id_t'(gi));
+      assign ldbuf_pop_if_h0[gi] = ex_hit_gi | ((!a_pend && !ex_pub) && pub_oh[gi]) | drn_ok[gi];
+    `ifdef G6LC_MUT_LU_NO_HEAD_GATE
+      assign a_data_allow        = !a_pend && !ex_pub;
+      assign ldbuf_pop_if_h1[gi] = ldbuf_pop_if_h0[gi];
+    `else
+      assign a_data_allow        = !head_pub && !a_pend && !ex_pub;
+      assign ldbuf_pop_if_h1[gi] = ex_hit_gi | drn_ok[gi];
+    `endif
+      assign ldbuf_pop_oh[gi] = head_pub ? ldbuf_pop_if_h1[gi] : ldbuf_pop_if_h0[gi];
+    end
   `endif
 `endif
   end
@@ -1966,59 +2001,29 @@ assign ldbuf_full = &ldbuf_valid_q;
   localparam logic L5_AMASK = 1'b0;
 `endif
 
-  // decoupled rvalid/publish process
-  always_comb begin : rvalid_output
-    // G1l: leftover D$ rvalid with rid of a free slot must not pop or
-    // retire (stale trans_id / rdata → P4 c.lw a5=0x010dfeec while
-    // DRAM[fdt+0x28]=1). NrLoadBufEntries>1 so no fall-through same-cycle
-    // grant+rvalid. Flush-phantom is already handled above.
-    ldbuf_r    = 1'b0;
-    ldbuf_rindex = '0;
-    retire_idx = '0;
-    trans_id_o = ldbuf_q[0].trans_id;
-    valid_o    = 1'b0;
-    ex_o.valid = 1'b0;
+  // decoupled rvalid/publish continuous owners (no bundle cross-coupling)
+  // Late-select trans_id_o on head_pub (<16 FO4!)
+  wire slot_has_arm = a_pend | pub_any | ((G6LCCfg.OoOEn || LU_EXPEND) ? 1'b0 : ex_pub);
+  wire [G6LCCfg.TRANS_ID_BITS-1:0] slot_tid_h0 =
+      ({G6LCCfg.TRANS_ID_BITS{a_pend}} & pend_q[0].tid) |
+      ({G6LCCfg.TRANS_ID_BITS{((G6LCCfg.OoOEn || LU_EXPEND) ? 1'b0 : a_expub)}} & last_slot_tid) |
+      ({G6LCCfg.TRANS_ID_BITS{!a_pend & ((G6LCCfg.OoOEn || LU_EXPEND) ? 1'b1 : !ex_pub) & pub_any}} & pub_tid_w) |
+      ({G6LCCfg.TRANS_ID_BITS{~slot_has_arm}} & ldbuf_q[0].trans_id);
+  wire [G6LCCfg.TRANS_ID_BITS-1:0] slot_tid_h1 = L5_AMASK
+      ? (lsu_ctrl_i.trans_id |
+         ({G6LCCfg.TRANS_ID_BITS{a_pend}} & pend_q[0].tid) |
+         ({G6LCCfg.TRANS_ID_BITS{((G6LCCfg.OoOEn || LU_EXPEND) ? 1'b0 : a_expub)}} & last_slot_tid))
+      : lsu_ctrl_i.trans_id;
 
-    // publish pick: the pub tree root already names the lowest eligible
-    // slot, and pub_ptree[1] carries its meta + merged word.
-    // r51: exception publications take strict priority over the data
-    // tree — a faulted entry's one-shot publish may not be stolen by an
-    // unrelated slot's data. The pending arm serves deferred kills, the
-    // ex arm the same-cycle kill. Under G6LC_MUT_LSU_EXPEND the pending
-    // arm is absent and the data tree outranks the exception arm again.
-    // one-hot presentation (r76): each output is a masked-OR over the
-    // arm predicates. The slot-arm presentation terms are masked by
-    // !a_head to reproduce today's override (a head completion kept
-    // the presented fields when it coincided with an ex/data arm);
-    // the pops are the same unmasked set as today.
-    // r84: under LU_EXPEND the ex arm never presents — every a_expub
-    // read below is wrapped `LU_EXPEND ? 0 : a_expub` so the
-    // constant-condition fold drops the same-cycle ex_pub cone from
-    // the presentation muxes (under ==1 each ternary folds to a_expub).
-    valid_o    = (a_pend | a_head) | ((LU_EXPEND ? 1'b0 : a_expub) | a_data);
-    ex_o.valid = ((a_pend | head_pub_wt) | (LU_EXPEND ? 1'b0 : a_expub)) &&
-                 !(head_pub_spec | st_fwd_done);
-    // Balanced OR-tree + `last_slot_tid` (exact when `a_expub == 1`) +
-    // `a_pend | a_head | pub_fire` absorption cuts `trans_id_o` from 8.0 -> ~3.5 FO4.
-    begin
-      logic [G6LCCfg.TRANS_ID_BITS-1:0] tid_t0, tid_t1, tid_t2, tid_t3, tid_t4;
-      logic slot_mask, any_live_arm;
-      slot_mask    = L5_AMASK | !a_head;
-      any_live_arm = (a_pend | a_head | pub_fire) | (LU_EXPEND ? 1'b0 : ex_pub);
-      tid_t0 = {G6LCCfg.TRANS_ID_BITS{a_pend & slot_mask}} & pend_q[0].tid;
-      tid_t1 = {G6LCCfg.TRANS_ID_BITS{(LU_EXPEND ? 1'b0 : a_expub) & slot_mask}} & last_slot_tid;
-      tid_t2 = {G6LCCfg.TRANS_ID_BITS{a_data & slot_mask}} & pub_tid_w;
-      tid_t3 = {G6LCCfg.TRANS_ID_BITS{a_head}} & lsu_ctrl_i.trans_id;
-      tid_t4 = {G6LCCfg.TRANS_ID_BITS{~any_live_arm}} & ldbuf_q[0].trans_id;
-      trans_id_o = ((tid_t0 | tid_t3) | tid_t4) | (tid_t1 | tid_t2);
-    end
-    ldbuf_r      = (LU_EXPEND ? 1'b0 : a_expub) | a_data | a_drn;
-    ldbuf_rindex = ({LD_IDX_W{LU_EXPEND ? 1'b0 : a_expub}} &
-                    ldbuf_id_t'(rresp_idx))
-                 | ({LD_IDX_W{a_data}}  & ldbuf_id_t'(pub_idx_w))
-                 | ({LD_IDX_W{a_drn}}   & ldbuf_id_t'(drn_idx_w));
-    retire_idx   = {LD_IDX_W{a_data}} & ldbuf_id_t'(pub_idx_w);
-  end
+  assign valid_o      = (a_pend | head_pub) | (((G6LCCfg.OoOEn || LU_EXPEND) ? 1'b0 : a_expub) | pub_any);
+  assign ex_o.valid   = ((a_pend | head_pub_wt) | ((G6LCCfg.OoOEn || LU_EXPEND) ? 1'b0 : a_expub)) &&
+                        !(head_pub_spec | st_fwd_done);
+  assign trans_id_o   = head_pub ? slot_tid_h1 : slot_tid_h0;
+  assign ldbuf_r      = ((G6LCCfg.OoOEn || LU_EXPEND) ? 1'b0 : a_expub) | a_data | a_drn;
+  assign ldbuf_rindex = ({LD_IDX_W{(G6LCCfg.OoOEn || LU_EXPEND) ? 1'b0 : a_expub}} & ldbuf_id_t'(rresp_idx)) |
+                        ({LD_IDX_W{a_data}} & ldbuf_id_t'(pub_idx_w)) |
+                        ({LD_IDX_W{a_drn}}  & ldbuf_id_t'(drn_idx_w));
+  assign retire_idx   = {LD_IDX_W{a_data}} & ldbuf_id_t'(pub_idx_w);
 
   // svt-stage: end L5
   // svt-stage: begin L2
@@ -2037,24 +2042,27 @@ assign ldbuf_full = &ldbuf_valid_q;
   assign fwd_req_o.tag   = ldbuf_windex;
 
   // svt-stage: end L2
-  // hyp8 H5: fire once when a granted slot's response has not arrived by
-  // the expected hit-latency cycle (2 + DcacheHitExtra after the grant).
-  // A same-cycle rvalid for the slot is still a hit; lowest slot index
-  // wins when several expire together.
-  always_comb begin
-    miss_replay    = 1'b0;
-    miss_replay_id = '0;
-    for (int unsigned i = G6LCCfg.NrLoadBufEntries; i > 0; i--) begin
-      if (ldbuf_valid_q[i-1] && !rpend_q[i-1] &&
-          !ldbuf_flushed_q[i-1] && !rkill_q[i-1] &&
-          !cancelled_mask_i[ldbuf_q[i-1].trans_id] &&
-          (miss_age_q[i-1] == LD_AGE_W'(LD_HIT_LAT)) &&
-          !(req_port_i.data_rvalid && (rresp_idx == ldbuf_id_t'(i-1)))) begin
-        miss_replay    = 1'b1;
-        miss_replay_id = ldbuf_q[i-1].trans_id;
-      end
+  // hyp8 H5: inline wire lowest-index miss_replay bit-column OR (<17 FO4!)
+  wire [G6LCCfg.NrLoadBufEntries-1:0] mrep_elig_w, mrep_win_oh_w;
+  for (genvar gi = 0; gi < G6LCCfg.NrLoadBufEntries; gi++) begin : gen_mrep_elig
+    wire slot_age_ok = ldbuf_valid_q[gi] & ~rpend_q[gi] & ~ldbuf_flushed_q[gi] & ~rkill_q[gi] &
+                       (miss_age_q[gi] == LD_AGE_W'(LD_HIT_LAT)) &
+                       ~(req_port_i.data_rvalid & (rresp_idx == ldbuf_id_t'(gi)));
+    assign mrep_elig_w[gi] = cancelled_mask_i[ldbuf_q[gi].trans_id] ? 1'b0 : slot_age_ok;
+    if (gi == 0) begin : gen_mr0
+      assign mrep_win_oh_w[0] = mrep_elig_w[0];
+    end else begin : gen_mrn
+      assign mrep_win_oh_w[gi] = mrep_elig_w[gi] & ~(|mrep_elig_w[gi-1:0]);
     end
   end
+  for (genvar tb = 0; tb < G6LCCfg.TRANS_ID_BITS; tb++) begin : gen_mrep_tid_bit
+    wire [G6LCCfg.NrLoadBufEntries-1:0] tcol;
+    for (genvar gi = 0; gi < G6LCCfg.NrLoadBufEntries; gi++) begin : gen_tcol
+      assign tcol[gi] = mrep_win_oh_w[gi] & ldbuf_q[gi].trans_id[tb];
+    end
+    assign miss_replay_id[tb] = |tcol;
+  end
+  assign miss_replay = |mrep_elig_w;
 
   // hyp8: IQ re-arm sources — the T33 speculative-store replay OR the D$
   // miss slot-timeout (H5). Coincident losers are carried by the dispatch

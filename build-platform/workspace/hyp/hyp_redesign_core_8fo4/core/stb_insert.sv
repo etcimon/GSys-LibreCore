@@ -84,8 +84,16 @@ module stb_insert
   // loop inside always_ff that billed 131.0 FO4 in sv-timing).
   logic [DEPTH_SPEC-1:0] free_slot_oh, s1_row_d, s1_col_d;
   localparam int unsigned TIDW = G6LCCfg.TRANS_ID_BITS;
-  logic [TIDW-1:0] arr_dist;
+  logic [TIDW-1:0] arr_dist, s1_dist;
+  logic            s1_older_arr;
   assign arr_dist = trans_id_i - oldest_live_tid_i;
+  assign s1_dist  = s1_tid_q   - oldest_live_tid_i;
+`ifdef G6LC_MUT_STQ_ZICCLSM_SINGLE_BEAT
+  assign s1_older_arr = (s1_dist < arr_dist);
+`else
+  assign s1_older_arr = (G6LCCfg.RVZicclsm && (s1_tid_q == trans_id_i)) ||
+                        (s1_dist < arr_dist);
+`endif
 
   for (genvar j = 0; j < DEPTH_SPEC; j++) begin : gen_s1_par
     if (j == 0) begin : gen_ls0
@@ -93,18 +101,18 @@ module stb_insert
     end else begin : gen_lsn
       assign free_slot_oh[j] = free_slots[j] && !(|free_slots[j-1:0]);
     end
-    logic [TIDW-1:0] j_tid, j_dist;
-    logic            j_older, j_live;
-    assign j_tid  = (s1_slot_q[j] && s2_wr_valid_o) ? s1_tid_q : spec_tid_i[j];
-    assign j_dist = j_tid - oldest_live_tid_i;
+    logic [TIDW-1:0] spec_dist_j;
+    logic            spec_older_j, j_older, j_live;
+    assign spec_dist_j = spec_tid_i[j] - oldest_live_tid_i;
 `ifdef G6LC_MUT_STQ_ZICCLSM_SINGLE_BEAT
-    assign j_older = (j_dist < arr_dist);
+    assign spec_older_j = (spec_dist_j < arr_dist);
 `else
     // Equal-TID two-beat Zicclsm stores: beat0 (already in slot j) is
     // strictly older than arriving beat1 so beat0 drains first.
-    assign j_older = (G6LCCfg.RVZicclsm && (j_tid == trans_id_i)) ||
-                     (j_dist < arr_dist);
+    assign spec_older_j = (G6LCCfg.RVZicclsm && (spec_tid_i[j] == trans_id_i)) ||
+                          (spec_dist_j < arr_dist);
 `endif
+    assign j_older     = (s1_slot_q[j] && s2_wr_valid_o) ? s1_older_arr : spec_older_j;
     assign j_live      = live_after_i[j] || (s2_wr_valid_o && s1_slot_q[j]);
     assign s1_row_d[j] = j_live && (!AGE_EN || j_older);
     assign s1_col_d[j] = j_live && (AGE_EN && !j_older);

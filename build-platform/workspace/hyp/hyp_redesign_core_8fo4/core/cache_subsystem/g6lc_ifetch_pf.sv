@@ -271,43 +271,41 @@ module g6lc_ifetch_pf #(
   end
   assign any_inv_s = |inv_v_s;
 
-  // Unconditional flop-only next-candidate offset + flat slot-order RR emit
-  // pick (A136/A140: replaces 32b em_ps arithmetic and O(N^2) em_blk loop).
-  logic [NR_STREAMS-1:0] em_ge, em_hi, em_lo, em_hi_oh, em_lo_oh;
+  // Flop-only raw emit winner & RR next-index (factors emit_en to final 2:1 mux — Tree 5)
+  logic [NR_STREAMS-1:0] raw_elig_vec, raw_pc_vec, raw_hi, raw_lo, raw_hi_oh, raw_lo_oh, raw_win_oh;
+  logic [NR_STREAMS-1:0] em_ge;
   logic [PW-1:0]         em_pend_dec [NR_STREAMS];
   logic [PW-1:0]         em_ahead_inc [NR_STREAMS];
   for (genvar s = 0; s < NR_STREAMS; s++) begin : gen_emit_prep
     logic signed [DLT_W:0] next_xs;
-    logic                  elig_q, pc_q, retrain_s;
     assign next_xs            = $signed({{(DLT_W+1-PAGE_LBITS){1'b0}}, st_q[s].cand_off}) +
                                 $signed(st_q[s].stride);
     assign em_next_off[s]     = next_xs[PAGE_LBITS-1:0];
     assign em_next_in_page[s] = !(|next_xs[DLT_W:PAGE_LBITS]);
     assign em_pend_dec[s]     = st_q[s].pend - 1'b1;
     assign em_ahead_inc[s]    = st_q[s].ahead + 1'b1;
-    // Relaxed emit decoupling: evaluate emit eligibility purely off st_q flops
-    // (independent of train_match). On a same-cycle emit + retrain, the valid
-    // in-page st_q candidate is emitted while st_d updates to the trained state.
-    assign elig_q             = st_q[s].valid && (st_q[s].pend != '0) &&  st_q[s].cand_in_page;
-    assign pc_q               = st_q[s].valid && (st_q[s].pend != '0) && !st_q[s].cand_in_page;
-    assign retrain_s          = 1'b0;
-    assign em_ok[s]           = emit_en && elig_q;
-    assign em_pc[s]           = emit_en && pc_q;
+    assign raw_elig_vec[s]    = st_q[s].valid && (st_q[s].pend != '0) &&  st_q[s].cand_in_page;
+    assign raw_pc_vec[s]      = st_q[s].valid && (st_q[s].pend != '0) && !st_q[s].cand_in_page;
+    assign em_ok[s]           = emit_en && raw_elig_vec[s];
+    assign em_pc[s]           = emit_en && raw_pc_vec[s];
     assign em_ge[s]           = (s >= int'(rr_q));
-    assign em_hi[s]           = em_ok[s] &  em_ge[s];
-    assign em_lo[s]           = em_ok[s] & ~em_ge[s];
+    assign raw_hi[s]          = raw_elig_vec[s] &  em_ge[s];
+    assign raw_lo[s]          = raw_elig_vec[s] & ~em_ge[s];
     if (s == 0) begin : gen_e0
-      assign em_hi_oh[0] = em_hi[0];
-      assign em_lo_oh[0] = em_lo[0];
+      assign raw_hi_oh[0] = raw_hi[0];
+      assign raw_lo_oh[0] = raw_lo[0];
     end else begin : gen_en
-      assign em_hi_oh[s] = em_hi[s] & ~(|em_hi[s-1:0]);
-      assign em_lo_oh[s] = em_lo[s] & ~(|em_lo[s-1:0]);
+      assign raw_hi_oh[s] = raw_hi[s] & ~(|raw_hi[s-1:0]);
+      assign raw_lo_oh[s] = raw_lo[s] & ~(|raw_lo[s-1:0]);
     end
   end
-  assign em_any = |em_ok;
-  assign em_win = (|em_hi) ? em_hi_oh : em_lo_oh;
+  assign raw_win_oh = (|raw_hi) ? raw_hi_oh : raw_lo_oh;
+  assign em_any     = emit_en & (|raw_elig_vec);
+  assign em_win     = emit_en ? raw_win_oh : '0;
   for (genvar s = 0; s < NR_STREAMS; s++) begin : gen_em_pc_clr
-    assign em_pc_clear[s] = em_pc[s] && (em_ge[s] ? !(|em_hi[s:0]) : (!(|em_hi) && !(|em_lo[s:0])));
+    wire raw_pc_clr_s = raw_pc_vec[s] &&
+                        (em_ge[s] ? !(|raw_hi[s:0]) : (!(|raw_hi) && !(|raw_lo[s:0])));
+    assign em_pc_clear[s] = emit_en & raw_pc_clr_s;
   end
 
   // Unconditional per-stream train arithmetic (A118/A10/A146): decouple delta,
@@ -382,7 +380,7 @@ module g6lc_ifetch_pf #(
     for (genvar s = 0; s < NR_STREAMS; s++) begin : gen_ls
       logic [LINE_BITS-1:0] sl;
       assign sl    = {st_q[s].page, st_q[s].cand_off};
-      assign lb[s] = em_win[s] & sl[b];
+      assign lb[s] = raw_win_oh[s] & sl[b];
     end
     assign em_cand_line[b] = |lb;
   end
@@ -394,88 +392,60 @@ module g6lc_ifetch_pf #(
     assign cnd_line_d[HI:LO] = em_any_b ? em_cand_line[HI:LO] : cnd_line_q[HI:LO];
   end
 
-  // rr_d: train alloc (when !train_hit) overrides emit; else emit advances rr.
+  // rr_d: raw_win_oh is flop-only; emit_en gates only em_any!
   logic [SW-1:0] em_next_rr, alloc_next_rr;
   for (genvar b = 0; b < SW; b++) begin : gen_rr_enc
     logic [NR_STREAMS-1:0] eb, ab;
     for (genvar s = 0; s < NR_STREAMS; s++) begin : gen_s
       localparam int unsigned NS = (s + 1) % NR_STREAMS;
-      assign eb[s] = ((NS >> b) & 1) ? em_win[s]   : 1'b0;
-      assign ab[s] = ((NS >> b) & 1) ? alloc_oh[s] : 1'b0;
+      assign eb[s] = ((NS >> b) & 1) ? raw_win_oh[s] : 1'b0;
+      assign ab[s] = ((NS >> b) & 1) ? alloc_oh[s]   : 1'b0;
     end
     assign em_next_rr[b]    = |eb;
     assign alloc_next_rr[b] = |ab;
   end
-  assign rr_d = (tr_v_q && !train_hit) ? alloc_next_rr :
-                em_any                 ? em_next_rr    : rr_q;
+  wire do_alloc_rr = tr_v_q & ~train_hit;
+  wire [SW-1:0] non_em_rr = do_alloc_rr ? alloc_next_rr : rr_q;
+  assign rr_d = (~do_alloc_rr & em_any) ? em_next_rr : non_em_rr;
 
-  // Per-stream independent state update (A38/A135 row-local).
+  // Per-stream independent state update (flat per-field muxes — decouples confirm/match chain).
   for (genvar s = 0; s < NR_STREAMS; s++) begin : gen_st_upd
-    always_comb begin : p_st_s
-      st_d[s] = st_q[s];
-      if (em_win[s]) begin
-        st_d[s].pend         = em_pend_dec[s];
-        st_d[s].ahead        = em_ahead_inc[s];
-        st_d[s].cand_off     = em_next_off[s];
-        st_d[s].cand_in_page = em_next_in_page[s];
-      end else if (em_pc_clear[s]) begin
-        st_d[s].pend = '0;
-      end
+    wire do_tr_match = tr_v_q & train_match[s];
+    wire do_tr_alloc = tr_v_q & ~train_hit & alloc_oh[s];
+    wire do_tr_step  = do_tr_match & tr_off_ne_s[s];
+    wire do_tr_conf  = do_tr_step  & tr_confirm_s[s];
+    wire do_tr_miss  = do_tr_step  & ~tr_confirm_s[s];
+    wire do_tr_arm   = do_tr_conf  & (st_q[s].conf >= 2'd1);
 
-      if (tr_v_q && train_match[s]) begin
-        st_d[s].last = train_line;
-        if (train_xcont[s]) begin
-          st_d[s].page      = train_page;
-          st_d[s].next_page = train_next_page;
-        end
-        if (tr_off_ne_s[s]) begin
-          st_d[s].stride  = tr_str_s[s];
-          st_d[s].exp_sum = tr_exp_next_s[s];
-          if (tr_confirm_s[s]) begin
-            st_d[s].conf = tr_conf_inc_s[s];
-            if (st_q[s].conf >= 2'd1) begin
 `ifdef G6LC_MUT_PF_REDUNDANT_REARM
-              st_d[s].pend         = PW'(PEND_CAP);
-              st_d[s].ahead        = PW'(1);
-              st_d[s].cand_off     = tr_arm_off_s[s];
-              st_d[s].cand_in_page = tr_arm_ip_s[s];
+    wire use_front_s = 1'b0;
 `else
-              if ((st_q[s].conf >= 2'd2) && (st_q[s].pend == '0) && (PEND_CAP > 1)) begin
-                st_d[s].pend         = PW'(1);
-                st_d[s].ahead        = PW'(PEND_CAP);
-                st_d[s].cand_off     = tr_front_off_s[s];
-                st_d[s].cand_in_page = tr_front_ip_s[s];
-              end else begin
-                st_d[s].pend         = PW'(PEND_CAP);
-                st_d[s].ahead        = PW'(1);
-                st_d[s].cand_off     = tr_arm_off_s[s];
-                st_d[s].cand_in_page = tr_arm_ip_s[s];
-              end
+    wire use_front_s = (PEND_CAP > 1) && (st_q[s].conf >= 2'd2) && (st_q[s].pend == '0);
 `endif
-            end
-          end else begin
-            st_d[s].seen         = 1'b1;
-            st_d[s].conf         = '0;
-            st_d[s].pend         = '0;
-            st_d[s].cand_off     = '0;
-            st_d[s].cand_in_page = 1'b0;
-          end
-        end
-      end else if (tr_v_q && !train_hit && alloc_oh[s]) begin
-        st_d[s].valid        = 1'b1;
-        st_d[s].page         = train_page;
-        st_d[s].next_page    = train_next_page;
-        st_d[s].last         = train_line;
-        st_d[s].stride       = '0;
-        st_d[s].exp_sum      = $signed({{(DLT_W+1-PAGE_LBITS){1'b0}}, train_line[PAGE_LBITS-1:0]});
-        st_d[s].seen         = 1'b0;
-        st_d[s].conf         = '0;
-        st_d[s].pend         = '0;
-        st_d[s].ahead        = '0;
-        st_d[s].cand_off     = '0;
-        st_d[s].cand_in_page = 1'b0;
-      end
-    end
+    wire [PW-1:0]         arm_pend_s  = use_front_s ? PW'(1)        : PW'(PEND_CAP);
+    wire [PW-1:0]         arm_ahead_s = use_front_s ? PW'(PEND_CAP) : PW'(1);
+    wire [PAGE_LBITS-1:0] arm_off_s   = use_front_s ? tr_front_off_s[s] : tr_arm_off_s[s];
+    wire                  arm_ip_s    = use_front_s ? tr_front_ip_s[s]  : tr_arm_ip_s[s];
+
+    wire [PW-1:0]         em_pend_s  = em_win[s] ? em_pend_dec[s]     : (em_pc_clear[s] ? '0 : st_q[s].pend);
+    wire [PW-1:0]         em_ahead_s = em_win[s] ? em_ahead_inc[s]    : st_q[s].ahead;
+    wire [PAGE_LBITS-1:0] em_off_s   = em_win[s] ? em_next_off[s]     : st_q[s].cand_off;
+    wire                  em_ip_s    = em_win[s] ? em_next_in_page[s] : st_q[s].cand_in_page;
+
+    assign st_d[s].valid        = do_tr_alloc ? 1'b1 : st_q[s].valid;
+    assign st_d[s].page         = (do_tr_alloc | (do_tr_match & train_xcont[s])) ? train_page      : st_q[s].page;
+    assign st_d[s].next_page    = (do_tr_alloc | (do_tr_match & train_xcont[s])) ? train_next_page : st_q[s].next_page;
+    assign st_d[s].last         = (do_tr_alloc | do_tr_match) ? train_line : st_q[s].last;
+    assign st_d[s].stride       = do_tr_alloc ? '0 : (do_tr_step ? tr_str_s[s]      : st_q[s].stride);
+    assign st_d[s].exp_sum      = do_tr_alloc
+        ? $signed({{(DLT_W+1-PAGE_LBITS){1'b0}}, train_line[PAGE_LBITS-1:0]})
+        : (do_tr_step ? tr_exp_next_s[s] : st_q[s].exp_sum);
+    assign st_d[s].seen         = do_tr_alloc ? 1'b0 : (do_tr_miss ? 1'b1 : st_q[s].seen);
+    assign st_d[s].conf         = (do_tr_alloc | do_tr_miss) ? '0 : (do_tr_conf ? tr_conf_inc_s[s] : st_q[s].conf);
+    assign st_d[s].pend         = (do_tr_alloc | do_tr_miss) ? '0 : (do_tr_arm  ? arm_pend_s  : em_pend_s);
+    assign st_d[s].ahead        = do_tr_alloc ? '0 : (do_tr_arm ? arm_ahead_s : em_ahead_s);
+    assign st_d[s].cand_off     = (do_tr_alloc | do_tr_miss) ? '0   : (do_tr_arm ? arm_off_s : em_off_s);
+    assign st_d[s].cand_in_page = (do_tr_alloc | do_tr_miss) ? 1'b0 : (do_tr_arm ? arm_ip_s  : em_ip_s);
   end
 
   // The quiet window withholds the offer without dropping it: an armed

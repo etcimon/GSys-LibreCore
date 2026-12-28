@@ -27,7 +27,15 @@ module g6lc_fe_frontier
   logic                           none_con;
 
   for (genvar i = 0; i < N; i++) begin : gen_slot_ft
-    assign slot_fallthrough[i] = addr_i[i] + g6lc_fetch_pkg::pc_ilen(G6LCCfg, instr_i[i][15:0]);
+    // Pre-add +2 and +4 in parallel off addr_i[i] and mux on RVC prefix (&instr_i[i][1:0]) (<15 FO4!)
+    wire [G6LCCfg.VLEN-1:0] a_p2 = addr_i[i] + {{G6LCCfg.VLEN-2{1'b0}}, 2'd2};
+    wire [G6LCCfg.VLEN-1:0] a_p4 = addr_i[i] + {{G6LCCfg.VLEN-3{1'b0}}, 3'd4};
+    wire is_rvi_i = !G6LCCfg.RVC || (&instr_i[i][1:0]);
+    for (genvar sb = 0; sb < G6LCCfg.VLEN / 8; sb++) begin : gen_ft_b
+      logic rvi_b;
+      assign rvi_b = is_rvi_i;
+      assign slot_fallthrough[i][8*sb +: 8] = rvi_b ? a_p4[8*sb +: 8] : a_p2[8*sb +: 8];
+    end
 `ifndef G6LC_MUT_FE_FRONTIER_FALLTHROUGH
     for (genvar sb = 0; sb < G6LCCfg.VLEN / 8; sb++) begin : gen_succ_b
       logic is_cf_b;

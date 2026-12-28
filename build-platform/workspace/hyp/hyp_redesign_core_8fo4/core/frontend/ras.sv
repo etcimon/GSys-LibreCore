@@ -358,46 +358,51 @@ assign fsel = (NH <= 1) ? '0 : hart_i[HID_W-1:0];
 
     // A38: split general DEPTH != 2 RAS update per hart (matching gen_ras_d2)
     // so spec_here / res_here / flush_here do not serialize across harts.
-    logic             pop_do_dn;
-    logic [PTR_W-1:0] t0_dn, t_after_dn, t_push_slot_dn;
-    logic [CNT_W-1:0] cnt_res_pre_dn, cnt_res_dn;
-    assign pop_do_dn      = res_pop_q && (res_cnt_q != '0);
-    assign t0_dn          = res_tos_q;
-    assign t_after_dn     = pop_do_dn ? dec(t0_dn) : t0_dn;
-    assign t_push_slot_dn = inc(t_after_dn);
-    assign cnt_res_pre_dn = pop_do_dn ? (res_cnt_q - CNT_W'(1)) : res_cnt_q;
-    assign cnt_res_dn     = (res_push_q && (cnt_res_pre_dn != CNT_W'(DEPTH)))
-                            ? (cnt_res_pre_dn + CNT_W'(1)) : cnt_res_pre_dn;
+    // Inline inc/dec + split tos_d[h] & cnt_d[h] owners (<15 FO4 vs 23.2 FO4!)
+    wire             pop_do_dn      = res_pop_q && (res_cnt_q != '0);
+    wire [PTR_W-1:0] t0_dec         = (res_tos_q == '0) ? PTR_W'(DEPTH - 1) : (res_tos_q - PTR_W'(1));
+    wire [PTR_W-1:0] t_after_dn     = pop_do_dn ? t0_dec : res_tos_q;
+    wire [PTR_W-1:0] t_push_slot_dn = (t_after_dn == PTR_W'(DEPTH - 1)) ? '0 : (t_after_dn + PTR_W'(1));
+    wire [CNT_W-1:0] cnt_res_pre_dn = pop_do_dn ? (res_cnt_q - CNT_W'(1)) : res_cnt_q;
+    wire [CNT_W-1:0] cnt_res_dn     = (res_push_q && (cnt_res_pre_dn != CNT_W'(DEPTH)))
+                                      ? (cnt_res_pre_dn + CNT_W'(1)) : cnt_res_pre_dn;
 
     for (genvar h = 0; h < NH; h++) begin : gen_ras_dn_h
-      logic spec_here, res_here, flush_here;
-      assign spec_here  = spec_live && (fsel == HID_W'(h));
-      assign res_here   = res_valid_q && (res_epoch_q == epoch_i) && (res_hart_q == HID_W'(h));
-      assign flush_here = flush_bp_i && (fsel == HID_W'(h));
-      logic [PTR_W-1:0] tos_inc_w, tos_dec_w;
-      assign tos_inc_w = inc(tos_q[h]);
-      assign tos_dec_w = dec(tos_q[h]);
+      wire spec_here  = spec_live && (fsel == HID_W'(h));
+      wire res_here   = res_valid_q && (res_epoch_q == epoch_i) && (res_hart_q == HID_W'(h));
+      wire flush_here = flush_bp_i && (fsel == HID_W'(h));
+      wire [PTR_W-1:0] tos_inc_w = (tos_q[h] == PTR_W'(DEPTH - 1)) ? '0 : (tos_q[h] + PTR_W'(1));
+      wire [PTR_W-1:0] tos_dec_w = (tos_q[h] == '0) ? PTR_W'(DEPTH - 1) : (tos_q[h] - PTR_W'(1));
 
-      always_comb begin : p_ras_ctrl
+      always_comb begin : p_ras_tos_d
         tos_d[h] = tos_q[h];
-        cnt_d[h] = cnt_q[h];
         if (flush_here) begin
           tos_d[h] = '0;
-          cnt_d[h] = '0;
         end else if (res_here) begin
           tos_d[h] = res_push_q ? t_push_slot_dn : t_after_dn;
+        end else if (spec_here) begin
+          if (push_i && pop_i) begin
+            if (cnt_q[h] == '0) tos_d[h] = tos_inc_w;
+          end else if (push_i) begin
+            tos_d[h] = tos_inc_w;
+          end else if (pop_i && (cnt_q[h] != '0)) begin
+            tos_d[h] = tos_dec_w;
+          end
+        end
+      end
+
+      always_comb begin : p_ras_cnt_d
+        cnt_d[h] = cnt_q[h];
+        if (flush_here) begin
+          cnt_d[h] = '0;
+        end else if (res_here) begin
           cnt_d[h] = cnt_res_dn;
         end else if (spec_here) begin
           if (push_i && pop_i) begin
-            if (cnt_q[h] == '0) begin
-              tos_d[h] = tos_inc_w;
-              cnt_d[h] = CNT_W'(1);
-            end
+            if (cnt_q[h] == '0) cnt_d[h] = CNT_W'(1);
           end else if (push_i) begin
-            tos_d[h] = tos_inc_w;
-            cnt_d[h] = (cnt_q[h] == CNT_W'(DEPTH)) ? CNT_W'(DEPTH) : cnt_q[h] + CNT_W'(1);
+            cnt_d[h] = (cnt_q[h] == CNT_W'(DEPTH)) ? CNT_W'(DEPTH) : (cnt_q[h] + CNT_W'(1));
           end else if (pop_i && (cnt_q[h] != '0)) begin
-            tos_d[h] = tos_dec_w;
             cnt_d[h] = cnt_q[h] - CNT_W'(1);
           end
         end
@@ -417,7 +422,7 @@ assign fsel = (NH <= 1) ? '0 : hart_i[HID_W-1:0];
           if (spec_wr_s) ra_sel_s = 2'd1;
           if (!flush_here && res_here) begin
             if (res_push_q && (t_push_slot_dn == PTR_W'(s))) ra_sel_s = 2'd3;
-            else if (t0_dn == PTR_W'(s))                     ra_sel_s = 2'd2;
+            else if (t0_dec == PTR_W'(s))                    ra_sel_s = 2'd2;
             else                                             ra_sel_s = 2'd0;
           end
         end

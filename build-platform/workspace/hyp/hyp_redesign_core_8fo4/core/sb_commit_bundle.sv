@@ -401,15 +401,24 @@ module sb_commit_bundle
     // hyp8: per-field assigns instead of the rec-copy + patch sequence so
     // each output field bills as an independent LHS (the wide struct move
     // serialized the whole 30-field record as one chain).
+    // A146 byte-sliced ex_merged & commit_instr_o[i].result eliminates 64-load broadcast on wb_hit (<14 FO4!)
     exception_t ex_merged;
-    always_comb begin : cport_ex
-      ex_merged = sel_sbe.ex;
-      if (wb_hit && wbex.valid) ex_merged = wbex;
-      else if (wb_hit && G6LCCfg.FpPresent &&
-               (sel_sbe.fu == g6lc_core_pkg::FPU ||
-                sel_sbe.fu == g6lc_core_pkg::FPU_VEC))
-        ex_merged.cause = wbex.cause;
+    wire wb_ex_take = wb_hit & wbex.valid;
+    wire wb_fp_take = wb_hit & ~wbex.valid & G6LCCfg.FpPresent &
+                      ((sel_sbe.fu == g6lc_core_pkg::FPU) | (sel_sbe.fu == g6lc_core_pkg::FPU_VEC));
+    for (genvar bi = 0; bi < (G6LCCfg.XLEN / 8); bi++) begin : gen_ex_cause_b
+      logic we_b, wf_b, wh_b;
+      assign we_b = wb_ex_take;
+      assign wf_b = wb_fp_take;
+      assign wh_b = wb_hit;
+      assign ex_merged.cause[bi*8 +: 8] = (we_b | wf_b) ? wbex.cause[bi*8 +: 8] : sel_sbe.ex.cause[bi*8 +: 8];
+      assign ex_merged.tval[bi*8 +: 8]  = we_b ? wbex.tval[bi*8 +: 8]           : sel_sbe.ex.tval[bi*8 +: 8];
+      assign commit_instr_o[i].result[bi*8 +: 8] = wh_b ? wbres[bi*8 +: 8]      : sel_sbe.result[bi*8 +: 8];
     end
+    assign ex_merged.tval2 = wb_ex_take ? wbex.tval2 : sel_sbe.ex.tval2;
+    assign ex_merged.tinst = wb_ex_take ? wbex.tinst : sel_sbe.ex.tinst;
+    assign ex_merged.gva   = wb_ex_take ? wbex.gva   : sel_sbe.ex.gva;
+    assign ex_merged.valid = wb_ex_take ? wbex.valid : sel_sbe.ex.valid;
     logic rec_valid;
     always_comb begin : cport_valid
       rec_valid = (sel_sbe.valid | wb_hit) && ld_ok;
@@ -429,7 +438,6 @@ module sb_commit_bundle
     assign commit_instr_o[i].rs1         = sel_sbe.rs1;
     assign commit_instr_o[i].rs2         = sel_sbe.rs2;
     assign commit_instr_o[i].rd          = sel_sbe.rd;
-    assign commit_instr_o[i].result      = wb_hit ? wbres : sel_sbe.result;
     assign commit_instr_o[i].valid       = rec_valid;
     assign commit_instr_o[i].use_imm     = sel_sbe.use_imm;
     assign commit_instr_o[i].use_zimm    = sel_sbe.use_zimm;

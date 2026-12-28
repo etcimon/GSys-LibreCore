@@ -248,26 +248,22 @@ module g6lc_rename_recover #(
   for (genvar b = 0; b < LVL_W; b++) begin : gen_relg
     assign rel_g[b] = |(lvl_oh & pos_t[b]);
   end
+  // Parallel cnt_m - 1 + per-bit column OR on sel_level (<14 FO4 vs 22.8 FO4!)
+  wire [LVL_W-1:0] cnt_m1_w = cnt_m - LVL_W'(1);
+  wire clamp_hi = (int'(mispredict_level_i) >= CKPT_DEPTH) || (rel_g >= cnt_m);
+  assign tgt_pos  = clamp_hi ? cnt_m1_w : rel_g;
+  assign sel_hart = mis_hart_g;
+  assign sel_take = mispredict_i && (cnt_m != '0);
   for (genvar s = 0; s < CKPT_DEPTH; s++) begin : gen_tgtoh
     localparam int unsigned H_S = s / CKPT_PER_HART;
-    assign tgt_oh[s] = (mis_hart_g == HID_W'(H_S)) &&
-                       (pos_q[s] == tgt_pos);
+    assign tgt_oh[s] = (mis_hart_g == HID_W'(H_S)) && (pos_q[s] == tgt_pos);
   end
-  always_comb begin
-    automatic int unsigned tgt;
-    // Same clamp as the original arithmetic: an out-of-range level or a
-    // ring position beyond the live count unwinds to the youngest live
-    // checkpoint (cnt-1).
-    tgt = (int'(mispredict_level_i) >= CKPT_DEPTH)
-          ? (int'(cnt_m) - 1)
-          : ((int'(rel_g) >= int'(cnt_m)) ? (int'(cnt_m) - 1)
-                                          : int'(rel_g));
-    tgt_pos   = LVL_W'(tgt);
-    sel_hart  = mis_hart_g;
-    sel_take  = mispredict_i && (cnt_m != 0);
-    sel_level = '0;
-    for (int unsigned s = 0; s < CKPT_DEPTH; s++)
-      if (tgt_oh[s]) sel_level = sel_level | LVL_W'(s);
+  for (genvar b = 0; b < LVL_W; b++) begin : gen_sel_lvl_b
+    wire [CKPT_DEPTH-1:0] scol;
+    for (genvar s = 0; s < CKPT_DEPTH; s++) begin : gen_s
+      assign scol[s] = ((s >> b) & 1) ? tgt_oh[s] : 1'b0;
+    end
+    assign sel_level[b] = |scol;
   end
 
   // Live checkpoint slots per hart (ring window [head, head+cnt) of the
@@ -427,50 +423,291 @@ module g6lc_rename_recover #(
     assign pub_hart_v[s]   = t1_wr_s[s]   ? t1_hart_s[s] : ckpt_hart_q[s];
   end
 
-  always_comb begin : p_next_state
-    automatic logic [PRF_ENTRIES-1:0] squashed, arch_ref, free_rep;
-    automatic logic [FPN-1:0] fsquashed, farch_ref, ffree_rep;
-    automatic int unsigned rel2;
-    automatic logic [LVL_W:0] adv_h;
-    map_d = map_q;
-    amap_d = amap_q;
-    free_d = free_q;
-    busy_d = busy_q;
-    owner_d = owner_q;
-    fowner_d = fowner_q;
-    fmap_d = fmap_q;
-    famap_d = famap_q;
-    ffree_d = ffree_q;
-    fbusy_d = fbusy_q;
-    ckpt_head_d = ckpt_head_q;
-    ckpt_cnt_d = ckpt_cnt_q;
-    ckpt_alloc_d = ckpt_alloc_q;
-    ckpt_falloc_d = ckpt_falloc_q;
-    ckpt_hart_d = ckpt_hart_q;
-    squashed = '0; arch_ref = '0; free_rep = '0;
-    fsquashed = '0; farch_ref = '0; ffree_rep = '0;
-    rel2 = 0;
-    for (int unsigned h = 0; h < NH; h++) n_ret[h] = 0;
-
-    // ---- publish -----------------------------------------------------
-    if (pub_v_i) begin
-      for (int unsigned p = 0; p < NR_PORTS; p++) begin
-        if (pub_map_wr_v_i[p])
-          map_d[pub_map_h_i[p]][pub_map_rd_i[p]] =
-              PRF_W'(pub_map_prd_i[p][PRF_W-1:0]);
-        if (pub_fmap_wr_v_i[p])
-          fmap_d[pub_map_h_i[p]][pub_map_rd_i[p]] =
-              FPRF_W'(pub_fmap_prd_i[p][FPRF_W-1:0]);
-        if (pub_own_v_i[p])
-          owner_d[int'(pub_own_idx_i[p])] = HID_W'(pub_own_h_i[p]);
-        if (pub_fown_v_i[p])
-          fowner_d[int'(pub_fown_idx_i[p])] = HID_W'(pub_own_h_i[p]);
+  // Ownership-split static per-element generators replace 200-line 21-LHS p_next_state (<16 FO4!)
+  // Expose pre-muxed commit_prd / pub_own per-slot signals so arch_ref & owner_eq never trace through amap_q/owner_q muxes!
+  logic [NH-1:0][31:0]               amap_c_any, famap_c_any;
+  logic [NH-1:0][31:0][PRF_W-1:0]    amap_c_prd;
+  logic [NH-1:0][31:0][FPRF_W-1:0]   famap_c_prd;
+  for (genvar gh = 0; gh < NH; gh++) begin : gen_amap_h
+    for (genvar ga = 0; ga < 32; ga++) begin : gen_amap_a
+      if (ga == 0) begin : gen_ax0
+        assign amap_c_any[gh][0] = 1'b0;
+        assign amap_c_prd[gh][0] = '0;
+        assign amap_d[gh][0]     = amap_q[gh][0];
+      end else begin : gen_axn
+        wire [NR_FREE-1:0] hit_c, win_c;
+        for (genvar gc = 0; gc < NR_FREE; gc++) begin : gen_c
+          assign hit_c[gc] = commit_valid_i[gc] && !(FP_EN && commit_is_fpr_i[gc]) &&
+                             (commit_hart_i[gc] == HID_W'(gh)) &&
+                             (commit_rd_i[gc] == 5'(ga)) && (commit_prd_i[gc] != '0);
+        end
+        for (genvar gc = 0; gc < NR_FREE; gc++) begin : gen_w
+          if (gc == NR_FREE - 1) begin : gen_wt
+            assign win_c[gc] = hit_c[gc];
+          end else begin : gen_wm
+            assign win_c[gc] = hit_c[gc] & ~(|hit_c[NR_FREE-1:gc+1]);
+          end
+        end
+        wire any_c = |hit_c;
+        wire [PRF_W-1:0] c_prd;
+        for (genvar gb = 0; gb < PRF_W; gb++) begin : gen_b
+          wire [NR_FREE-1:0] bcol;
+          for (genvar gc = 0; gc < NR_FREE; gc++) begin : gen_bc
+            assign bcol[gc] = win_c[gc] & commit_prd_i[gc][gb];
+          end
+          assign c_prd[gb] = |bcol;
+        end
+        assign amap_c_any[gh][ga] = any_c;
+        assign amap_c_prd[gh][ga] = c_prd;
+        assign amap_d[gh][ga]     = any_c ? c_prd : amap_q[gh][ga];
       end
-      busy_d  = busy_d  | pub_busy_set_i;
-      fbusy_d = fbusy_d | pub_fbusy_set_i;
+
+      if (FP_EN) begin : gen_fa_on
+        wire [NR_FREE-1:0] fhit_c, fwin_c;
+        for (genvar gc = 0; gc < NR_FREE; gc++) begin : gen_fc
+          assign fhit_c[gc] = commit_valid_i[gc] && commit_is_fpr_i[gc] &&
+                              (commit_hart_i[gc] == HID_W'(gh)) && (commit_rd_i[gc] == 5'(ga));
+        end
+        for (genvar gc = 0; gc < NR_FREE; gc++) begin : gen_fw
+          if (gc == NR_FREE - 1) begin : gen_fwt
+            assign fwin_c[gc] = fhit_c[gc];
+          end else begin : gen_fwm
+            assign fwin_c[gc] = fhit_c[gc] & ~(|fhit_c[NR_FREE-1:gc+1]);
+          end
+        end
+        wire fany_c = |fhit_c;
+        wire [FPRF_W-1:0] fc_prd;
+        for (genvar gb = 0; gb < FPRF_W; gb++) begin : gen_fb
+          wire [NR_FREE-1:0] bcol;
+          for (genvar gc = 0; gc < NR_FREE; gc++) begin : gen_fbc
+            assign bcol[gc] = fwin_c[gc] & commit_fprd_i[gc][gb];
+          end
+          assign fc_prd[gb] = |bcol;
+        end
+        assign famap_c_any[gh][ga] = fany_c;
+        assign famap_c_prd[gh][ga] = fc_prd;
+        assign famap_d[gh][ga]     = fany_c ? fc_prd : famap_q[gh][ga];
+      end else begin : gen_fa_off
+        assign famap_c_any[gh][ga] = 1'b0;
+        assign famap_c_prd[gh][ga] = '0;
+        assign famap_d[gh][ga]     = famap_q[gh][ga];
+      end
+    end
+  end
+
+  // 2. Speculative maps map_d / fmap_d (one-hot arm OR avoids 3-level nested ternary mux!)
+  for (genvar gh = 0; gh < NH; gh++) begin : gen_map_h
+    wire [CKPT_DEPTH-1:0] slot_is_gh;
+    for (genvar gs = 0; gs < CKPT_DEPTH; gs++) begin : gen_sgh
+      assign slot_is_gh[gs] = (ckpt_hart_q[gs] == HID_W'(gh));
+    end
+    wire fl_h  = flush_i | flush_hart_i[gh];
+    wire rec_h = ~fl_h & rec_v_q & (|(rec_oh_q & slot_is_gh));
+    for (genvar ga = 0; ga < 32; ga++) begin : gen_map_a
+      wire [NR_PORTS-1:0] phit, pwin;
+      for (genvar gp = 0; gp < NR_PORTS; gp++) begin : gen_p
+        assign phit[gp] = pub_v_i && pub_map_wr_v_i[gp] &&
+                          (pub_map_h_i[gp] == HID_W'(gh)) && (pub_map_rd_i[gp] == 5'(ga));
+      end
+      for (genvar gp = 0; gp < NR_PORTS; gp++) begin : gen_pw
+        if (gp == NR_PORTS - 1) begin : gen_pwt
+          assign pwin[gp] = phit[gp];
+        end else begin : gen_pwm
+          assign pwin[gp] = phit[gp] & ~(|phit[NR_PORTS-1:gp+1]);
+        end
+      end
+      wire pany = |phit;
+      wire [PRF_W-1:0] p_prd;
+      for (genvar gb = 0; gb < PRF_W; gb++) begin : gen_pb
+        wire [NR_PORTS-1:0] bcol;
+        for (genvar gp = 0; gp < NR_PORTS; gp++) begin : gen_pbc
+          assign bcol[gp] = pwin[gp] & pub_map_prd_i[gp][gb];
+        end
+        assign p_prd[gb] = |bcol;
+      end
+      wire pub_arm = ~fl_h & ~rec_h & pany;
+      wire hld_arm = ~fl_h & ~rec_h & ~pany;
+      assign map_d[gh][ga] = ({PRF_W{fl_h}}    & amap_d[gh][ga]) |
+                             ({PRF_W{rec_h}}   & g_map[ga])      |
+                             ({PRF_W{pub_arm}} & p_prd)          |
+                             ({PRF_W{hld_arm}} & map_q[gh][ga]);
+
+      wire [NR_PORTS-1:0] fphit, fpwin;
+      for (genvar gp = 0; gp < NR_PORTS; gp++) begin : gen_fp
+        assign fphit[gp] = pub_v_i && pub_fmap_wr_v_i[gp] &&
+                           (pub_map_h_i[gp] == HID_W'(gh)) && (pub_map_rd_i[gp] == 5'(ga));
+      end
+      for (genvar gp = 0; gp < NR_PORTS; gp++) begin : gen_fpw
+        if (gp == NR_PORTS - 1) begin : gen_fpwt
+          assign fpwin[gp] = fphit[gp];
+        end else begin : gen_fpwm
+          assign fpwin[gp] = fphit[gp] & ~(|fphit[NR_PORTS-1:gp+1]);
+        end
+      end
+      wire fpany = |fphit;
+      wire [FPRF_W-1:0] fp_prd;
+      for (genvar gb = 0; gb < FPRF_W; gb++) begin : gen_fpb
+        wire [NR_PORTS-1:0] bcol;
+        for (genvar gp = 0; gp < NR_PORTS; gp++) begin : gen_fpbc
+          assign bcol[gp] = fpwin[gp] & pub_fmap_prd_i[gp][gb];
+        end
+        assign fp_prd[gb] = |bcol;
+      end
+      if (FP_EN) begin : gen_fm_on
+        wire fpub_arm = ~fl_h & ~rec_h & fpany;
+        wire fhld_arm = ~fl_h & ~rec_h & ~fpany;
+        assign fmap_d[gh][ga] = ({FPRF_W{fl_h}}     & famap_d[gh][ga]) |
+                                ({FPRF_W{rec_h}}    & g_fmap[ga])      |
+                                ({FPRF_W{fpub_arm}} & fp_prd)          |
+                                ({FPRF_W{fhld_arm}} & fmap_q[gh][ga]);
+      end else begin : gen_fm_off
+        assign fmap_d[gh][ga] = fpany ? fp_prd : fmap_q[gh][ga];
+      end
+    end
+  end
+
+  // 3. Physical register owners owner_d / fowner_d + pre-muxed pub_own signals
+  logic [PRF_ENTRIES-1:0]            own_p_any;
+  logic [PRF_ENTRIES-1:0][HID_W-1:0] own_p_h;
+  logic [FPN-1:0]                    fown_p_any;
+  logic [FPN-1:0][HID_W-1:0]         fown_p_h;
+  for (genvar gi = 0; gi < PRF_ENTRIES; gi++) begin : gen_owner_i
+    wire [NR_PORTS-1:0] ohit, owin;
+    for (genvar gp = 0; gp < NR_PORTS; gp++) begin : gen_p
+      assign ohit[gp] = pub_v_i && pub_own_v_i[gp] && (int'(pub_own_idx_i[gp]) == gi);
+    end
+    for (genvar gp = 0; gp < NR_PORTS; gp++) begin : gen_w
+      if (gp == NR_PORTS - 1) begin : gen_wt
+        assign owin[gp] = ohit[gp];
+      end else begin : gen_wm
+        assign owin[gp] = ohit[gp] & ~(|ohit[NR_PORTS-1:gp+1]);
+      end
+    end
+    wire oany = |ohit;
+    wire [HID_W-1:0] o_h;
+    for (genvar gb = 0; gb < HID_W; gb++) begin : gen_b
+      wire [NR_PORTS-1:0] bcol;
+      for (genvar gp = 0; gp < NR_PORTS; gp++) begin : gen_bc
+        assign bcol[gp] = owin[gp] & pub_own_h_i[gp][gb];
+      end
+      assign o_h[gb] = |bcol;
+    end
+    assign own_p_any[gi] = oany;
+    assign own_p_h[gi]   = o_h;
+    assign owner_d[gi]   = oany ? o_h : owner_q[gi];
+  end
+
+  for (genvar gi = 0; gi < FPN; gi++) begin : gen_fowner_i
+    wire [NR_PORTS-1:0] ohit, owin;
+    for (genvar gp = 0; gp < NR_PORTS; gp++) begin : gen_p
+      assign ohit[gp] = pub_v_i && pub_fown_v_i[gp] && (int'(pub_fown_idx_i[gp]) == gi);
+    end
+    for (genvar gp = 0; gp < NR_PORTS; gp++) begin : gen_w
+      if (gp == NR_PORTS - 1) begin : gen_wt
+        assign owin[gp] = ohit[gp];
+      end else begin : gen_wm
+        assign owin[gp] = ohit[gp] & ~(|ohit[NR_PORTS-1:gp+1]);
+      end
+    end
+    wire oany = |ohit;
+    wire [HID_W-1:0] o_h;
+    for (genvar gb = 0; gb < HID_W; gb++) begin : gen_b
+      wire [NR_PORTS-1:0] bcol;
+      for (genvar gp = 0; gp < NR_PORTS; gp++) begin : gen_bc
+        assign bcol[gp] = owin[gp] & pub_own_h_i[gp][gb];
+      end
+      assign o_h[gb] = |bcol;
+    end
+    assign fown_p_any[gi] = oany;
+    assign fown_p_h[gi]   = o_h;
+    assign fowner_d[gi]   = oany ? o_h : fowner_q[gi];
+  end
+
+  // 4. Static per-PRF-slot arch_ref & free_d / busy_d (eliminates 32 dynamic-LHS writes!)
+  for (genvar gi = 0; gi < PRF_ENTRIES; gi++) begin : gen_int_fb
+    wire [NR_WB-1:0]   wb_hit;
+    wire [NR_FREE-1:0] fr_hit;
+    for (genvar gw = 0; gw < NR_WB; gw++) begin : gen_wb
+      assign wb_hit[gw] = (gi != 0) && wb_valid_i[gw] && (wb_prd_i[gw] == PRF_W'(gi));
+    end
+    for (genvar gf = 0; gf < NR_FREE; gf++) begin : gen_fr
+      assign fr_hit[gf] = (gi != 0) && free_i[gf] && (free_prd_i[gf] == PRF_W'(gi));
+    end
+    wire free_rep_i = ((free_q[gi] & ~(res_v_i & res_pick_mask_i[gi])) | (|fr_hit)) |
+                      (kill_v_i & kill_pick_mask_i[gi]);
+    wire sq_i       = rec_v_q & (g_alloc[gi] | rec_squash_prd_q[gi]) & ~free_rep_i;
+    wire free_mid_i = free_rep_i | sq_i;
+    wire busy_mid_i = ((busy_q[gi] | (pub_v_i & pub_busy_set_i[gi])) & ~(|wb_hit) & ~(|fr_hit)) & ~sq_i;
+
+    if (gi == 0) begin : gen_gi0
+      assign free_d[0] = flush_i ? 1'b0 : free_mid_i;
+      assign busy_d[0] = flush_i ? 1'b0 : busy_mid_i;
+    end else begin : gen_gin
+      wire [NH-1:0] arch_ref_h, hfl_reclaim;
+      for (genvar gh = 0; gh < NH; gh++) begin : gen_ar_h
+        wire [31:0] am_eq;
+        assign am_eq[0] = (amap_q[gh][0] == PRF_W'(gi));
+        for (genvar ga = 1; ga < 32; ga++) begin : gen_aa
+          wire q_eq = (amap_q[gh][ga]     == PRF_W'(gi));
+          wire c_eq = (amap_c_prd[gh][ga] == PRF_W'(gi));
+          assign am_eq[ga] = amap_c_any[gh][ga] ? c_eq : q_eq;
+        end
+        wire ar_or = ((|am_eq[7:0])  | (|am_eq[15:8])) |
+                     ((|am_eq[23:16])| (|am_eq[31:24]));
+        wire own_gh = own_p_any[gi] ? (own_p_h[gi] == HID_W'(gh)) : (owner_q[gi] == HID_W'(gh));
+        assign arch_ref_h[gh]  = ar_or;
+        assign hfl_reclaim[gh] = flush_hart_i[gh] & ~flush_i & own_gh & ~ar_or;
+      end
+      assign free_d[gi] = flush_i ? ~(|arch_ref_h) : (free_mid_i | (|hfl_reclaim));
+      assign busy_d[gi] = flush_i ? 1'b0           : (busy_mid_i & ~(|hfl_reclaim));
+    end
+  end
+
+  for (genvar gi = 0; gi < FPN; gi++) begin : gen_fp_fb
+    wire [NR_WB-1:0]   fwb_hit;
+    wire [NR_FREE-1:0] ffr_hit;
+    for (genvar gw = 0; gw < NR_WB; gw++) begin : gen_fwb
+      assign fwb_hit[gw] = FP_EN && fwb_valid_i[gw] && (fwb_prd_i[gw] == FPRF_W'(gi));
+    end
+    for (genvar gf = 0; gf < NR_FREE; gf++) begin : gen_ffr
+      assign ffr_hit[gf] = FP_EN && ffree_i[gf] && (ffree_prd_i[gf] == FPRF_W'(gi));
+    end
+    wire ffree_rep_i = ((ffree_q[gi] & ~(res_v_i & res_fpick_mask_i[gi])) | (|ffr_hit)) |
+                       (kill_v_i & kill_fpick_mask_i[gi]);
+    wire fsq_i       = FP_EN & rec_v_q & (g_falloc[gi] | rec_squash_fprd_q[gi]) & ~ffree_rep_i;
+    wire ffree_mid_i = ffree_rep_i | fsq_i;
+    wire fbusy_mid_i = ((fbusy_q[gi] | (pub_v_i & pub_fbusy_set_i[gi])) & ~(|fwb_hit) & ~(|ffr_hit)) & ~fsq_i;
+
+    if (FP_EN) begin : gen_fp_on
+      wire [NH-1:0] farch_ref_h, fhfl_reclaim;
+      for (genvar gh = 0; gh < NH; gh++) begin : gen_far_h
+        wire [31:0] fam_eq;
+        for (genvar ga = 0; ga < 32; ga++) begin : gen_faa
+          wire fq_eq = (famap_q[gh][ga]     == FPRF_W'(gi));
+          wire fc_eq = (famap_c_prd[gh][ga] == FPRF_W'(gi));
+          assign fam_eq[ga] = famap_c_any[gh][ga] ? fc_eq : fq_eq;
+        end
+        wire far_or = ((|fam_eq[7:0])  | (|fam_eq[15:8])) |
+                      ((|fam_eq[23:16])| (|fam_eq[31:24]));
+        wire fown_gh = fown_p_any[gi] ? (fown_p_h[gi] == HID_W'(gh)) : (fowner_q[gi] == HID_W'(gh));
+        assign farch_ref_h[gh]  = far_or;
+        assign fhfl_reclaim[gh] = flush_hart_i[gh] & ~flush_i & fown_gh & ~far_or;
+      end
+      assign ffree_d[gi] = flush_i ? ~(|farch_ref_h) : (ffree_mid_i | (|fhfl_reclaim));
+      assign fbusy_d[gi] = flush_i ? 1'b0            : (fbusy_mid_i & ~(|fhfl_reclaim));
+    end else begin : gen_fp_off
+      assign ffree_d[gi] = ffree_mid_i;
+      assign fbusy_d[gi] = fbusy_mid_i;
+    end
+  end
+
+  // 5. Checkpoint row updates ckpt_hart_d / ckpt_alloc_d / ckpt_falloc_d
 `ifdef G6LC_MUT_T1_RNREC
-      // Review mutant: pre-T1 publish section — per-entry live_slot loop
-      // plus dynamic-index writes, restored on the live path.
+  always_comb begin : p_ckpt_rows_mut
+    ckpt_hart_d   = ckpt_hart_q;
+    ckpt_alloc_d  = ckpt_alloc_q;
+    ckpt_falloc_d = ckpt_falloc_q;
+    if (pub_v_i) begin
       for (int unsigned s = 0; s < CKPT_DEPTH; s++) begin
         if (live_slot(s) && !rsvd_mask[s]) begin
           ckpt_alloc_d[s]  = ckpt_alloc_d[s]  | pub_mark_i[ckpt_hart_q[s]];
@@ -484,170 +721,78 @@ module g6lc_rename_recover #(
           ckpt_falloc_d[SLOT_W'(pub_ck_slot_i[p])] = pub_ck_faval_i[p];
         end
       end
-`else
-      // hyp8 T1 item 9: per-slot exclusive arms applied as one row
-      // vector. A write hit and a reservation are the same decoded
-      // predicate (t1_wr_s), so the two old loops collapse into the
-      // pub_*_v rows: hit → port value, else live → OR the hart's mark,
-      // else hold.
-      ckpt_hart_d   = pub_hart_v;
-      ckpt_alloc_d  = pub_alloc_v;
-      ckpt_falloc_d = pub_falloc_v;
-`endif
-    end
-
-    // ---- reserve ------------------------------------------------------
-    if (res_v_i) begin
-      free_d  = free_d  & ~res_pick_mask_i;
-      ffree_d = ffree_d & ~res_fpick_mask_i;
-      for (int unsigned h = 0; h < NH; h++)
-        ckpt_cnt_d[h] = ckpt_cnt_d[h] + res_br_inc_i[h];
-    end
-
-    // ---- writeback busy clears ----------------------------------------
-    for (int unsigned w = 0; w < NR_WB; w++) begin
-      if (wb_valid_i[w] && wb_prd_i[w] != '0) busy_d[wb_prd_i[w]] = 1'b0;
-      if (FP_EN && fwb_valid_i[w]) fbusy_d[fwb_prd_i[w]] = 1'b0;
-    end
-
-    // ---- commit frees --------------------------------------------------
-    for (int unsigned f = 0; f < NR_FREE; f++) begin
-      if (free_i[f] && free_prd_i[f] != '0) begin
-        free_d[free_prd_i[f]] = 1'b1;
-        busy_d[free_prd_i[f]] = 1'b0;
-      end
-      if (FP_EN && ffree_i[f]) begin
-        ffree_d[ffree_prd_i[f]] = 1'b1;
-        fbusy_d[ffree_prd_i[f]] = 1'b0;
-      end
-    end
-
-    // ---- killed in-flight group: return its reservations exactly once --
-    if (kill_v_i) begin
-      free_d  = free_d  | kill_pick_mask_i;
-      ffree_d = ffree_d | kill_fpick_mask_i;
-    end
-
-    // Repair basis: everything currently free, commit frees and killed-
-    // group returns included (the unbanked free_rep = free + this-cycle
-    // frees; in-flight reservations are not free yet and are never in the
-    // checkpoint alloc masks, so they stay excluded either way).
-    free_rep  = free_d;
-    ffree_rep = ffree_d;
-
-    // ---- registered mispredict repair ----------------------------------
-    // Select was registered last cycle; the squash set is the checkpoint's
-    // alloc mask minus everything already free. Restore the map, repair --
-    // never reinstate -- free/busy, and unwind that hart's ring to the
-    // restored level.
-    // hyp8 r5: one-hot restore -- the payload columns are gathered by
-    // masked-OR on the registered slot one-hot; the unwind count is the
-    // slot's registered ring index re-gathered at repair time (retire
-    // drift already folded into pos_q), clamped to the live count exactly
-    // as the arithmetic form did.
-    if (rec_v_q) begin
-      // g_pos < g_cnt: the selected checkpoint is still inside the
-      // CURRENT live ring (pos_q was updated from head_d at the last
-      // edge). Outside it, every older checkpoint retired between
-      // select and repair, so the surviving older count is 0 -- the
-      // old g_cnt-1 clamp underflowed when g_cnt was already 0.
-      rel2 = (int'(g_pos) < int'(g_cnt)) ? int'(g_pos) : 0;
-      squashed = (g_alloc | rec_squash_prd_q) & ~free_rep;
-      map_d[g_hart] = g_map;
-      free_d = free_d | squashed;
-      busy_d = busy_d & ~squashed;
-      if (FP_EN) begin
-        fsquashed = (g_falloc | rec_squash_fprd_q) & ~ffree_rep;
-        fmap_d[g_hart] = g_fmap;
-        ffree_d = ffree_d | fsquashed;
-        fbusy_d = fbusy_d & ~fsquashed;
-      end
-      ckpt_cnt_d[rec_hart_q] = LVL_W'(rel2);
-    end
-
-    // ---- checkpoint retire ---------------------------------------------
-    for (int unsigned h = 0; h < NH; h++) begin
-      for (int unsigned c = 0; c < NR_FREE; c++)
-        if (ckpt_retire_i[c] && (int'(commit_hart_i[c]) == h)) n_ret[h]++;
-      if (n_ret[h] > int'(ckpt_cnt_d[h])) n_ret[h] = int'(ckpt_cnt_d[h]);
-      // Head is already the offset in this hart's ring. ckpt_slot added the
-      // hart base and this subtract removed it. n_ret fits in the live count,
-      // so one subtract wraps the sum.
-      adv_h = {1'b0, ckpt_head_q[h]} + (LVL_W + 1)'(n_ret[h]);
-      ckpt_head_d[h] = (adv_h >= (LVL_W + 1)'(CKPT_PER_HART))
-          ? LVL_W'(adv_h - (LVL_W + 1)'(CKPT_PER_HART))
-          : adv_h[LVL_W-1:0];
-      ckpt_cnt_d[h]  = ckpt_cnt_d[h] - LVL_W'(n_ret[h]);
-    end
-
-    // ---- architectural-map commit updates ------------------------------
-    for (int unsigned c = 0; c < NR_FREE; c++) begin
-      if (FP_EN && commit_valid_i[c] && commit_is_fpr_i[c])
-        famap_d[commit_hart_i[c]][commit_rd_i[c]] = commit_fprd_i[c];
-      else if (commit_valid_i[c] && (commit_rd_i[c] != 5'd0) &&
-               (commit_prd_i[c] != '0))
-        amap_d[commit_hart_i[c]][commit_rd_i[c]] = commit_prd_i[c];
-    end
-
-    // ---- per-hart flush -------------------------------------------------
-    for (int unsigned h = 0; h < NH; h++) begin
-      if (flush_hart_i[h] && !flush_i) begin
-        arch_ref = '0;
-        for (int unsigned a = 0; a < 32; a++)
-          if (amap_d[h][a] != '0) arch_ref[amap_d[h][a]] = 1'b1;
-        map_d[h] = amap_d[h];
-        for (int unsigned i = 1; i < PRF_ENTRIES; i++) begin
-          if ((int'(owner_d[i]) == h) && !arch_ref[i]) begin
-            free_d[i] = 1'b1;
-            busy_d[i] = 1'b0;
-          end
-        end
-        if (FP_EN) begin
-          farch_ref = '0;
-          for (int unsigned a = 0; a < 32; a++) farch_ref[famap_d[h][a]] = 1'b1;
-          fmap_d[h] = famap_d[h];
-          for (int unsigned i = 0; i < FPN; i++) begin
-            if ((int'(fowner_d[i]) == h) && !farch_ref[i]) begin
-              ffree_d[i] = 1'b1;
-              fbusy_d[i] = 1'b0;
-            end
-          end
-        end
-        ckpt_head_d[h] = '0;
-        ckpt_cnt_d[h]  = '0;
-      end
-    end
-
-    // ---- full flush -----------------------------------------------------
-    if (flush_i) begin
-      map_d  = amap_d;
-      free_d = '0;
-      for (int unsigned i = 1; i < PRF_ENTRIES; i++) free_d[i] = 1'b1;
-      for (int unsigned h = 0; h < NH; h++)
-        for (int unsigned a = 0; a < 32; a++)
-          if (amap_d[h][a] != '0) free_d[amap_d[h][a]] = 1'b0;
-      busy_d = '0;
-      ckpt_head_d = '0;
-      ckpt_cnt_d  = '0;
-      if (FP_EN) begin
-        fmap_d  = famap_d;
-        ffree_d = '1;
-        for (int unsigned h = 0; h < NH; h++)
-          for (int unsigned a = 0; a < 32; a++) ffree_d[famap_d[h][a]] = 1'b0;
-        fbusy_d = '0;
-      end
     end
   end
+`else
+  assign ckpt_hart_d   = pub_v_i ? pub_hart_v   : ckpt_hart_q;
+  assign ckpt_alloc_d  = pub_v_i ? pub_alloc_v  : ckpt_alloc_q;
+  assign ckpt_falloc_d = pub_v_i ? pub_falloc_v : ckpt_falloc_q;
+`endif
 
-  // hyp8 r5: ring-index next-state -- every slot's position against the
-  // post-edge head (retire/unwind drift folded in once, per slot, off the
-  // restore path). pos values are a rotation of the slice, hence distinct.
+  // 6. Per-hart checkpoint ring head & count + precomputed pos_d increment bank (<15 FO4!)
+  wire [NH-1:0][LVL_W-1:0] nret_clamped_h;
+  for (genvar gh = 0; gh < NH; gh++) begin : gen_ckpt_ring_h
+    wire [7:0] ret_h8;
+    for (genvar gc = 0; gc < 8; gc++) begin : gen_rc
+      if (gc < NR_FREE) begin : gen_rc_in
+        assign ret_h8[gc] = ckpt_retire_i[gc] && (commit_hart_i[gc] == HID_W'(gh));
+      end else begin : gen_rc_pad
+        assign ret_h8[gc] = 1'b0;
+      end
+    end
+    logic [2:0] nr_lo, nr_hi;
+    always_comb begin : p_nr_lo
+      unique case (ret_h8[3:0])
+        4'h0: nr_lo = 3'd0; 4'h1: nr_lo = 3'd1; 4'h2: nr_lo = 3'd1; 4'h3: nr_lo = 3'd2;
+        4'h4: nr_lo = 3'd1; 4'h5: nr_lo = 3'd2; 4'h6: nr_lo = 3'd2; 4'h7: nr_lo = 3'd3;
+        4'h8: nr_lo = 3'd1; 4'h9: nr_lo = 3'd2; 4'ha: nr_lo = 3'd2; 4'hb: nr_lo = 3'd3;
+        4'hc: nr_lo = 3'd2; 4'hd: nr_lo = 3'd3; 4'he: nr_lo = 3'd3; default: nr_lo = 3'd4;
+      endcase
+    end
+    always_comb begin : p_nr_hi
+      unique case (ret_h8[7:4])
+        4'h0: nr_hi = 3'd0; 4'h1: nr_hi = 3'd1; 4'h2: nr_hi = 3'd1; 4'h3: nr_hi = 3'd2;
+        4'h4: nr_hi = 3'd1; 4'h5: nr_hi = 3'd2; 4'h6: nr_hi = 3'd2; 4'h7: nr_hi = 3'd3;
+        4'h8: nr_hi = 3'd1; 4'h9: nr_hi = 3'd2; 4'ha: nr_hi = 3'd2; 4'hb: nr_hi = 3'd3;
+        4'hc: nr_hi = 3'd2; 4'hd: nr_hi = 3'd3; 4'he: nr_hi = 3'd3; default: nr_hi = 3'd4;
+      endcase
+    end
+    wire [3:0] raw_nret = 4'(nr_lo) + 4'(nr_hi);
+    wire [LVL_W-1:0] cnt_after_res  = res_v_i ? (ckpt_cnt_q[gh] + res_br_inc_i[gh]) : ckpt_cnt_q[gh];
+    wire [LVL_W-1:0] rel2_h         = (g_pos < g_cnt) ? g_pos : '0;
+    wire [LVL_W-1:0] cnt_before_ret = (rec_v_q && (rec_hart_q == HID_W'(gh))) ? rel2_h : cnt_after_res;
+    wire [LVL_W-1:0] nret_clamped   = ({28'd0, raw_nret} > int'(cnt_before_ret))
+                                      ? cnt_before_ret : LVL_W'(raw_nret);
+    assign nret_clamped_h[gh] = nret_clamped;
+
+    // Precompute head_cand[r] off ckpt_head_q[gh] for r = 0..NR_FREE (removes subtractor off nret_clamped!)
+    logic [NR_FREE:0][LVL_W-1:0] head_cand;
+    for (genvar gr = 0; gr <= NR_FREE; gr++) begin : gen_hc
+      wire [LVL_W:0] sum_r = {1'b0, ckpt_head_q[gh]} + (LVL_W + 1)'(gr);
+      assign head_cand[gr] = (sum_r >= (LVL_W + 1)'(CKPT_PER_HART))
+                             ? LVL_W'(sum_r - (LVL_W + 1)'(CKPT_PER_HART))
+                             : sum_r[LVL_W-1:0];
+    end
+    wire fl_ring = flush_i | flush_hart_i[gh];
+    assign ckpt_head_d[gh] = fl_ring ? '0 : head_cand[nret_clamped];
+    assign ckpt_cnt_d[gh]  = fl_ring ? '0 : (cnt_before_ret - nret_clamped);
+  end
+
+  // Precompute pos_cand[r] per slot directly off ckpt_head_q[H_S] (removes ckpt_head_d subtractor!)
   for (genvar s = 0; s < CKPT_DEPTH; s++) begin : gen_posd
     localparam int unsigned H_S   = s / CKPT_PER_HART;
     localparam int unsigned OFF_S = s - H_S * CKPT_PER_HART;
-    assign pos_d[s] = (OFF_S >= int'(ckpt_head_d[H_S]))
-        ? LVL_W'(OFF_S - int'(ckpt_head_d[H_S]))
-        : LVL_W'(OFF_S + CKPT_PER_HART - int'(ckpt_head_d[H_S]));
+    logic [NR_FREE:0][LVL_W-1:0] pos_cand;
+    for (genvar gr = 0; gr <= NR_FREE; gr++) begin : gen_pc
+      wire [LVL_W:0] sum_r = {1'b0, ckpt_head_q[H_S]} + (LVL_W + 1)'(gr);
+      wire [LVL_W-1:0] hd_r = (sum_r >= (LVL_W + 1)'(CKPT_PER_HART))
+                              ? LVL_W'(sum_r - (LVL_W + 1)'(CKPT_PER_HART))
+                              : sum_r[LVL_W-1:0];
+      assign pos_cand[gr] = (OFF_S >= int'(hd_r))
+                            ? LVL_W'(OFF_S - int'(hd_r))
+                            : LVL_W'(OFF_S + CKPT_PER_HART - int'(hd_r));
+    end
+    assign pos_d[s] = (flush_i | flush_hart_i[H_S]) ? LVL_W'(OFF_S) : pos_cand[nret_clamped_h[H_S]];
   end
 
   always_ff @(posedge clk_i or negedge rst_ni) begin

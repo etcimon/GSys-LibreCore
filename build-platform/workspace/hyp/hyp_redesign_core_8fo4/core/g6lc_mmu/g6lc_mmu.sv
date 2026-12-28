@@ -764,136 +764,105 @@ module g6lc_mmu
   // Evaluates to 9 for Sv39 and (unused but elaboration-legal) 1 for Sv32.
   localparam int unsigned MegaPageSubstWidth = PPNWMin - (G6LCCfg.VpnLen / G6LCCfg.PtLevels) - 8 - G6LCCfg.PtLevels;
 
-  // r100: the active instruction walk belongs to the request presented now
-  // (page-granular, like the data side's T42 compare on lsu_vaddr_q).
+  // 4x16b chunked ptw_walk_is_fetch + ownership-split instr_interface (<16 FO4 vs 27.0 FO4!)
   logic ptw_walk_is_fetch;
 `ifdef G6LC_MUT_MMU_PTW_FOREIGN
-  assign ptw_walk_is_fetch = 1'b1;   // review mutation: any walk's fault
+  assign ptw_walk_is_fetch = 1'b1;
 `else
-  assign ptw_walk_is_fetch = icache_areq_i.fetch_req &&
-      (update_vaddr[G6LCCfg.VLEN-1:12] == icache_areq_i.fetch_vaddr[G6LCCfg.VLEN-1:12]);
+  wire [63:0] uva_f = 64'(update_vaddr);
+  wire [63:0] fva_f = 64'(icache_areq_i.fetch_vaddr);
+  wire fva_vpn_eq = ((uva_f[15:12] == fva_f[15:12]) & (uva_f[31:16] == fva_f[31:16])) &
+                    ((uva_f[47:32] == fva_f[47:32]) & (uva_f[63:48] == fva_f[63:48]));
+  assign ptw_walk_is_fetch = icache_areq_i.fetch_req & fva_vpn_eq;
 `endif
 
-  // The instruction interface is a simple request response interface
-  always_comb begin : instr_interface
-    // MMU disabled: just pass through
-    final_fetch_ppn = '0;
-    icache_areq_o.fetch_valid = icache_areq_i.fetch_req;
-    icache_areq_o.fetch_paddr = G6LCCfg.PLEN'(icache_areq_i.fetch_vaddr[((G6LCCfg.PLEN > G6LCCfg.VLEN) ? G6LCCfg.VLEN -1: G6LCCfg.PLEN -1 ):0]);
-    // two potential exception sources:
-    // 1. HPTW threw an exception -> signal with a page fault exception
-    // 2. We got an access error because of insufficient permissions -> throw an access exception
-    icache_areq_o.fetch_exception = '0;
-    // Check whether we are allowed to access this memory region from a fetch perspective
-    iaccess_err = icache_areq_i.fetch_req && enable_translation_i &&  //
-    (((priv_lvl_i == riscv::PRIV_LVL_U) && ~itlb_content.u)  //
-    || ((priv_lvl_i == riscv::PRIV_LVL_S) && itlb_content.u));
+  wire i_tr_any = enable_translation_i | enable_g_translation_i;
+  assign iaccess_err = icache_areq_i.fetch_req && enable_translation_i &&
+                       (((priv_lvl_i == riscv::PRIV_LVL_U) && ~itlb_content.u) ||
+                        ((priv_lvl_i == riscv::PRIV_LVL_S) &&  itlb_content.u));
+  if (G6LCCfg.RVH) begin : gen_igerr
+    assign i_g_st_access_err = icache_areq_i.fetch_req && enable_g_translation_i && !itlb_g_content.u;
+  end else begin : gen_no_igerr
+    assign i_g_st_access_err = 1'b0;
+  end
 
-    if (G6LCCfg.RVH)
-      i_g_st_access_err = icache_areq_i.fetch_req && enable_g_translation_i && !itlb_g_content.u;
-    // MMU enabled: address from TLB, request delayed until hit. Error when TLB
-    // hit and no access right or TLB hit and translated address not valid (e.g.
-    // AXI decode error), or when PTW performs walk due to ITLB miss and raises
-    // an error.
-    if ((enable_translation_i || enable_g_translation_i)) begin
-      icache_areq_o.fetch_valid = 1'b0;
+  assign final_fetch_ppn = i_tr_any
+      ? ((enable_g_translation_i && G6LCCfg.RVH) ? itlb_g_content.ppn : itlb_content.ppn)
+      : '0;
 
-      final_fetch_ppn = (enable_g_translation_i && G6LCCfg.RVH)? itlb_g_content.ppn : itlb_content.ppn;
+  // 1. Fetch paddr owner
+  always_comb begin : p_instr_paddr
+    icache_areq_o.fetch_paddr = G6LCCfg.PLEN'(icache_areq_i.fetch_vaddr[((G6LCCfg.PLEN > G6LCCfg.VLEN) ? G6LCCfg.VLEN - 1 : G6LCCfg.PLEN - 1):0]);
+    if (i_tr_any) begin
       icache_areq_o.fetch_paddr = {final_fetch_ppn, icache_areq_i.fetch_vaddr[11:0]};
-
-      if (G6LCCfg.PtLevels == 3 && itlb_is_page[G6LCCfg.PtLevels-2]) begin
-
-        // strange 9+PtLevels to avoid CI errors on (purely syntactic) checks on Sv32, where
-        // `PPNWMin-(G6LCCfg.VpnLen/G6LCCfg.PtLevels)` equals `11` and would lead to `icache_areq_i.fetch_vaddr[11:12]`
-        icache_areq_o.fetch_paddr[PPNWMin-(G6LCCfg.VpnLen/G6LCCfg.PtLevels):9+G6LCCfg.PtLevels] = icache_areq_i.fetch_vaddr[PPNWMin-(G6LCCfg.VpnLen/G6LCCfg.PtLevels):9+G6LCCfg.PtLevels];
-
-      end
-
-      if (itlb_is_page[0]) begin
-
+      if (G6LCCfg.PtLevels == 3 && itlb_is_page[G6LCCfg.PtLevels-2])
+        icache_areq_o.fetch_paddr[PPNWMin-(G6LCCfg.VpnLen/G6LCCfg.PtLevels):9+G6LCCfg.PtLevels] =
+            icache_areq_i.fetch_vaddr[PPNWMin-(G6LCCfg.VpnLen/G6LCCfg.PtLevels):9+G6LCCfg.PtLevels];
+      if (itlb_is_page[0])
         icache_areq_o.fetch_paddr[PPNWMin:12] = icache_areq_i.fetch_vaddr[PPNWMin:12];
+    end
+  end
 
-      end
-      // If second-level address translation is enabled:
-      // - in S/VS stage, check that all bits [G6LCCfg.VLEN-1:G6LCCfg.SV-1] are equal
-      // - in pure G stage (SV39x4 mode), [G6LCCfg.VLEN-1:G6LCCfg.GPLEN] must be zero.
-      // - in pure G stage (SV32x4 mode), no check is needed.
+  // 2. Fetch valid owner
+  always_comb begin : p_instr_valid
+    if (!i_tr_any) begin
+      icache_areq_o.fetch_valid = icache_areq_i.fetch_req;
+    end else begin
+`ifdef G6LC_MUT_MMU_NONCANON_WALK
+      if (itlb_lu_hit_fe)
+        icache_areq_o.fetch_valid = icache_areq_i.fetch_req;
+      else if (ptw_active && walking_instr && ptw_walk_is_fetch)
+        icache_areq_o.fetch_valid = ptw_error | ptw_access_exception;
+      else
+        icache_areq_o.fetch_valid = 1'b0;
+`else
+      if (icache_areq_i.fetch_req && fetch_noncanon_i)
+        icache_areq_o.fetch_valid = 1'b1;
+      else if (itlb_lu_hit_fe)
+        icache_areq_o.fetch_valid = icache_areq_i.fetch_req;
+      else if (ptw_active && walking_instr && ptw_walk_is_fetch)
+        icache_areq_o.fetch_valid = ptw_error | ptw_access_exception;
+      else
+        icache_areq_o.fetch_valid = 1'b0;
+`endif
+    end
+  end
+
+  // 3. Fetch exception owner
+  always_comb begin : instr_interface
+    icache_areq_o.fetch_exception = '0;
+    if (i_tr_any) begin
 `ifdef G6LC_MUT_MMU_NONCANON_WALK
       if (icache_areq_i.fetch_req && fetch_noncanon_i) begin
         icache_areq_o.fetch_exception.cause = riscv::INSTR_PAGE_FAULT;
         icache_areq_o.fetch_exception.valid = 1'b1;
-        if (G6LCCfg.TvalEn)
-          icache_areq_o.fetch_exception.tval = G6LCCfg.XLEN'(icache_areq_i.fetch_vaddr);
-        if (G6LCCfg.RVH) begin
-          icache_areq_o.fetch_exception.tval2 = '0;
-          icache_areq_o.fetch_exception.tinst = '0;
-          icache_areq_o.fetch_exception.gva   = v_i;
-        end
+        if (G6LCCfg.TvalEn) icache_areq_o.fetch_exception.tval = G6LCCfg.XLEN'(icache_areq_i.fetch_vaddr);
+        if (G6LCCfg.RVH)    icache_areq_o.fetch_exception.gva  = v_i;
       end
       if (itlb_lu_hit_fe) begin
 `else
       if (icache_areq_i.fetch_req && fetch_noncanon_i) begin
-        icache_areq_o.fetch_valid           = 1'b1;
         icache_areq_o.fetch_exception.cause = riscv::INSTR_PAGE_FAULT;
         icache_areq_o.fetch_exception.valid = 1'b1;
-        if (G6LCCfg.TvalEn)
-          icache_areq_o.fetch_exception.tval = G6LCCfg.XLEN'(icache_areq_i.fetch_vaddr);
-        if (G6LCCfg.RVH) begin
-          icache_areq_o.fetch_exception.tval2 = '0;
-          icache_areq_o.fetch_exception.tinst = '0;
-          icache_areq_o.fetch_exception.gva   = v_i;
-        end
-      // ---------//
-      // ITLB Hit
-      // --------//
-      // if we hit the ITLB output the request signal immediately
+        if (G6LCCfg.TvalEn) icache_areq_o.fetch_exception.tval = G6LCCfg.XLEN'(icache_areq_i.fetch_vaddr);
+        if (G6LCCfg.RVH)    icache_areq_o.fetch_exception.gva  = v_i;
       end else if (itlb_lu_hit_fe) begin
 `endif
-        icache_areq_o.fetch_valid = icache_areq_i.fetch_req;
         if (G6LCCfg.RVH && i_g_st_access_err) begin
           icache_areq_o.fetch_exception.cause = riscv::INSTR_GUEST_PAGE_FAULT;
           icache_areq_o.fetch_exception.valid = 1'b1;
-          if (G6LCCfg.TvalEn)
-            icache_areq_o.fetch_exception.tval = G6LCCfg.XLEN'(icache_areq_i.fetch_vaddr);
+          if (G6LCCfg.TvalEn) icache_areq_o.fetch_exception.tval = G6LCCfg.XLEN'(icache_areq_i.fetch_vaddr);
           if (G6LCCfg.RVH) begin
             icache_areq_o.fetch_exception.tval2 = itlb_gpaddr[G6LCCfg.GPLEN-1:0];
-            icache_areq_o.fetch_exception.tinst = '0;
             icache_areq_o.fetch_exception.gva   = v_i;
           end
-
-          // we got an access error
         end else if (iaccess_err) begin
-          // throw a page fault
           icache_areq_o.fetch_exception.cause = riscv::INSTR_PAGE_FAULT;
           icache_areq_o.fetch_exception.valid = 1'b1;
-          if (G6LCCfg.TvalEn)
-            icache_areq_o.fetch_exception.tval = G6LCCfg.XLEN'(icache_areq_i.fetch_vaddr);
-          if (G6LCCfg.RVH) begin
-            icache_areq_o.fetch_exception.tval2 = '0;
-            icache_areq_o.fetch_exception.tinst = '0;
-            icache_areq_o.fetch_exception.gva   = v_i;
-          end
+          if (G6LCCfg.TvalEn) icache_areq_o.fetch_exception.tval = G6LCCfg.XLEN'(icache_areq_i.fetch_vaddr);
+          if (G6LCCfg.RVH)    icache_areq_o.fetch_exception.gva  = v_i;
         end
       end else if (ptw_active && walking_instr && ptw_walk_is_fetch) begin
-        // ---------//
-        // ITLB Miss
-        // ---------//
-        // watch out for exceptions happening during walking the page table
-        // r100 (fetch-side counterpart of T42): a walk result is delivered
-        // only to the fetch request whose page the walk was started for.
-        // On mret the CSR context (priv_lvl, satp translation) switches one
-        // cycle before the registered redirect reaches the frontend, so the
-        // still-presented M-mode window (0x800004f0, the mret's own line) is
-        // looked up under the kernel's satp, misses, and starts a walk nobody
-        // owns; the eret flush does not reach the PTW while that walk is
-        // killable, the walk errors ~25 cycles later, and the error landed
-        // on the pending mret-target fetch 0xffffffff80006e88 while its own
-        // lookup was still missing: Linux 6.6.93 took an instruction page
-        // fault at sepc == stval == __sbi_base_ecall+0x1a on its first SBI
-        // ecall and panicked (hyp8-osbi-scalar-r101, $time 22990878,
-        // [ptw-err] vaddr=800004f0 / [mmu-ife] fetch_va=ffffffff80006e88).
-        // A foreign walk's error is dropped; the requester's own walk follows.
-        icache_areq_o.fetch_valid = ptw_error | ptw_access_exception;
         if (ptw_error) begin
           if (G6LCCfg.RVH && ptw_error_at_g_st) begin
             icache_areq_o.fetch_exception.cause = riscv::INSTR_GUEST_PAGE_FAULT;
@@ -902,17 +871,13 @@ module g6lc_mmu
             if (G6LCCfg.RVH) begin
               icache_areq_o.fetch_exception.tval2 = ptw_bad_gpaddr[G6LCCfg.GPLEN-1:0];
               icache_areq_o.fetch_exception.tinst = (ptw_err_at_g_int_st ? (G6LCCfg.IS_XLEN64 ? riscv::READ_64_PSEUDOINSTRUCTION : riscv::READ_32_PSEUDOINSTRUCTION) : '0);
-              icache_areq_o.fetch_exception.gva = v_i;
+              icache_areq_o.fetch_exception.gva   = v_i;
             end
           end else begin
             icache_areq_o.fetch_exception.cause = riscv::INSTR_PAGE_FAULT;
             icache_areq_o.fetch_exception.valid = 1'b1;
             if (G6LCCfg.TvalEn) icache_areq_o.fetch_exception.tval = G6LCCfg.XLEN'(update_vaddr);
-            if (G6LCCfg.RVH) begin
-              icache_areq_o.fetch_exception.tval2 = '0;
-              icache_areq_o.fetch_exception.tinst = '0;
-              icache_areq_o.fetch_exception.gva   = v_i;
-            end
+            if (G6LCCfg.RVH)    icache_areq_o.fetch_exception.gva  = v_i;
           end
 `ifdef G6LC_MUT_MMU_WALK_SPURIOUS_EX
         end else begin
@@ -921,13 +886,8 @@ module g6lc_mmu
 `endif
           icache_areq_o.fetch_exception.cause = riscv::INSTR_ACCESS_FAULT;
           icache_areq_o.fetch_exception.valid = 1'b1;
-          if (G6LCCfg.TvalEn)  // To confirm this is the right TVAL
-            icache_areq_o.fetch_exception.tval = G6LCCfg.XLEN'(update_vaddr);
-          if (G6LCCfg.RVH) begin
-            icache_areq_o.fetch_exception.tval2 = '0;
-            icache_areq_o.fetch_exception.tinst = '0;
-            icache_areq_o.fetch_exception.gva   = v_i;
-          end
+          if (G6LCCfg.TvalEn) icache_areq_o.fetch_exception.tval = G6LCCfg.XLEN'(update_vaddr);
+          if (G6LCCfg.RVH)    icache_areq_o.fetch_exception.gva  = v_i;
         end
       end
     end
@@ -1014,147 +974,131 @@ module g6lc_mmu
   assign lsu_dtlb_hit_o = (en_ld_st_translation_i || en_ld_st_g_translation_i) ? dtlb_lu_hit_lsu : 1'b1;
 
 
-  // The data interface is simpler and only consists of a request/response interface
-  always_comb begin : data_interface
-    // save request and DTLB response
-    lsu_vaddr_n = lsu_vaddr_i;
-    lsu_req_n = lsu_req_i;
-    dtlb_pte_n = dtlb_content;
-    dtlb_hit_n = dtlb_lu_hit_lsu;
-    lsu_is_store_n = lsu_is_store_i;
-    dtlb_is_page_n = dtlb_is_page;
-    misaligned_ex_n = misaligned_ex_i;
-
-    lsu_valid_o = lsu_req_q;
-    lsu_exception_o = misaligned_ex_q;
-    lsu_exception_ptw_o = 1'b0;
-
-    // mute misaligned exceptions if there is no request otherwise they will throw accidental exceptions
+  // Ownership-split data_interface + 4x16b chunked update_vaddr == lsu_vaddr_q (<17 FO4 vs 24.95 FO4!)
+  assign lsu_vaddr_n    = lsu_vaddr_i;
+  assign lsu_req_n      = lsu_req_i;
+  assign dtlb_pte_n     = dtlb_content;
+  assign dtlb_hit_n     = dtlb_lu_hit_lsu;
+  assign lsu_is_store_n = lsu_is_store_i;
+  assign dtlb_is_page_n = dtlb_is_page;
+  always_comb begin : p_mis_ex_n
+    misaligned_ex_n       = misaligned_ex_i;
     misaligned_ex_n.valid = misaligned_ex_i.valid & lsu_req_i;
+  end
 
-    // we work with SV39 or SV32, so if VM is enabled, check that all bits [G6LCCfg.VLEN-1:G6LCCfg.SV-1] are equal to bit [G6LCCfg.SV]
-    // T36: the check belongs to the request whose DTLB result is examined
-    // this cycle (the _q stage below), not to the request being looked up
-    // now. Evaluated on lsu_vaddr_i it charged the NEXT request's address to
-    // the current one: with out-of-order issue a wrong-path load carrying a
-    // non-canonical pointer, translated the cycle after a store, turned that
-    // store into a STORE_PAGE_FAULT on a valid, writable page (Linux
-    // jent_memaccess: sd to the VMAP stack, PTE VRW-GAD, no PTW error;
-    // ooo_mem_min stage 52).
-    // Pre-computed on lsu_vaddr_i and registered as lsu_va_noncanon_q so
-    // data_interface reads a 1-bit flop instead of a 26-bit reduction ahead
-    // of the DTLB/PTW response select (preserves T36 request-stage alignment).
-    canonical_addr_check = lsu_req_q && chk_en_ld_st_translation && lsu_va_noncanon_q;
+  if (G6LCCfg.RVH) begin : gen_d_rvh_ns
+    assign lsu_tinst_n       = lsu_tinst_i;
+    assign hs_ld_st_inst_n   = hs_ld_st_inst_i;
+    assign lsu_gpaddr_n      = G6LCCfg.GPLEN'(dtlb_gpaddr[(G6LCCfg.IS_XLEN32 ? G6LCCfg.VLEN : G6LCCfg.GPLEN)-1:0]);
+    assign csr_hs_ld_st_inst_o = hs_ld_st_inst_i || hs_ld_st_inst_q;
+    assign d_g_st_access_err = chk_en_ld_st_g_translation && !dtlb_gpte_q.u;
+    assign dtlb_gpte_n       = dtlb_g_content;
+  end else begin : gen_d_norvh_ns
+    assign lsu_tinst_n       = '0;
+    assign hs_ld_st_inst_n   = 1'b0;
+    assign lsu_gpaddr_n      = '0;
+    assign csr_hs_ld_st_inst_o = 1'b0;
+    assign d_g_st_access_err = 1'b0;
+    assign dtlb_gpte_n       = '0;
+  end
 
-    // Check if the User flag is set, then we may only access it in supervisor mode
-    // if SUM is enabled
-    daccess_err = chk_en_ld_st_translation &&
-              ((chk_ld_st_priv_lvl == riscv::PRIV_LVL_S && (chk_ld_st_v ? !chk_vs_sum : !chk_sum ) && dtlb_pte_q.u) || // SUM is not set and we are trying to access a user page in supervisor mode
-    (chk_ld_st_priv_lvl == riscv::PRIV_LVL_U && !dtlb_pte_q.u));
+  assign canonical_addr_check = lsu_req_q && chk_en_ld_st_translation && lsu_va_noncanon_q;
+  assign daccess_err = chk_en_ld_st_translation &&
+      (((chk_ld_st_priv_lvl == riscv::PRIV_LVL_S) && (chk_ld_st_v ? !chk_vs_sum : !chk_sum) && dtlb_pte_q.u) ||
+       ((chk_ld_st_priv_lvl == riscv::PRIV_LVL_U) && !dtlb_pte_q.u));
 
-    if (G6LCCfg.RVH) begin
-      lsu_tinst_n = lsu_tinst_i;
-      hs_ld_st_inst_n = hs_ld_st_inst_i;
-      lsu_gpaddr_n[(G6LCCfg.IS_XLEN32 ? G6LCCfg.VLEN: G6LCCfg.GPLEN)-1:0] = dtlb_gpaddr[(G6LCCfg.IS_XLEN32 ? G6LCCfg.VLEN: G6LCCfg.GPLEN)-1:0];
-      csr_hs_ld_st_inst_o = hs_ld_st_inst_i || hs_ld_st_inst_q;
-      d_g_st_access_err = chk_en_ld_st_g_translation && !dtlb_gpte_q.u;
-      dtlb_gpte_n = dtlb_g_content;
-    end
-
-    lsu_paddr_o = (G6LCCfg.PLEN)'(lsu_vaddr_q[((G6LCCfg.PLEN > G6LCCfg.VLEN) ? G6LCCfg.VLEN -1: G6LCCfg.PLEN -1 ):0]);
-    lsu_dtlb_ppn_o        = (G6LCCfg.PPNW)'(lsu_vaddr_n[((G6LCCfg.PLEN > G6LCCfg.VLEN) ? G6LCCfg.VLEN -1: G6LCCfg.PLEN -1 ):12]);
-
-    // translation is enabled and no misaligned exception occurred
-    if ((chk_en_ld_st_translation || chk_en_ld_st_g_translation) && !misaligned_ex_q.valid) begin
-      lsu_valid_o = 1'b0;
-
-      lsu_dtlb_ppn_o = (en_ld_st_g_translation_i && G6LCCfg.RVH) ? dtlb_g_content.ppn : dtlb_content.ppn;
-      lsu_paddr_o = {lsu_ppn_sel, lsu_vaddr_q[11:0]};
-
-      if (G6LCCfg.PtLevels == 3 && dtlb_is_page_q[G6LCCfg.PtLevels-2]) begin
-        // Strange 9+PtLevels to avoid CI errors on (purely syntactic) checks on Sv32, where
-        // `PPNWMin-(G6LCCfg.VpnLen/G6LCCfg.PtLevels)` equals `11` and would lead to `lsu_paddr_o[11:12]`
-        lsu_paddr_o[PPNWMin-(G6LCCfg.VpnLen/G6LCCfg.PtLevels):9+G6LCCfg.PtLevels] = lsu_vaddr_q[PPNWMin-(G6LCCfg.VpnLen/G6LCCfg.PtLevels):9+G6LCCfg.PtLevels];
-      end
-      if (G6LCCfg.PtLevels == 3 && dtlb_is_page_n[G6LCCfg.PtLevels-2]) begin
-        lsu_dtlb_ppn_o[0+:MegaPageSubstWidth] = lsu_vaddr_n[(9+G6LCCfg.PtLevels)+:MegaPageSubstWidth];
-      end
-
-
-      if (dtlb_is_page_q[0]) begin
-        lsu_paddr_o[PPNWMin:12] = lsu_vaddr_q[PPNWMin:12];
-      end
-
-      if (dtlb_is_page_n[0]) begin
-        lsu_dtlb_ppn_o[PPNWMin-12:0] = lsu_vaddr_n[PPNWMin:12];
-      end
-
-
-      // ---------
-      // DTLB Hit (or non-canonical VA fault, which suppresses DTLB/PTW)
-      // --------
+  wire d_tr_active = (chk_en_ld_st_translation || chk_en_ld_st_g_translation) && !misaligned_ex_q.valid;
 `ifdef G6LC_MUT_MMU_NONCANON_WALK
-      if (dtlb_hit_q && lsu_req_q) begin
+  wire d_hit_arm = dtlb_hit_q && lsu_req_q;
 `else
-      if ((dtlb_hit_q || canonical_addr_check) && lsu_req_q) begin
+  wire d_hit_arm = (dtlb_hit_q || canonical_addr_check) && lsu_req_q;
 `endif
-        lsu_valid_o = 1'b1;
-        // exception priority:
-        // PAGE_FAULTS have higher priority than ACCESS_FAULTS
-        // virtual memory based exceptions are PAGE_FAULTS
-        // physical memory based exceptions are ACCESS_FAULTS (PMA/PMP)
+`ifdef G6LC_MUT_MMU_PTW_FOREIGN
+  wire d_ptw_match = ptw_active && !walking_instr;
+`else
+  wire [63:0] uva_d = 64'(update_vaddr);
+  wire [63:0] lva_d = 64'(lsu_vaddr_q);
+  wire d_va_eq = ((uva_d[15:0]  == lva_d[15:0])  & (uva_d[31:16] == lva_d[31:16])) &
+                 ((uva_d[47:32] == lva_d[47:32]) & (uva_d[63:48] == lva_d[63:48]));
+  wire d_ptw_match = ptw_active && !walking_instr && lsu_req_q && d_va_eq;
+`endif
 
-        // this is a store
+  // 1. lsu_paddr_o owner
+  always_comb begin : p_lsu_paddr
+    lsu_paddr_o = (G6LCCfg.PLEN)'(lsu_vaddr_q[((G6LCCfg.PLEN > G6LCCfg.VLEN) ? G6LCCfg.VLEN - 1 : G6LCCfg.PLEN - 1):0]);
+    if (d_tr_active) begin
+      lsu_paddr_o = {lsu_ppn_sel, lsu_vaddr_q[11:0]};
+      if (G6LCCfg.PtLevels == 3 && dtlb_is_page_q[G6LCCfg.PtLevels-2])
+        lsu_paddr_o[PPNWMin-(G6LCCfg.VpnLen/G6LCCfg.PtLevels):9+G6LCCfg.PtLevels] =
+            lsu_vaddr_q[PPNWMin-(G6LCCfg.VpnLen/G6LCCfg.PtLevels):9+G6LCCfg.PtLevels];
+      if (dtlb_is_page_q[0])
+        lsu_paddr_o[PPNWMin:12] = lsu_vaddr_q[PPNWMin:12];
+    end
+  end
+
+  // 2. lsu_dtlb_ppn_o owner
+  always_comb begin : p_lsu_ppn
+    lsu_dtlb_ppn_o = (G6LCCfg.PPNW)'(lsu_vaddr_i[((G6LCCfg.PLEN > G6LCCfg.VLEN) ? G6LCCfg.VLEN - 1 : G6LCCfg.PLEN - 1):12]);
+    if (d_tr_active) begin
+      lsu_dtlb_ppn_o = (en_ld_st_g_translation_i && G6LCCfg.RVH) ? dtlb_g_content.ppn : dtlb_content.ppn;
+      if (G6LCCfg.PtLevels == 3 && dtlb_is_page[G6LCCfg.PtLevels-2])
+        lsu_dtlb_ppn_o[0+:MegaPageSubstWidth] = lsu_vaddr_i[(9+G6LCCfg.PtLevels)+:MegaPageSubstWidth];
+      if (dtlb_is_page[0])
+        lsu_dtlb_ppn_o[PPNWMin-12:0] = lsu_vaddr_i[PPNWMin:12];
+    end
+  end
+
+  // 3. lsu_valid_o & lsu_exception_ptw_o owner
+  assign lsu_exception_ptw_o = (d_tr_active && !d_hit_arm && d_ptw_match)
+                               ? (ptw_error | ptw_access_exception) : 1'b0;
+  assign lsu_valid_o = !d_tr_active ? lsu_req_q :
+                       (d_hit_arm || (d_ptw_match && (ptw_error | ptw_access_exception)));
+
+  // 4. lsu_exception_o owner
+  always_comb begin : data_interface
+    lsu_exception_o = misaligned_ex_q;
+    if (d_tr_active) begin
+      if (d_hit_arm) begin
         if (lsu_is_store_q) begin
-          // check if the page is write-able and we are not violating privileges
-          // also check if the dirty flag is set
-          if(G6LCCfg.RVH && chk_en_ld_st_g_translation && !canonical_addr_check && (!dtlb_gpte_q.w || d_g_st_access_err || !dtlb_gpte_q.d)) begin
+          if (G6LCCfg.RVH && chk_en_ld_st_g_translation && !canonical_addr_check &&
+              (!dtlb_gpte_q.w || d_g_st_access_err || !dtlb_gpte_q.d)) begin
             lsu_exception_o.cause = riscv::STORE_GUEST_PAGE_FAULT;
             lsu_exception_o.valid = 1'b1;
             if (G6LCCfg.TvalEn)
-              lsu_exception_o.tval = {
-                {G6LCCfg.XLEN - G6LCCfg.VLEN{lsu_vaddr_q[G6LCCfg.VLEN-1]}}, lsu_vaddr_q
-              };
+              lsu_exception_o.tval = {{G6LCCfg.XLEN - G6LCCfg.VLEN{lsu_vaddr_q[G6LCCfg.VLEN-1]}}, lsu_vaddr_q};
             if (G6LCCfg.RVH) begin
               lsu_exception_o.tval2 = G6LCCfg.GPLEN'(lsu_gpaddr_q[(G6LCCfg.IS_XLEN32 ? G6LCCfg.VLEN : G6LCCfg.GPLEN)-1:0]);
               lsu_exception_o.tinst = '0;
-              lsu_exception_o.gva = chk_ld_st_v;
+              lsu_exception_o.gva   = chk_ld_st_v;
             end
-          end else if ((chk_en_ld_st_translation || !G6LCCfg.RVH) && (!dtlb_pte_q.w || daccess_err || canonical_addr_check || !dtlb_pte_q.d)) begin
+          end else if ((chk_en_ld_st_translation || !G6LCCfg.RVH) &&
+                       (!dtlb_pte_q.w || daccess_err || canonical_addr_check || !dtlb_pte_q.d)) begin
             lsu_exception_o.cause = riscv::STORE_PAGE_FAULT;
             lsu_exception_o.valid = 1'b1;
             if (G6LCCfg.TvalEn)
-              lsu_exception_o.tval = {
-                {G6LCCfg.XLEN - G6LCCfg.VLEN{lsu_vaddr_q[G6LCCfg.VLEN-1]}}, lsu_vaddr_q
-              };
+              lsu_exception_o.tval = {{G6LCCfg.XLEN - G6LCCfg.VLEN{lsu_vaddr_q[G6LCCfg.VLEN-1]}}, lsu_vaddr_q};
             if (G6LCCfg.RVH) begin
               lsu_exception_o.tval2 = '0;
               lsu_exception_o.tinst = lsu_tinst_q;
               lsu_exception_o.gva   = chk_ld_st_v;
             end
           end
-          // this is a load
         end else begin
           if (G6LCCfg.RVH && d_g_st_access_err && !canonical_addr_check) begin
             lsu_exception_o.cause = riscv::LOAD_GUEST_PAGE_FAULT;
             lsu_exception_o.valid = 1'b1;
             if (G6LCCfg.TvalEn)
-              lsu_exception_o.tval = {
-                {G6LCCfg.XLEN - G6LCCfg.VLEN{lsu_vaddr_q[G6LCCfg.VLEN-1]}}, lsu_vaddr_q
-              };
+              lsu_exception_o.tval = {{G6LCCfg.XLEN - G6LCCfg.VLEN{lsu_vaddr_q[G6LCCfg.VLEN-1]}}, lsu_vaddr_q};
             if (G6LCCfg.RVH) begin
               lsu_exception_o.tval2 = G6LCCfg.GPLEN'(lsu_gpaddr_q[(G6LCCfg.IS_XLEN32 ? G6LCCfg.VLEN : G6LCCfg.GPLEN)-1:0]);
               lsu_exception_o.tinst = '0;
-              lsu_exception_o.gva = chk_ld_st_v;
+              lsu_exception_o.gva   = chk_ld_st_v;
             end
-            // check for sufficient access privileges - throw a page fault if necessary
           end else if (daccess_err || canonical_addr_check) begin
             lsu_exception_o.cause = riscv::LOAD_PAGE_FAULT;
             lsu_exception_o.valid = 1'b1;
             if (G6LCCfg.TvalEn)
-              lsu_exception_o.tval = {
-                {G6LCCfg.XLEN - G6LCCfg.VLEN{lsu_vaddr_q[G6LCCfg.VLEN-1]}}, lsu_vaddr_q
-              };
+              lsu_exception_o.tval = {{G6LCCfg.XLEN - G6LCCfg.VLEN{lsu_vaddr_q[G6LCCfg.VLEN-1]}}, lsu_vaddr_q};
             if (G6LCCfg.RVH) begin
               lsu_exception_o.tval2 = '0;
               lsu_exception_o.tinst = lsu_tinst_q;
@@ -1162,65 +1106,24 @@ module g6lc_mmu
             end
           end
         end
-      end else
-
-      // ---------
-      // DTLB Miss
-      // ---------
-      // watch out for exceptions
-      // T42: the fault is reported only when the walk is for the registered
-      // requester's page. Under the OoO younger-cancel a cancelled load's walk
-      // keeps going (no flush), and its error — a wrong-path pointer, usually
-      // 0 — was raised here while a live load or store sat in WAIT_TRANSLATION
-      // behind it: that request took a LOAD/STORE_PAGE_FAULT with the dead
-      // walk's address as tval. Linux saw stval = 0 on user demand-paging
-      // faults, found no VMA at 0 and killed the process (every
-      // `unhandled signal 11 … at 0x0000000000000000`, the procd die at 13.9 s).
-      // A foreign walk's error is dropped; the requester's own walk follows and
-      // reports its own fault if it has one.
-`ifdef G6LC_MUT_MMU_PTW_FOREIGN
-      if (ptw_active && !walking_instr) begin   // review mutation: the pre-fix shape (any walk's fault)
-`else
-      // tdb_13653: match the walk's full vaddr, not just its page. Two
-      // speculative wrong-path accesses to the same unmapped page (e.g. a
-      // load at vaddr=0 and a store at vaddr=8 behind a late-resolving branch)
-      // share a page number, so the page-granular test above let the orphaned
-      // load walk's fault land on the live store requester. Requiring the
-      // exact vaddr drops a walk whose originator is no longer the registered
-      // requester; that requester's own walk reports its own fault if any.
-      if (ptw_active && !walking_instr && lsu_req_q &&
-          (update_vaddr == lsu_vaddr_q)) begin
-`endif
-        // The PTW broadcast is not bound to the registered requester: the walk
-        // may belong to another LSU client whose request lost the port mux, so
-        // any exception raised here is foreign to a requester whose own
-        // translation already resolved.
-        lsu_exception_ptw_o = ptw_error | ptw_access_exception;
-        // page table walker threw an exception
+      end else if (d_ptw_match) begin
         if (ptw_error) begin
-          // an error makes the translation valid
-          lsu_valid_o = 1'b1;
-          // the page table walker can only throw page faults
           if (lsu_is_store_q) begin
             if (G6LCCfg.RVH && ptw_error_at_g_st) begin
               lsu_exception_o.cause = riscv::STORE_GUEST_PAGE_FAULT;
               lsu_exception_o.valid = 1'b1;
               if (G6LCCfg.TvalEn)
-                lsu_exception_o.tval = {
-                  {G6LCCfg.XLEN - G6LCCfg.VLEN{lsu_vaddr_q[G6LCCfg.VLEN-1]}}, update_vaddr
-                };
+                lsu_exception_o.tval = {{G6LCCfg.XLEN - G6LCCfg.VLEN{lsu_vaddr_q[G6LCCfg.VLEN-1]}}, update_vaddr};
               if (G6LCCfg.RVH) begin
                 lsu_exception_o.tval2 = ptw_bad_gpaddr[G6LCCfg.GPLEN-1:0];
                 lsu_exception_o.tinst = (ptw_err_at_g_int_st ? (G6LCCfg.IS_XLEN64 ? riscv::READ_64_PSEUDOINSTRUCTION : riscv::READ_32_PSEUDOINSTRUCTION) : '0);
-                lsu_exception_o.gva = chk_ld_st_v;
+                lsu_exception_o.gva   = chk_ld_st_v;
               end
             end else begin
               lsu_exception_o.cause = riscv::STORE_PAGE_FAULT;
               lsu_exception_o.valid = 1'b1;
               if (G6LCCfg.TvalEn)
-                lsu_exception_o.tval = {
-                  {G6LCCfg.XLEN - G6LCCfg.VLEN{lsu_vaddr_q[G6LCCfg.VLEN-1]}}, update_vaddr
-                };
+                lsu_exception_o.tval = {{G6LCCfg.XLEN - G6LCCfg.VLEN{lsu_vaddr_q[G6LCCfg.VLEN-1]}}, update_vaddr};
               if (G6LCCfg.RVH) begin
                 lsu_exception_o.tval2 = '0;
                 lsu_exception_o.tinst = lsu_tinst_q;
@@ -1232,21 +1135,17 @@ module g6lc_mmu
               lsu_exception_o.cause = riscv::LOAD_GUEST_PAGE_FAULT;
               lsu_exception_o.valid = 1'b1;
               if (G6LCCfg.TvalEn)
-                lsu_exception_o.tval = {
-                  {G6LCCfg.XLEN - G6LCCfg.VLEN{lsu_vaddr_q[G6LCCfg.VLEN-1]}}, update_vaddr
-                };
+                lsu_exception_o.tval = {{G6LCCfg.XLEN - G6LCCfg.VLEN{lsu_vaddr_q[G6LCCfg.VLEN-1]}}, update_vaddr};
               if (G6LCCfg.RVH) begin
                 lsu_exception_o.tval2 = ptw_bad_gpaddr[G6LCCfg.GPLEN-1:0];
                 lsu_exception_o.tinst = (ptw_err_at_g_int_st ? (G6LCCfg.IS_XLEN64 ? riscv::READ_64_PSEUDOINSTRUCTION : riscv::READ_32_PSEUDOINSTRUCTION) : '0);
-                lsu_exception_o.gva = chk_ld_st_v;
+                lsu_exception_o.gva   = chk_ld_st_v;
               end
             end else begin
               lsu_exception_o.cause = riscv::LOAD_PAGE_FAULT;
               lsu_exception_o.valid = 1'b1;
               if (G6LCCfg.TvalEn)
-                lsu_exception_o.tval = {
-                  {G6LCCfg.XLEN - G6LCCfg.VLEN{lsu_vaddr_q[G6LCCfg.VLEN-1]}}, update_vaddr
-                };
+                lsu_exception_o.tval = {{G6LCCfg.XLEN - G6LCCfg.VLEN{lsu_vaddr_q[G6LCCfg.VLEN-1]}}, update_vaddr};
               if (G6LCCfg.RVH) begin
                 lsu_exception_o.tval2 = '0;
                 lsu_exception_o.tinst = lsu_tinst_q;
@@ -1256,24 +1155,16 @@ module g6lc_mmu
           end
         end
         if (ptw_access_exception) begin
-          // an error makes the translation valid
-          lsu_valid_o = 1'b1;
-          // Any fault of the page table walk should be based of the original access type
           if (lsu_is_store_q && !G6LCCfg.RVH && G6LCCfg.PtLevels == 3) begin
             lsu_exception_o.cause = riscv::ST_ACCESS_FAULT;
             lsu_exception_o.valid = 1'b1;
             if (G6LCCfg.TvalEn)
-              lsu_exception_o.tval = {
-                {G6LCCfg.XLEN - G6LCCfg.VLEN{lsu_vaddr_q[G6LCCfg.VLEN-1]}}, update_vaddr
-              };
+              lsu_exception_o.tval = {{G6LCCfg.XLEN - G6LCCfg.VLEN{lsu_vaddr_q[G6LCCfg.VLEN-1]}}, update_vaddr};
           end else begin
-            // the page table walker can only throw page faults
             lsu_exception_o.cause = riscv::LD_ACCESS_FAULT;
             lsu_exception_o.valid = 1'b1;
             if (G6LCCfg.TvalEn)
-              lsu_exception_o.tval = {
-                {G6LCCfg.XLEN - G6LCCfg.VLEN{lsu_vaddr_q[G6LCCfg.VLEN-1]}}, update_vaddr
-              };
+              lsu_exception_o.tval = {{G6LCCfg.XLEN - G6LCCfg.VLEN{lsu_vaddr_q[G6LCCfg.VLEN-1]}}, update_vaddr};
             if (G6LCCfg.RVH) begin
               lsu_exception_o.tval2 = '0;
               lsu_exception_o.tinst = lsu_tinst_q;

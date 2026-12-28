@@ -390,77 +390,71 @@ module store_buffer
   // hyp8 S2: removals (commit pop, per-entry cancel verdict, flush) plus the
   // stb_insert writeback are applied here; the arrival capture itself is
   // staged one cycle earlier inside stb_insert.
-  always_comb begin : core_if
-    automatic logic lgcy_flush_keep;
-    automatic logic [DEPTH_SPEC-1:0] cancel_hit;
-    speculative_queue_n = speculative_queue_q;
-    spec_older_n        = spec_older_q;
-    spec_ins_oh         = s2_slot_oh;
-
-    // FSE S4 younger-only cancel: the verdict is a property of the entry,
-    // looked up on its registered trans_id; the arrival is never cancelled
-    // (the push guard tests trans_id_i). G1ah SMT+SS keeps fwd_keep entries.
-    for (int unsigned i = 0; i < DEPTH_SPEC; i++)
-      cancel_hit[i] = spec_valid_q[i] && cancelled_mask_i[speculative_queue_q[i].trans_id];
-    lgcy_flush_keep = flush_i && LEGACY_SMT_KEEP;
-    for (int unsigned i = 0; i < DEPTH_SPEC; i++) begin
-      if (storamic_resync_i) begin
-        spec_remove[i] = spec_valid_q[i];
-      end else if (LEGACY_SMT_KEEP) begin
+  // Parallel per-slot speculative queue & age-matrix next state (H-PT2 — eliminates 16x16 comb loops)
+  assign spec_ins_oh = s2_slot_oh;
+  for (genvar gi = 0; gi < DEPTH_SPEC; gi++) begin : gen_spec_upd
+    wire cancel_hit_gi = spec_valid_q[gi] && cancelled_mask_i[speculative_queue_q[gi].trans_id];
+    if (LEGACY_SMT_KEEP) begin : gen_rm_keep
 `ifdef G6LC_FETCH_B
-        // I13 (B): on flush or cancel keep fwd_keep and the not-cancelled
-        spec_remove[i] = spec_valid_q[i] && cancel_hit[i] && !speculative_queue_q[i].fwd_keep;
+      assign spec_remove[gi] = storamic_resync_i
+          ? spec_valid_q[gi]
+          : (spec_valid_q[gi] && cancel_hit_gi && !speculative_queue_q[gi].fwd_keep);
 `else
-        // A: on flush keep only fwd_keep; on cancel keep fwd_keep and the not-cancelled
-        spec_remove[i] = spec_valid_q[i] && !speculative_queue_q[i].fwd_keep &&
-                         (cancel_hit[i] || flush_i);
+      assign spec_remove[gi] = storamic_resync_i
+          ? spec_valid_q[gi]
+          : (spec_valid_q[gi] && !speculative_queue_q[gi].fwd_keep && (cancel_hit_gi || flush_i));
 `endif
+    end else begin : gen_rm_std
+      assign spec_remove[gi] = spec_valid_q[gi] && (storamic_resync_i || flush_i || cancel_hit_gi);
+    end
+  end
+  assign live_after = spec_valid_q & ~commit_pop_oh & ~spec_remove;
+
+  for (genvar gi = 0; gi < DEPTH_SPEC; gi++) begin : gen_spec_next_slot
+    wire clr_gi = commit_pop_oh[gi] | spec_remove[gi];
+    wire ins_gi = s2_wr_valid & s2_slot_oh[gi];
+    wire keep_set_gi = LEGACY_SMT_KEEP && load_paddr_valid_i &&
+                       (speculative_queue_q[gi].valid && !clr_gi) &&
+                       pa_eq(speculative_queue_q[gi].address, load_paddr_i);
+
+    always_comb begin : p_spec_slot_gi
+      if (ins_gi) begin
+        speculative_queue_n[gi] = s2_entry;
       end else begin
-        // SI / no G1ah: a flush evicts every speculative store; a cancel its tids
-        spec_remove[i] = spec_valid_q[i] && (flush_i || cancel_hit[i]);
+        speculative_queue_n[gi] = speculative_queue_q[gi];
+        if (clr_gi) begin
+          speculative_queue_n[gi].valid    = 1'b0;
+          speculative_queue_n[gi].fwd_keep = 1'b0;
+        end else if (keep_set_gi) begin
+          speculative_queue_n[gi].fwd_keep = 1'b1;
+        end
       end
     end
-    live_after = spec_valid_q & ~commit_pop_oh & ~spec_remove;
 
-    // removals first: valid off, age rows and columns cleared
-    for (int unsigned i = 0; i < DEPTH_SPEC; i++) begin
-      if (commit_pop_oh[i] || spec_remove[i]) begin
-        speculative_queue_n[i].valid = 1'b0;
-        speculative_queue_n[i].fwd_keep = 1'b0;
-`ifndef G6LC_MUT_STQ_FLUSH_WP_Q
-        // Review mutation (A141, the T35 leaf): leave the age bits of a
-        // leaving entry in place; spec_order_cleared must trip.
-        for (int unsigned j = 0; j < DEPTH_SPEC; j++) begin
-          spec_older_n[i][j] = 1'b0;
-          spec_older_n[j][i] = 1'b0;
-        end
+    for (genvar gj = 0; gj < DEPTH_SPEC; gj++) begin : gen_spec_age_ij
+      if (gi == gj) begin : gen_age_diag
+        assign spec_older_n[gi][gj] = (s2_wr_valid & s2_slot_oh[gi])
+            ? (s2_older_col[gi] & live_after[gi])
+            : (
+`ifdef G6LC_MUT_STQ_FLUSH_WP_Q
+               spec_older_q[gi][gj]
+`else
+               (clr_gi ? 1'b0 : spec_older_q[gi][gj])
 `endif
+              );
+      end else begin : gen_age_off
+        wire ins_col = s2_wr_valid & s2_slot_oh[gi];
+        wire ins_row = s2_wr_valid & s2_slot_oh[gj];
+        wire base_ij =
+`ifdef G6LC_MUT_STQ_FLUSH_WP_Q
+            spec_older_q[gi][gj];
+`else
+            (clr_gi | commit_pop_oh[gj] | spec_remove[gj]) ? 1'b0 : spec_older_q[gi][gj];
+`endif
+        assign spec_older_n[gi][gj] = ins_col ? (s2_older_col[gj] & live_after[gj]) :
+                                      (ins_row ? (s2_older_row[gi] & live_after[gi]) : base_ij);
       end
     end
-    // G1ah: a spec store that a live load already forwarded from must drain
-    if (LEGACY_SMT_KEEP && load_paddr_valid_i) begin
-      for (int unsigned i = 0; i < DEPTH_SPEC; i++) begin
-        if (speculative_queue_n[i].valid &&
-            pa_eq(speculative_queue_n[i].address, load_paddr_i)) begin
-          speculative_queue_n[i].fwd_keep = 1'b1;
-        end
-      end
-    end
-    // the S2 insertion: the staged record's payload, age row and column,
-    // masked to the still-live slots (a slot that left while the record
-    // was staged must not keep an age bit — spec_order_cleared).
-    if (s2_wr_valid) begin
-      for (int unsigned i = 0; i < DEPTH_SPEC; i++) begin
-        if (s2_slot_oh[i]) begin
-          speculative_queue_n[i] = s2_entry;
-          for (int unsigned j = 0; j < DEPTH_SPEC; j++) begin
-            spec_older_n[j][i] = s2_older_row[j] && live_after[j];
-            spec_older_n[i][j] = s2_older_col[j] && live_after[j];
-          end
-        end
-      end
-    end
-
   end
 
   // hyp8: speculative occupancy, parameterized over DEPTH_SPEC — this is
@@ -658,12 +652,24 @@ module store_buffer
   assign commit2_tid_in_s1 = G6LCCfg.RVZicclsm &&
       ((s1_v && (s1_tid == commit2_trans_id_i)) ||
        (valid_without_flush_i && (trans_id_i == commit2_trans_id_i)));
+  // OoO admission already requires head2.trans_id == commit2_trans_id_i.
+  // Reuse the parallel candidate matches for its other beat instead of
+  // waiting for head2 payload selection before doing a second CAM lookup.
+  // The in-order path does not require a matching candidate TID.
+  logic second_split;
+`ifdef G6LC_MUT_STQ_ZICCLSM_SINGLE_BEAT
+  assign second_split = 1'b0;
+`else
+  assign second_split = G6LCCfg.OoOEn
+      ? (G6LCCfg.RVZicclsm && |(commit2_tid_match & ~spec_head2_oh))
+      : spec_head2_is_2beat;
+`endif
   // Dual commit needs: the feature on, the single-store ready (which already
   // carries drain head-match + !pend2 + store1 tid presence), the stricter
   // two-slot drain ready, both heads single-beat, a live head2, and — under
   // OoO — head2 to be exactly the second committing tid (the ordered pop).
   assign commit_ready2_o = HypCfg.DualStoreCommit && commit_ready_o &&
-      drain_commit_ready2 && !spec_head_is_2beat && !spec_head2_is_2beat &&
+      drain_commit_ready2 && !spec_head_is_2beat && !second_split &&
       spec_head2_valid &&
       (!G6LCCfg.OoOEn ||
        (commit2_tid_present && !commit2_tid_in_s1 &&
@@ -772,102 +778,64 @@ module store_buffer
   logic [G6LCCfg.XLEN-1:0]       g1ao_hold_data_q;
   logic [(G6LCCfg.XLEN/8)-1:0]   g1ao_hold_be_q, st_fwd_live_be;
 
-  always_comb begin : address_checker
-    // R3a: **stall** on [11:0] always (classic — never miss stack RAW).
-    // load_paddr is vaddr (see load_unit); full-PA-only stall missed stack RAW
-    // when store queue holds paddr form. Forward remains full-PA only.
-    // cont.11 false-alias FDT vs stack is still open (next_tag tag=9).
-    page_offset_matches_now = 1'b0;
-    po_commit_match = 1'b0;
-    po_spec_match   = 1'b0;
-
-    for (int unsigned i = 0; i < DEPTH_COMMIT; i++) begin
-      if (commit_queue_q[i].valid &&
-          (po_eq(commit_queue_q[i].address[11:0], page_offset_i) ||
-           (G6LCCfg.RVZiCboz &&
-            commit_queue_q[i].cbo_op == CBO_ZERO &&
-            ((commit_queue_q[i].address[11:0] >> CBOZ_OFF_W) ==
-             (page_offset_i >> CBOZ_OFF_W))))) begin
-        page_offset_matches_now = 1'b1;
-        po_commit_match = 1'b1;
-        break;
-      end
-    end
-    for (int unsigned i = 0; i < DEPTH_SPEC; i++) begin
-      // Age filter is load-bearing for LIVENESS here, not just for data:
-      // commit is in-order, so an older load that stalls on a YOUNGER store
-      // can never progress -- that store cannot commit until the load retires.
-      if (!spec_stall_futile &&
-          speculative_queue_q[i].valid &&
-          spec_visible(speculative_queue_q[i].trans_id) &&
-          (po_eq(speculative_queue_q[i].address[11:0], page_offset_i) ||
-           (G6LCCfg.RVZiCboz &&
-            speculative_queue_q[i].cbo_op == CBO_ZERO &&
-            ((speculative_queue_q[i].address[11:0] >> CBOZ_OFF_W) ==
-             (page_offset_i >> CBOZ_OFF_W))))) begin
-        page_offset_matches_now = 1'b1;
-        po_spec_match = 1'b1;
-        break;
-      end
-    end
-    // hyp8: the pend record between spec pop and commit-queue push is
-    // already architectural — an unconditional committed-source match
-    // like the queue entries above, never gated by spec_stall_futile.
-    if (commit_push_valid &&
-        (po_eq(commit_push_entry.address[11:0], page_offset_i) ||
-         (G6LCCfg.RVZiCboz &&
-          commit_push_entry.cbo_op == CBO_ZERO &&
-          ((commit_push_entry.address[11:0] >> CBOZ_OFF_W) ==
-           (page_offset_i >> CBOZ_OFF_W))))) begin
-      page_offset_matches_now = 1'b1;
-      po_commit_match = 1'b1;
-    end
-    if (commit_pend2_v &&
-        po_eq(commit_pend2_entry.address[11:0], page_offset_i)) begin
-      page_offset_matches_now = 1'b1;
-      po_commit_match = 1'b1;
-    end
-    // hyp8 DualStoreCommit: the second committed store is architectural the
-    // same way — a load aliasing it must stall/forward, never read stale.
-    // head2 is never a CBO (st_cand[p>=1] excludes CBO ops), so po_eq suffices.
-    if (commit_push2_valid &&
-        po_eq(commit_push2_entry.address[11:0], page_offset_i)) begin
-      page_offset_matches_now = 1'b1;
-      po_commit_match = 1'b1;
-    end
-    if (!spec_stall_futile && valid_without_flush_i && spec_visible(trans_id_i) &&
-        (po_eq(paddr_i[11:0], page_offset_i) ||
-         (G6LCCfg.RVZiCboz && cbo_op_i == CBO_ZERO &&
-          ((paddr_i[11:0] >> CBOZ_OFF_W) == (page_offset_i >> CBOZ_OFF_W))))) begin
-      page_offset_matches_now = 1'b1;
-      po_spec_match = 1'b1;
-    end
-    // hyp8: the staged S1 record occupies a speculative slot already — it
-    // must match the interlock like a queued entry.
-    if (!spec_stall_futile && s1_v && spec_visible(s2_entry.trans_id) &&
-        (po_eq(s2_entry.address[11:0], page_offset_i) ||
-         (G6LCCfg.RVZiCboz && s2_entry.cbo_op == CBO_ZERO &&
-          ((s2_entry.address[11:0] >> CBOZ_OFF_W) == (page_offset_i >> CBOZ_OFF_W))))) begin
-      page_offset_matches_now = 1'b1;
-      po_spec_match = 1'b1;
-    end
-
-    // G1m: interlock only for a live load (load_paddr_valid). Idle/store
-    // heads were matching their own [11:0] and arming sticky.
-    page_offset_matches_o = load_paddr_valid_i &&
-        (page_offset_matches_now ||
-         (page_offset_sticky_po_v_q && po_eq(page_offset_sticky_po_q, page_offset_i)) ||
-         (page_offset_sticky_v_q &&
-          pa_eq(page_offset_sticky_pa_q, load_paddr_i)) ||
-         (LEGACY_SMT_KEEP &&
-          g1ao_hold_v_q && pa_eq(g1ao_hold_pa_q, load_paddr_i)));
-    // The sticky flags re-arm from the live match itself (`page_offset_matches_now`
-    // branch below), so they cannot tell a draining store from this one; the
-    // drain window is bounded by the D$ wbuffer instead: speculative-only means
-    // no committed entry in the lane and nothing left in the wbuffer.
-    page_offset_spec_only_o = load_paddr_valid_i && po_spec_match && !po_commit_match &&
-        dcache_wbuffer_empty_i;
+  // Parallel page-offset match cones with precomputed load_tid_dist & chunked pa_eq (<20 FO4)
+  localparam int unsigned PO_TIDW = G6LCCfg.TRANS_ID_BITS;
+  wire [PO_TIDW-1:0] po_ld_dist = load_trans_id_i - oldest_live_tid_i;
+  logic [DEPTH_COMMIT-1:0] po_cmt_q_vec;
+  logic [DEPTH_SPEC-1:0]   po_spec_q_vec;
+  for (genvar gc = 0; gc < DEPTH_COMMIT; gc++) begin : gen_po_cmt
+    assign po_cmt_q_vec[gc] = commit_queue_q[gc].valid &&
+        (po_eq(commit_queue_q[gc].address[11:0], page_offset_i) ||
+         (G6LCCfg.RVZiCboz && (commit_queue_q[gc].cbo_op == CBO_ZERO) &&
+          ((commit_queue_q[gc].address[11:0] >> CBOZ_OFF_W) == (page_offset_i >> CBOZ_OFF_W))));
   end
+  for (genvar gs = 0; gs < DEPTH_SPEC; gs++) begin : gen_po_spec
+    wire [PO_TIDW-1:0] st_dist_gs = speculative_queue_q[gs].trans_id - oldest_live_tid_i;
+    wire vis_gs    = !G6LCCfg.OoOEn || (st_dist_gs < po_ld_dist);
+    wire po_hit_gs = po_eq(speculative_queue_q[gs].address[11:0], page_offset_i) ||
+                     (G6LCCfg.RVZiCboz && (speculative_queue_q[gs].cbo_op == CBO_ZERO) &&
+                      ((speculative_queue_q[gs].address[11:0] >> CBOZ_OFF_W) == (page_offset_i >> CBOZ_OFF_W)));
+    assign po_spec_q_vec[gs] = (speculative_queue_q[gs].valid & po_hit_gs) & vis_gs;
+  end
+
+  wire po_cmt_push1 = commit_push_valid &&
+      (po_eq(commit_push_entry.address[11:0], page_offset_i) ||
+       (G6LCCfg.RVZiCboz && (commit_push_entry.cbo_op == CBO_ZERO) &&
+        ((commit_push_entry.address[11:0] >> CBOZ_OFF_W) == (page_offset_i >> CBOZ_OFF_W))));
+  wire po_cmt_pend2 = commit_pend2_v    && po_eq(commit_pend2_entry.address[11:0], page_offset_i);
+  wire po_cmt_push2 = commit_push2_valid && po_eq(commit_push2_entry.address[11:0], page_offset_i);
+
+  wire [PO_TIDW-1:0] in_dist_po = trans_id_i - oldest_live_tid_i;
+  wire [PO_TIDW-1:0] s1_dist_po = s2_entry.trans_id - oldest_live_tid_i;
+  wire po_spec_in = (valid_without_flush_i &&
+      (po_eq(paddr_i[11:0], page_offset_i) ||
+       (G6LCCfg.RVZiCboz && (cbo_op_i == CBO_ZERO) &&
+        ((paddr_i[11:0] >> CBOZ_OFF_W) == (page_offset_i >> CBOZ_OFF_W))))) &&
+      (!G6LCCfg.OoOEn || (in_dist_po < po_ld_dist));
+  wire po_spec_s1 = (s1_v &&
+      (po_eq(s2_entry.address[11:0], page_offset_i) ||
+       (G6LCCfg.RVZiCboz && (s2_entry.cbo_op == CBO_ZERO) &&
+        ((s2_entry.address[11:0] >> CBOZ_OFF_W) == (page_offset_i >> CBOZ_OFF_W))))) &&
+      (!G6LCCfg.OoOEn || (s1_dist_po < po_ld_dist));
+
+  assign po_commit_match         = (|po_cmt_q_vec) | (po_cmt_push1 | po_cmt_pend2 | po_cmt_push2);
+  assign po_spec_match           = !spec_stall_futile && ((|po_spec_q_vec) | (po_spec_in | po_spec_s1));
+  assign page_offset_matches_now = po_commit_match | po_spec_match;
+
+  wire [63:0] stky_pa_p = 64'(page_offset_sticky_pa_q[G6LCCfg.PLEN-1:LANE_W]);
+  wire [63:0] hold_pa_p = 64'(g1ao_hold_pa_q[G6LCCfg.PLEN-1:LANE_W]);
+  wire [63:0] ld_pa_p   = 64'(load_paddr_i[G6LCCfg.PLEN-1:LANE_W]);
+  wire stky_pa_eq = ((stky_pa_p[15:0]  == ld_pa_p[15:0])  & (stky_pa_p[31:16] == ld_pa_p[31:16])) &
+                    ((stky_pa_p[47:32] == ld_pa_p[47:32]) & (stky_pa_p[63:48] == ld_pa_p[63:48]));
+  wire hold_pa_eq = ((hold_pa_p[15:0]  == ld_pa_p[15:0])  & (hold_pa_p[31:16] == ld_pa_p[31:16])) &
+                    ((hold_pa_p[47:32] == ld_pa_p[47:32]) & (hold_pa_p[63:48] == ld_pa_p[63:48]));
+  wire po_sticky_hit = (page_offset_sticky_po_v_q && po_eq(page_offset_sticky_po_q, page_offset_i)) ||
+                       (page_offset_sticky_v_q && stky_pa_eq) ||
+                       (LEGACY_SMT_KEEP && g1ao_hold_v_q && hold_pa_eq);
+
+  assign page_offset_matches_o   = load_paddr_valid_i && (page_offset_matches_now | po_sticky_hit);
+  assign page_offset_spec_only_o = load_paddr_valid_i && po_spec_match && !po_commit_match &&
+                                   dcache_wbuffer_empty_i;
 
   // ------------------ Forward path ------------------
   // hyp8: StoreFwdCycles==3 — the staged F1-F3 pipeline answers fwd_req_i;

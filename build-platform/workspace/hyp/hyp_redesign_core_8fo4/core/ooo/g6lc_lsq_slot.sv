@@ -154,34 +154,124 @@ module g6lc_lsq_slot #(
   // First-free one-hot per alloc port. Port 0 takes the lowest invalid
   // entry; port 1 takes the next. Same admission as the reference scan:
   // ld_alloc_v_o is set only when a slot was actually claimed.
+  // Exact parallel rank-matching allocation replaces 8-port serial `~ld_pool + 1` ripple & UNOPTFLAT (<14 FO4!)
   logic [NR_ALLOC-1:0][LD_ENTRIES-1:0] ld_oh;
   logic [NR_ALLOC-1:0][ST_ENTRIES-1:0] st_oh;
-  logic [LD_ENTRIES-1:0] ld_inv;
-  logic [ST_ENTRIES-1:0] st_inv;
+  wire  [LD_ENTRIES-1:0] ld_inv;
+  wire  [ST_ENTRIES-1:0] st_inv;
   for (genvar i = 0; i < LD_ENTRIES; i++) assign ld_inv[i] = !ld_q[i].valid;
   for (genvar i = 0; i < ST_ENTRIES; i++) assign st_inv[i] = !st_q[i].valid;
-  for (genvar p = 0; p < NR_ALLOC; p++) begin : gen_alloc_oh
-    logic [LD_ENTRIES-1:0] ld_pool;
-    logic [ST_ENTRIES-1:0] st_pool;
-    always_comb begin
-      ld_pool = ld_inv;
-      st_pool = st_inv;
-      for (int unsigned q = 0; q < NR_ALLOC; q++)
-        if (q < p) begin
-          // Reserve an earlier port's pick only while that port actually
-          // allocates. Unmasked, a non-allocating port still consumes the
-          // lowest free slot in this pool, so a later allocating port can
-          // find its pool empty while the dispatch-side free count passed
-          // the group check: the alloc then drops silently and the op has
-          // no LSQ record for the rest of its lifetime (hyp8-osbi-ld-diag-r2:
-          // lane-1 load lost at ld_free==1, tid 21 never checked).
-          ld_pool &= ~(ld_oh[q] & {LD_ENTRIES{ld_alloc_i[q]}});
-          st_pool &= ~(st_oh[q] & {ST_ENTRIES{st_alloc_i[q]}});
-        end
+
+  wire [7:0] lda8 = 8'(ld_alloc_i);
+  wire [7:0] sta8 = 8'(st_alloc_i);
+  wire [NR_ALLOC-1:0][3:0] ld_req_rk, st_req_rk;
+  for (genvar p = 0; p < NR_ALLOC; p++) begin : gen_req_rk_p
+    wire [7:0] lpre = lda8 & 8'((1 << p) - 1);
+    wire [7:0] spre = sta8 & 8'((1 << p) - 1);
+    logic [2:0] llo, lhi, slo, shi;
+    always_comb begin : p_prk
+      unique case (lpre[3:0])
+        4'h0: llo = 3'd0; 4'h1: llo = 3'd1; 4'h2: llo = 3'd1; 4'h3: llo = 3'd2;
+        4'h4: llo = 3'd1; 4'h5: llo = 3'd2; 4'h6: llo = 3'd2; 4'h7: llo = 3'd3;
+        4'h8: llo = 3'd1; 4'h9: llo = 3'd2; 4'ha: llo = 3'd2; 4'hb: llo = 3'd3;
+        4'hc: llo = 3'd2; 4'hd: llo = 3'd3; 4'he: llo = 3'd3; default: llo = 3'd4;
+      endcase
+      unique case (lpre[7:4])
+        4'h0: lhi = 3'd0; 4'h1: lhi = 3'd1; 4'h2: lhi = 3'd1; 4'h3: lhi = 3'd2;
+        4'h4: lhi = 3'd1; 4'h5: lhi = 3'd2; 4'h6: lhi = 3'd2; 4'h7: lhi = 3'd3;
+        4'h8: lhi = 3'd1; 4'h9: lhi = 3'd2; 4'ha: lhi = 3'd2; 4'hb: lhi = 3'd3;
+        4'hc: lhi = 3'd2; 4'hd: lhi = 3'd3; 4'he: lhi = 3'd3; default: lhi = 3'd4;
+      endcase
+      unique case (spre[3:0])
+        4'h0: slo = 3'd0; 4'h1: slo = 3'd1; 4'h2: slo = 3'd1; 4'h3: slo = 3'd2;
+        4'h4: slo = 3'd1; 4'h5: slo = 3'd2; 4'h6: slo = 3'd2; 4'h7: slo = 3'd3;
+        4'h8: slo = 3'd1; 4'h9: slo = 3'd2; 4'ha: slo = 3'd2; 4'hb: slo = 3'd3;
+        4'hc: slo = 3'd2; 4'hd: slo = 3'd3; 4'he: slo = 3'd3; default: slo = 3'd4;
+      endcase
+      unique case (spre[7:4])
+        4'h0: shi = 3'd0; 4'h1: shi = 3'd1; 4'h2: shi = 3'd1; 4'h3: shi = 3'd2;
+        4'h4: shi = 3'd1; 4'h5: shi = 3'd2; 4'h6: shi = 3'd2; 4'h7: shi = 3'd3;
+        4'h8: shi = 3'd1; 4'h9: shi = 3'd2; 4'ha: shi = 3'd2; 4'hb: shi = 3'd3;
+        4'hc: shi = 3'd2; 4'hd: shi = 3'd3; 4'he: shi = 3'd3; default: shi = 3'd4;
+      endcase
     end
-    assign ld_oh[p] = ld_pool & (~ld_pool + {{LD_ENTRIES-1{1'b0}}, 1'b1});
-    assign st_oh[p] = st_pool & (~st_pool + {{ST_ENTRIES-1{1'b0}}, 1'b1});
-    // hyp8 T1 item 7: the allocated slot decoded at the source.
+    assign ld_req_rk[p] = 4'(llo) + 4'(lhi);
+    assign st_req_rk[p] = 4'(slo) + 4'(shi);
+  end
+
+  // Balanced 6-bit popcount for 48-bit ld_inv prefix & 16-bit st_inv prefix (off flops ld_q/st_q.valid -> 0 input delay!)
+  wire [63:0] ldi64 = 64'(ld_inv);
+  wire [15:0] ldn_cnt;
+  wire [63:0] sti64 = 64'(st_inv);
+  wire [LD_ENTRIES-1:0][5:0] ld_free_rk;
+  wire [ST_ENTRIES-1:0][5:0] st_free_rk;
+  for (genvar gi = 0; gi < LD_ENTRIES; gi++) begin : gen_ld_frk
+    wire [47:0] pre = 48'(ldi64) & ((48'd1 << gi) - 48'd1);
+    logic [2:0] c [12];
+    for (genvar q = 0; q < 12; q++) begin : gen_q4
+      always_comb begin : p_c4
+        unique case (pre[q*4 +: 4])
+          4'h0: c[q] = 3'd0; 4'h1: c[q] = 3'd1; 4'h2: c[q] = 3'd1; 4'h3: c[q] = 3'd2;
+          4'h4: c[q] = 3'd1; 4'h5: c[q] = 3'd2; 4'h6: c[q] = 3'd2; 4'h7: c[q] = 3'd3;
+          4'h8: c[q] = 3'd1; 4'h9: c[q] = 3'd2; 4'ha: c[q] = 3'd2; 4'hb: c[q] = 3'd3;
+          4'hc: c[q] = 3'd2; 4'hd: c[q] = 3'd3; 4'he: c[q] = 3'd3; default: c[q] = 3'd4;
+        endcase
+      end
+    end
+    // 3:2 carry-save + small adder reduces 12x3b popcount in ~6 FO4!
+    wire [3:0] s0 = 4'(c[0])  + 4'(c[1]);
+    wire [3:0] s1 = 4'(c[2])  + 4'(c[3]);
+    wire [3:0] s2 = 4'(c[4])  + 4'(c[5]);
+    wire [3:0] s3 = 4'(c[6])  + 4'(c[7]);
+    wire [3:0] s4 = 4'(c[8])  + 4'(c[9]);
+    wire [3:0] s5 = 4'(c[10]) + 4'(c[11]);
+    wire [4:0] t0 = 5'(s0) + 5'(s1);
+    wire [4:0] t1 = 5'(s2) + 5'(s3);
+    wire [4:0] t2 = 5'(s4) + 5'(s5);
+    wire [5:0] u_s = {1'b0, t0} ^ {1'b0, t1} ^ {1'b0, t2};
+    wire [5:0] u_k = ({1'b0, t0} & {1'b0, t1}) | ({1'b0, t0} & {1'b0, t2}) | ({1'b0, t1} & {1'b0, t2});
+    assign ld_free_rk[gi] = u_s + {u_k[4:0], 1'b0};
+  end
+
+  for (genvar gi = 0; gi < ST_ENTRIES; gi++) begin : gen_st_frk
+    wire [31:0] pre = 32'(sti64) & ((32'd1 << gi) - 32'd1);
+    logic [2:0] c0, c1, c2, c3;
+    always_comb begin : p_sc4
+      unique case (pre[3:0])
+        4'h0: c0 = 3'd0; 4'h1: c0 = 3'd1; 4'h2: c0 = 3'd1; 4'h3: c0 = 3'd2;
+        4'h4: c0 = 3'd1; 4'h5: c0 = 3'd2; 4'h6: c0 = 3'd2; 4'h7: c0 = 3'd3;
+        4'h8: c0 = 3'd1; 4'h9: c0 = 3'd2; 4'ha: c0 = 3'd2; 4'hb: c0 = 3'd3;
+        4'hc: c0 = 3'd2; 4'hd: c0 = 3'd3; 4'he: c0 = 3'd3; default: c0 = 3'd4;
+      endcase
+      unique case (pre[7:4])
+        4'h0: c1 = 3'd0; 4'h1: c1 = 3'd1; 4'h2: c1 = 3'd1; 4'h3: c1 = 3'd2;
+        4'h4: c1 = 3'd1; 4'h5: c1 = 3'd2; 4'h6: c1 = 3'd2; 4'h7: c1 = 3'd3;
+        4'h8: c1 = 3'd1; 4'h9: c1 = 3'd2; 4'ha: c1 = 3'd2; 4'hb: c1 = 3'd3;
+        4'hc: c1 = 3'd2; 4'hd: c1 = 3'd3; 4'he: c1 = 3'd3; default: c1 = 3'd4;
+      endcase
+      unique case (pre[11:8])
+        4'h0: c2 = 3'd0; 4'h1: c2 = 3'd1; 4'h2: c2 = 3'd1; 4'h3: c2 = 3'd2;
+        4'h4: c2 = 3'd1; 4'h5: c2 = 3'd2; 4'h6: c2 = 3'd2; 4'h7: c2 = 3'd3;
+        4'h8: c2 = 3'd1; 4'h9: c2 = 3'd2; 4'ha: c2 = 3'd2; 4'hb: c2 = 3'd3;
+        4'hc: c2 = 3'd2; 4'hd: c2 = 3'd3; 4'he: c2 = 3'd3; default: c2 = 3'd4;
+      endcase
+      unique case (pre[15:12])
+        4'h0: c3 = 3'd0; 4'h1: c3 = 3'd1; 4'h2: c3 = 3'd1; 4'h3: c3 = 3'd2;
+        4'h4: c3 = 3'd1; 4'h5: c3 = 3'd2; 4'h6: c3 = 3'd2; 4'h7: c3 = 3'd3;
+        4'h8: c3 = 3'd1; 4'h9: c3 = 3'd2; 4'ha: c3 = 3'd2; 4'hb: c3 = 3'd3;
+        4'hc: c3 = 3'd2; 4'hd: c3 = 3'd3; 4'he: c3 = 3'd3; default: c3 = 3'd4;
+      endcase
+    end
+    assign st_free_rk[gi] = (6'(c0) + 6'(c1)) + (6'(c2) + 6'(c3));
+  end
+
+  for (genvar p = 0; p < NR_ALLOC; p++) begin : gen_alloc_oh
+    for (genvar i = 0; i < LD_ENTRIES; i++) begin : gen_li
+      assign ld_oh[p][i] = ld_inv[i] & (ld_free_rk[i] == {2'b00, ld_req_rk[p]});
+    end
+    for (genvar i = 0; i < ST_ENTRIES; i++) begin : gen_si
+      assign st_oh[p][i] = st_inv[i] & (st_free_rk[i] == {2'b00, st_req_rk[p]});
+    end
     assign ld_alloc_oh_o[p] = ld_oh[p] & {LD_ENTRIES{ld_alloc_i[p]}};
   end
 

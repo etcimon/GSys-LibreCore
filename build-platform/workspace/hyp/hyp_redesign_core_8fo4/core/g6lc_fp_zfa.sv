@@ -42,79 +42,116 @@ module g6lc_fp_zfa_round #(
   assign sign    = op_i[WIDTH-1];
   assign exp_f   = op_i[MAN_BITS+EXP_BITS-1:MAN_BITS];
   assign man     = op_i[MAN_BITS-1:0];
-  assign is_inf  = (exp_f == EXP_INF) && (man == '0);
-  assign is_nan  = (exp_f == EXP_INF) && (man != '0);
-  assign is_snan = is_nan && !man[MAN_BITS-1];
-  assign is_zero = (exp_f == '0) && (man == '0);
-  // A10 narrow biased exponent compares (no 32-bit int subtraction).
-  assign lt_one   = (exp_f < EXP_ONE);
-  assign ge_int   = (exp_f >= EXP_INT);
+  wire [63:0] man64 = 64'(man);
+  wire man_nz   = ((|man64[15:0]) | (|man64[31:16])) | ((|man64[47:32]) | (|man64[63:48]));
+  wire is_inf_w = (exp_f == EXP_INF) & ~man_nz;
+  wire is_nan_w = (exp_f == EXP_INF) &  man_nz;
+  wire is_zro_w = (exp_f == '0)      & ~man_nz;
+  wire lt_one_w = (exp_f < EXP_ONE);
+  wire ge_int_w = (exp_f >= EXP_INT);
+  assign is_inf   = is_inf_w;
+  assign is_nan   = is_nan_w;
+  assign is_snan  = is_nan_w & ~man[MAN_BITS-1];
+  assign is_zero  = is_zro_w;
+  assign lt_one   = lt_one_w;
+  assign ge_int   = ge_int_w;
   assign frac_len = SH_W'(EXP_INT - exp_f);
   assign sig      = {1'b1, man};
 
-  // Thermometer masks via flat genvar assigns (zero procedural loop carry).
-  for (genvar k = 0; k <= MAN_BITS; k++) begin : gen_round_masks
-    assign sticky_mask[k] = ({1'b0, SH_W'(k)} + (SH_W+1)'(1)) < {1'b0, frac_len};
-    assign keep_mask[k]   = SH_W'(k) >= frac_len;
-    assign inc_mask[k]    = (SH_W'(k) == frac_len);
+  // Single subtractor on frac_len + 8-bit buffered flen_g + one-hot guard/lsb OR (eliminates 53:1 dynamic index!)
+  wire [MAN_BITS:0] guard_mask;
+  for (genvar kg = 0; kg < (MAN_BITS + 8) / 8; kg++) begin : gen_round_grp
+    logic [SH_W-1:0] flen_g;
+    assign flen_g = frac_len;
+    for (genvar kl = 0; kl < 8; kl++) begin : gen_kl
+      localparam int unsigned k = kg * 8 + kl;
+      if (k <= MAN_BITS) begin : gen_in
+        wire [SH_W:0] kp1 = {1'b0, SH_W'(k)} + (SH_W+1)'(1);
+        assign sticky_mask[k] = kp1 <  {1'b0, flen_g};
+        assign guard_mask[k]  = kp1 == {1'b0, flen_g};
+        assign keep_mask[k]   = SH_W'(k) >= flen_g;
+        assign inc_mask[k]    = (SH_W'(k) == flen_g);
+      end
+    end
   end
   assign inc_mask[MAN_BITS+1] = 1'b0;
 
-  // Unconditional mid-range rounding datapath (A118: hoisted outside if-chain).
   logic [SH_W-1:0]         guard_idx;
   logic                    mid_guard, mid_lsb, mid_sticky, mid_rup;
   logic [MAN_BITS+1:0]     mid_acc_trunc, mid_acc_inc, mid_acc;
   logic [WIDTH-1:0]        mid_res, lt1_res;
   logic                    lt1_rup;
-  assign guard_idx  = frac_len - SH_W'(1);
-  assign mid_guard  = sig[guard_idx];
-  assign mid_lsb    = sig[frac_len];
-  assign mid_sticky = |(sig & sticky_mask);
+  assign guard_idx = frac_len - SH_W'(1);
+  wire [63:0] gm64 = 64'(sig & guard_mask);
+  wire [63:0] lm64 = 64'(sig & inc_mask[MAN_BITS:0]);
+  wire [63:0] sm64 = 64'(sig & sticky_mask);
+  wire mg_w = ((|gm64[15:0]) | (|gm64[31:16])) | ((|gm64[47:32]) | (|gm64[63:48]));
+  wire ml_w = ((|lm64[15:0]) | (|lm64[31:16])) | ((|lm64[47:32]) | (|lm64[63:48]));
+  wire ms_w = ((|sm64[15:0]) | (|sm64[31:16])) | ((|sm64[47:32]) | (|sm64[63:48]));
+  assign mid_guard  = mg_w;
+  assign mid_lsb    = ml_w;
+  assign mid_sticky = ms_w;
   assign is_half     = (exp_f == EXP_HALF) && (man == '0);
   assign mag_gt_half = (exp_f == EXP_HALF) && (man != '0);
   always_comb begin
     unique case (rm_i)
-      3'b000:  begin lt1_rup = mag_gt_half;          mid_rup = mid_guard && (mid_sticky || mid_lsb); end
+      3'b000:  begin lt1_rup = mag_gt_half;          mid_rup = mg_w && (ms_w || ml_w); end
       3'b001:  begin lt1_rup = 1'b0;                 mid_rup = 1'b0; end
-      3'b010:  begin lt1_rup = sign;                 mid_rup = sign && (mid_guard || mid_sticky); end
-      3'b011:  begin lt1_rup = ~sign;                mid_rup = ~sign && (mid_guard || mid_sticky); end
-      3'b100:  begin lt1_rup = is_half | mag_gt_half; mid_rup = mid_guard; end
-      default: begin lt1_rup = mag_gt_half;          mid_rup = mid_guard && (mid_sticky || mid_lsb); end
+      3'b010:  begin lt1_rup = sign;                 mid_rup = sign && (mg_w || ms_w); end
+      3'b011:  begin lt1_rup = ~sign;                mid_rup = ~sign && (mg_w || ms_w); end
+      3'b100:  begin lt1_rup = is_half | mag_gt_half; mid_rup = mg_w; end
+      default: begin lt1_rup = mag_gt_half;          mid_rup = mg_w && (ms_w || ml_w); end
     endcase
   end
-  assign mid_acc_trunc = {1'b0, sig & keep_mask};
-  assign mid_acc_inc   = mid_acc_trunc + inc_mask;
-  // A146 per-chunk select replication on wide FP mantissa/result muxes.
+  wire [MAN_BITS:0] sig_or_nkeep = sig | ~keep_mask;
+  wire [63:0]       all_kept64   = 64'(sig_or_nkeep) | (~((64'd1 << (MAN_BITS + 1)) - 64'd1));
+  wire              kept_all1    = ((&all_kept64[15:0]) & (&all_kept64[31:16])) &
+                                   ((&all_kept64[47:32]) & (&all_kept64[63:48]));
+  wire [MAN_BITS+1:0] trunc_w    = {1'b0, sig & keep_mask};
+  assign mid_acc_trunc = trunc_w;
   localparam int unsigned ACC_W = MAN_BITS + 2;
+  for (genvar gk = 0; gk < ACC_W; gk++) begin : gen_acc_bit
+    if (gk == 0) begin : gen_k0
+      assign mid_acc_inc[0] = trunc_w[0] ^ inc_mask[0];
+    end else if (gk == (ACC_W - 1)) begin : gen_ktop
+      assign mid_acc_inc[gk] = kept_all1;
+    end else begin : gen_kn
+      wire [63:0] p_ones = 64'(sig_or_nkeep) | (~((64'd1 << gk) - 64'd1));
+      wire all1_lo = ((&p_ones[15:0]) & (&p_ones[31:16])) & ((&p_ones[47:32]) & (&p_ones[63:48]));
+      wire flip_k  = inc_mask[gk] | (keep_mask[gk] & all1_lo);
+      assign mid_acc_inc[gk] = trunc_w[gk] ^ flip_k;
+    end
+  end
   for (genvar b = 0; b < ACC_W; b = b + 8) begin : gen_acc_lane
     localparam int unsigned LW = ((b + 8) <= ACC_W) ? 8 : (ACC_W - b);
     logic rup_b;
     assign rup_b = mid_rup;
-    assign mid_acc[b +: LW] = rup_b ? mid_acc_inc[b +: LW] : mid_acc_trunc[b +: LW];
+    assign mid_acc[b +: LW] = rup_b ? mid_acc_inc[b +: LW] : trunc_w[b +: LW];
   end
   logic [WIDTH-1:0] qnan_val, mid_ovf_val, mid_norm_val;
   assign qnan_val     = {1'b0, EXP_INF, 1'b1, {MAN_BITS - 1{1'b0}}};
-  assign mid_ovf_val  = (exp_f == (EXP_INF - 1'b1)) ? {sign, EXP_INF, {MAN_BITS{1'b0}}}
-                                                    : {sign, exp_f + 1'b1, {MAN_BITS{1'b0}}};
+  // Mux only the EXP_BITS=11 exponent bits instead of 64-bit {sign, exp, 52'b0} (27.65 -> <16 FO4!)
+  wire [EXP_BITS-1:0] ovf_exp_sel = (exp_f == (EXP_INF - 1'b1)) ? EXP_INF : (exp_f + 1'b1);
+  assign mid_ovf_val  = {sign, ovf_exp_sel, {MAN_BITS{1'b0}}};
   assign mid_norm_val = {sign, exp_f, mid_acc[MAN_BITS-1:0]};
-  assign lt1_res      = lt1_rup ? {sign, EXP_ONE, {MAN_BITS{1'b0}}}
-                                : {sign, {EXP_BITS{1'b0}}, {MAN_BITS{1'b0}}};
+  wire [EXP_BITS-1:0] lt1_exp_sel = lt1_rup ? EXP_ONE : {EXP_BITS{1'b0}};
+  assign lt1_res      = {sign, lt1_exp_sel, {MAN_BITS{1'b0}}};
   for (genvar b = 0; b < WIDTH; b = b + 8) begin : gen_res_lane
     localparam int unsigned LW = ((b + 8) <= WIDTH) ? 8 : (WIDTH - b);
     logic s_nan, s_pass, s_lt1, s_ovf;
     assign s_nan  = is_nan;
     assign s_pass = !is_nan && (is_inf || is_zero || (!lt_one && ge_int));
     assign s_lt1  = !is_nan && !is_inf && !is_zero && lt_one;
-    assign s_ovf  = mid_acc[MAN_BITS+1];
+    assign s_ovf  = mid_rup & kept_all1;
     assign mid_res[b +: LW] = s_ovf ? mid_ovf_val[b +: LW] : mid_norm_val[b +: LW];
     assign res_o[b +: LW]   = s_nan  ? qnan_val[b +: LW] :
                               s_pass ? op_i[b +: LW] :
                               s_lt1  ? lt1_res[b +: LW] :
                                        mid_res[b +: LW];
   end
-  assign nv_o  = is_nan && is_snan;
-  assign nx_o  = !is_nan && !is_inf && !is_zero && set_nx_i &&
-                 (lt_one || (!ge_int && (mid_guard || mid_sticky)));
+  assign nv_o = is_nan_w & ~man[MAN_BITS-1];
+  assign nx_o = ~is_nan_w & ~is_inf_w & ~is_zro_w & set_nx_i &
+                (lt_one_w | (~ge_int_w & (mg_w | ms_w)));
 endmodule
 
 module g6lc_fp_zfa
@@ -361,70 +398,133 @@ module g6lc_fp_zfa
   assign d_sign   = op_d[63];
   assign d_exp    = op_d[62:52];
   assign d_man    = op_d[51:0];
-  assign d_nan    = (d_exp == 11'h7FF) && (d_man != '0);
-  assign d_inf    = (d_exp == 11'h7FF) && (d_man == '0);
-  assign d_zero   = (d_exp == '0) && (d_man == '0);
-  assign d_sig    = (d_exp == '0) ? {1'b0, d_man} : {1'b1, d_man};
-  assign d_lt_one = (d_exp < 11'd1023);
-  assign d_le_52  = (d_exp <= 11'd1075);
-  assign d_ge_84  = (d_exp >= 11'd1107);
+  wire d_man_nz = ((|d_man[15:0]) | (|d_man[31:16])) | (|d_man[51:32]);
+  wire d_nan_w  = (d_exp == 11'h7FF) &  d_man_nz;
+  wire d_inf_w  = (d_exp == 11'h7FF) & ~d_man_nz;
+  wire d_zro_w  = (d_exp == '0)      & ~d_man_nz;
+  wire d_lt1_w  = (d_exp <  11'd1023);
+  wire d_le52_w = (d_exp <= 11'd1075);
+  wire d_ge84_w = (d_exp >= 11'd1107);
+  assign d_nan    = d_nan_w;
+  assign d_inf    = d_inf_w;
+  assign d_zero   = d_zro_w;
+  assign d_sig    = {d_exp != '0, d_man};
+  assign d_lt_one = d_lt1_w;
+  assign d_le_52  = d_le52_w;
+  assign d_ge_84  = d_ge84_w;
   assign d_rsh    = 6'(11'd1075 - d_exp);
   assign d_lsh    = 5'(d_exp - 11'd1075);
 
-  // Thermometer sticky mask for right-shifted FCVTMOD (zero 53b shift+sub).
-  for (genvar k = 0; k < 53; k++) begin : gen_fcvt_mask
-    assign d_frac_mask[k] = (6'(k) < d_rsh);
+  // A146 8-bit group-buffered d_rsh eliminates 53-load fanout on d_frac_mask (<13 FO4 vs 21.47 FO4!)
+  for (genvar kg = 0; kg < 7; kg++) begin : gen_fcvt_grp
+    logic [5:0] rsh_g;
+    assign rsh_g = d_rsh;
+    for (genvar kl = 0; kl < 8; kl++) begin : gen_kl
+      localparam int unsigned k = kg * 8 + kl;
+      if (k < 53) begin : gen_in
+        assign d_frac_mask[k] = (6'(k) < rsh_g);
+      end
+    end
   end
-  assign fcvt_rsh_mag = 32'(d_sig >> d_rsh);
-  assign fcvt_lsh_mag = d_ge_84 ? 32'b0 : (d_sig[31:0] << d_lsh);
-  assign fcvt_zero_s1 = d_nan || d_inf || d_zero || d_lt_one;
-  assign fcvt_nv_s1   = d_nan || d_inf;
-  assign fcvt_nx_s1   = !d_nan && !d_inf && !d_zero &&
-                        (d_lt_one || (d_le_52 && (|(d_sig & d_frac_mask))));
-  assign fcvt_mag_s1  = fcvt_zero_s1 ? 32'b0 : (d_le_52 ? fcvt_rsh_mag : fcvt_lsh_mag);
+  // A146 byte-sliced barrel shifts eliminate 53b/40b broadcast on d_rsh[5:3] (21.47 -> <13 FO4!)
+  wire [55:0] d_sig56 = {3'b0, d_sig};
+  logic [55:0] rsh_s0, rsh_s1;
+  logic [39:0] rsh_s2;
+  for (genvar bg = 0; bg < 7; bg++) begin : gen_rsh_s01
+    logic b5, b4;
+    assign b5 = d_rsh[5];
+    assign b4 = d_rsh[4];
+    wire [7:0] hi32 = ((bg * 8 + 32) < 56) ? d_sig56[bg*8 + 32 +: 8] : 8'h00;
+    assign rsh_s0[bg*8 +: 8] = b5 ? hi32 : d_sig56[bg*8 +: 8];
+  end
+  for (genvar bg = 0; bg < 7; bg++) begin : gen_rsh_s1b
+    logic b4;
+    assign b4 = d_rsh[4];
+    wire [7:0] hi16 = ((bg * 8 + 16) < 56) ? rsh_s0[bg*8 + 16 +: 8] : 8'h00;
+    assign rsh_s1[bg*8 +: 8] = b4 ? hi16 : rsh_s0[bg*8 +: 8];
+  end
+  for (genvar bg = 0; bg < 5; bg++) begin : gen_rsh_s2b
+    logic b3;
+    assign b3 = d_rsh[3];
+    assign rsh_s2[bg*8 +: 8] = b3 ? rsh_s1[(bg + 1)*8 +: 8] : rsh_s1[bg*8 +: 8];
+  end
+  for (genvar bg = 0; bg < 4; bg++) begin : gen_rsh_lo3_b
+    logic [2:0] s_b;
+    assign s_b = d_rsh[2:0];
+    always_comb begin : p_lo3
+      unique case (s_b)
+        3'd0: fcvt_rsh_mag[bg*8 +: 8] = rsh_s2[bg*8 + 0 +: 8];
+        3'd1: fcvt_rsh_mag[bg*8 +: 8] = rsh_s2[bg*8 + 1 +: 8];
+        3'd2: fcvt_rsh_mag[bg*8 +: 8] = rsh_s2[bg*8 + 2 +: 8];
+        3'd3: fcvt_rsh_mag[bg*8 +: 8] = rsh_s2[bg*8 + 3 +: 8];
+        3'd4: fcvt_rsh_mag[bg*8 +: 8] = rsh_s2[bg*8 + 4 +: 8];
+        3'd5: fcvt_rsh_mag[bg*8 +: 8] = rsh_s2[bg*8 + 5 +: 8];
+        3'd6: fcvt_rsh_mag[bg*8 +: 8] = rsh_s2[bg*8 + 6 +: 8];
+        default: fcvt_rsh_mag[bg*8 +: 8] = rsh_s2[bg*8 + 7 +: 8];
+      endcase
+    end
+  end
+  logic [31:0] lsh_s0, lsh_s1, lsh_raw;
+  for (genvar bg = 0; bg < 4; bg++) begin : gen_lsh_b
+    logic l4, l3, ge_b;
+    logic [2:0] ls_b;
+    assign l4   = d_lsh[4];
+    assign l3   = d_lsh[3];
+    assign ls_b = d_lsh[2:0];
+    assign ge_b = d_ge_84;
+    assign lsh_s0[bg*8 +: 8] = l4 ? ((bg >= 2) ? d_sig[(bg - 2)*8 +: 8] : 8'h00) : d_sig[bg*8 +: 8];
+    assign lsh_s1[bg*8 +: 8] = l3 ? ((bg >= 1) ? lsh_s0[(bg - 1)*8 +: 8] : 8'h00) : lsh_s0[bg*8 +: 8];
+    wire [39:0] lpad = {lsh_s1, 8'h00};
+    always_comb begin : p_llo3
+      unique case (ls_b)
+        3'd0: lsh_raw[bg*8 +: 8] = lpad[bg*8 + 8 +: 8];
+        3'd1: lsh_raw[bg*8 +: 8] = lpad[bg*8 + 7 +: 8];
+        3'd2: lsh_raw[bg*8 +: 8] = lpad[bg*8 + 6 +: 8];
+        3'd3: lsh_raw[bg*8 +: 8] = lpad[bg*8 + 5 +: 8];
+        3'd4: lsh_raw[bg*8 +: 8] = lpad[bg*8 + 4 +: 8];
+        3'd5: lsh_raw[bg*8 +: 8] = lpad[bg*8 + 3 +: 8];
+        3'd6: lsh_raw[bg*8 +: 8] = lpad[bg*8 + 2 +: 8];
+        default: lsh_raw[bg*8 +: 8] = lpad[bg*8 + 1 +: 8];
+      endcase
+    end
+    assign fcvt_lsh_mag[bg*8 +: 8] = ge_b ? 8'h00 : lsh_raw[bg*8 +: 8];
+  end
+  wire fz_w = d_nan_w | d_inf_w | d_zro_w | d_lt1_w;
+  assign fcvt_zero_s1 = fz_w;
+  assign fcvt_nv_s1   = d_nan_w | d_inf_w;
+  wire [52:0] frac_and = d_sig & d_frac_mask;
+  wire frac_any = ((|frac_and[15:0]) | (|frac_and[31:16])) | (|frac_and[52:32]);
+  assign fcvt_nx_s1   = ~d_nan_w & ~d_inf_w & ~d_zro_w & (d_lt1_w | (d_le52_w & frac_any));
+  for (genvar bi = 0; bi < 4; bi++) begin : gen_fmag_b
+    logic z_b, le_b;
+    assign z_b  = fz_w;
+    assign le_b = d_le52_w;
+    assign fcvt_mag_s1[bi*8 +: 8] = z_b ? 8'h00 : (le_b ? fcvt_rsh_mag[bi*8 +: 8] : fcvt_lsh_mag[bi*8 +: 8]);
+  end
 
-  // Stage-1 comb: FLI + FROUND result assembly and FCVTMOD shift/flags.
   logic [G6LCCfg.FLen-1:0] s1_nonfcvt_res_d;
   logic                    s1_nonfcvt_nv_d, s1_nonfcvt_nx_d;
-  always_comb begin
-    s1_nonfcvt_res_d = '0;
-    s1_nonfcvt_nv_d  = 1'b0;
-    s1_nonfcvt_nx_d  = 1'b0;
-    unique case (op_i)
-      FLI: begin
-        unique case (fmt_i)
-          2'b01:   s1_nonfcvt_res_d = (G6LCCfg.FLen >= 64) ? G6LCCfg.FLen'(fli_d(fli_idx)) : box32(32'h7FC00000);
-          2'b10:   s1_nonfcvt_res_d = box16(fli_h(fli_idx));
-          default: s1_nonfcvt_res_d = box32(fli_s(fli_idx));
-        endcase
-      end
-      FROUND, FROUNDNX: begin
-        unique case (fmt_i)
-          2'b01: begin
-            s1_nonfcvt_res_d = (G6LCCfg.FLen >= 64) ? G6LCCfg.FLen'(round_d_res) : box32(32'h7FC00000);
-            s1_nonfcvt_nv_d  = round_d_nv;
-            s1_nonfcvt_nx_d  = round_d_nx;
-          end
-          2'b10: begin
-            s1_nonfcvt_res_d = box16(round_h_res);
-            s1_nonfcvt_nv_d  = round_h_nv;
-            s1_nonfcvt_nx_d  = round_h_nx;
-          end
-          default: begin
-            s1_nonfcvt_res_d = box32(round_s_res);
-            s1_nonfcvt_nv_d  = round_s_nv;
-            s1_nonfcvt_nx_d  = round_s_nx;
-          end
-        endcase
-      end
-      default: ;
-    endcase
+  wire [63:0] fli_d64 = fli_d(fli_idx);
+  wire [31:0] fli_s32 = fli_s(fli_idx);
+  wire [15:0] fli_h16 = fli_h(fli_idx);
+  wire [G6LCCfg.FLen-1:0] fli_res_w =
+      (fmt_i == 2'b01) ? ((G6LCCfg.FLen >= 64) ? G6LCCfg.FLen'(fli_d64) : box32(32'h7FC00000)) :
+      (fmt_i == 2'b10) ? box16(fli_h16) : box32(fli_s32);
+  wire [G6LCCfg.FLen-1:0] rnd_res_w =
+      (fmt_i == 2'b01) ? ((G6LCCfg.FLen >= 64) ? G6LCCfg.FLen'(round_d_res) : box32(32'h7FC00000)) :
+      (fmt_i == 2'b10) ? box16(round_h_res) : box32(round_s_res);
+  wire is_fli_op = (op_i == FLI);
+  wire is_rnd_op = (op_i == FROUND) || (op_i == FROUNDNX);
+  for (genvar bi = 0; bi < (G6LCCfg.FLen / 8); bi++) begin : gen_s1_res_b
+    logic fl_b, rn_b;
+    assign fl_b = is_fli_op;
+    assign rn_b = is_rnd_op;
+    assign s1_nonfcvt_res_d[bi*8 +: 8] =
+        ({8{fl_b}} & fli_res_w[bi*8 +: 8]) | ({8{rn_b}} & rnd_res_w[bi*8 +: 8]);
   end
+  assign s1_nonfcvt_nv_d = is_rnd_op && ((fmt_i == 2'b01) ? round_d_nv : ((fmt_i == 2'b10) ? round_h_nv : round_s_nv));
+  assign s1_nonfcvt_nx_d = is_rnd_op && ((fmt_i == 2'b01) ? round_d_nx : ((fmt_i == 2'b10) ? round_h_nx : round_s_nx));
 
-  // A40/A123 internal 2-stage decoupled pipeline behind the existing
-  // valid_i/ready_o/valid_o/ready_i handshake (zero caller contract changes):
-  // Stage 1 captures shifts/flags/FLI/FROUND; Stage 2 finishes FCVTMOD negate
-  // and sign-extension into the output registers.
   logic                    s1_v_q, s1_is_fcvt_q, s1_sign_q;
   logic                    s1_nv_q, s1_nx_q;
   logic [            31:0] s1_mag32_q;
@@ -435,47 +535,81 @@ module g6lc_fp_zfa
   logic [G6LCCfg.FLen-1:0] s2_result_d;
   logic [             4:0] s2_status_d;
 
-  assign s2_ready    = !valid_o || ready_i;
-  assign s1_ready    = !s1_v_q || s2_ready;
-  assign ready_o     = s1_ready;
-  assign s2_i32_res  = s1_sign_q ? (32'(0) - s1_mag32_q) : s1_mag32_q;
-  assign s2_result_d = s1_is_fcvt_q ? sext32(s2_i32_res) : s1_res_q;
+  wire s2_rdy_w = !valid_o || ready_i;
+  wire s1_rdy_w = !s1_v_q  || s2_rdy_w;
+  assign s2_ready = s2_rdy_w;
+  assign s1_ready = s1_rdy_w;
+  assign ready_o  = s1_rdy_w;
+
+  wire [31:0] neg_mag32 = 32'd0 - s1_mag32_q;
+  for (genvar bi = 0; bi < 4; bi++) begin : gen_s2_i32_b
+    logic sg_b;
+    assign sg_b = s1_sign_q;
+    assign s2_i32_res[bi*8 +: 8] = sg_b ? neg_mag32[bi*8 +: 8] : s1_mag32_q[bi*8 +: 8];
+  end
+  for (genvar bi = 0; bi < (G6LCCfg.FLen / 8); bi++) begin : gen_s2_out_b
+    logic fc_b, sx_b;
+    assign fc_b = s1_is_fcvt_q;
+    assign sx_b = s2_i32_res[31];
+    wire [7:0] fcvt_byte = (bi < 4) ? s2_i32_res[bi*8 +: 8] : {8{sx_b}};
+    assign s2_result_d[bi*8 +: 8] = fc_b ? fcvt_byte : s1_res_q[bi*8 +: 8];
+  end
   assign s2_status_d = {s1_nv_q, 3'b000, s1_nx_q};
 
-  always_ff @(posedge clk_i or negedge rst_ni) begin
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_s1_ctl_ff
     if (!rst_ni) begin
       s1_v_q       <= 1'b0;
       s1_is_fcvt_q <= 1'b0;
       s1_sign_q    <= 1'b0;
       s1_nv_q      <= 1'b0;
       s1_nx_q      <= 1'b0;
-      s1_mag32_q   <= '0;
-      s1_res_q     <= '0;
       s1_tag_q     <= '0;
-      valid_o      <= 1'b0;
-      result_o     <= '0;
-      status_o     <= '0;
-      tag_o        <= '0;
     end else if (flush_i) begin
-      s1_v_q  <= 1'b0;
+      s1_v_q <= 1'b0;
+    end else if (s1_rdy_w) begin
+      s1_v_q       <= valid_i;
+      s1_is_fcvt_q <= (op_i == FCVTMOD);
+      s1_sign_q    <= d_sign;
+      s1_nv_q      <= (op_i == FCVTMOD) ? fcvt_nv_s1 : s1_nonfcvt_nv_d;
+      s1_nx_q      <= (op_i == FCVTMOD) ? fcvt_nx_s1 : s1_nonfcvt_nx_d;
+      s1_tag_q     <= tag_i;
+    end
+  end
+  for (genvar bi = 0; bi < 4; bi++) begin : gen_s1_mag_ff
+    logic en_b;
+    assign en_b = !flush_i && s1_rdy_w;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_ff
+      if (!rst_ni)   s1_mag32_q[bi*8 +: 8] <= '0;
+      else if (en_b) s1_mag32_q[bi*8 +: 8] <= fcvt_mag_s1[bi*8 +: 8];
+    end
+  end
+  for (genvar bi = 0; bi < (G6LCCfg.FLen / 8); bi++) begin : gen_s1_res_ff
+    logic en_b;
+    assign en_b = !flush_i && s1_rdy_w;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_ff
+      if (!rst_ni)   s1_res_q[bi*8 +: 8] <= '0;
+      else if (en_b) s1_res_q[bi*8 +: 8] <= s1_nonfcvt_res_d[bi*8 +: 8];
+    end
+  end
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_s2_ctl_ff
+    if (!rst_ni) begin
+      valid_o  <= 1'b0;
+      status_o <= '0;
+      tag_o    <= '0;
+    end else if (flush_i) begin
       valid_o <= 1'b0;
-    end else begin
-      if (s1_ready) begin
-        s1_v_q       <= valid_i;
-        s1_is_fcvt_q <= (op_i == FCVTMOD);
-        s1_sign_q    <= d_sign;
-        s1_nv_q      <= (op_i == FCVTMOD) ? fcvt_nv_s1 : s1_nonfcvt_nv_d;
-        s1_nx_q      <= (op_i == FCVTMOD) ? fcvt_nx_s1 : s1_nonfcvt_nx_d;
-        s1_mag32_q   <= fcvt_mag_s1;
-        s1_res_q     <= s1_nonfcvt_res_d;
-        s1_tag_q     <= tag_i;
-      end
-      if (s2_ready) begin
-        valid_o  <= s1_v_q;
-        result_o <= s2_result_d;
-        status_o <= s2_status_d;
-        tag_o    <= s1_tag_q;
-      end
+    end else if (s2_rdy_w) begin
+      valid_o  <= s1_v_q;
+      status_o <= s2_status_d;
+      tag_o    <= s1_tag_q;
+    end
+  end
+  for (genvar bi = 0; bi < (G6LCCfg.FLen / 8); bi++) begin : gen_s2_res_ff
+    logic en_b;
+    assign en_b = !flush_i && s2_rdy_w;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_ff
+      if (!rst_ni)   result_o[bi*8 +: 8] <= '0;
+      else if (en_b) result_o[bi*8 +: 8] <= s2_result_d[bi*8 +: 8];
     end
   end
 endmodule

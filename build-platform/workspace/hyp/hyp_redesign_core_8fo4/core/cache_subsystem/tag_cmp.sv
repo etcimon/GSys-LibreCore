@@ -16,6 +16,7 @@
 // Description: Arbitrates access to cache memories, simplified request grant protocol
 //              checks for hit or miss on cache
 //
+// Modified by: Etienne Cimon - one-hot masked OR tag select and chunked tag equality (<20 FO4).
 module tag_cmp #(
     parameter config_pkg::g6lc_cfg_t G6LCCfg    = config_pkg::g6lc_cfg_empty,
     parameter int unsigned           NR_PORTS   = 3,
@@ -50,13 +51,20 @@ module tag_cmp #(
   logic [NR_PORTS-1:0] id_d, id_q;
   logic [G6LCCfg.DCACHE_TAG_WIDTH-1:0] sel_tag;
 
-  always_comb begin : tag_sel
-    sel_tag = '0;
-    for (int unsigned i = 0; i < NR_PORTS; i++) if (id_q[i]) sel_tag = tag_i[i];
+  for (genvar b = 0; b < G6LCCfg.DCACHE_TAG_WIDTH; b++) begin : gen_tag_sel_bit
+    logic [NR_PORTS-1:0] bit_vec;
+    for (genvar p = 0; p < NR_PORTS; p++) begin : gen_p
+      assign bit_vec[p] = id_q[p] & tag_i[p][b];
+    end
+    assign sel_tag[b] = |bit_vec;
   end
 
   for (genvar j = 0; j < G6LCCfg.DCACHE_SET_ASSOC; j++) begin : tag_cmp
-    assign hit_way_o[j] = (sel_tag == rdata_i[j].tag) ? rdata_i[j].valid : 1'b0;
+    wire [63:0] stag_pad = 64'(sel_tag);
+    wire [63:0] rtag_pad = 64'(rdata_i[j].tag);
+    wire eq_lo = (stag_pad[15:0]  == rtag_pad[15:0])  & (stag_pad[31:16] == rtag_pad[31:16]);
+    wire eq_hi = (stag_pad[47:32] == rtag_pad[47:32]) & (stag_pad[63:48] == rtag_pad[63:48]);
+    assign hit_way_o[j] = rdata_i[j].valid & eq_lo & eq_hi;
   end
 
   always_comb begin

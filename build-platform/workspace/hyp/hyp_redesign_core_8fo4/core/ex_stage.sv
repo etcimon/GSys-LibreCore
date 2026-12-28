@@ -538,28 +538,30 @@ assign one_cycle_select = alu_valid_i | branch_valid_i | csr_valid_i | aes_valid
   // exclusive by the g6lc_flu_reserve allocation (asserted below); under
   // exclusivity the OR-fold equals the old last-wins chain. The no-select
   // defaults are preserved exactly (port-0 forwarding operands).
-  always_comb begin
-    one_cycle_data  = '0;
-    rs1_forwarding  = '0;
-    rs2_forwarding  = '0;
-    if (one_cycle_select[0]) begin
-      one_cycle_data  = fu_data_i[0];
-      rs1_forwarding  = rs1_forwarding_i[0];
-      rs2_forwarding  = rs2_forwarding_i[0];
+  // Per-bit parallel column OR replaces serial NrIssuePorts loop (<12 FO4!)
+  localparam int unsigned FUD_BITS = $bits(fu_data_t);
+  wire oc_none = ~(|one_cycle_select);
+  logic [FUD_BITS-1:0] oc_data_bits;
+  for (genvar b = 0; b < FUD_BITS; b++) begin : gen_oc_data_b
+    wire [G6LCCfg.NrIssuePorts-1:0] col;
+    assign col[0] = one_cycle_select[0] & fu_data_i[0][b];
+    for (genvar p = 1; p < G6LCCfg.NrIssuePorts; p++) begin : gen_p
+      assign col[p] = G6LCCfg.SuperscalarEn ? (one_cycle_select[p] & fu_data_i[p][b]) : 1'b0;
     end
-    if (G6LCCfg.SuperscalarEn) begin
-      for (int unsigned p = 1; p < G6LCCfg.NrIssuePorts; p++) begin
-        if (one_cycle_select[p]) begin
-          one_cycle_data  |= fu_data_i[p];
-          rs1_forwarding  |= rs1_forwarding_i[p];
-          rs2_forwarding  |= rs2_forwarding_i[p];
-        end
-      end
+    assign oc_data_bits[b] = |col;
+  end
+  assign one_cycle_data = fu_data_t'(oc_data_bits);
+
+  for (genvar b = 0; b < G6LCCfg.VLEN; b++) begin : gen_oc_fwd_b
+    wire [G6LCCfg.NrIssuePorts-1:0] c1, c2;
+    assign c1[0] = (one_cycle_select[0] | oc_none) & rs1_forwarding_i[0][b];
+    assign c2[0] = (one_cycle_select[0] | oc_none) & rs2_forwarding_i[0][b];
+    for (genvar p = 1; p < G6LCCfg.NrIssuePorts; p++) begin : gen_p
+      assign c1[p] = G6LCCfg.SuperscalarEn ? (one_cycle_select[p] & rs1_forwarding_i[p][b]) : 1'b0;
+      assign c2[p] = G6LCCfg.SuperscalarEn ? (one_cycle_select[p] & rs2_forwarding_i[p][b]) : 1'b0;
     end
-    if (~|one_cycle_select) begin
-      rs1_forwarding = rs1_forwarding_i[0];
-      rs2_forwarding = rs2_forwarding_i[0];
-    end
+    assign rs1_forwarding[b] = |c1;
+    assign rs2_forwarding[b] = |c2;
   end
 `endif
 //pragma translate_off
@@ -601,42 +603,79 @@ assign one_cycle_select = alu_valid_i | branch_valid_i | csr_valid_i | aes_valid
   end
 //pragma translate_on
 
-  // I14: branch_unit fu_data is the CF issue port, never a later one-cycle
-  // steal. SI const-folds to fu_data_i[0]. Same pick as IRO pc/compressed/bp.
-  always_comb begin
-    branch_data = fu_data_i[0];
-    if (G6LCCfg.SuperscalarEn) begin
-      for (int unsigned p = 1; p < G6LCCfg.NrIssuePorts; p++) begin
-        if (branch_valid_i[p]) branch_data = fu_data_i[p];
-      end
-      if (branch_valid_i[0]) branch_data = fu_data_i[0];
+  // Parallel lowest-0-else-highest branch_data & direct exact-k boolean xalu_sel (<15 FO4!)
+  wire [G6LCCfg.NrIssuePorts-1:0] br_win_oh;
+  assign br_win_oh[0] = !G6LCCfg.SuperscalarEn || branch_valid_i[0] || !(|branch_valid_i);
+  for (genvar p = 1; p < G6LCCfg.NrIssuePorts; p++) begin : gen_br_win
+    if (p == G6LCCfg.NrIssuePorts - 1) begin : gen_btop
+      assign br_win_oh[p] = G6LCCfg.SuperscalarEn && !branch_valid_i[0] && branch_valid_i[p];
+    end else begin : gen_bmid
+      assign br_win_oh[p] = G6LCCfg.SuperscalarEn && !branch_valid_i[0] &&
+                            branch_valid_i[p] && !(|branch_valid_i[G6LCCfg.NrIssuePorts-1:p+1]);
     end
   end
+  logic [FUD_BITS-1:0] br_data_bits;
+  for (genvar b = 0; b < FUD_BITS; b++) begin : gen_br_b
+    wire [G6LCCfg.NrIssuePorts-1:0] bcol;
+    for (genvar p = 0; p < G6LCCfg.NrIssuePorts; p++) begin : gen_bp
+      assign bcol[p] = br_win_oh[p] & fu_data_i[p][b];
+    end
+    assign br_data_bits[b] = |bcol;
+  end
+  assign branch_data = fu_data_t'(br_data_bits);
 
-  // 1. ALU(s) (combinatorial)
-  // I14: a CF's compare uses that port's operands. I4ak: else if port0 is
-  // ALU, compute port0 — do not let a later one-cycle steal ALU0.
   assign alu_data[0] = (|branch_valid_i) ? branch_data :
                        (alu_valid_i[0] ? fu_data_i[0] : one_cycle_data);
 
-  // Secondary / extra ALU inputs: under MultiAluWbEn, extract up to 3 lowest
-  // set bits of alu2_valid_i onto alu_data[1..3] (ALU2, ALU3, ALU4).
+  // Direct parallel prefix exact-{0,1,2} count replaces 3 cascaded subtractors + xalu_sel self-index!
   logic [2:0][G6LCCfg.NrIssuePorts-1:0] xalu_sel;
   if (G6LCCfg.MultiAluWbEn && G6LCCfg.NrALUs >= 4) begin : gen_xalu_data_sel
-    logic [G6LCCfg.NrIssuePorts-1:0] rem1, rem2;
-    assign xalu_sel[0] = alu2_valid_i & (~alu2_valid_i + 1'b1);
-    assign rem1        = alu2_valid_i & ~xalu_sel[0];
-    assign xalu_sel[1] = rem1 & (~rem1 + 1'b1);
-    assign rem2        = rem1 & ~xalu_sel[1];
-    assign xalu_sel[2] = rem2 & (~rem2 + 1'b1);
-    for (genvar k = 0; k < 3; k++) begin : gen_xalu_mux
-      always_comb begin
-        alu_data[1+k] = '0;
-        for (int unsigned p = 0; p < G6LCCfg.NrIssuePorts; p++) begin
-          if (xalu_sel[k][p]) alu_data[1+k] = fu_data_i[p];
-        end
+    wire [7:0] a2v8 = 8'(alu2_valid_i);
+    wire [G6LCCfg.NrIssuePorts-1:0] xs0, xs1, xs2;
+    for (genvar p = 0; p < G6LCCfg.NrIssuePorts; p++) begin : gen_xs_p
+      wire [7:0] pre = a2v8 & 8'((1 << p) - 1);
+      logic ex0, ex1, ex2;
+      always_comb begin : p_cnt_lo_hi
+        logic [2:0] clo, chi;
+        unique case (pre[3:0])
+          4'h0: clo = 3'd0; 4'h1: clo = 3'd1; 4'h2: clo = 3'd1; 4'h3: clo = 3'd2;
+          4'h4: clo = 3'd1; 4'h5: clo = 3'd2; 4'h6: clo = 3'd2; 4'h7: clo = 3'd3;
+          4'h8: clo = 3'd1; 4'h9: clo = 3'd2; 4'ha: clo = 3'd2; 4'hb: clo = 3'd3;
+          4'hc: clo = 3'd2; 4'hd: clo = 3'd3; 4'he: clo = 3'd3; default: clo = 3'd4;
+        endcase
+        unique case (pre[7:4])
+          4'h0: chi = 3'd0; 4'h1: chi = 3'd1; 4'h2: chi = 3'd1; 4'h3: chi = 3'd2;
+          4'h4: chi = 3'd1; 4'h5: chi = 3'd2; 4'h6: chi = 3'd2; 4'h7: chi = 3'd3;
+          4'h8: chi = 3'd1; 4'h9: chi = 3'd2; 4'ha: chi = 3'd2; 4'hb: chi = 3'd3;
+          4'hc: chi = 3'd2; 4'hd: chi = 3'd3; 4'he: chi = 3'd3; default: chi = 3'd4;
+        endcase
+        ex0 = (clo == 3'd0) & (chi == 3'd0);
+        ex1 = ((clo == 3'd1) & (chi == 3'd0)) | ((clo == 3'd0) & (chi == 3'd1));
+        ex2 = ((clo == 3'd2) & (chi == 3'd0)) | ((clo == 3'd1) & (chi == 3'd1)) | ((clo == 3'd0) & (chi == 3'd2));
       end
+      assign xs0[p] = alu2_valid_i[p] & ex0;
+      assign xs1[p] = alu2_valid_i[p] & ex1;
+      assign xs2[p] = alu2_valid_i[p] & ex2;
     end
+    assign xalu_sel[0] = xs0;
+    assign xalu_sel[1] = xs1;
+    assign xalu_sel[2] = xs2;
+
+    logic [FUD_BITS-1:0] ad1_b, ad2_b, ad3_b;
+    for (genvar b = 0; b < FUD_BITS; b++) begin : gen_xalu_b
+      wire [G6LCCfg.NrIssuePorts-1:0] c0, c1, c2;
+      for (genvar p = 0; p < G6LCCfg.NrIssuePorts; p++) begin : gen_xp
+        assign c0[p] = xs0[p] & fu_data_i[p][b];
+        assign c1[p] = xs1[p] & fu_data_i[p][b];
+        assign c2[p] = xs2[p] & fu_data_i[p][b];
+      end
+      assign ad1_b[b] = |c0;
+      assign ad2_b[b] = |c1;
+      assign ad3_b[b] = |c2;
+    end
+    assign alu_data[1] = fu_data_t'(ad1_b);
+    assign alu_data[2] = fu_data_t'(ad2_b);
+    assign alu_data[3] = fu_data_t'(ad3_b);
     for (genvar a = 4; a < G6LCCfg.NrALUs; a++) begin : gen_rem_alu
       assign alu_data[a] = '0;
     end

@@ -290,19 +290,21 @@ module g6lc_decode_s3
     end
   end
 
-  always_comb begin : legality_out
-    // --- post arms: HLV/HSV, CBO, fs, frm (balanced 2-level OR) ---
-    logic ill_post0, ill_post1, vir_post;
-    ill_post0 = ill_hlv | ill_ci | ill_cf | ill_cz;
-    ill_post1 = ill_fp | ill_frm;
-    vir_post  = v_hlv | v_ci | v_cf | v_cz;
-    illegal = ~ex_i.valid ? (illD | ill_post0 | ill_post1) : illegal_i;
-    virt    = ~ex_i.valid && (virD | vir_post);
-    fix_add = (ill_sret_u | v_sret_u | ill_sret_tsr | v_sret_tsr) |
-              (ill_wfi_tw | v_wfi_vtw | ill_wfi_u | v_wfi_u);
-    opfix   = ex_i.valid ? dec_i.op
-            : fix_ci ? g6lc_core_pkg::CBO_FLUSH
-            : (fix_add ? g6lc_core_pkg::ADD : dec_i.op);
+  // Split legality_out into independent wires (<16 FO4!)
+  wire ill_post_any = (ill_hlv | ill_ci | ill_cf) | (ill_cz | ill_fp | ill_frm);
+  wire vir_post_any = (v_hlv | v_ci) | (v_cf | v_cz);
+  assign illegal = ~ex_i.valid ? (illD | ill_post_any) : illegal_i;
+  assign virt    = ~ex_i.valid & (virD | vir_post_any);
+  assign fix_add = ((ill_sret_u | v_sret_u) | (ill_sret_tsr | v_sret_tsr)) |
+                   ((ill_wfi_tw | v_wfi_vtw) | (ill_wfi_u | v_wfi_u));
+  wire [1:0] opfix_sel = ex_i.valid ? 2'b00 : (fix_ci ? 2'b01 : (fix_add ? 2'b10 : 2'b11));
+  always_comb begin : p_opfix
+    unique case (opfix_sel)
+      2'b00:   opfix = dec_i.op;
+      2'b01:   opfix = g6lc_core_pkg::CBO_FLUSH;
+      2'b10:   opfix = g6lc_core_pkg::ADD;
+      default: opfix = dec_i.op;
+    endcase
   end
 
 
@@ -364,152 +366,89 @@ module g6lc_decode_s3
   // (instruction_o fields + orig_instr_o) is a second, shallow block.
   exception_t ex_fin;
 
+  // Parallel priority casez for interrupt_cause + split ex_fin fields (<16 FO4!)
+  wire irq_m_ext   = irq_ctrl_i.mip[riscv::IRQ_M_EXT]   & irq_ctrl_i.mie[riscv::IRQ_M_EXT];
+  wire irq_m_sw    = G6LCCfg.SoftwareInterruptEn & irq_ctrl_i.mip[riscv::IRQ_M_SOFT] & irq_ctrl_i.mie[riscv::IRQ_M_SOFT];
+  wire irq_m_tmr   = irq_ctrl_i.mip[riscv::IRQ_M_TIMER] & irq_ctrl_i.mie[riscv::IRQ_M_TIMER];
+  wire irq_s_ext   = G6LCCfg.RVS & irq_ctrl_i.mie[riscv::IRQ_S_EXT] & (irq_ctrl_i.mip[riscv::IRQ_S_EXT] | irq_i[g6lc_core_pkg::SupervisorIrq]);
+  wire irq_s_sw    = G6LCCfg.RVS & irq_ctrl_i.mie[riscv::IRQ_S_SOFT]  & irq_ctrl_i.mip[riscv::IRQ_S_SOFT];
+  wire irq_s_tmr   = G6LCCfg.RVS & irq_ctrl_i.mie[riscv::IRQ_S_TIMER] & irq_ctrl_i.mip[riscv::IRQ_S_TIMER];
+  wire irq_lcof    = G6LCCfg.SscofpmfEn & irq_ctrl_i.mie[riscv::IRQ_LCOF] & irq_ctrl_i.mip[riscv::IRQ_LCOF];
+  wire irq_hs_ext  = G6LCCfg.RVH & irq_ctrl_i.mie[riscv::IRQ_HS_EXT]  & irq_ctrl_i.mip[riscv::IRQ_HS_EXT];
+  wire irq_vs_ext  = G6LCCfg.RVH & irq_ctrl_i.mie[riscv::IRQ_VS_EXT]  & irq_ctrl_i.mip[riscv::IRQ_VS_EXT];
+  wire irq_vs_sw   = G6LCCfg.RVH & irq_ctrl_i.mie[riscv::IRQ_VS_SOFT] & irq_ctrl_i.mip[riscv::IRQ_VS_SOFT];
+  wire irq_vs_tmr  = G6LCCfg.RVH & irq_ctrl_i.mie[riscv::IRQ_VS_TIMER]& irq_ctrl_i.mip[riscv::IRQ_VS_TIMER];
+
+  always_comb begin : p_irq_prio
+    unique casez ({irq_m_ext, irq_m_sw, irq_m_tmr, irq_s_ext, irq_s_sw, irq_s_tmr,
+                   irq_lcof, irq_hs_ext, irq_vs_ext, irq_vs_sw, irq_vs_tmr})
+      11'b1??????????: interrupt_cause = INTERRUPTS.M_EXT;
+      11'b01?????????: interrupt_cause = INTERRUPTS.M_SW;
+      11'b001????????: interrupt_cause = INTERRUPTS.M_TIMER;
+      11'b0001???????: interrupt_cause = INTERRUPTS.S_EXT;
+      11'b00001??????: interrupt_cause = INTERRUPTS.S_SW;
+      11'b000001?????: interrupt_cause = INTERRUPTS.S_TIMER;
+      11'b0000001????: interrupt_cause = INTERRUPTS.LCOF;
+      11'b00000001???: interrupt_cause = INTERRUPTS.HS_EXT;
+      11'b000000001??: interrupt_cause = INTERRUPTS.VS_EXT;
+      11'b0000000001?: interrupt_cause = INTERRUPTS.VS_SW;
+      11'b00000000001: interrupt_cause = INTERRUPTS.VS_TIMER;
+      default:         interrupt_cause = '0;
+    endcase
+  end
+
+  wire [$clog2(G6LCCfg.XLEN)-1:0] irq_idx = interrupt_cause[$clog2(G6LCCfg.XLEN)-1:0];
+  wire su_priv_ok = (irq_ctrl_i.sie && (priv_lvl_i == riscv::PRIV_LVL_S)) ||
+                    (priv_lvl_i == riscv::PRIV_LVL_U);
+  wire su_no_h_ok = (G6LCCfg.RVS && irq_ctrl_i.sie && (priv_lvl_i == riscv::PRIV_LVL_S)) ||
+                    (G6LCCfg.RVU && (priv_lvl_i == riscv::PRIV_LVL_U));
+  wire irq_deleg_take = G6LCCfg.RVH
+      ? (v_i ? (irq_ctrl_i.hideleg[irq_idx] ? su_priv_ok : 1'b1)
+             : (su_priv_ok && !irq_ctrl_i.hideleg[irq_idx]))
+      : su_no_h_ok;
+  wire irq_take = interrupt_cause[G6LCCfg.XLEN-1] && irq_ctrl_i.global_enable &&
+                  (irq_ctrl_i.mideleg[irq_idx] ? irq_deleg_take : 1'b1);
+  wire dbg_take = (G6LCCfg.DebugEn && !debug_mode_i) &&
+                  (debug_req_i || (G6LCCfg.SDTRIG && G6LCCfg.Mcontrol6 && debug_from_trigger_i));
+
+  wire has_ill = illegal_fin | is_illegal_i;
+  wire has_vir = ~has_ill & (G6LCCfg.RVH & virt);
+  wire has_eca = ~has_ill & ~has_vir & ecall_i;
+  wire has_ebr = ~has_ill & ~has_vir & ~ecall_i & ebreak_i;
+
+  wire [G6LCCfg.XLEN-1:0] ecall_cause =
+      ((priv_lvl_i == riscv::PRIV_LVL_S) && G6LCCfg.RVS)
+          ? ((G6LCCfg.RVH && v_i) ? riscv::ENV_CALL_VSMODE : riscv::ENV_CALL_SMODE) :
+      ((priv_lvl_i == riscv::PRIV_LVL_U) && G6LCCfg.RVU)
+          ? riscv::ENV_CALL_UMODE :
+      (priv_lvl_i == riscv::PRIV_LVL_M)
+          ? riscv::ENV_CALL_MMODE : ex_i.cause;
+
+  wire [G6LCCfg.XLEN-1:0] sync_cause =
+      ex_i.valid ? ex_i.cause :
+      has_ill    ? riscv::ILLEGAL_INSTR :
+      has_vir    ? riscv::VIRTUAL_INSTRUCTION :
+      has_eca    ? ecall_cause :
+      has_ebr    ? riscv::BREAKPOINT : ex_i.cause;
+
+  wire sync_valid = ex_i.valid |
+                    (has_ill & !G6LCCfg.CvxifEn) |
+                    has_vir | has_eca | has_ebr;
+
+  wire [G6LCCfg.XLEN-1:0] instr_tval = is_compressed_i
+      ? {{G6LCCfg.XLEN-16{1'b0}}, compressed_instr_i}
+      : {{G6LCCfg.XLEN-32{1'b0}}, instr_i};
+
   always_comb begin : ex_assemble
-    interrupt_cause = '0;
-    ex_fin = ex_i;
-    // look if we didn't already get an exception in any previous
-    // stage - we should not overwrite it as we retain order regarding the exception
+    ex_fin       = ex_i;
+    ex_fin.valid = dbg_take | irq_take | sync_valid;
+    ex_fin.cause = dbg_take ? riscv::DEBUG_REQUEST : (irq_take ? interrupt_cause : sync_cause);
     if (~ex_i.valid) begin
-      if (G6LCCfg.TvalEn)
-        ex_fin.tval  = (is_compressed_i) ? {{G6LCCfg.XLEN-16{1'b0}}, compressed_instr_i} : {{G6LCCfg.XLEN-32{1'b0}}, instr_i};
-      else ex_fin.tval = '0;
-      if (G6LCCfg.RVH) ex_fin.tinst = tinst_i;
-      else ex_fin.tinst = '0;
-      // instructions which will throw an exception are marked as valid
-      // e.g.: they can be committed anytime and do not need to wait for any functional unit
-      // check here if we decoded an invalid instruction or if the compressed decoder already decoded
-      // a invalid instruction
-      if (illegal_fin || is_illegal_i) begin
-        if (!G6LCCfg.CvxifEn) ex_fin.valid = 1'b1;
-        // we decoded an illegal exception here
-        ex_fin.cause = riscv::ILLEGAL_INSTR;
-      end else if (G6LCCfg.RVH && virt) begin
-        ex_fin.valid = 1'b1;
-        // we decoded an virtual illegal exception here
-        ex_fin.cause = riscv::VIRTUAL_INSTRUCTION;
-        // we got an ecall_i, set the correct cause depending on the current privilege level
-      end else if (ecall_i) begin
-        // this exception is valid
-        ex_fin.valid = 1'b1;
-        // depending on the privilege mode, set the appropriate cause
-        if (priv_lvl_i == riscv::PRIV_LVL_S && G6LCCfg.RVS) begin
-          ex_fin.cause = (G6LCCfg.RVH && v_i) ? riscv::ENV_CALL_VSMODE : riscv::ENV_CALL_SMODE;
-        end else if (priv_lvl_i == riscv::PRIV_LVL_U && G6LCCfg.RVU) begin
-          ex_fin.cause = riscv::ENV_CALL_UMODE;
-        end else if (priv_lvl_i == riscv::PRIV_LVL_M) begin
-          ex_fin.cause = riscv::ENV_CALL_MMODE;
-        end
-        if (G6LCCfg.TvalEn) ex_fin.tval = '0;
-      end else if (ebreak_i) begin
-        // this exception is valid
-        ex_fin.valid = 1'b1;
-        // set breakpoint cause
-        ex_fin.cause = riscv::BREAKPOINT;
-        // set gva bit
-        if (G6LCCfg.RVH) ex_fin.gva = v_i;
-        else ex_fin.gva = 1'b0;
-        if (G6LCCfg.TvalEn) ex_fin.tval = pc_i;
-      end
-    end
-    // -----------------
-    // Interrupt Control
-    // -----------------
-    // we decode an interrupt the same as an exception, hence it will be taken if the instruction did not
-    // throw any previous exception.
-    // we have three interrupt sources: external interrupts, software interrupts, timer interrupts (order of precedence)
-    // for two privilege levels: Supervisor and Machine Mode
-    // Virtual Supervisor Timer Interrupt
-    if (G6LCCfg.RVH) begin
-      if (irq_ctrl_i.mie[riscv::IRQ_VS_TIMER] && irq_ctrl_i.mip[riscv::IRQ_VS_TIMER]) begin
-        interrupt_cause = INTERRUPTS.VS_TIMER;
-      end
-      // Virtual Supervisor Software Interrupt
-      if (irq_ctrl_i.mie[riscv::IRQ_VS_SOFT] && irq_ctrl_i.mip[riscv::IRQ_VS_SOFT]) begin
-        interrupt_cause = INTERRUPTS.VS_SW;
-      end
-      // Virtual Supervisor External Interrupt
-      if (irq_ctrl_i.mie[riscv::IRQ_VS_EXT] && (irq_ctrl_i.mip[riscv::IRQ_VS_EXT])) begin
-        interrupt_cause = INTERRUPTS.VS_EXT;
-      end
-      // Hypervisor Guest External Interrupts
-      if (irq_ctrl_i.mie[riscv::IRQ_HS_EXT] && irq_ctrl_i.mip[riscv::IRQ_HS_EXT]) begin
-        interrupt_cause = INTERRUPTS.HS_EXT;
-      end
-    end
-    // Sscofpmf LCOFI has the lowest default priority among the standard major
-    // interrupts, so it is evaluated first (later assignments win).
-    if (G6LCCfg.SscofpmfEn) begin
-      if (irq_ctrl_i.mie[riscv::IRQ_LCOF] && irq_ctrl_i.mip[riscv::IRQ_LCOF]) begin
-        interrupt_cause = INTERRUPTS.LCOF;
-      end
-    end
-    if (G6LCCfg.RVS) begin
-      // Supervisor Timer Interrupt
-      if (irq_ctrl_i.mie[riscv::IRQ_S_TIMER] && irq_ctrl_i.mip[riscv::IRQ_S_TIMER]) begin
-        interrupt_cause = INTERRUPTS.S_TIMER;
-      end
-      // Supervisor Software Interrupt
-      if (irq_ctrl_i.mie[riscv::IRQ_S_SOFT] && irq_ctrl_i.mip[riscv::IRQ_S_SOFT]) begin
-        interrupt_cause = INTERRUPTS.S_SW;
-      end
-      // Supervisor External Interrupt
-      // The logical-OR of the software-writable bit and the signal from the external interrupt controller is
-      // used to generate external interrupts to the supervisor
-      if (irq_ctrl_i.mie[riscv::IRQ_S_EXT] && (irq_ctrl_i.mip[riscv::IRQ_S_EXT] | irq_i[g6lc_core_pkg::SupervisorIrq])) begin
-        interrupt_cause = INTERRUPTS.S_EXT;
-      end
-    end
-    // Machine Timer Interrupt
-    if (irq_ctrl_i.mip[riscv::IRQ_M_TIMER] && irq_ctrl_i.mie[riscv::IRQ_M_TIMER]) begin
-      interrupt_cause = INTERRUPTS.M_TIMER;
-    end
-    if (G6LCCfg.SoftwareInterruptEn) begin
-      // Machine Mode Software Interrupt
-      if (irq_ctrl_i.mip[riscv::IRQ_M_SOFT] && irq_ctrl_i.mie[riscv::IRQ_M_SOFT]) begin
-        interrupt_cause = INTERRUPTS.M_SW;
-      end
-    end
-    // Machine Mode External Interrupt
-    if (irq_ctrl_i.mip[riscv::IRQ_M_EXT] && irq_ctrl_i.mie[riscv::IRQ_M_EXT]) begin
-      interrupt_cause = INTERRUPTS.M_EXT;
-    end
-
-    if (interrupt_cause[G6LCCfg.XLEN-1] && irq_ctrl_i.global_enable) begin
-      // However, if bit i in mideleg is set, interrupts are considered to be globally enabled if the hart’s current privilege
-      // mode equals the delegated privilege mode (S or U) and that mode’s interrupt enable bit
-      // (SIE or UIE in mstatus) is set, or if the current privilege mode is less than the delegated privilege mode.
-      if (irq_ctrl_i.mideleg[interrupt_cause[$clog2(G6LCCfg.XLEN)-1:0]]) begin
-        if (G6LCCfg.RVH) begin : hyp_int_gen
-          if (v_i && irq_ctrl_i.hideleg[interrupt_cause[$clog2(G6LCCfg.XLEN)-1:0]]) begin
-            if ((irq_ctrl_i.sie && priv_lvl_i == riscv::PRIV_LVL_S) || priv_lvl_i == riscv::PRIV_LVL_U) begin
-              ex_fin.valid = 1'b1;
-              ex_fin.cause = interrupt_cause;
-            end
-          end else if (v_i && ~irq_ctrl_i.hideleg[interrupt_cause[$clog2(G6LCCfg.XLEN)-1:0]]) begin
-            ex_fin.valid = 1'b1;
-            ex_fin.cause = interrupt_cause;
-          end else if (!v_i && ((irq_ctrl_i.sie && priv_lvl_i == riscv::PRIV_LVL_S) || priv_lvl_i == riscv::PRIV_LVL_U) && ~irq_ctrl_i.hideleg[interrupt_cause[$clog2(
-                  G6LCCfg.XLEN
-              )-1:0]]) begin
-            ex_fin.valid = 1'b1;
-            ex_fin.cause = interrupt_cause;
-          end
-        end else begin
-          if ((G6LCCfg.RVS && irq_ctrl_i.sie && priv_lvl_i == riscv::PRIV_LVL_S) || (G6LCCfg.RVU && priv_lvl_i == riscv::PRIV_LVL_U)) begin
-            ex_fin.valid = 1'b1;
-            ex_fin.cause = interrupt_cause;
-          end
-        end
-      end else begin
-        ex_fin.valid = 1'b1;
-        ex_fin.cause = interrupt_cause;
-      end
-    end
-
-    // a debug request has precendece over everything else
-    if ((G6LCCfg.DebugEn && debug_req_i && !debug_mode_i) || (G6LCCfg.SDTRIG && G6LCCfg.Mcontrol6 && G6LCCfg.DebugEn && !debug_mode_i && debug_from_trigger_i)) begin
-      ex_fin.valid = 1'b1;
-      ex_fin.cause = riscv::DEBUG_REQUEST;
+      ex_fin.tinst = G6LCCfg.RVH ? tinst_i : '0;
+      if (!G6LCCfg.TvalEn || has_eca) ex_fin.tval = '0;
+      else if (has_ebr)               ex_fin.tval = pc_i;
+      else                            ex_fin.tval = instr_tval;
+      if (has_ebr) ex_fin.gva = G6LCCfg.RVH ? v_i : 1'b0;
     end
   end
 

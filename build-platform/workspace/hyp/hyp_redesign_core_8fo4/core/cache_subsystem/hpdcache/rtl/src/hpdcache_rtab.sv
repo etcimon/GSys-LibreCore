@@ -11,6 +11,7 @@
  *  Description   : HPDcache Replay Table
  *  History       :
  */
+// Modified by: Etienne Cimon - expose pending stores to the Hyp8 drain gate.
 module hpdcache_rtab
 import hpdcache_pkg::*;
 //  Parameters
@@ -38,6 +39,7 @@ import hpdcache_pkg::*;
 
     //  Global control signals
     output logic                  empty_o,  // RTAB is empty
+    output logic                  store_pending_o,
     output logic                  full_o,   // RTAB is full
     output logic                  fence_o,  // There is a pending instruction with fence in the RTAB
 
@@ -191,6 +193,7 @@ import hpdcache_pkg::*;
     hpdcache_nline_t    [N-1:0]  nline;
     hpdcache_req_addr_t [N-1:0]  addr;
     logic               [N-1:0]  is_read_bv;
+    logic               [N-1:0]  store_bv;
     logic               [N-1:0]  fence_bv;
     logic                        fence_only;
     logic               [N-1:0]  check_hit;
@@ -235,6 +238,8 @@ import hpdcache_pkg::*;
 
     //  full and empty signals
     assign empty_o = &(~valid_q);
+    // Include linked followers. A pop attempt (or rollback) still owns its slot.
+    assign store_pending_o = |(valid_q & store_bv);
     assign  full_o = &( valid_q) | (|valid_q & cfg_single_entry_i);
     assign fence_o = |fence_bv;
 //  }}}
@@ -247,6 +252,7 @@ import hpdcache_pkg::*;
         assign match_check_nline[gen_i] = (check_nline_i == nline[gen_i]);
         assign is_read_bv[gen_i] = is_load(req_q[gen_i].req.req.op) |
                                    is_cmo_prefetch(req_q[gen_i].req.req.op);
+        assign store_bv[gen_i] = is_store(req_q[gen_i].req.req.op);
         assign fence_bv[gen_i] = deps_q[gen_i].pend_trans;
     end
 

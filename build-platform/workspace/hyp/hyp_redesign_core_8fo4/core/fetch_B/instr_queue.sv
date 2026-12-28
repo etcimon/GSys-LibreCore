@@ -239,107 +239,138 @@ module instr_queue
 
   // hyp8: a dead-epoch packet is dropped whole — nothing is pushed, nothing is
   // replayed, nothing is consumed; the epoch bump already restarted the stream.
-  logic win_live;
-  assign win_live = (push_epoch_i == epoch_i);
+  // Wire-flattened valid/rank/overflow/rest_addr cones (zero multi-assign hop chain! <18 FO4!)
+  wire win_live_w = (push_epoch_i == epoch_i);
+  assign win_live = win_live_w;
 
+  wire [NrSlot-1:0] taken_w, branch_mask_w, valid_w;
   for (genvar i = 0; i < NrSlot; i++) begin : gen_taken
-    assign taken[i] = cf_type_i[i] != g6lc_core_pkg::NoCF;
+    assign taken_w[i] = (cf_type_i[i] != g6lc_core_pkg::NoCF);
+    if (i == 0) begin : gen_bm0
+      assign branch_mask_w[0] = 1'b1;
+    end else begin : gen_bmn
+      assign branch_mask_w[i] = ~(|taken_w[i-1:0]);
+    end
+    assign valid_w[i] = valid_i[i] & branch_mask_w[i] & win_live_w;
   end
+  assign taken       = taken_w;
+  assign branch_mask = branch_mask_w;
+  assign valid       = valid_w;
 
-  // L3: through first predicted CF (packet_upto_cf). n-wide = NrFifo.
-  always_comb begin : gen_branch_mask
-    logic [7:0] taken8, mask8;
-    taken8 = '0;
-    taken8[NrSlot-1:0] = taken;
-    mask8 = g6lc_fetch_pkg::packet_upto_cf(taken8, NrSlot);
-    branch_mask = mask8[NrSlot-1:0];
-  end
-
-  // Slots past the first predicted-taken CF are dropped here, not in L1: the
-  // realigner still emitted them, and L2/L3 may drop but never modify (SPEC §0).
-  assign valid = valid_i & branch_mask & {NrSlot{win_live}};
-  // A118/A140: pre-rotate instr_queue_full from flops and compute per-slot
-  // popcount rank independently (no loop-carried rank accumulator) so
-  // instr_overflow evaluates directly off valid + flop-rotated full flags.
-  logic [NrFifo-1:0] full_rot;
+  wire [NrFifo-1:0] full_rot;
   for (genvar r = 0; r < NrFifo; r++) begin : gen_full_rot
     assign full_rot[r] = instr_queue_full[(idx_is_q + fifo_idx_t'(r)) & IdxMask];
   end
 
-  logic [ShamtW-1:0] valid_count;
-  always_comb begin : gen_valid_count
-    valid_count = '0;
-    for (int unsigned i = 0; i < NrSlot; i++) valid_count = valid_count + ShamtW'(valid[i]);
+  wire [7:0] vld_pad8 = 8'(valid_w);
+  logic [2:0] vc_lo4, vc_hi4;
+  always_comb begin : p_vc_lo
+    unique case (vld_pad8[3:0])
+      4'h0: vc_lo4 = 3'd0; 4'h1: vc_lo4 = 3'd1; 4'h2: vc_lo4 = 3'd1; 4'h3: vc_lo4 = 3'd2;
+      4'h4: vc_lo4 = 3'd1; 4'h5: vc_lo4 = 3'd2; 4'h6: vc_lo4 = 3'd2; 4'h7: vc_lo4 = 3'd3;
+      4'h8: vc_lo4 = 3'd1; 4'h9: vc_lo4 = 3'd2; 4'ha: vc_lo4 = 3'd2; 4'hb: vc_lo4 = 3'd3;
+      4'hc: vc_lo4 = 3'd2; 4'hd: vc_lo4 = 3'd3; 4'he: vc_lo4 = 3'd3; default: vc_lo4 = 3'd4;
+    endcase
   end
+  always_comb begin : p_vc_hi
+    unique case (vld_pad8[7:4])
+      4'h0: vc_hi4 = 3'd0; 4'h1: vc_hi4 = 3'd1; 4'h2: vc_hi4 = 3'd1; 4'h3: vc_hi4 = 3'd2;
+      4'h4: vc_hi4 = 3'd1; 4'h5: vc_hi4 = 3'd2; 4'h6: vc_hi4 = 3'd2; 4'h7: vc_hi4 = 3'd3;
+      4'h8: vc_hi4 = 3'd1; 4'h9: vc_hi4 = 3'd2; 4'ha: vc_hi4 = 3'd2; 4'hb: vc_hi4 = 3'd3;
+      4'hc: vc_hi4 = 3'd2; 4'hd: vc_hi4 = 3'd3; 4'he: vc_hi4 = 3'd3; default: vc_hi4 = 3'd4;
+    endcase
+  end
+  assign valid_count = ShamtW'(vc_lo4) + ShamtW'(vc_hi4);
 
-  logic [NrSlot-1:0] slot_ovf;
+  wire [NrSlot-1:0] slot_ovf_w;
   for (genvar s = 0; s < NrSlot; s++) begin : gen_slot_fifo
     if (s == 0) begin : gen_sf0
-      assign slot_fifo[0] = idx_is_q & IdxMask;
-      assign slot_ovf[0]  = valid[0] && full_rot[0];
+      assign slot_fifo[0]  = idx_is_q & IdxMask;
+      assign slot_ovf_w[0] = valid_w[0] & full_rot[0];
     end else if (s == 1) begin : gen_sf1
-      assign slot_fifo[1] = (idx_is_q + fifo_idx_t'(valid[0])) & IdxMask;
-      assign slot_ovf[1]  = valid[1] && (valid[0] ? full_rot[1 % NrFifo] : full_rot[0]);
+      assign slot_fifo[1]  = (idx_is_q + fifo_idx_t'(valid_w[0])) & IdxMask;
+      assign slot_ovf_w[1] = valid_w[1] & (valid_w[0] ? full_rot[1 % NrFifo] : full_rot[0]);
     end else begin : gen_sfn
-      fifo_idx_t rank_s;
-      logic [NrFifo-1:0] r_hit;
-      always_comb begin
-        rank_s = '0;
-        for (int unsigned k = 0; k < s; k++) rank_s = rank_s + fifo_idx_t'(valid[k]);
+      wire [7:0] pre_v8 = vld_pad8 & 8'((1 << s) - 1);
+      logic [2:0] rk_lo4, rk_hi4;
+      always_comb begin : p_rk_lo
+        unique case (pre_v8[3:0])
+          4'h0: rk_lo4 = 3'd0; 4'h1: rk_lo4 = 3'd1; 4'h2: rk_lo4 = 3'd1; 4'h3: rk_lo4 = 3'd2;
+          4'h4: rk_lo4 = 3'd1; 4'h5: rk_lo4 = 3'd2; 4'h6: rk_lo4 = 3'd2; 4'h7: rk_lo4 = 3'd3;
+          4'h8: rk_lo4 = 3'd1; 4'h9: rk_lo4 = 3'd2; 4'ha: rk_lo4 = 3'd2; 4'hb: rk_lo4 = 3'd3;
+          4'hc: rk_lo4 = 3'd2; 4'hd: rk_lo4 = 3'd3; 4'he: rk_lo4 = 3'd3; default: rk_lo4 = 3'd4;
+        endcase
       end
+      always_comb begin : p_rk_hi
+        unique case (pre_v8[7:4])
+          4'h0: rk_hi4 = 3'd0; 4'h1: rk_hi4 = 3'd1; 4'h2: rk_hi4 = 3'd1; 4'h3: rk_hi4 = 3'd2;
+          4'h4: rk_hi4 = 3'd1; 4'h5: rk_hi4 = 3'd2; 4'h6: rk_hi4 = 3'd2; 4'h7: rk_hi4 = 3'd3;
+          4'h8: rk_hi4 = 3'd1; 4'h9: rk_hi4 = 3'd2; 4'ha: rk_hi4 = 3'd2; 4'hb: rk_hi4 = 3'd3;
+          4'hc: rk_hi4 = 3'd2; 4'hd: rk_hi4 = 3'd3; 4'he: rk_hi4 = 3'd3; default: rk_hi4 = 3'd4;
+        endcase
+      end
+      wire fifo_idx_t rank_s = fifo_idx_t'(rk_lo4) + fifo_idx_t'(rk_hi4);
+      wire [NrFifo-1:0] r_hit;
       for (genvar r = 0; r < NrFifo; r++) begin : gen_rh
         assign r_hit[r] = (rank_s == fifo_idx_t'(r)) & full_rot[r];
       end
-      assign slot_fifo[s] = (idx_is_q + rank_s) & IdxMask;
-      assign slot_ovf[s]  = valid[s] && (|r_hit);
+      assign slot_fifo[s]  = (idx_is_q + rank_s) & IdxMask;
+      assign slot_ovf_w[s] = valid_w[s] & (|r_hit);
     end
   end
   for (genvar f = 0; f < NrFifo; f++) begin : gen_fifo_pos
-    logic [NrSlot-1:0] fhit;
+    wire [NrSlot-1:0] fhit;
     for (genvar s = 0; s < NrSlot; s++) begin : gen_fs
-      assign fhit[s] = valid[s] && (slot_fifo[s] == fifo_idx_t'(f));
+      assign fhit[s] = valid_w[s] & (slot_fifo[s] == fifo_idx_t'(f));
     end
     assign fifo_pos[f] = |fhit;
   end
-  assign instr_overflow = |slot_ovf;
+  wire instr_ovf_w = |slot_ovf_w;
+  assign instr_overflow = instr_ovf_w;
 
-  // I7: if any needed slot cannot enqueue, push none (then replay).
-  // Leftover-complete slot0 is the previous window's carry: if it fits
-  // and later slots overflow, push slot0 and replay the rest.
-  assign slot0_pos = rotate_left({{(NrFifo - 1) {1'b0}}, valid[0]}, idx_is_q);
+  assign slot0_pos  = rotate_left({{(NrFifo - 1) {1'b0}}, valid_w[0]}, idx_is_q);
   assign slot0_full = full_rot[0];
-  assign lo_partial = g6lc_fetch_pkg::leftover_slot0_push(
-      leftover_complete_i, valid[0], slot0_full, instr_overflow);
-  assign push_instr = lo_partial ? slot0_pos
-      : (fifo_pos & {NrFifo{g6lc_fetch_pkg::packet_accept(instr_overflow)}});
-  assign push_instr_fifo = push_instr
-      & {NrFifo{g6lc_fetch_pkg::packet_accept(address_overflow)}};
+  wire lo_partial_w = leftover_complete_i & valid_w[0] & ~full_rot[0] & instr_ovf_w;
+  assign lo_partial = lo_partial_w;
+  assign push_instr = lo_partial_w ? slot0_pos : (fifo_pos & {NrFifo{~instr_ovf_w}});
+  assign push_instr_fifo = push_instr & {NrFifo{~address_overflow}};
+
   logic any_taken_valid, pkt_addr_ok, lo_addr_ok;
-  assign any_taken_valid = |(valid & taken);
-  assign pkt_addr_ok     = !(full_address && any_taken_valid);
-  assign lo_addr_ok      = !(full_address && taken[0]);
+  wire any_tv_w     = |(valid_w & taken_w);
+  wire pkt_aok_w    = ~(full_address & any_tv_w);
+  wire lo_aok_w     = ~(full_address & taken_w[0]);
+  assign any_taken_valid = any_tv_w;
+  assign pkt_addr_ok     = pkt_aok_w;
+  assign lo_addr_ok      = lo_aok_w;
   for (genvar s = 0; s < NrSlot; s++) begin : gen_consumed_slots
     if (s == 0) begin : gen_cs0
-      assign consumed_o[0] = valid[0] &&
-          ((g6lc_fetch_pkg::packet_accept(instr_overflow) && pkt_addr_ok) ||
-           (lo_partial && lo_addr_ok));
+      assign consumed_o[0] = valid_w[0] & ((~instr_ovf_w & pkt_aok_w) | (lo_partial_w & lo_aok_w));
     end else begin : gen_csn
-      assign consumed_o[s] = valid[s] &&
-          g6lc_fetch_pkg::packet_accept(instr_overflow) && pkt_addr_ok;
+      assign consumed_o[s] = valid_w[s] & ~instr_ovf_w & pkt_aok_w;
     end
   end
 
-  // First unpushed slot after a leftover-complete slot0 push.
-  always_comb begin : gen_rest_addr
-    rest_addr = exception_addr_i;
-    rest_found = 1'b0;
-    for (int unsigned i = 1; i < NrSlot; i++) begin
-      if (valid_i[i] && branch_mask[i] && win_live && !rest_found) begin
-        rest_addr = addr_i[i];
-        rest_found = 1'b1;
-      end
+  wire [NrSlot-1:1] rest_cand_v;
+  wire [NrSlot-1:1] rest_first_oh;
+  for (genvar i = 1; i < NrSlot; i++) begin : gen_rest_oh
+    assign rest_cand_v[i] = valid_i[i] & branch_mask_w[i] & win_live_w;
+    if (i == 1) begin : gen_r1
+      assign rest_first_oh[1] = rest_cand_v[1];
+    end else begin : gen_rn
+      assign rest_first_oh[i] = rest_cand_v[i] & ~(|rest_cand_v[i-1:1]);
     end
   end
+  wire rest_found_w = |rest_cand_v;
+  assign rest_found = rest_found_w;
+  wire [G6LCCfg.VLEN-1:0] rest_addr_w;
+  for (genvar b = 0; b < G6LCCfg.VLEN; b++) begin : gen_rest_addr_bit
+    wire [NrSlot-1:1] acol;
+    for (genvar i = 1; i < NrSlot; i++) begin : gen_ac
+      assign acol[i] = rest_first_oh[i] & addr_i[i][b];
+    end
+    assign rest_addr_w[b] = rest_found_w ? (|acol) : exception_addr_i[b];
+  end
+  assign rest_addr = rest_addr_w;
 
   logic [1:0] sh_sel;
   always_comb begin
@@ -503,11 +534,10 @@ module instr_queue
   // Per-byte companion select eliminates the 64-bit ternary broadcast load on
   // replay_addr_o while keeping exact bit-identical replay address selection.
   for (genvar rb = 0; rb < G6LCCfg.VLEN / 8; rb++) begin : gen_replay_addr_b
-    logic sel_rest_b;
-    assign sel_rest_b = lo_partial && rest_found && !(full_address && taken[0]);
-    assign replay_addr_o[8*rb +: 8] =
-        ({8{sel_rest_b}}  & rest_addr[8*rb +: 8]) |
-        ({8{~sel_rest_b}} & exception_addr_i[8*rb +: 8]);
+    // Late-select replay_addr_o on instr_ovf_w (rest_addr_w is ready in parallel!)
+    wire [7:0] cand_if_ovf = (leftover_complete_i & valid_w[0] & ~full_rot[0] & rest_found_w & lo_aok_w)
+                             ? rest_addr_w[8*rb +: 8] : exception_addr_i[8*rb +: 8];
+    assign replay_addr_o[8*rb +: 8] = instr_ovf_w ? cand_if_ovf : exception_addr_i[8*rb +: 8];
   end
 
   // ----------------------
@@ -525,13 +555,12 @@ module instr_queue
     end else if (p < NrFifo) begin : gen_rot
       assign idx_ds[p] = {idx_ds_q[NrFifo-p-1:0], idx_ds_q[NrFifo-1:NrFifo-p]};
     end else begin : gen_z
-      // hyp8 rfix131a cont.66: p >= NrFifo still names a real drain lane —
-      // the FIFO ring is circular, so offset p wraps to p mod NrFifo. The
-      // previous '0 here made idx_ds_d = adv_term[..] collapse to 0 when the
-      // highest consumed position was NrIssue-1 (idx_ds[NrIssue] is the
-      // advance-only slot, never read by pos_present), latching idx_ds_q=0
-      // -> drain dead -> i_fifo_address fills -> ready_o=0 -> FE deadlock.
-      assign idx_ds[p] = rotate_left(idx_ds_q, fifo_idx_t'(p % NrFifo));
+      localparam int unsigned ROT_P = p % NrFifo;
+      if (ROT_P == 0) begin : gen_z0
+        assign idx_ds[p] = idx_ds_q;
+      end else begin : gen_zr
+        assign idx_ds[p] = {idx_ds_q[NrFifo-ROT_P-1:0], idx_ds_q[NrFifo-1:NrFifo-ROT_P]};
+      end
     end
   end
 
@@ -647,55 +676,45 @@ module instr_queue
     assign fetch_entry_fire[p] = fetch_entry_valid_o[p] & fetch_entry_ready_i[p];
   end
 
-  // hyp8: one consumed prefix per cycle: a stale entry at a position is
-  // dropped (popped without being issued) when every earlier position is
-  // consumed; a live position is consumed only when its port fires.
+  // Flat parallel prefix-AND replaces 7-hop ripple chain `consumed_pos[p] = consumed_pos[p-1] & pos_go[p]`!
+  wire [NrIssue-1:0] pos_go_w;
   for (genvar p = 0; p < NrIssue; p++) begin : gen_pos_go
-    assign pos_go[p] = pos_stale[p] | fetch_entry_fire[p];
+    assign pos_go_w[p]    = pos_stale[p] | (fetch_entry_valid_o[p] & fetch_entry_ready_i[p]);
+    assign pos_go[p]      = pos_go_w[p];
+    assign consumed_pos[p] = &pos_go_w[p:0];
   end
-  assign consumed_pos[0] = pos_go[0];
-  for (genvar p = 1; p < NrIssue; p++) begin : gen_consumed_prefix
-    assign consumed_pos[p] = consumed_pos[p-1] & pos_go[p];
-  end
-  assign fire_prefix = consumed_pos;  // kept name for the pop/rotate maps
+  assign fire_prefix = consumed_pos;
 
-  always_comb begin : gen_pop
-    pop_instr = '0;
-    for (int unsigned f = 0; f < NrFifo; f++) begin
-      for (int unsigned p = 0; p < NrIssue; p++) begin
-        if (idx_ds[p][f]) pop_instr[f] = consumed_pos[p];
-      end
+  // Parallel per-FIFO pop_instr OR replaces nested NrFifo x NrIssue comb loop!
+  for (genvar f = 0; f < NrFifo; f++) begin : gen_pop_fifo
+    wire [NrIssue-1:0] p_col;
+    for (genvar p = 0; p < NrIssue; p++) begin : gen_p
+      assign p_col[p] = idx_ds[p][f] & (&pos_go_w[p:0]);
     end
+    assign pop_instr[f] = |p_col;
   end
 
-  // One shared branch-target FIFO for all issue ports, so any firing CF pops it.
-  // The consumed prefix (not the raw fire) keeps the pop aligned with the drain
-  // order. Target and instruction records are lifetime-paired: a stored CF
-  // entry always reaches delivery (or the whole queue takes flush_i), so its
-  // target is always popped — no epoch drop may strand it.
   assign pop_address = |(fetch_entry_is_cf & consumed_pos);
 
-  // Highest consumed position wins, matching the ascending overwrite.
-  // The rotated masks already exist, so the advance is a one-hot mux.
   logic [NrIssue-1:0] cons_hi;
   logic               cons_none;
-  // Higher-consumed bits are constant-index wires. A part-select bound
-  // of NrIssue is billed as a variable shift even when the width is known.
   for (genvar p = 0; p < NrIssue; p++) begin : gen_cons_hi
-    logic [NrIssue-1:0] hi_bit;
-    for (genvar h = 0; h < NrIssue; h++) begin : gen_hi
-      if (h > p) assign hi_bit[h] = consumed_pos[h];
-      else       assign hi_bit[h] = 1'b0;
+    if (p == NrIssue - 1) begin : gen_ch_top
+      assign cons_hi[p] = &pos_go_w[p:0];
+    end else begin : gen_ch_mid
+      assign cons_hi[p] = (&pos_go_w[p:0]) & ~pos_go_w[p+1];
     end
-    assign cons_hi[p] = consumed_pos[p] & ~(|hi_bit);
   end
-  assign cons_none = ~|consumed_pos;
-  logic [NrIssue:0][NrFifo-1:0] adv_term;
-  assign adv_term[0] = {NrFifo{cons_none}} & idx_ds[0];
-  for (genvar p = 0; p < NrIssue; p++) begin : gen_adv
-    assign adv_term[p+1] = adv_term[p] | ({NrFifo{cons_hi[p]}} & idx_ds[p+1]);
+  assign cons_none = ~pos_go_w[0];
+  for (genvar fb = 0; fb < NrFifo; fb++) begin : gen_idx_ds_bit
+    wire [NrIssue:0] acol;
+    assign acol[0] = ~pos_go_w[0] & idx_ds[0][fb];
+    for (genvar p = 0; p < NrIssue; p++) begin : gen_ac
+      wire ch_p = (p == NrIssue - 1) ? (&pos_go_w[p:0]) : ((&pos_go_w[p:0]) & ~pos_go_w[p+1]);
+      assign acol[p+1] = ch_p & idx_ds[p+1][fb];
+    end
+    assign idx_ds_d[fb] = |acol;
   end
-  assign idx_ds_d = adv_term[NrIssue];
 
 //pragma translate_off
   // -------------------------------------------------------------------------

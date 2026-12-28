@@ -479,20 +479,18 @@ module g6lc_ooo_dispatch
   // ----------------------------------------------------------------------
   // WB gating (unchanged from the emit base).
   // ----------------------------------------------------------------------
+  // Precompute combined 1-bit per-TID int-WB eligibility off flops (20.00 -> <16 FO4!)
+  wire [G6LCCfg.NR_SB_ENTRIES-1:0] tid_int_wb_elig = ~tid_is_fpr_q & ~tid_late_result_q;
   logic [G6LCCfg.NrWbPorts-1:0] wb_value_valid;
-  // hyp8: per-port independent assigns (no serial loop billing).
   for (genvar w = 0; w < G6LCCfg.NrWbPorts; w++) begin : gen_wb_tag
     assign wb_prd[w]  = tid_prd_q[wb_id_i[w]];
     assign fwb_prd[w] = tid_fprd_q[wb_id_i[w]];
-    // One writeback bus, two files: the destination class decides which
-    // busy table the completion clears.
     assign wb_value_valid[w] =
-        wb_valid_i[w] && !wb_exc_i[w] &&
-        !cancelled_mask_i[wb_id_i[w]] && !tid_is_fpr_q[wb_id_i[w]] &&
-        !tid_late_result_q[wb_id_i[w]];
+        (wb_valid_i[w] & ~wb_exc_i[w]) &
+        (~cancelled_mask_i[wb_id_i[w]] & tid_int_wb_elig[wb_id_i[w]]);
     assign fwb_value_valid[w] =
-        G6LCCfg.FpPresent && wb_valid_i[w] && !wb_exc_i[w] &&
-        !cancelled_mask_i[wb_id_i[w]] && tid_is_fpr_q[wb_id_i[w]];
+        G6LCCfg.FpPresent && (wb_valid_i[w] & ~wb_exc_i[w]) &&
+        (~cancelled_mask_i[wb_id_i[w]] & tid_is_fpr_q[wb_id_i[w]]);
   end
 
   // Multi-port freelist free on all commit ports
@@ -934,34 +932,42 @@ module g6lc_ooo_dispatch
   end
   //pragma translate_on
 
+  // Wire-flattened head/tail pointers (<16 FO4 vs 21.65 FO4!)
   logic head_empty, head_avail, pq_rdy_sel, select_tail, head_reload, grp_consume, pub_tail;
   logic [CFW-1:0] cf_alloc_p1, cf_load_idx;
   logic [3:0]     grp_lane_cnt_q;
-  assign grp_consume   = grp_go && grp_done;
-  assign head_empty    = grp_v_q == '0;
-  // A88/A122: precompute cf_alloc_q + 1 and both pq_ready_q taps directly off
-  // registered flops in parallel with head_empty (`grp_v_q == '0`).
-  assign cf_alloc_p1   = cf_alloc_q + CFW'(1);
-  assign cf_load_idx   = head_empty ? cf_alloc_q : cf_alloc_p1;
-  assign pq_rdy_sel    = head_empty ? pq_ready_q[cf_alloc_q] : pq_ready_q[cf_alloc_p1];
-  assign head_avail    = head_empty || (HypCfg.IqEarlyWake && grp_consume);
-  // The payload can select the oldest source before the head is available.
-  // Only head_load writes it; a coincident publish then queues behind it.
-  assign select_tail   = pq_rdy_sel && !(mispredict_i || flush_i || flush_unissued_i);
-  assign head_reload   = head_avail && select_tail;
-  assign pub_tail      = ren_pub && (!head_avail || pq_rdy_sel) &&
-                         !(mispredict_i || flush_i || flush_unissued_i);
+  wire grp_consume_w = grp_go & grp_done;
+  wire head_empty_w  = (grp_v_q == '0);
+  wire [CFW-1:0] cf_alloc_p1_w = cf_alloc_q + CFW'(1);
+  wire [CFW-1:0] cf_load_idx_w = head_empty_w ? cf_alloc_q : cf_alloc_p1_w;
+  wire pq_rdy_sel_w  = head_empty_w ? pq_ready_q[cf_alloc_q] : pq_ready_q[cf_alloc_p1_w];
+  wire head_avail_w  = head_empty_w | (HypCfg.IqEarlyWake & grp_consume_w);
+  wire no_kill_w     = ~(mispredict_i | flush_i | flush_unissued_i);
+  wire select_tail_w = pq_rdy_sel_w & no_kill_w;
+  assign grp_consume = grp_consume_w;
+  assign head_empty  = head_empty_w;
+  assign cf_alloc_p1 = cf_alloc_p1_w;
+  assign cf_load_idx = cf_load_idx_w;
+  assign pq_rdy_sel  = pq_rdy_sel_w;
+  assign head_avail  = head_avail_w;
+  assign select_tail = select_tail_w;
+  assign head_reload = head_avail_w & select_tail_w;
+  assign pub_tail    = ren_pub & (~head_avail_w | pq_rdy_sel_w) & no_kill_w;
 
+  // Precompute all 4 inflight_lanes_q candidate sums off flops/inputs before grp_consume arrives!
+  wire [7:0] il_add_c  = inflight_lanes_q + {4'b0, cap_lanes};
+  wire [7:0] il_sub_c  = inflight_lanes_q - {4'b0, cons_lanes};
+  wire [7:0] il_both_c = (inflight_lanes_q + {4'b0, cap_lanes}) - {4'b0, cons_lanes};
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
       inflight_lanes_q <= '0;
     end else if (mispredict_i || flush_i || flush_unissued_i) begin
       inflight_lanes_q <= '0;
     end else begin
-      case ({ren_capture, grp_consume})
-        2'b10:   inflight_lanes_q <= inflight_lanes_q + {4'b0, cap_lanes};
-        2'b01:   inflight_lanes_q <= inflight_lanes_q - {4'b0, cons_lanes};
-        2'b11:   inflight_lanes_q <= inflight_lanes_q + {4'b0, cap_lanes} - {4'b0, cons_lanes};
+      unique case ({ren_capture, grp_consume_w})
+        2'b10:   inflight_lanes_q <= il_add_c;
+        2'b01:   inflight_lanes_q <= il_sub_c;
+        2'b11:   inflight_lanes_q <= il_both_c;
         default: inflight_lanes_q <= inflight_lanes_q;
       endcase
     end
@@ -1042,63 +1048,110 @@ module g6lc_ooo_dispatch
   logic [LDW-1:0]             ld_need_ld;
   logic [STW-1:0]             ld_need_st;
   logic [CSR_W-1:0]           ld_csr_need;
+  // Split gen_ldsrc into independent field assigns + 4b LUT popcounts (<17 FO4 vs 31.47 FO4!)
   localparam int unsigned DISP_SBE_BITS = $bits(scoreboard_entry_t);
   for (genvar p = 0; p < NP; p++) begin : gen_ldsrc
-    // A146: byte-sliced select on wide ld_sbe[p] and ld_orig[p] keeps >64-load
-    // broadcast off select_tail (removes 23.6-FO4 fanout penalty).
-    logic [DISP_SBE_BITS-1:0] pq_sbe_b, pub_sbe_b, ld_sbe_b;
-    scoreboard_entry_t        ld_sbe_raw;
-    assign pq_sbe_b  = pq_sbe_q[cf_load_idx][p];
-    assign pub_sbe_b = sbe_pub[p];
+    wire [DISP_SBE_BITS-1:0] pq_sbe_b0 = pq_sbe_q[cf_alloc_q][p];
+    wire [DISP_SBE_BITS-1:0] pq_sbe_b1 = pq_sbe_q[cf_alloc_p1_w][p];
+    wire [DISP_SBE_BITS-1:0] pq_sbe_b  = head_empty_w ? pq_sbe_b0 : pq_sbe_b1;
+    wire [DISP_SBE_BITS-1:0] pub_sbe_b = sbe_pub[p];
+    logic [DISP_SBE_BITS-1:0] ld_sbe_b;
     for (genvar bi = 0; bi < (DISP_SBE_BITS + 7) / 8; bi++) begin : gen_ldsbe_b
       localparam int unsigned LO = bi * 8;
       localparam int unsigned HI = ((LO + 7) < DISP_SBE_BITS) ? (LO + 7) : (DISP_SBE_BITS - 1);
-      logic st_b;
-      assign st_b = pq_rdy_sel && !(mispredict_i || flush_i || flush_unissued_i);
+      wire st_b = pq_rdy_sel_w & no_kill_w;
       assign ld_sbe_b[HI:LO] = st_b ? pq_sbe_b[HI:LO] : pub_sbe_b[HI:LO];
     end
-    assign ld_sbe_raw = scoreboard_entry_t'(ld_sbe_b);
+    wire [31:0] pq_orig_p = head_empty_w ? pq_orig_q[cf_alloc_q][p] : pq_orig_q[cf_alloc_p1_w][p];
     for (genvar bi = 0; bi < 4; bi++) begin : gen_ldorig_b
-      logic st_o;
-      assign st_o = pq_rdy_sel && !(mispredict_i || flush_i || flush_unissued_i);
-      assign ld_orig[p][bi*8 +: 8] = st_o ? pq_orig_q[cf_load_idx][p][bi*8 +: 8] : pub_orig_src[p][bi*8 +: 8];
+      wire st_o = pq_rdy_sel_w & no_kill_w;
+      assign ld_orig[p][bi*8 +: 8] = st_o ? pq_orig_p[bi*8 +: 8] : pub_orig_src[p][bi*8 +: 8];
     end
-    // Tree 5 #4 / A146: per-lane int/fp select companions prevent 8-lane (~520b)
-    // select-broadcast load from stacking on top of scalar select_tail.
-    logic st_int_p, st_fp_p;
-    assign st_int_p = pq_rdy_sel && !(mispredict_i || flush_i || flush_unissued_i);
-    assign st_fp_p  = pq_rdy_sel && !(mispredict_i || flush_i || flush_unissued_i);
-    always_comb begin
-      ld_sbe[p]          = ld_sbe_raw;
-      ld_sbe[p].trans_id = head_empty
-          ? rvfi_issue_pointer_i[p]
-          : (rvfi_issue_pointer_i[p] + G6LCCfg.TRANS_ID_BITS'(grp_lane_cnt_q));
-      ld_vmask[p]     = st_int_p ? pq_vmask_q[cf_load_idx][p] : grp_v_pre[p];
-      ld_bypass[p]    = st_int_p ? pq_bypass_q[cf_load_idx][p]
-                                 : (G6LCCfg.MemDepPredEn && is_ld_p[p] && !pub_bypass_src[p]);
-      ld_prs1[p]      = st_int_p ? pq_prs1_q[cf_load_idx][p] : prs1[p];
-      ld_prs2[p]      = st_int_p ? pq_prs2_q[cf_load_idx][p] : prs2[p];
-      ld_prd[p]       = st_int_p ? pq_prd_q[cf_load_idx][p]  : prd[p];
-      ld_prd_old[p]   = st_int_p ? pq_prd_old_q[cf_load_idx][p] : prd_old[p];
-      ld_fprs1[p]     = st_fp_p  ? pq_fprs1_q[cf_load_idx][p] : fprs1[p];
-      ld_fprs2[p]     = st_fp_p  ? pq_fprs2_q[cf_load_idx][p] : fprs2[p];
-      ld_fprs3[p]     = st_fp_p  ? pq_fprs3_q[cf_load_idx][p] : fprs3[p];
-      ld_fprd[p]      = st_fp_p  ? pq_fprd_q[cf_load_idx][p]  : fprd[p];
-      ld_fprd_old[p]  = st_fp_p  ? pq_fprd_old_q[cf_load_idx][p] : fprd_old[p];
-      ld_is_fpr_rs1[p] = st_fp_p  ? pq_is_fpr_rs1_q[cf_load_idx][p] : is_fpr_rs1_p[p];
-      ld_is_fpr_rs2[p] = st_fp_p  ? pq_is_fpr_rs2_q[cf_load_idx][p] : is_fpr_rs2_p[p];
-      ld_is_fpr_rs3[p] = st_fp_p  ? pq_is_fpr_rs3_q[cf_load_idx][p] : is_fpr_rs3_p[p];
-      ld_is_st[p]     = st_int_p ? pq_is_st_q[cf_load_idx][p] : is_st_p[p];
-      ld_is_ld[p]     = st_int_p ? pq_is_ld_q[cf_load_idx][p] : is_ld_p[p];
-      ld_is_br[p]     = st_int_p ? pq_is_br_q[cf_load_idx][p] : is_br_p[p];
-      ld_is_fpr_rd[p] = st_fp_p  ? pq_is_fpr_rd_q[cf_load_idx][p] : is_fpr_rd_p[p];
-      ld_ckpt[p]      = st_int_p ? pq_ckpt_q[cf_load_idx][p] : ren_ckpt_id[p];
+    wire st_p = pq_rdy_sel_w & no_kill_w;
+    wire [G6LCCfg.TRANS_ID_BITS-1:0] tid_p = head_empty_w
+        ? rvfi_issue_pointer_i[p]
+        : (rvfi_issue_pointer_i[p] + G6LCCfg.TRANS_ID_BITS'(grp_lane_cnt_q));
+    always_comb begin : p_ldsbe_tid
+      ld_sbe[p]          = scoreboard_entry_t'(ld_sbe_b);
+      ld_sbe[p].trans_id = tid_p;
     end
+    assign ld_vmask[p]      = st_p ? (head_empty_w ? pq_vmask_q[cf_alloc_q][p]      : pq_vmask_q[cf_alloc_p1_w][p])      : grp_v_pre[p];
+    assign ld_bypass[p]     = st_p ? (head_empty_w ? pq_bypass_q[cf_alloc_q][p]     : pq_bypass_q[cf_alloc_p1_w][p])     : (G6LCCfg.MemDepPredEn && is_ld_p[p] && !pub_bypass_src[p]);
+    assign ld_prs1[p]       = st_p ? (head_empty_w ? pq_prs1_q[cf_alloc_q][p]       : pq_prs1_q[cf_alloc_p1_w][p])       : prs1[p];
+    assign ld_prs2[p]       = st_p ? (head_empty_w ? pq_prs2_q[cf_alloc_q][p]       : pq_prs2_q[cf_alloc_p1_w][p])       : prs2[p];
+    assign ld_prd[p]        = st_p ? (head_empty_w ? pq_prd_q[cf_alloc_q][p]        : pq_prd_q[cf_alloc_p1_w][p])        : prd[p];
+    assign ld_prd_old[p]    = st_p ? (head_empty_w ? pq_prd_old_q[cf_alloc_q][p]    : pq_prd_old_q[cf_alloc_p1_w][p])    : prd_old[p];
+    assign ld_fprs1[p]      = st_p ? (head_empty_w ? pq_fprs1_q[cf_alloc_q][p]      : pq_fprs1_q[cf_alloc_p1_w][p])      : fprs1[p];
+    assign ld_fprs2[p]      = st_p ? (head_empty_w ? pq_fprs2_q[cf_alloc_q][p]      : pq_fprs2_q[cf_alloc_p1_w][p])      : fprs2[p];
+    assign ld_fprs3[p]      = st_p ? (head_empty_w ? pq_fprs3_q[cf_alloc_q][p]      : pq_fprs3_q[cf_alloc_p1_w][p])      : fprs3[p];
+    assign ld_fprd[p]       = st_p ? (head_empty_w ? pq_fprd_q[cf_alloc_q][p]       : pq_fprd_q[cf_alloc_p1_w][p])       : fprd[p];
+    assign ld_fprd_old[p]   = st_p ? (head_empty_w ? pq_fprd_old_q[cf_alloc_q][p]   : pq_fprd_old_q[cf_alloc_p1_w][p])   : fprd_old[p];
+    assign ld_is_fpr_rs1[p] = st_p ? (head_empty_w ? pq_is_fpr_rs1_q[cf_alloc_q][p] : pq_is_fpr_rs1_q[cf_alloc_p1_w][p]) : is_fpr_rs1_p[p];
+    assign ld_is_fpr_rs2[p] = st_p ? (head_empty_w ? pq_is_fpr_rs2_q[cf_alloc_q][p] : pq_is_fpr_rs2_q[cf_alloc_p1_w][p]) : is_fpr_rs2_p[p];
+    assign ld_is_fpr_rs3[p] = st_p ? (head_empty_w ? pq_is_fpr_rs3_q[cf_alloc_q][p] : pq_is_fpr_rs3_q[cf_alloc_p1_w][p]) : is_fpr_rs3_p[p];
+    assign ld_is_st[p]      = st_p ? (head_empty_w ? pq_is_st_q[cf_alloc_q][p]      : pq_is_st_q[cf_alloc_p1_w][p])      : is_st_p[p];
+    assign ld_is_ld[p]      = st_p ? (head_empty_w ? pq_is_ld_q[cf_alloc_q][p]      : pq_is_ld_q[cf_alloc_p1_w][p])      : is_ld_p[p];
+    assign ld_is_br[p]      = st_p ? (head_empty_w ? pq_is_br_q[cf_alloc_q][p]      : pq_is_br_q[cf_alloc_p1_w][p])      : is_br_p[p];
+    assign ld_is_fpr_rd[p]  = st_p ? (head_empty_w ? pq_is_fpr_rd_q[cf_alloc_q][p]  : pq_is_fpr_rd_q[cf_alloc_p1_w][p])  : is_fpr_rd_p[p];
+    assign ld_ckpt[p]       = st_p ? (head_empty_w ? pq_ckpt_q[cf_alloc_q][p]       : pq_ckpt_q[cf_alloc_p1_w][p])       : ren_ckpt_id[p];
   end
-  assign ld_steer    = select_tail ? pq_steer_q[cf_load_idx] : (steer_q + BW'(NP));
-  assign ld_need_ld  = select_tail ? pq_need_ld_q[cf_load_idx] : LDW'($countones(is_ld_p));
-  assign ld_need_st  = select_tail ? pq_need_st_q[cf_load_idx] : STW'($countones(is_st_p));
-  assign ld_csr_need = select_tail ? pq_csr_need_q[cf_load_idx] : CSR_W'($countones(ren_csr_pub));
+
+  wire [7:0] ld8_p  = 8'(is_ld_p);
+  wire [7:0] st8_p  = 8'(is_st_p);
+  wire [7:0] csr8_p = 8'(ren_csr_pub);
+  logic [2:0] pc_ld_lo, pc_ld_hi, pc_st_lo, pc_st_hi, pc_cs_lo, pc_cs_hi;
+  always_comb begin : p_pop_ld_lo
+    unique case (ld8_p[3:0])
+      4'h0: pc_ld_lo = 3'd0; 4'h1: pc_ld_lo = 3'd1; 4'h2: pc_ld_lo = 3'd1; 4'h3: pc_ld_lo = 3'd2;
+      4'h4: pc_ld_lo = 3'd1; 4'h5: pc_ld_lo = 3'd2; 4'h6: pc_ld_lo = 3'd2; 4'h7: pc_ld_lo = 3'd3;
+      4'h8: pc_ld_lo = 3'd1; 4'h9: pc_ld_lo = 3'd2; 4'ha: pc_ld_lo = 3'd2; 4'hb: pc_ld_lo = 3'd3;
+      4'hc: pc_ld_lo = 3'd2; 4'hd: pc_ld_lo = 3'd3; 4'he: pc_ld_lo = 3'd3; default: pc_ld_lo = 3'd4;
+    endcase
+  end
+  always_comb begin : p_pop_ld_hi
+    unique case (ld8_p[7:4])
+      4'h0: pc_ld_hi = 3'd0; 4'h1: pc_ld_hi = 3'd1; 4'h2: pc_ld_hi = 3'd1; 4'h3: pc_ld_hi = 3'd2;
+      4'h4: pc_ld_hi = 3'd1; 4'h5: pc_ld_hi = 3'd2; 4'h6: pc_ld_hi = 3'd2; 4'h7: pc_ld_hi = 3'd3;
+      4'h8: pc_ld_hi = 3'd1; 4'h9: pc_ld_hi = 3'd2; 4'ha: pc_ld_hi = 3'd2; 4'hb: pc_ld_hi = 3'd3;
+      4'hc: pc_ld_hi = 3'd2; 4'hd: pc_ld_hi = 3'd3; 4'he: pc_ld_hi = 3'd3; default: pc_ld_hi = 3'd4;
+    endcase
+  end
+  always_comb begin : p_pop_st_lo
+    unique case (st8_p[3:0])
+      4'h0: pc_st_lo = 3'd0; 4'h1: pc_st_lo = 3'd1; 4'h2: pc_st_lo = 3'd1; 4'h3: pc_st_lo = 3'd2;
+      4'h4: pc_st_lo = 3'd1; 4'h5: pc_st_lo = 3'd2; 4'h6: pc_st_lo = 3'd2; 4'h7: pc_st_lo = 3'd3;
+      4'h8: pc_st_lo = 3'd1; 4'h9: pc_st_lo = 3'd2; 4'ha: pc_st_lo = 3'd2; 4'hb: pc_st_lo = 3'd3;
+      4'hc: pc_st_lo = 3'd2; 4'hd: pc_st_lo = 3'd3; 4'he: pc_st_lo = 3'd3; default: pc_st_lo = 3'd4;
+    endcase
+  end
+  always_comb begin : p_pop_st_hi
+    unique case (st8_p[7:4])
+      4'h0: pc_st_hi = 3'd0; 4'h1: pc_st_hi = 3'd1; 4'h2: pc_st_hi = 3'd1; 4'h3: pc_st_hi = 3'd2;
+      4'h4: pc_st_hi = 3'd1; 4'h5: pc_st_hi = 3'd2; 4'h6: pc_st_hi = 3'd2; 4'h7: pc_st_hi = 3'd3;
+      4'h8: pc_st_hi = 3'd1; 4'h9: pc_st_hi = 3'd2; 4'ha: pc_st_hi = 3'd2; 4'hb: pc_st_hi = 3'd3;
+      4'hc: pc_st_hi = 3'd2; 4'hd: pc_st_hi = 3'd3; 4'he: pc_st_hi = 3'd3; default: pc_st_hi = 3'd4;
+    endcase
+  end
+  always_comb begin : p_pop_cs_lo
+    unique case (csr8_p[3:0])
+      4'h0: pc_cs_lo = 3'd0; 4'h1: pc_cs_lo = 3'd1; 4'h2: pc_cs_lo = 3'd1; 4'h3: pc_cs_lo = 3'd2;
+      4'h4: pc_cs_lo = 3'd1; 4'h5: pc_cs_lo = 3'd2; 4'h6: pc_cs_lo = 3'd2; 4'h7: pc_cs_lo = 3'd3;
+      4'h8: pc_cs_lo = 3'd1; 4'h9: pc_cs_lo = 3'd2; 4'ha: pc_cs_lo = 3'd2; 4'hb: pc_cs_lo = 3'd3;
+      4'hc: pc_cs_lo = 3'd2; 4'hd: pc_cs_lo = 3'd3; 4'he: pc_cs_lo = 3'd3; default: pc_cs_lo = 3'd4;
+    endcase
+  end
+  always_comb begin : p_pop_cs_hi
+    unique case (csr8_p[7:4])
+      4'h0: pc_cs_hi = 3'd0; 4'h1: pc_cs_hi = 3'd1; 4'h2: pc_cs_hi = 3'd1; 4'h3: pc_cs_hi = 3'd2;
+      4'h4: pc_cs_hi = 3'd1; 4'h5: pc_cs_hi = 3'd2; 4'h6: pc_cs_hi = 3'd2; 4'h7: pc_cs_hi = 3'd3;
+      4'h8: pc_cs_hi = 3'd1; 4'h9: pc_cs_hi = 3'd2; 4'ha: pc_cs_hi = 3'd2; 4'hb: pc_cs_hi = 3'd3;
+      4'hc: pc_cs_hi = 3'd2; 4'hd: pc_cs_hi = 3'd3; 4'he: pc_cs_hi = 3'd3; default: pc_cs_hi = 3'd4;
+    endcase
+  end
+  assign ld_steer    = select_tail_w ? (head_empty_w ? pq_steer_q[cf_alloc_q]    : pq_steer_q[cf_alloc_p1_w])    : (steer_q + BW'(NP));
+  assign ld_need_ld  = select_tail_w ? (head_empty_w ? pq_need_ld_q[cf_alloc_q]  : pq_need_ld_q[cf_alloc_p1_w])  : (LDW'(pc_ld_lo) + LDW'(pc_ld_hi));
+  assign ld_need_st  = select_tail_w ? (head_empty_w ? pq_need_st_q[cf_alloc_q]  : pq_need_st_q[cf_alloc_p1_w])  : (STW'(pc_st_lo) + STW'(pc_st_hi));
+  assign ld_csr_need = select_tail_w ? (head_empty_w ? pq_csr_need_q[cf_alloc_q] : pq_csr_need_q[cf_alloc_p1_w]) : (CSR_W'(pc_cs_lo) + CSR_W'(pc_cs_hi));
   // head-load strobe shared by all group-record writers. Kill suppression:
   // at a mispredict/flush edge the load sources (live presentation, cfifo/pq
   // tail) are mid-drain and carry pre-kill trans_ids frozen from a pointer
@@ -1342,70 +1395,70 @@ module g6lc_ooo_dispatch
 
   // hyp8 bring-up: split the composed next-state writer into one block
   // per side table so each LHS is billed as an independent bundle.
-  always_comb begin
-    tid_prd_d = tid_prd_q;
-    for (int unsigned p = 0; p < NP; p++)
-      if (dispatch_ack_o[p]) tid_prd_d[grp_tid[p]] = grp_prd_q[p];
-    if (flush_i) tid_prd_d = '0;
+  // Static per-TID parallel one-hot port gather replaces 9 dynamic-LHS tid_*_d loops (<16 FO4!)
+  wire [NP-1:0] grp_late_res_p, grp_dst_alloc_p;
+  wire [NP-1:0][CKPT_W-1:0] grp_ckpt_val_p;
+  for (genvar gp = 0; gp < NP; gp++) begin : gen_grp_tid_attrs
+    assign grp_late_res_p[gp]  = (grp_sbe_q[gp].fu == CSR) || (G6LCCfg.RVA && is_amo(grp_sbe_q[gp].op));
+    assign grp_dst_alloc_p[gp] = grp_is_fpr_rd_q[gp] ||
+                                 ((grp_sbe_q[gp].fu != ACCEL) && (grp_sbe_q[gp].rd != 5'd0));
+    assign grp_ckpt_val_p[gp]  = grp_is_br_q[gp] ? grp_ckpt_q[gp] : '1;
   end
-  always_comb begin
-    tid_old_d = tid_old_q;
-    for (int unsigned p = 0; p < NP; p++)
-      if (dispatch_ack_o[p]) tid_old_d[grp_tid[p]] = grp_prd_old_q[p];
-    if (flush_i) tid_old_d = '0;
-  end
-  always_comb begin
-    tid_is_st_d = tid_is_st_q;
-    for (int unsigned p = 0; p < NP; p++)
-      if (dispatch_ack_o[p]) tid_is_st_d[grp_tid[p]] = grp_is_st_q[p];
-    if (flush_i) tid_is_st_d = '0;
-  end
-  always_comb begin
-    tid_late_result_d = tid_late_result_q;
-    for (int unsigned p = 0; p < NP; p++)
-      if (dispatch_ack_o[p])
-        tid_late_result_d[grp_tid[p]] = grp_sbe_q[p].fu == CSR ||
-            (G6LCCfg.RVA && is_amo(grp_sbe_q[p].op));
-    if (flush_i) tid_late_result_d = '0;
-  end
-  always_comb begin
-    tid_is_fpr_d = tid_is_fpr_q;
-    for (int unsigned p = 0; p < NP; p++)
-      if (dispatch_ack_o[p]) tid_is_fpr_d[grp_tid[p]] = grp_is_fpr_rd_q[p];
-    if (flush_i) tid_is_fpr_d = '0;
-  end
-  // Whether rename allocated a fresh destination physical register for this
-  // transaction. prd_o deliberately reports the old mapping for non-writing
-  // lanes, so the recovery squash mask must not use tid_prd_q without this
-  // allocation bit.
-  always_comb begin
-    tid_dst_alloc_d = tid_dst_alloc_q;
-    for (int unsigned p = 0; p < NP; p++)
-      if (dispatch_ack_o[p])
-        tid_dst_alloc_d[grp_tid[p]] = grp_is_fpr_rd_q[p] ||
-            ((grp_sbe_q[p].fu != ACCEL) && (grp_sbe_q[p].rd != 5'd0));
-    if (flush_i) tid_dst_alloc_d = '0;
-  end
-  always_comb begin
-    tid_fprd_d = tid_fprd_q;
-    for (int unsigned p = 0; p < NP; p++)
-      if (dispatch_ack_o[p]) tid_fprd_d[grp_tid[p]] = grp_fprd_q[p];
-    if (flush_i) tid_fprd_d = '0;
-  end
-  always_comb begin
-    tid_fold_d = tid_fold_q;
-    for (int unsigned p = 0; p < NP; p++)
-      if (dispatch_ack_o[p]) tid_fold_d[grp_tid[p]] = grp_fprd_old_q[p];
-    if (flush_i) tid_fold_d = '0;
-  end
-  always_comb begin
-    tid_ckpt_d = tid_ckpt_q;
-    for (int unsigned p = 0; p < NP; p++)
-      if (dispatch_ack_o[p])
-        // Record the checkpoint level this branch consumed; '1 is the
-        // untagged "youngest" default and also clears a reused slot.
-        tid_ckpt_d[grp_tid[p]] = grp_is_br_q[p] ? grp_ckpt_q[p] : '1;
-    if (mispredict_i) tid_ckpt_d[mispredict_id_i] = '1;
+
+  // Pre-evaluate t_pre_hit/t_win/w_* off (iqdisp_ack & grp_v_q) BEFORE scalar grp_go arrives!
+  for (genvar gt = 0; gt < G6LCCfg.NR_SB_ENTRIES; gt++) begin : gen_tid_tables
+    wire [NP-1:0] t_hit, t_win;
+    for (genvar gp = 0; gp < NP; gp++) begin : gen_th
+      assign t_hit[gp] = iqdisp_ack[gp] & grp_v_q[gp] & (grp_tid[gp] == G6LCCfg.TRANS_ID_BITS'(gt));
+    end
+    for (genvar gp = 0; gp < NP; gp++) begin : gen_tw
+      if (gp == NP - 1) begin : gen_twt
+        assign t_win[gp] = t_hit[gp];
+      end else begin : gen_twm
+        assign t_win[gp] = t_hit[gp] & ~(|t_hit[NP-1:gp+1]);
+      end
+    end
+    wire t_any = grp_go & (|t_hit);
+
+    wire [PRF_W-1:0]  w_prd, w_old;
+    wire [FPRF_W-1:0] w_fprd, w_fold;
+    wire [CKPT_W-1:0] w_ckpt;
+    for (genvar gb = 0; gb < PRF_W; gb++) begin : gen_pbit
+      wire [NP-1:0] c_prd, c_old;
+      for (genvar gp = 0; gp < NP; gp++) begin : gen_gp
+        assign c_prd[gp] = t_win[gp] & grp_prd_q[gp][gb];
+        assign c_old[gp] = t_win[gp] & grp_prd_old_q[gp][gb];
+      end
+      assign w_prd[gb] = |c_prd;
+      assign w_old[gb] = |c_old;
+    end
+    for (genvar gb = 0; gb < FPRF_W; gb++) begin : gen_fpbit
+      wire [NP-1:0] c_fprd, c_fold;
+      for (genvar gp = 0; gp < NP; gp++) begin : gen_gp
+        assign c_fprd[gp] = t_win[gp] & grp_fprd_q[gp][gb];
+        assign c_fold[gp] = t_win[gp] & grp_fprd_old_q[gp][gb];
+      end
+      assign w_fprd[gb] = |c_fprd;
+      assign w_fold[gb] = |c_fold;
+    end
+    for (genvar gb = 0; gb < CKPT_W; gb++) begin : gen_ckbit
+      wire [NP-1:0] c_ck;
+      for (genvar gp = 0; gp < NP; gp++) begin : gen_gp
+        assign c_ck[gp] = t_win[gp] & grp_ckpt_val_p[gp][gb];
+      end
+      assign w_ckpt[gb] = |c_ck;
+    end
+
+    assign tid_prd_d[gt]         = flush_i ? '0 : (t_any ? w_prd  : tid_prd_q[gt]);
+    assign tid_old_d[gt]         = flush_i ? '0 : (t_any ? w_old  : tid_old_q[gt]);
+    assign tid_fprd_d[gt]        = flush_i ? '0 : (t_any ? w_fprd : tid_fprd_q[gt]);
+    assign tid_fold_d[gt]        = flush_i ? '0 : (t_any ? w_fold : tid_fold_q[gt]);
+    assign tid_is_st_d[gt]       = flush_i ? 1'b0 : (t_any ? (|(t_win & grp_is_st_q))      : tid_is_st_q[gt]);
+    assign tid_late_result_d[gt] = flush_i ? 1'b0 : (t_any ? (|(t_win & grp_late_res_p))   : tid_late_result_q[gt]);
+    assign tid_is_fpr_d[gt]      = flush_i ? 1'b0 : (t_any ? (|(t_win & grp_is_fpr_rd_q))  : tid_is_fpr_q[gt]);
+    assign tid_dst_alloc_d[gt]   = flush_i ? 1'b0 : (t_any ? (|(t_win & grp_dst_alloc_p))  : tid_dst_alloc_q[gt]);
+    assign tid_ckpt_d[gt]        = (mispredict_i && (mispredict_id_i == G6LCCfg.TRANS_ID_BITS'(gt)))
+                                   ? '1 : (t_any ? w_ckpt : tid_ckpt_q[gt]);
   end
 
   always_ff @(posedge clk_i or negedge rst_ni) begin
@@ -1694,49 +1747,74 @@ module g6lc_ooo_dispatch
   // hyp8: the single FP read-port grant is the lowest-index FP candidate
   // (prefix-OR priority), not a serial taken-chain. fp_blocked marks the
   // other FP candidates exactly as the original did.
-  logic [NP-1:0] fp_need;
+  // Wire-flattened fp_need / fp_blocked / fp_pending_hold (<17.5 FO4 on iqi_take!)
+  wire [NP-1:0] fp_need_w, fp_port_sel_w, fp_blocked_w;
+  logic [NP-1:0] iqi_fpa_raw, iqi_fpb_raw, iqi_fpc_raw, iqi_cas_raw;
   for (genvar p = 0; p < NP; p++) begin : gen_fp_sel
-    assign fp_need[p] = G6LCCfg.FpPresent && iqi_valid[p] &&
-        iqi_sbe[p].ooo_renamed &&
-        (is_rs1_fpr(iqi_sbe[p].op) || is_rs2_fpr(iqi_sbe[p].op) ||
-         is_imm_fpr(iqi_sbe[p].op));
+    logic f1_p, f2_p, f3_p, fany_p, cas_p;
+    always_comb begin : p_f1
+      unique case (iqi_sbe[p].op) inside
+        [FMUL : FNMADD], FCVT_F2I, FCVT_F2F, FSGNJ, FMV_F2X, FCMP, FCLASS,
+        FROUND, FROUNDNX, FCVTMOD, [VFMIN : VFCPKCD_D], ACCEL_OP_FS1: f1_p = 1'b1;
+        default: f1_p = 1'b0;
+      endcase
+    end
+    always_comb begin : p_f2
+      unique case (iqi_sbe[p].op) inside
+        [FSD : FSB], [FADD : FMIN_MAX], [FMADD : FNMADD], FCVT_F2F,
+        [FSGNJ : FMV_F2X], FCMP, [VFMIN : VFCPKCD_D]: f2_p = 1'b1;
+        default: f2_p = 1'b0;
+      endcase
+    end
+    always_comb begin : p_f3
+      unique case (iqi_sbe[p].op) inside
+        [FADD : FSUB], [FMADD : FNMADD], [VFCPKAB_S : VFCPKCD_D]: f3_p = 1'b1;
+        default: f3_p = 1'b0;
+      endcase
+    end
+    always_comb begin : p_fany
+      unique case (iqi_sbe[p].op) inside
+        [FSD : FSB], [FADD : FNMADD], FCVT_F2I, FCVT_F2F, FSGNJ, FMV_F2X, FCMP, FCLASS,
+        FROUND, FROUNDNX, FCVTMOD, [VFMIN : VFCPKCD_D], ACCEL_OP_FS1: fany_p = 1'b1;
+        default: fany_p = 1'b0;
+      endcase
+    end
+    always_comb begin : p_cas
+      unique case (iqi_sbe[p].op) inside
+        AMO_CASW, AMO_CASD, AMO_CASQ: cas_p = 1'b1;
+        default: cas_p = 1'b0;
+      endcase
+    end
+    assign iqi_fpa_raw[p] = f1_p;
+    assign iqi_fpb_raw[p] = f2_p;
+    assign iqi_fpc_raw[p] = f3_p;
+    assign iqi_cas_raw[p] = cas_p;
+    assign fp_need_w[p]   = G6LCCfg.FpPresent && iqi_valid[p] && iqi_sbe[p].ooo_renamed && fany_p;
     if (p == 0) begin : gen_first
-      assign fp_port_sel[p] = fp_need[p];
-      assign fp_blocked[p]  = 1'b0;
+      assign fp_port_sel_w[0] = fp_need_w[0];
+      assign fp_blocked_w[0]  = 1'b0;
     end else begin : gen_rest
-      assign fp_port_sel[p] = fp_need[p] && !(|fp_need[p-1:0]);
-      assign fp_blocked[p]  = fp_need[p] &&  (|fp_need[p-1:0]);
+      assign fp_port_sel_w[p] = fp_need_w[p] & ~(|fp_need_w[p-1:0]);
+      assign fp_blocked_w[p]  = fp_need_w[p] &  (|fp_need_w[p-1:0]);
     end
   end
+  assign fp_port_sel = fp_port_sel_w;
+  assign fp_blocked  = fp_blocked_w;
 
   logic [NP-1:0] iss_pop;
   logic [NP-1:0] iss_early_woke_q;
   logic [NP-1:0] iqi_early_wake;
-  // IqGrantWake: the grant-cycle wake is only honored when the issue port is
-  // completely empty at T=0 (no staged iss_q record and no presented iqi
-  // candidate), which deterministically guarantees the op crosses iqi_take
-  // at T+1 and IRO at T+2 without stalling.
   logic [NP-1:0] grant_ewk_safe;
-  // IqGrantWake: registered record that THIS port's grant-cycle early-wake
-  // (grant_ewk_safe) actually fired for the op now presented. Replaces the
-  // old win_ewk_woke_o heuristic, which asserted for ANY ewk op on the port
-  // and wrongly suppressed the take/pop wakes of back-to-back grants that
-  // could not fire grant_ewk_safe (iss_v_q/iqi_valid busy at T=0).
   logic [NP-1:0] grant_woke_q;
-  // hyp8: while an FP operation holds a lane's staged record the shared
-  // FPRF's registered read addresses still belong to it; a new FP
-  // candidate may launch its read only on the current holder's pop edge.
+  wire  [NP-1:0] iss_pop_w = iss_v_q & issue_ack_i;
+  assign iss_pop = iss_pop_w;
+  wire fp_pending_hold_w = |(iss_v_q & iss_fpsel_q & ~iss_pop_w);
   logic fp_pending_hold;
-  assign fp_pending_hold = |(iss_v_q & iss_fpsel_q & ~iss_pop);
+  assign fp_pending_hold = fp_pending_hold_w;
+  wire [NP-1:0] iqi_take_w;
   for (genvar p = 0; p < NP; p++) begin : gen_take
-    assign iss_pop[p]  = iss_v_q[p] && issue_ack_i[p];
-    // Deterministic post-IRO-ack early wakeup: once iss_pop fires, a fixed-
-    // latency integer op (ALU, CTRL_FLOW link, 1-stage AES) has crossed every
-    // stall gate and writes g6lc_prf in <=4 cycles, strictly before any newly
-    // woken IQ consumer can reach iqi_take/iss_q (5..6 cycles through bank
-    // rdy_q -> cand_q -> CTL -> win_s -> win_q).
     if (HypCfg.IqEarlyWake) begin : gen_ewb_pop
-      assign early_wb_v[p] = iss_pop[p] && !iss_early_woke_q[p] &&
+      assign early_wb_v[p] = iss_pop_w[p] && !iss_early_woke_q[p] &&
                              !flush_i && !flush_unissued_i &&
                              !cancelled_mask_i[iss_sbe_q[p].trans_id] &&
                              !iss_sbe_q[p].ex.valid &&
@@ -1749,8 +1827,6 @@ module g6lc_ooo_dispatch
                                (iss_sbe_q[p].fu == AES)));
       assign early_wb_prd[p] = iss_prd_q[p];
     end
-    // Pre-evaluate static ALU-low eligibility in parallel with iqi_take[p] so
-    // iqi_early_wake[p] adds only one 2-input AND gate after iqi_take[p].
     logic ewk_static_ok;
     assign ewk_static_ok = HypCfg.IqEarlyWake && (HypCfg.IqArbStages >= 2) &&
                            G6LCCfg.MultiAluWbEn && (p < 3) &&
@@ -1760,25 +1836,16 @@ module g6lc_ooo_dispatch
                            (iqi_sbe[p].fu == ALU) &&
                            (ooo_lat_class(iqi_sbe[p].fu, iqi_sbe[p].op) ==
                             g6lc_hyp_pkg::LAT_ALU_LOW);
-    assign iqi_take[p] = iqi_valid[p] && !fp_blocked[p] &&
-                         !flush_i && !flush_unissued_i &&
-                         !cancelled_mask_i[iqi_sbe[p].trans_id] &&
-                         (!iss_v_q[p] || iss_pop[p]) &&
-                         !(fp_need[p] && fp_pending_hold);
-    // IqGrantWake: a clean grant (empty issue port at T=0) pre-arms the
-    // early writeback for the op's prd; grant_woke_q[p] then suppresses the
-    // duplicate take-time and pop-time wakes for the same op. A back-to-back
-    // grant that could not fire grant_ewk_safe leaves grant_woke_q[p]==0, so
-    // this take-time wake still fires for it.
-    // Pop-aware: a staged record that is popping this very cycle frees the
-    // port for the incoming grant, so the grant-cycle wake may still fire
-    // (matches iqi_take's own !iss_v_q || iss_pop eligibility). !iqi_valid
-    // is retained so grant_ewk_safe stays mutually exclusive with iqi_take.
+    assign iqi_take_w[p] = iqi_valid[p] && !fp_blocked_w[p] &&
+                           !flush_i && !flush_unissued_i &&
+                           !cancelled_mask_i[iqi_sbe[p].trans_id] &&
+                           (!iss_v_q[p] || iss_pop_w[p]) &&
+                           !(fp_need_w[p] && fp_pending_hold_w);
+    assign iqi_take[p]   = iqi_take_w[p];
     assign grant_ewk_safe[p] = (p < TAKE_EWB_NR) && grant_ewk_v[p] &&
-                               (!iss_v_q[p] || iss_pop[p]) &&
+                               (!iss_v_q[p] || iss_pop_w[p]) &&
                                !iqi_valid[p] && !flush_i && !flush_unissued_i;
-    assign iqi_early_wake[p] = iqi_take[p] && ewk_static_ok &&
-                               !grant_woke_q[p];
+    assign iqi_early_wake[p] = iqi_take_w[p] && ewk_static_ok && !grant_woke_q[p];
   end
   if (HypCfg.IqEarlyWake) begin : gen_ewb_extra
     for (genvar t = 0; t < TAKE_EWB_NR; t++) begin : gen_ewb_take
@@ -1826,70 +1893,72 @@ module g6lc_ooo_dispatch
   assign issue_spec_ab_o = iss_spec_ab_q;
   assign issue_ptid_o    = iss_ptid_q;
 
-  // hyp8: one capture block per issue lane (independent-LHS bundles).
+  // Split per-lane issue capture into independent always_ff owners (eliminates 14-LHS bundle!)
   for (genvar p = 0; p < NP; p++) begin : gen_iss_cap
-    always_ff @(posedge clk_i or negedge rst_ni) begin
-      if (!rst_ni) begin
-        iss_v_q[p] <= '0;
-        iss_early_woke_q[p] <= 1'b0;
-        iss_sbe_q[p] <= '0;
-        iss_orig_q[p] <= '0;
-        iss_prd_q[p] <= '0;
-        iss_fpsel_q[p] <= '0;
-        iss_fpa_q[p] <= '0;
-        iss_fpb_q[p] <= '0;
-        iss_fpc_q[p] <= '0;
-        iss_amocas_q[p] <= '0;
-        iss_spec_q[p] <= '0;
-        iss_spec_ab_q[p] <= '0;
-        iss_ptid_q[p] <= '0;
-        grant_woke_q[p] <= 1'b0;
-      end else begin
-        // IqGrantWake: grant_woke_q[p] records whether this port's grant-cycle
-        // early-wake actually fired (grant_ewk_safe). It is held across the
-        // take_grant->iqi_take window so a back-to-back grant that missed
-        // grant_ewk_safe still gets its normal take-time iqi_early_wake; a
-        // genuinely pre-woken op is cleared here once it crosses iqi_take
-        // (iss_early_woke_q takes over the pop-time suppression).
-        if (flush_i || flush_unissued_i)
-          grant_woke_q[p] <= 1'b0;
-        else if (grant_ewk_safe[p])
-          grant_woke_q[p] <= 1'b1;
-        else if (iqi_take[p])
-          grant_woke_q[p] <= 1'b0;
+    wire iss_clr_p = flush_i || (iss_v_q[p] && cancelled_mask_i[iss_sbe_q[p].trans_id]);
+    wire iss_we_p  = !iss_clr_p && iqi_take_w[p];
+    wire fpa_d = G6LCCfg.FpPresent && fp_port_sel_w[p] && iqi_sbe[p].ooo_renamed && iqi_fpa_raw[p];
+    wire fpb_d = G6LCCfg.FpPresent && fp_port_sel_w[p] && iqi_sbe[p].ooo_renamed && iqi_fpb_raw[p];
+    wire fpc_d = G6LCCfg.FpPresent && fp_port_sel_w[p] && iqi_sbe[p].ooo_renamed && iqi_fpc_raw[p];
+    wire cas_d = iqi_sbe[p].ooo_renamed && iqi_cas_raw[p];
 
-        // hyp8: the staged record survives flush_unissued_i — the partial
-        // kill only masks issue_valid_o for that cycle; accepted work is
-        // reoffered next cycle. A full flush or its own cancelled TID
-        // still clears it.
-        if (flush_i ||
-            (iss_v_q[p] && cancelled_mask_i[iss_sbe_q[p].trans_id])) begin
-          iss_v_q[p] <= 1'b0;
-          iss_early_woke_q[p] <= 1'b0;
-        end else if (iqi_take[p]) begin
-          iss_v_q[p]   <= 1'b1;
-          // IqGrantWake: an op already woken at grant time counts as woken
-          // here too, so the iss_pop early_wb does not fire a second time.
-          iss_early_woke_q[p] <= iqi_early_wake[p] || grant_woke_q[p];
-          iss_sbe_q[p] <= iqi_sbe[p];
-          iss_orig_q[p]<= iqi_orig[p];
-          iss_prd_q[p] <= iqi_prd[p];
-          iss_fpsel_q[p] <= fp_port_sel[p];
-          iss_fpa_q[p] <= G6LCCfg.FpPresent && fp_port_sel[p] &&
-                          iqi_sbe[p].ooo_renamed && is_rs1_fpr(iqi_sbe[p].op);
-          iss_fpb_q[p] <= G6LCCfg.FpPresent && fp_port_sel[p] &&
-                          iqi_sbe[p].ooo_renamed && is_rs2_fpr(iqi_sbe[p].op);
-          iss_fpc_q[p] <= G6LCCfg.FpPresent && fp_port_sel[p] &&
-                          iqi_sbe[p].ooo_renamed && is_imm_fpr(iqi_sbe[p].op);
-          iss_amocas_q[p] <= iqi_sbe[p].ooo_renamed &&
-                             is_amo_cas(iqi_sbe[p].op);
-          iss_spec_q[p]  <= iqi_spec[p];
-          iss_spec_ab_q[p] <= iqi_spec_ab[p];
-          iss_ptid_q[p]  <= iqi_ptid[p];
-        end else if (iss_pop[p]) begin
-          iss_v_q[p] <= 1'b0;
-        end
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_gw_ff
+      if (!rst_ni)                          grant_woke_q[p] <= 1'b0;
+      else if (flush_i || flush_unissued_i) grant_woke_q[p] <= 1'b0;
+      else if (grant_ewk_safe[p])           grant_woke_q[p] <= 1'b1;
+      else if (iqi_take_w[p])               grant_woke_q[p] <= 1'b0;
+    end
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_issv_ff
+      if (!rst_ni) begin
+        iss_v_q[p]          <= 1'b0;
+        iss_early_woke_q[p] <= 1'b0;
+      end else if (iss_clr_p) begin
+        iss_v_q[p]          <= 1'b0;
+        iss_early_woke_q[p] <= 1'b0;
+      end else if (iqi_take_w[p]) begin
+        iss_v_q[p]          <= 1'b1;
+        iss_early_woke_q[p] <= iqi_early_wake[p] || grant_woke_q[p];
+      end else if (iss_pop_w[p]) begin
+        iss_v_q[p]          <= 1'b0;
       end
+    end
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_isspay_ff
+      if (!rst_ni) begin
+        iss_sbe_q[p]     <= '0;
+        iss_orig_q[p]    <= '0;
+        iss_prd_q[p]     <= '0;
+        iss_fpsel_q[p]   <= '0;
+        iss_spec_q[p]    <= '0;
+        iss_spec_ab_q[p] <= '0;
+        iss_ptid_q[p]    <= '0;
+      end else if (iss_we_p) begin
+        iss_sbe_q[p]     <= iqi_sbe[p];
+        iss_orig_q[p]    <= iqi_orig[p];
+        iss_prd_q[p]     <= iqi_prd[p];
+        iss_fpsel_q[p]   <= fp_port_sel_w[p];
+        iss_spec_q[p]    <= iqi_spec[p];
+        iss_spec_ab_q[p] <= iqi_spec_ab[p];
+        iss_ptid_q[p]    <= iqi_ptid[p];
+      end
+    end
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_issfpa_ff
+      if (!rst_ni)        iss_fpa_q[p] <= 1'b0;
+      else if (iss_we_p)  iss_fpa_q[p] <= fpa_d;
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_issfpb_ff
+      if (!rst_ni)        iss_fpb_q[p] <= 1'b0;
+      else if (iss_we_p)  iss_fpb_q[p] <= fpb_d;
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_issfpc_ff
+      if (!rst_ni)        iss_fpc_q[p] <= 1'b0;
+      else if (iss_we_p)  iss_fpc_q[p] <= fpc_d;
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_isscas_ff
+      if (!rst_ni)        iss_amocas_q[p] <= 1'b0;
+      else if (iss_we_p)  iss_amocas_q[p] <= cas_d;
     end
   end
 
