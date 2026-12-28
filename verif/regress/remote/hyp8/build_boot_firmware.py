@@ -35,8 +35,8 @@ DTBS = {
     "g6lc-hyp8-smt2.dtb": "c4519b15ac81fc124ff6a6b7ab78e543b611493100cf5ae02706683d3adacb5e",
     "g6lc-hyp8-linux.dtb": "a0fb8177dd3746c53d0ef593ead00e5e59b1bbc17cc76b7f9beb2a1a176e6c17",
     "g6lc-hyp8-smt2-linux.dtb": "daae804ba8017ed2becf6166b32bae061a84bbc14028b4a3beae4c28dbd43891",
-    "g6lc-hyp8-mc-linux.dtb": "79e8eceabef220ca8ea6b2258a9d254b22a5e44ea7cd6a1ff2b9f71176a606b3",
-    "g6lc-hyp8-mc.dtb": "c15098dbd7c0eed2ab36394807c9b47d53b3027a8ba3245fefc7843b69c19916",
+    "g6lc-hyp8-mc-linux.dtb": "5d669e1a150d29ffb8c2be4d2c61c04deb7d568699039c7740cb4e1ad7d75d02",
+    "g6lc-hyp8-mc.dtb": "ac9010142e6190ead843de038bbc2a744b51b363afbd6c8747e15b3b4b93b0dc",
 }
 STRICT_ELF = "7e4142ac43378329957c1a7f270a1c426d85f08caa32adcc3ea7a9fa62647b78"
 STRICT_BINARY = "2b7cdc0495bd00e5a814d5316ae4708229967065131d3e4f3fdffdde95584016"
@@ -223,13 +223,13 @@ def main():
     report["dtbSha256"] = actual_dtbs
 
     profiles = (
-        ("strict-smt2", 2, "g6lc-hyp8-smt2.dtb", "strict-payload.bin"),
-        ("linux-scalar", 1, "g6lc-hyp8-linux.dtb", "linux-payload.bin"),
-        ("linux-smt2", 2, "g6lc-hyp8-smt2-linux.dtb", "linux-payload.bin"),
-        ("linux-mc", 8, "g6lc-hyp8-mc-linux.dtb", "linux-payload.bin"),
-        ("strict-mc", 8, "g6lc-hyp8-mc.dtb", "strict-payload.bin"),
+        ("strict-smt2", 1, 2, "g6lc-hyp8-smt2.dtb", "strict-payload.bin"),
+        ("linux-scalar", 1, 1, "g6lc-hyp8-linux.dtb", "linux-payload.bin"),
+        ("linux-smt2", 1, 2, "g6lc-hyp8-smt2-linux.dtb", "linux-payload.bin"),
+        ("linux-mc", 4, 2, "g6lc-hyp8-mc-linux.dtb", "linux-payload.bin"),
+        ("strict-mc", 4, 2, "g6lc-hyp8-mc.dtb", "strict-payload.bin"),
     )
-    for name, harts, dtb, payload in profiles:
+    for name, cores, threads, dtb, payload in profiles:
         build = out / f"build-{name}"
         argv = [
             "make", "-C", str(source), f"O={build}", "PLATFORM=generic",
@@ -245,7 +245,7 @@ def main():
             "PLATFORM_RISCV_ISA=rv64imafdc_zicsr_zifencei", "-j2",
         ]
         record = {
-            "harts": harts, "cores": 1, "dtbSha256": actual_dtbs[dtb],
+            "harts": cores * threads, "cores": cores, "dtbSha256": actual_dtbs[dtb],
             "payloadSha256": sha(inputs / payload), "command": argv,
             "status": "building",
         }

@@ -206,16 +206,16 @@
                     thread1 { cpu = <&CPU1>; };
                 };
                 core1 {
-                    thread2 { cpu = <&CPU2>; };
-                    thread3 { cpu = <&CPU3>; };
+                    thread0 { cpu = <&CPU2>; };
+                    thread1 { cpu = <&CPU3>; };
                 };
                 core2 {
-                    thread4 { cpu = <&CPU4>; };
-                    thread5 { cpu = <&CPU5>; };
+                    thread0 { cpu = <&CPU4>; };
+                    thread1 { cpu = <&CPU5>; };
                 };
                 core3 {
-                    thread6 { cpu = <&CPU6>; };
-                    thread7 { cpu = <&CPU7>; };
+                    thread0 { cpu = <&CPU6>; };
+                    thread1 { cpu = <&CPU7>; };
                 };
             };
         };

@@ -81,6 +81,8 @@ module tb_g6lc_stq_zicclsm_hyp8
   logic [CFG.XLEN-1:0] data = '0;
   logic [(CFG.XLEN/8)-1:0] be = '0;
   logic [1:0] dsize = 2'b11;
+  logic [TID_W-1:0] commit2_tid = '0;
+  logic commit2 = 1'b0, commit_ready2;
   logic no_st_pending, empty, po_match, po_spec, fwd_valid, commit_ready, ready;
   logic [CFG.XLEN-1:0] fwd_data;
   logic [(CFG.XLEN/8)-1:0] fwd_be;
@@ -125,9 +127,9 @@ module tb_g6lc_stq_zicclsm_hyp8
       .fwd_rsp_o              (fwd_rsp),
       .commit_i               (commit),
       .commit_ready_o         (commit_ready),
-      .commit2_i              (1'b0),
-      .commit2_trans_id_i     ('0),
-      .commit_ready2_o        (),
+      .commit2_i              (commit2),
+      .commit2_trans_id_i     (commit2_tid),
+      .commit_ready2_o        (commit_ready2),
       .ready_o                (ready),
       .valid_i                (valid_sb),
       .valid_without_flush_i  (valid),
@@ -150,12 +152,13 @@ module tb_g6lc_stq_zicclsm_hyp8
 
   // Record every D$ store accepted
   int unsigned wr_n = 0;
-  logic [CFG.PLEN-1:0] wr_pa [0:15];
-  logic [7:0]          wr_be [0:15];
-  logic [63:0]         wr_da [0:15];
+  logic [CFG.PLEN-1:0] wr_pa [0:20];
+  logic [7:0]          wr_be [0:20];
+  logic [63:0]         wr_da [0:20];
 
   always @(posedge clk) begin
     if (rst_n && req_out.data_req && req_in.data_gnt) begin
+      if (wr_n >= $size(wr_pa)) $fatal(1, "STQ_EXTRA_WRITE wr_n=%0d", wr_n);
       wr_pa[wr_n] <= {req_out.address_tag, req_out.address_index};
       wr_be[wr_n] <= req_out.data_be;
       wr_da[wr_n] <= req_out.data_wdata;
@@ -433,6 +436,46 @@ module tb_g6lc_stq_zicclsm_hyp8
     repeat (4) tick();
     if (!empty)
       $fatal(1, "STQ_FLUSH_VIS_LEAK S7 store_buffer not empty after flush");
+
+    // S8: a split second store must not lose its companion to a dual pop.
+    if (HYP.DualStoreCommit && CFG.OoOEn && CFG.RVZicclsm) begin
+      oldest = TID_W'(21);
+      push_st(CFG.PLEN'(64'h8000_8000), 64'h1111, 8'hff, TID_W'(21));
+      push_st(CFG.PLEN'(64'h8000_8015), 64'h3322_1100_0000_0000, 8'he0, TID_W'(22));
+      push_st(CFG.PLEN'(64'h8000_8018), 64'h44, 8'h01, TID_W'(22));
+      repeat (3) tick();
+      commit_tid = TID_W'(21); commit2_tid = TID_W'(22); #1;
+      if (commit_ready !== 1'b1 || commit_ready2 !== 1'b0)
+        $fatal(1, "STQ_SECOND_SPLIT ready=%b ready2=%b", commit_ready, commit_ready2);
+      do_commit(TID_W'(21));
+      oldest = TID_W'(22);
+      do_commit(TID_W'(22));
+      oldest = TID_W'(23);
+      repeat (12) tick();
+      if (wr_n != 19 || !empty || wr_pa[16] !== CFG.PLEN'(64'h8000_8000) ||
+          wr_pa[17] !== CFG.PLEN'(64'h8000_8015) || wr_pa[18] !== CFG.PLEN'(64'h8000_8018) ||
+          wr_be[16] !== 8'hff || wr_be[17] !== 8'he0 || wr_be[18] !== 8'h01 ||
+          wr_da[16] !== 64'h1111 || wr_da[17] !== 64'h3322_1100_0000_0000 || wr_da[18] !== 64'h44)
+        $fatal(1, "STQ_SECOND_SPLIT_DRAIN wr_n=%0d", wr_n);
+
+      // S9: reject a present but wrong TID, then accept both plain stores
+      // on the same edge as a flush. Both committed writes must survive.
+      push_st(CFG.PLEN'(64'h8000_8020), 64'h2222, 8'hff, TID_W'(23));
+      push_st(CFG.PLEN'(64'h8000_8030), 64'h3333, 8'hff, TID_W'(24));
+      repeat (3) tick();
+      commit_tid = TID_W'(23); commit2_tid = TID_W'(23); #1;
+      if (commit_ready !== 1'b1 || commit_ready2 !== 1'b0)
+        $fatal(1, "STQ_SECOND_MISMATCH");
+      commit2_tid = TID_W'(24); #1;
+      if (commit_ready2 !== 1'b1) $fatal(1, "STQ_SECOND_PLAIN");
+      commit = 1; commit2 = 1; flush = 1; tick();
+      commit = 0; commit2 = 0; flush = 0; oldest = TID_W'(25);
+      repeat (12) tick();
+      if (wr_n != 21 || !empty || wr_pa[19] !== CFG.PLEN'(64'h8000_8020) ||
+          wr_pa[20] !== CFG.PLEN'(64'h8000_8030) || wr_da[19] !== 64'h2222 || wr_da[20] !== 64'h3333 ||
+          wr_be[19] !== 8'hff || wr_be[20] !== 8'hff)
+        $fatal(1, "STQ_SECOND_PLAIN_DRAIN wr_n=%0d", wr_n);
+    end
 
     if (oracle_neg && (wr_n < 99))
       $fatal(1, "STQ_ZICCLSM_COMMIT_DEADLOCK oracle_negative wr_n=%0d", wr_n);

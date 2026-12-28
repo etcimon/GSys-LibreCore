@@ -9,8 +9,8 @@ Reports
   runs                      one line per ingested run
   classes  [-r TAG ...]     error types x runs (count, origin, rfix entry)
   origins  [-r TAG ...]     events by origin (wrong-path / stale-context / ...)
-  timeline -r TAG [-b N]    events per N-cycle bucket by class, with IPC,
-                            memory replays and the UART phase
+  timeline -r TAG [-b N]    events by local cycle, C0H0 IPC and core 0 replay
+                            deltas over the displayed sample spans
   top      -r TAG -e PFX    most frequent addresses / PCs of an error type
   around   -r TAG -e PFX [-n K]   retired instructions before the first K
                             events of an error type (symbolized)
@@ -55,10 +55,21 @@ class Q:
             return [r[0] for r in self.db.execute('SELECT id FROM run ORDER BY rev, tag, test')]
         ids = []
         for t in tags:
+            # A full tag must win over stale absolute-path aliases and longer tags.
+            exact = self.db.execute('SELECT id FROM run WHERE tag=? ORDER BY test', (t,)).fetchall()
+            if exact:
+                ids.extend(r[0] for r in exact)
+                continue
             tag, _, test = t.partition('/')
-            q = 'SELECT id FROM run WHERE (tag=? OR tag LIKE ? OR rev=?)' + (' AND test=?' if test else '')
-            a = [tag, f'%{tag}%', tag] + ([test] if test else [])
-            ids += [r[0] for r in self.db.execute(q + ' ORDER BY tag, test', a)]
+            test_filter = ' AND test=?' if test else ''
+            params = [test] if test else []
+            if test:
+                exact = self.db.execute('SELECT id FROM run WHERE tag=? AND test=?', (tag, test)).fetchall()
+                if exact:
+                    ids.extend(r[0] for r in exact)
+                    continue
+            q = 'SELECT id FROM run WHERE (tag LIKE ? OR rev=?)' + test_filter
+            ids += [r[0] for r in self.db.execute(q + ' ORDER BY tag, test', [f'%{tag}%', tag] + params)]
         if not ids:
             sys.exit(f'no run matches {tags}')
         return list(dict.fromkeys(ids))
@@ -89,11 +100,15 @@ class Q:
     def runs(self, a):
         rows = self.db.execute(
             "SELECT r.rev, r.tag, r.test, r.kind, r.verdict, r.last_cycle, r.cores, r.harts, "
+            "(SELECT CASE WHEN MAX(e.aux LIKE 'FAIL:%') THEN 'failed' "
+            "WHEN MAX(e.aux LIKE 'HELD:%') THEN 'held' "
+            "WHEN MAX(e.aux LIKE 'all % core(s) retired instructions%') THEN 'retired' END "
+            "FROM event e WHERE e.run_id=r.id AND e.class='verdict' AND e.etype='verdict.mc'), "
             "(SELECT COUNT(*) FROM event e WHERE e.run_id=r.id AND e.class NOT IN ('verdict','tlb','wbuf')), "
             "(SELECT COUNT(*) FROM event e WHERE e.run_id=r.id AND e.class='assert'), "
             "ROUND(r.log_bytes/1048576.0,1) FROM run r ORDER BY r.rev, r.tag, r.test").fetchall()
         return table(rows, ['rev', 'tag', 'test', 'kind', 'verdict', 'last_cycle', 'cores', 'harts',
-                            'events', 'asserts', 'log_MiB'])
+                            'mc_peers', 'events', 'asserts', 'log_MiB'])
 
     def classes(self, a):
         ids = self.run_ids(a.run)
@@ -125,24 +140,59 @@ class Q:
         cls = [r[0] for r in self.db.execute(
             "SELECT DISTINCT class FROM event WHERE run_id=? AND class NOT IN ('verdict','tlb','wbuf') "
             "ORDER BY 1", (rid,))]
-        last = self.db.execute('SELECT last_cycle FROM run WHERE id=?', (rid,)).fetchone()[0] or 0
+        if b <= 0:
+            sys.exit('timeline requires a positive bucket size')
+        last, cores = self.db.execute('SELECT last_cycle, cores FROM run WHERE id=?', (rid,)).fetchone()
+        # Counters are sampled at cycle ends. Keep the last observation in
+        # each (lo, hi] bucket; a missing sample is not zero activity.
+        retired, memory = {}, {}
+        for cycle, ret in self.db.execute("""
+                SELECT cycle, json_extract(detail, '$.retired') FROM event
+                WHERE run_id=? AND class='progress' AND etype='progress.cycprog' AND hart=0
+                  AND (core=0 OR (core IS NULL AND ?=1)) ORDER BY cycle
+                """, (rid, cores)):
+            if cycle and cycle > 0 and ret is not None:
+                retired[(cycle - 1) // b] = (cycle, ret)
+        for cycle, hart, ret, viol, replay in self.db.execute("""
+                SELECT cycle, hart, ret, mem_viol, lu_replay FROM census
+                WHERE run_id=? AND cycle>0 AND (kind IN ('periodic.core0','final.core0')
+                  OR (?=1 AND kind IN ('periodic','final'))) ORDER BY cycle
+                """, (rid, cores)):
+            k = (cycle - 1) // b
+            if hart == 0 and ret is not None and cycle >= retired.get(k, (0,))[0]:
+                retired[k] = (cycle, ret)
+            # The core-wide mem line is stored once, on the last sibling row.
+            if viol is not None or replay is not None:
+                memory[k] = (cycle, viol, replay)
+
         rows = []
-        prev = (0, 0, 0)
-        for k in range(0, last // b + 1):
+        prev_cycle = prev_ret = mem_cycle = prev_viol = prev_replay = 0
+        for k in range(max(1, ((last or 0) + b - 1) // b)):
             lo, hi = k * b, (k + 1) * b
-            cnt = [self.db.execute('SELECT COUNT(*) FROM event WHERE run_id=? AND class=? AND cycle>=? AND cycle<?',
-                                   (rid, c, lo, hi)).fetchone()[0] for c in cls]
-            cen = self.db.execute('SELECT ret, mem_viol, lu_replay FROM census WHERE run_id=? AND cycle<=? '
-                                  'AND mem_viol IS NOT NULL ORDER BY cycle DESC LIMIT 1', (rid, hi)).fetchone()
-            ipc = viol = ''
-            if cen:
-                ipc = f'{(cen[0] - prev[0]) / b:.3f}'
-                viol = cen[1] - prev[1]
-                prev = cen
-            u = self.db.execute('SELECT text FROM uart WHERE run_id=? AND cycle>=? AND cycle<? '
-                                'ORDER BY line_no DESC LIMIT 1', (rid, lo, hi)).fetchone()
-            rows.append([f'{lo // 1000000}M'] + [c or '' for c in cnt] + [ipc, viol, (u[0][:56] if u else '')])
-        return table(rows, ['from'] + cls + ['ipc', 'mem_viol', 'last uart line'])
+            start = lo + 1 if k else 0
+            cnt = [self.db.execute('SELECT COUNT(*) FROM event WHERE run_id=? AND class=? AND cycle BETWEEN ? AND ?',
+                                   (rid, c, start, hi)).fetchone()[0] for c in cls]
+            ipc_span = ipc = mem_span = viol = replay = ''
+            if k in retired:
+                cycle, ret = retired[k]
+                if ret >= prev_ret:
+                    ipc_span = f'{prev_cycle}..{cycle}'
+                    ipc = f'{(ret - prev_ret) / (cycle - prev_cycle):.3f}'
+                prev_cycle, prev_ret = cycle, ret
+            if k in memory:
+                cycle, v, r = memory[k]
+                mem_span = f'{mem_cycle}..{cycle}'
+                if v is not None and prev_viol is not None and v >= prev_viol:
+                    viol = v - prev_viol
+                if r is not None and prev_replay is not None and r >= prev_replay:
+                    replay = r - prev_replay
+                mem_cycle, prev_viol, prev_replay = cycle, v, r
+            u = self.db.execute('SELECT text FROM uart WHERE run_id=? AND cycle BETWEEN ? AND ? '
+                                'ORDER BY line_no DESC LIMIT 1', (rid, start, hi)).fetchone()
+            rows.append([lo] + [c or '' for c in cnt] +
+                        [ipc_span, ipc, mem_span, viol, replay, u[0][:56] if u else ''])
+        return table(rows, ['from'] + cls + ['ipc_span', 'c0h0_ipc', 'mem_span', 'c0_mem_viol',
+                                             'c0_lu_replay', 'last uart line'])
 
     def top(self, a):
         rid = self.run_ids(a.run)[0]
@@ -161,17 +211,25 @@ class Q:
         rows = self.db.execute(
             'SELECT cycle, hart, priv, pc, insn, rd, rd_val, mem_addr, mem_val FROM rvfi '
             'WHERE run_id=? AND anchor=? ORDER BY cycle, rowid', (rid, eid)).fetchall()
-        ev_cyc = self.db.execute('SELECT cycle FROM event WHERE id=?', (eid,)).fetchone()[0]
+        raw, stamp, cls = self.db.execute(
+            "SELECT cycle, json_extract(detail, '$.rvfi_anchor_cycle'), class FROM event "
+            "WHERE id=? AND run_id=?", (eid, rid)).fetchone()
+        ev_cyc = raw if stamp is None else stamp
+        marker = '>>> event'
+        if stamp is not None:
+            marker = f'>>> event (RVFI @{stamp})'
+        elif cls in ('hang', 'replay', 'progress'):
+            marker = '>>> event (unaligned)'
         before = [r for r in rows if r[0] <= ev_cyc][-k:]
         after = [r for r in rows if r[0] > ev_cyc][:max(2, k // 4)]
         fmt = []
         for r in before + [None] + after:
             if r is None:
-                fmt.append(['', '', '', '>>> event', '', '', '', ''])
+                fmt.append(['', '', '', marker, '', '', '', ''])
                 continue
             fmt.append([r[0], r[1], r[2], r[3], r[4], f'x{r[5]}={r[6]}' if r[5] is not None else '',
                         (f'{r[7]}' + (f' <- {r[8]}' if r[8] else '')) if r[7] else '', self.sym(r[3], rid)])
-        return table(fmt, ['cycle', 'hart', 'priv', 'pc', 'insn', 'rd', 'mem', 'symbol'])
+        return table(fmt, ['rvfi_stamp', 'global_hart', 'priv', 'pc', 'insn', 'rd', 'mem', 'symbol'])
 
     def around(self, a):
         rid = self.run_ids(a.run)[0]
@@ -206,33 +264,35 @@ class Q:
         if self._has_analysis():
             rows = self.db.execute(
                 f"SELECT e.run_id, COALESCE(a.bucket,''), COALESCE(a.evidence,''), e.etype, e.pc, "
-                f"COUNT(*), MIN(e.cycle), MAX(e.cycle), MAX(a.since_ack), MAX(a.series_max_ack), e.detail "
+                f"COUNT(*), MIN(e.cycle), MAX(e.cycle), MAX(a.since_ack), MAX(a.series_max_ack), e.detail, "
+                f"e.core, e.hart "
                 f"FROM event e LEFT JOIN event_analysis a ON a.event_id=e.id "
                 f"WHERE e.class='hang' AND e.run_id IN ({','.join('?' * len(ids))}) "
-                "GROUP BY e.run_id, a.bucket, a.evidence, e.etype, e.pc "
+                "GROUP BY e.run_id, a.bucket, a.evidence, e.etype, e.pc, e.core, e.hart "
                 "ORDER BY CASE a.bucket WHEN 'primary-candidate' THEN 0 ELSE 1 END, "
-                "MAX(a.series_max_ack) DESC, e.run_id, 7", ids).fetchall()
+                "MAX(a.series_max_ack) DESC, e.run_id, 7, e.core, e.hart", ids).fetchall()
             fmt = []
-            for rid, bkt, ev, et, pc, n, c0, c1, max_ack, smax, det in rows:
+            for rid, bkt, ev, et, pc, n, c0, c1, max_ack, smax, det, core, hart in rows:
                 d = json.loads(det) if det else {}
                 lu, lsu = d.get('LU req:', {}), {**d.get('LSU bypass', {}), **d.get('LU', {})}
-                fmt.append([self.name(rid), bkt, ev, et, pc, self.sym(pc, rid), n, c0, c1, max_ack, smax,
+                fmt.append([self.name(rid), core, hart, bkt, ev, et, pc, self.sym(pc, rid), n, c0, c1, max_ack, smax,
                             f"lu_state={lsu.get('state', '')} lsu_cnt={lsu.get('cnt', '')} "
                             f"ld_va={lu.get('vaddr', '')} dtlb_hit={lu.get('dtlb_hit', '')}"])
-            return table(fmt, ['run', 'bucket', 'evidence', 'head', 'head_pc', 'symbol', 'dumps',
+            return table(fmt, ['run', 'core', 'hart', 'bucket', 'evidence', 'head', 'head_pc', 'symbol', 'dumps',
                                'first', 'last', 'max_ack', 'series_max', 'lsu'])
         rows = self.db.execute(
-            f"SELECT e.run_id, e.etype, e.pc, e.addr, COUNT(*), MIN(e.cycle), MAX(e.cycle), e.aux, e.detail "
+            f"SELECT e.run_id, e.etype, e.pc, e.addr, COUNT(*), MIN(e.cycle), MAX(e.cycle), e.aux, e.detail, "
+            f"e.core, e.hart "
             f"FROM event e WHERE e.class='hang' AND e.run_id IN ({','.join('?' * len(ids))}) "
-            "GROUP BY e.run_id, e.etype, e.pc ORDER BY e.run_id, 6", ids).fetchall()
+            "GROUP BY e.run_id, e.etype, e.pc, e.core, e.hart ORDER BY e.run_id, 6, e.core, e.hart", ids).fetchall()
         fmt = []
-        for rid, et, pc, addr, n, c0, c1, aux, det in rows:
+        for rid, et, pc, addr, n, c0, c1, aux, det, core, hart in rows:
             d = json.loads(det) if det else {}
             lu, lsu = d.get('LU req:', {}), {**d.get('LSU bypass', {}), **d.get('LU', {})}
-            fmt.append([self.name(rid), et, pc, self.sym(pc, rid), n, c0, c1, aux,
+            fmt.append([self.name(rid), core, hart, et, pc, self.sym(pc, rid), n, c0, c1, aux,
                         f"lu_state={lsu.get('state', '')} lsu_cnt={lsu.get('cnt', '')} "
                         f"ld_va={lu.get('vaddr', '')} dtlb_hit={lu.get('dtlb_hit', '')}"])
-        return table(fmt, ['run', 'head', 'head_pc', 'symbol', 'dumps', 'first', 'last', 'gap', 'lsu'])
+        return table(fmt, ['run', 'core', 'hart', 'head', 'head_pc', 'symbol', 'dumps', 'first', 'last', 'gap', 'lsu'])
 
     def buckets(self, a):
         if not self._has_analysis():
@@ -270,12 +330,15 @@ class Q:
         rows = []
         for rid in ids:
             for core, hart, ret, ipc, lc, gap, wfi in self.db.execute(
-                    'SELECT core, hart, retired, ipc, last_cycle, max_gap, wfi FROM thread WHERE run_id=? '
+                    'SELECT core, hart, retired, CASE WHEN last_cycle > 0 AND retired IS NOT NULL '
+                    'THEN ROUND(1.0 * retired / last_cycle, 3) ELSE ipc END, last_cycle, max_gap, wfi '
+                    'FROM thread WHERE run_id=? '
                     'ORDER BY core IS NULL, core, hart', (rid,)):
                 ev = self.db.execute(
                     "SELECT COUNT(*) FROM event WHERE run_id=? AND class NOT IN ('verdict','tlb','wbuf') "
                     "AND core IS ? AND hart IS ?", (rid, core, hart)).fetchone()[0]
-                rows.append([self.name(rid), core, hart, ret, ipc, lc, gap, wfi, ev])
+                label = 'core' if hart is None else hart
+                rows.append([self.name(rid), core, label, ret, ipc, lc, gap, wfi, ev])
         return table(rows, ['run', 'core', 'hart', 'retired', 'ipc', 'last_cycle', 'max_gap', 'wfi', 'events'])
 
     def retirecheck(self, a):
@@ -298,7 +361,7 @@ class Q:
             """, (rid,))
             by_thread = {(c, h): stats for c, h, *stats in pairs}
             for core, hart in self.db.execute(
-                    'SELECT core,hart FROM thread WHERE run_id=? ORDER BY core,hart', (rid,)):
+                    'SELECT core,hart FROM thread WHERE run_id=? AND hart IS NOT NULL ORDER BY core,hart', (rid,)):
                 stats = by_thread.get((core, hart), [0, None, None, None, None])
                 rows.append([self.name(rid), core, hart, *stats])
         return table(rows, ['run', 'core', 'hart', 'pairs', 'mismatch', 'first_cycle', 'min_delta', 'max_delta'])

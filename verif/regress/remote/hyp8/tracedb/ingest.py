@@ -36,6 +36,8 @@ import sqlite3
 import subprocess
 import sys
 import time
+from collections import deque
+from itertools import islice
 from pathlib import Path
 
 SCHEMA = """
@@ -109,6 +111,9 @@ SOC_MAP = [
 # 'no-shell' is only honest once the log has gone stale. Matches the
 # autoingest cadence (300 s) with headroom for large-log parse time.
 LIVE_LOG_FRESH_S = 300
+# A commit-gap sample only counts as wedge evidence once the scoreboard has
+# gone this many cycles without an acknowledge.
+MIN_HANG_ACK_GAP = 2000
 
 # error type -> (origin, rfix entry, description); matched by longest prefix
 ETYPES = {
@@ -136,6 +141,7 @@ ETYPES = {
     'hang': ('liveness', 'RFIX-131a-05', 'commit gap over the +hang_dump threshold'),
     'idle.wfi': ('idle', '', 'commit gap with WFI at the head: the hart sleeps (not an error)'),
     'idle.halted': ('idle', '', 'commit gap on a halted/clock-held core with empty scoreboard (not an error)'),
+    'gap.no_head': ('liveness', '', 'commit sample without a live scoreboard head; inspect frontend and wakeup'),
     'seqgap': ('liveness', '', 'fetch sequence gap over +seq_gap_limit'),
     'assert': ('model-assert', '', 'RTL assertion ($error/$fatal) stopped or flagged the model'),
     'tlb': ('trace', '', '+tlb_trace record'),
@@ -147,6 +153,7 @@ ETYPES = {
     'stall.xbar': ('liveness', '', 'xbar demux AR/AW offered and refused (id counter full / foreign select / slave)'),
     'stall.dcache': ('liveness', '', 'L1 D-cache read requests pending with no grant'),
     'stall.lu_pub': ('liveness', '', 'load_unit [pubc] periodic publish-gate stall census'),
+    'replay.lu': ('diagnostic', '', '+lu_replay_trace load handed back for commit-time refetch'),
     'stall.lsq_rel': ('liveness', '', 'g6lc_lsq_release [relstall] periodic unresolved-store stall probe'),
     'progress.cycprog': ('progress', '', '+smt_cyc_progress per-hart retire/last-pc heartbeat'),
     'snapshot.saved': ('checkpoint', '', 'Verilator --savable live snapshot completed and sealed'),
@@ -242,6 +249,8 @@ class Run:
         self.threads = {}
         self.verdict = None
         self.prog_exit = None
+        self.peer_held = False
+        self.peer_failed = False
 
     def set_cyc(self, c):
         self.cycle = c
@@ -303,12 +312,22 @@ def parse_log(run):
         top = dict(RE_KV.findall(lines[0]))
         d['top'].update(top)
         run.set_cyc(cyc)
-        # fu 6 / op 27 is WFI at the commit head; halt=1 & sb_empty=1 is a
-        # clock-held or parked secondary core -- neither is a real hang.
-        idle_wfi = head.get('fu') == '6' and head.get('op') == '27'
+        # hd_print also dumps stale slot payload when there is no live head.
+        # issued denotes allocation; valid alone denotes completion, not ownership.
+        # A truncated or interleaved dump is not positive evidence of a live head.
+        no_head = (top.get('sb_empty') == '1' or head.get('issued') != '1' or
+                   not re.fullmatch(r'[0-9a-fA-F]+', head.get('pc', '')))
+        if no_head:
+            head = {}
+            hart = None
         idle_halt = top.get('halt') == '1' and top.get('sb_empty') == '1'
-        et = ('idle.wfi' if idle_wfi else
-              'idle.halted' if idle_halt else
+        idle_wfi = (head.get('fu') == '6' and head.get('op') == '27' and
+                    head.get('issued') == '1' and head.get('valid') == '1' and
+                    head.get('cancelled') == '0' and head.get('replay') == '0' and
+                    head.get('ex') == '0')
+        et = ('idle.halted' if idle_halt else
+              'gap.no_head' if no_head else
+              'idle.wfi' if idle_wfi else
               f"hang.fu{head.get('fu', '?')}.op{head.get('op', '?')}")
         run.ev('hang', et,
                core=core_of(lines[0]), hart=int(hart) if hart and hart.isdecimal() else None,
@@ -414,6 +433,15 @@ def parse_log(run):
                     hang = [int(RE_KV.search(s).group(2)), [s[7:]]]
                 elif hang:
                     hang[1].append(s[7:])
+            elif s.startswith('[lu-replay] '):
+                kv = dict(RE_KV.findall(s))
+                # Older MC models print no core or hart here. A TID alone
+                # cannot identify either, even next to a scoped heartbeat.
+                if (kv.get('cyc', '').isdigit() and kv.get('tid', '').isdigit() and
+                        all(re.fullmatch(r'[0-9a-fA-F]+', kv.get(k, '')) for k in ('pc', 'vaddr'))):
+                    run.set_cyc(int(kv['cyc']))
+                    run.ev('replay', 'replay.lu', core=core_of(s), hart=_kvi(kv, 'hart', None),
+                           pc=hx(kv['pc']), addr=hx(kv['vaddr']), aux='tid=' + kv['tid'], raw=s)
             elif s.startswith('[stall-census]'):
                 kv = dict(RE_KV.findall(s))
                 cyc = int(kv.get('cyc', run.cycle))
@@ -422,12 +450,17 @@ def parse_log(run):
                 if ' mem: ' in s:
                     # the mem line carries at=gen_core[N] and follows its core's hart lines
                     c_ = core_of(s)
-                    if run.census and run.census[-1][0] == cyc:
-                        c = run.census[-1]
-                        run.census[-1] = c[:5] + (int(kv.get('flush_cyc', 0)), int(kv.get('lu_replay', 0)),
-                                                  int(kv.get('mem_viol', 0)), int(kv.get('ldbuf_full', 0)),
-                                                  c[9])
                     flush_pending_census(c_)
+                    # Match the core and sample kind, not just the last hart
+                    # printed at this cycle. Store the shared counters once.
+                    key = kind if c_ is None else f'{kind}.core{c_}'
+                    for idx in range(len(run.census) - 1, -1, -1):
+                        c = run.census[idx]
+                        if c[0] == cyc and c[2] == key:
+                            counters = tuple(_kvi(kv, field, None) for field in
+                                             ('flush_cyc', 'lu_replay', 'mem_viol', 'ldbuf_full'))
+                            run.census[idx] = c[:5] + counters + c[9:]
+                            break
                 else:
                     hart = int(kv.get('hart', 0))
                     c_ = core_of(s)
@@ -521,7 +554,7 @@ def parse_log(run):
                        pc=hx(pcm.group(0)) if pcm else None,
                        aux=f"retired={ret}", detail={'retired': ret, 'cyc': cyc}, raw=s)
                 t = run.threads.setdefault((c_, hart), {})
-                t.update(retired=ret, last_cycle=cyc)
+                t.update(retired=ret, last_cycle=cyc, ipc=round(ret / cyc, 3) if cyc > 0 else None)
             elif s.startswith('[equiv]') or s.startswith('*** [mc_') or s.startswith('[lsq-ev-miss]'):
                 sec = s.split(']')[0].strip('*[ ')
                 name = s.split(']', 1)[1].strip()
@@ -533,21 +566,11 @@ def parse_log(run):
                     t.update(max_gap=int(mg.group(2)), wfi=int(mg.group(3)))
                 if 'mc_verdict' in s:
                     run.ev('verdict', 'verdict.mc', exact=False, aux=name[:120], raw=s)
-                    # `program exit code N` is the ELF's authoritative exit
-                    # (tracer_exit[31:1]); the model overlays 125/126/127 for
-                    # held/hung/silent peers on top of a done primary. Correct a
-                    # held-125 banner the same way the directed runner does: a
-                    # held-125 with progExit=0 is a pass, not an RTL failure.
+                    run.peer_held |= name.startswith('HELD:')
+                    run.peer_failed |= name.startswith('FAIL:')
                     pm = re.search(r'program exit code (\d+)', s)
                     if pm:
                         run.prog_exit = int(pm.group(1))
-                        if run.verdict and run.verdict.startswith('fail(tohost='):
-                            tv = run.verdict[len('fail(tohost='):-1]
-                            if tv == '125':
-                                run.verdict = ('pass' if run.prog_exit == 0
-                                               else f'fail(progExit={run.prog_exit})')
-                            # 126/127 stay fail: a hung or silent-unheld peer is
-                            # a real multicore anomaly regardless of progExit.
             elif '*** SUCCESS ***' in s or '*** FAILED ***' in s:
                 mv = re.search(r'\*\*\* (SUCCESS|FAILED) \*\*\* \(tohost = (\S+)\) after (\d+) cycles(.*)', s)
                 if mv:
@@ -558,8 +581,7 @@ def parse_log(run):
                         # that simply ran out of cycles while every core still
                         # retired is 'incomplete' (needs a larger budget), not a
                         # deadlock. idle.wfi/seqgap/budget-tail are not wedge proof.
-                        wedged = any((r[5] == 'hang' and not r[6].startswith('idle.')) or
-                                     r[5] == 'assert' for r in run.rows)
+                        wedged = has_wedge_evidence(run.rows)
                         run.verdict = 'wedged' if wedged else 'incomplete'
                     else:
                         run.verdict = ('pass' if mv.group(1) == 'SUCCESS'
@@ -591,6 +613,14 @@ def parse_log(run):
         if ubuf:
             uart_line(bytes(ubuf), ucyc)
 
+    # The model's final block can print a peer failure after the ELF exit.
+    # A held-only directed test can pass the ELF check, never an SMP boot.
+    if run.verdict in ('pass', 'fail(tohost=125)') and run.peer_failed:
+        run.verdict = 'fail(mc-peer)'
+    elif (run.kind in ('smoke', 'probe') and run.verdict == 'fail(tohost=125)' and
+          run.peer_held and run.prog_exit is not None):
+        run.verdict = 'pass' if run.prog_exit == 0 else f'fail(progExit={run.prog_exit})'
+
     data = run.log.read_bytes()
     cyc_marks = [(m.start(), int(m.group(1)))
                  for m in re.finditer(rb'\[cycprog\][^\n]*cyc=(\d+)', data)]
@@ -606,7 +636,7 @@ def parse_log(run):
             m = RE_KTIME.match(t)
             scanned.append((len(scanned) + 1, cyc, float(m.group(1)) if m else None, t))
 
-    for um in re.finditer(rb'\[uart\] (.)', data, re.S):
+    for um in re.finditer(rb'\[uart\] (?!uart_bytes=)(.)', data, re.S):
         while ci < len(cyc_marks) and cyc_marks[ci][0] <= um.start():
             ccyc = cyc_marks[ci][1]
             ci += 1
@@ -652,30 +682,29 @@ def rvfi_bisect(path, target):
     return a
 
 
-def rvfi_read(path, lo, hi, cap, core):
-    """Retired instructions stamped in [lo, hi] (at most cap rows)."""
-    out = []
+def _rvfi_rows(path, lo, hi, core):
+    """Retired instructions stamped in [lo, hi]."""
     try:
         off = rvfi_bisect(path, lo)
     except OSError:
-        return out
+        return
     with open(path, 'rb') as f:
         f.seek(off)
-        f.readline()
+        if off:  # A nonzero bisection offset can land inside a line.
+            f.readline()
         cur = None
         for ln in f:
-            m = RE_RVFI_HEAD.match(ln)
-            if m:
+            if ln.startswith((b'core ', b'core\t')):
                 if cur and lo <= cur[0] <= hi:
-                    out.append(tuple(cur))
-                    if len(out) >= cap:
-                        return out
-                if m.group(4) is None:
+                    yield tuple(cur)
+                # INTERRUPT has no hart identity. Its tail is not the prior writeback.
+                m = RE_RVFI_HEAD.match(ln)
+                if not m or m.group(4) is None:
                     cur = None
                     continue
                 cyc = int(m.group(4))
                 if cyc > hi:
-                    return out
+                    return
                 cur = [cyc, core, int(m.group(1)), None, hx(m.group(2).decode()),
                        m.group(3).decode(), None, None, None, None]
             elif cur:
@@ -689,21 +718,58 @@ def rvfi_read(path, lo, hi, cap, core):
                         cur[8] = hx(t.group(4).decode())
                         cur[9] = hx(t.group(5).decode()) if t.group(5) else None
         if cur and lo <= cur[0] <= hi:
-            out.append(tuple(cur))
-    return out
+            yield tuple(cur)
+
+
+def rvfi_read(path, lo, hi, cap, core, *, anchor=None):
+    """Keep the nearest context on each side; profile reads keep the first rows."""
+    if cap <= 0:
+        return []
+    rows = _rvfi_rows(path, lo, hi, core)
+    if anchor is None:
+        return list(islice(rows, cap))
+    before = deque(maxlen=cap)
+    after = []
+    for row in rows:
+        if row[0] <= anchor:
+            before.append(row)
+        else:
+            after.append(row)
+            if len(after) == cap:
+                break
+    # The requested interval is four parts history to one part follow-up.
+    # Give unused capacity to the other side, retaining same-cycle port order.
+    n = min(len(before), max(cap - len(after), cap - cap // 5))
+    return list(before)[len(before) - n:] + after[:cap - n]
 
 
 def rvfi_files(run_out, test):
     for base in (run_out / test, run_out):
         fs = sorted(base.glob('trace_rvfi_hart_*.dasm'))
-        if fs:
-            return [(int(re.search(r'hart_(\d+)', p.name).group(1)), p) for p in fs]
+        files = [(int(m[1], 16), p) for p in fs
+                 if (m := re.fullmatch(r'trace_rvfi_hart_([0-9a-fA-F]+)\.dasm', p.name))]
+        if files:
+            return files
     return []
 
 
 def since_ack_of(aux):
     m = re.search(r'since_ack=(\d+)', aux or '')
     return int(m.group(1)) if m else None
+
+
+def has_wedge_evidence(rows):
+    # hd_print is also a periodic IQ probe, even on a commit edge.
+    return any(r[5] == 'assert' or
+               (r[5] == 'hang' and r[6].startswith('hang.') and
+                (since_ack_of(r[9]) or 0) >= MIN_HANG_ACK_GAP) for r in rows)
+
+
+def rvfi_offset(value):
+    m = re.fullmatch(r'(unscoped|[0-9]+):([0-9]+)', value)
+    if not m:
+        raise argparse.ArgumentTypeError('expected CORE:DELTA or unscoped:DELTA')
+    return (None if m[1] == 'unscoped' else int(m[1])), int(m[2])
 
 
 def analyze_run_events(db, run_id):
@@ -759,7 +825,7 @@ def analyze_run_events(db, run_id):
     hang_series = {}
     for r in rows:
         eid, _seq, cyc, cls, et, core, hart, pc, aux, _raw = r
-        if cls == 'hang' and not et.startswith('idle.'):
+        if cls == 'hang' and not et.startswith('idle.') and et != 'gap.no_head':
             key = (core, hart, et, pc)
             hang_series.setdefault(key, []).append((eid, cyc, since_ack_of(aux)))
     series_stats = {}
@@ -788,18 +854,20 @@ def analyze_run_events(db, run_id):
         if cls == 'hang':
             if et.startswith('idle.'):
                 bucket, evidence = 'benign', et
+            elif et == 'gap.no_head':
+                bucket, evidence = 'unknown', 'gap.no_head'
             else:
                 nseries, maxack, span = series_stats.get(eid, (1, since or 0, 0))
                 note = f'series n={nseries} max_ack={maxack} span={span}'
                 if resolved_boot or series_resolved.get(eid, False):
                     bucket, evidence = 'context-noise', 'hang-resolved'
-                elif since is not None and since < 2000:
+                elif since is not None and since < MIN_HANG_ACK_GAP:
                     bucket, evidence = 'observer-artifact', 'hang-sample'
                 elif maxack >= 100000:
                     bucket, evidence = 'primary-candidate', 'hang-persistent'
                 elif maxack >= 10000 and nseries >= 3 and span >= 5000:
                     bucket, evidence = 'primary-candidate', 'hang-persistent-candidate'
-                elif maxack >= 2000 or (since is not None and since >= 2000):
+                elif maxack >= MIN_HANG_ACK_GAP or (since is not None and since >= MIN_HANG_ACK_GAP):
                     bucket, evidence = 'primary-candidate', 'hang-unresolved'
                 else:
                     bucket, evidence = 'observer-artifact', 'hang-sample'
@@ -826,6 +894,8 @@ def analyze_run_events(db, run_id):
             bucket, evidence = 'context-noise', 'boot-baseline'
         elif cls == 'assert':
             bucket, evidence = 'primary-candidate', 'model-assert'
+        elif cls == 'replay':
+            bucket, evidence = 'context-noise', et
         elif cls == 'progress':
             bucket, evidence = 'progress', 'progress'
         elif cls == 'snapshot':
@@ -854,7 +924,7 @@ def analyze_events(db, only_missing=False):
 def pick_anchors(db, run_id, per_type):
     """Events worth RVFI context: every assert/hang/verdict, and the first
     `per_type` plus the last of every other error type."""
-    rows = db.execute("SELECT id, cycle, class, etype FROM event WHERE run_id=? AND cycle_exact=1 "
+    rows = db.execute("SELECT id, cycle, class, etype, core FROM event WHERE run_id=? AND cycle_exact=1 "
                       "AND class NOT IN ('tlb','warn') ORDER BY cycle", (run_id,)).fetchall()
     by = {}
     for r in rows:
@@ -870,8 +940,11 @@ def pick_anchors(db, run_id, per_type):
 
 def ingest_run(db, tag, test, kind, log, out_dir, meta, args):
     st = log.stat()
+    offsets = getattr(args, 'rvfi_offsets', {})
     row = db.execute('SELECT id, log_bytes, log_mtime FROM run WHERE tag=? AND test=?', (tag, test)).fetchone()
     if row and row[1] == st.st_size and row[2] == st.st_mtime and not args.force:
+        if offsets:
+            raise ValueError(f'{tag}/{test}: use --force to recalibrate an existing import')
         print(f'  = {tag}/{test}: unchanged')
         return
     if row:
@@ -938,14 +1011,19 @@ def ingest_run(db, tag, test, kind, log, out_dir, meta, args):
                              for r in run.rows)
         storamic_preload = any(r[5] == 'storamic' and r[6] == 'storamic.preload'
                                for r in run.rows)
-        has_wedge = any((r[5] == 'hang' and not r[6].startswith('idle.')) or
-                        r[5] == 'assert' for r in run.rows)
+        has_wedge = has_wedge_evidence(run.rows)
         if meta.get('snap_cycle') and meta['snap_cycle'] > run.max_cycle:
             run.set_cyc(int(meta['snap_cycle']))
         if storamic_witness and storamic_error:
             run.verdict = 'fail(storamic-checkpoint-error)'
         elif any('Kernel panic' in u[3] or 'Oops' in u[3] or 'BUG:' in u[3] for u in run.uart):
             run.verdict = 'kernel-error'
+        elif (run.peer_held or run.peer_failed or
+              run.verdict in ('fail(tohost=125)', 'fail(tohost=126)', 'fail(tohost=127)')):
+            # Neither a UART milestone nor a zero program-exit field clears
+            # missing peers. Keep explicit failures, wedges and budget exits.
+            if run.verdict in (None, 'pass'):
+                run.verdict = 'incomplete'
         elif any('RESVAL_ALL_PASS' in u[3] or
                  ('RESVAL_SUMMARY:' in u[3] and 'fail=0' in u[3]) for u in run.uart):
             run.verdict = 'pass'
@@ -1016,14 +1094,20 @@ def ingest_run(db, tag, test, kind, log, out_dir, meta, args):
     n_rv = 0
     if files and args.window:
         nh = max(1, len(harts))
-        for (eid, cyc, cls, _et) in pick_anchors(db, rid, args.anchors):
+        for (eid, cyc, cls, et, core) in pick_anchors(db, rid, args.anchors):
+            # These clocks count local enabled edges, unlike model-time verdicts.
+            if (cls == 'hang' or et in ('progress.cycprog', 'replay.lu')) and core in offsets:
+                cyc += offsets[core]
+                db.execute("UPDATE event SET detail=json_set(COALESCE(detail,'{}'),'$.rvfi_anchor_cycle',?) "
+                           "WHERE id=? AND run_id=?", (cyc, eid, rid))
             back = args.window
             if cls == 'hang':     # the last retirement is `since_ack` cycles back
                 aux = db.execute('SELECT aux FROM event WHERE id=?', (eid,)).fetchone()[0] or ''
                 ms = re.search(r'since_ack=(\d+)', aux)
                 back += int(ms.group(1)) if ms else 2000
             for base_hart, p in files:
-                rows = rvfi_read(p, max(0, cyc - back), cyc + args.window // 4, 400, base_hart // nh)
+                rows = rvfi_read(p, max(0, cyc - back), cyc + args.window // 4, 400, base_hart // nh,
+                                 anchor=cyc)
                 db.executemany('INSERT INTO rvfi VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
                                [(rid, eid) + r for r in rows])
                 n_rv += len(rows)
@@ -1118,6 +1202,9 @@ def discover(root, tag):
         meta = {}
         if (out / 'witness.json').is_file():
             meta = json.loads((out / 'witness.json').read_text())
+            # The firmware runner writes maxCycles/firmware; probe wrappers use budget/elf.
+            meta.setdefault('budget', meta.get('maxCycles'))
+            meta.setdefault('elf', meta.get('firmware'))
         found.append(('boot', 'witness', wit, meta))
         return out, found
     # mc-directed-results.json is written after every test; its
@@ -1190,8 +1277,13 @@ def main():
                     help='first N events of each error type get RVFI context')
     ap.add_argument('--profile-step', type=int, default=5000000)
     ap.add_argument('--force', action='store_true')
+    ap.add_argument('--rvfi-offset', metavar='CORE:DELTA', type=rvfi_offset, action='append', default=[],
+                    help='RVFI stamp minus local cycle for this physical core; use unscoped:N for known legacy events only; repeat per core')
     ap.add_argument('tags', nargs='*', default=os.environ.get('HYP8_TRACE_RUNS', '').split())
     args = ap.parse_args()
+    args.rvfi_offsets = dict(args.rvfi_offset)
+    if len(args.rvfi_offsets) != len(args.rvfi_offset):
+        ap.error('duplicate RVFI offset for a core')
     root = Path(args.runs_root)
     Path(args.db).parent.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(args.db)
@@ -1205,6 +1297,8 @@ def main():
             tags += sorted(str(p.relative_to(root)).replace('\\', '/') for p in root.glob(t))
         else:
             tags.append(t)
+    if args.rvfi_offsets and len(tags) != 1:
+        ap.error('calibrate one run tag at a time')
     for tag in tags:
         out, found = discover(root, tag)
         if not found:

@@ -18,10 +18,12 @@ ISA = "rv64imafdc_zba_zbb_zbs_zicboz_zicsr_zifencei"
 EXTENSIONS = {"i", "m", "a", "f", "d", "c", "zba", "zbb", "zbs",
               "zicboz", "zicsr", "zifencei"}
 PROFILES = (
-    ("g6lc-hyp8", 1, False),
-    ("g6lc-hyp8-smt2", 2, False),
-    ("g6lc-hyp8-linux", 1, True),
-    ("g6lc-hyp8-smt2-linux", 2, True),
+    ("g6lc-hyp8", 1, 1, False),
+    ("g6lc-hyp8-smt2", 1, 2, False),
+    ("g6lc-hyp8-linux", 1, 1, True),
+    ("g6lc-hyp8-smt2-linux", 1, 2, True),
+    ("g6lc-hyp8-mc", 4, 2, False),
+    ("g6lc-hyp8-mc-linux", 4, 2, True),
 )
 
 
@@ -59,9 +61,11 @@ def main():
         "profiles": {},
     }
     failed = False
-    for name, hart_count, linux in PROFILES:
+    for name, cores, threads, linux in PROFILES:
+        hart_count = cores * threads
         dtb = out / f"{name}.dtb"
         record = {"expectedHarts": hart_count, "linux": linux}
+        record.update(cores=cores, threadsPerCore=threads)
         report["profiles"][name] = record
         command = [dtc, "-i", str(source), "-I", "dts", "-O", "dtb",
                    "-o", str(dtb), str(source / f"{name}.dts")]
@@ -88,6 +92,13 @@ def main():
                           if node.startswith("cpu@"))
             require_equal(cpus, [f"cpu@{h:x}" for h in range(hart_count)],
                           "enabled CPU node set")
+            # Linux parse_core() starts its contiguous thread search at zero for each core.
+            cluster = "/cpus/cpu-map/cluster0"
+            require_equal(sorted(query(cluster).split()), [f"core{i}" for i in range(cores)],
+                          "core topology")
+            for core in range(cores):
+                require_equal(sorted(query(f"{cluster}/core{core}").split()),
+                              [f"thread{i}" for i in range(threads)], f"core{core} thread topology")
             clint_interrupts = []
             plic_interrupts = []
             cpu_records = []
@@ -96,9 +107,16 @@ def main():
                 require_equal(cells(node, "reg"), [hart], node + " hart ID")
                 require_equal(query(node, "status", "s"), "okay", node + " status")
                 isa = query(node, "riscv,isa", "s")
-                require_equal(isa, ISA, node + " ISA")
-                require_equal(set(query(node, "riscv,isa-extensions", "s").split()),
-                              EXTENSIONS, node + " ISA extensions")
+                extensions = set(query(node, "riscv,isa-extensions", "s").split())
+                if cores == 1 or hart == 0:
+                    require_equal(isa, ISA, node + " ISA")
+                    require_equal(extensions, EXTENSIONS, node + " ISA extensions")
+                else:
+                    # MC secondary nodes currently advertise a superset of CPU0's boot ISA.
+                    base, *extra = isa.split("_")
+                    require_equal(base, "rv64imafdc", node + " ISA base")
+                    require_equal(EXTENSIONS - extensions, set(), node + " missing boot extensions")
+                    require_equal(extensions, set("imafdc").union(extra), node + " ISA extensions")
                 require_equal(query(node, "mmu-type", "s"), "riscv,sv39", node + " MMU")
                 for prop, value in (
                         ("riscv,cboz-block-size", 64),
@@ -109,7 +127,8 @@ def main():
                 require_equal(cells(node + "/interrupt-controller", "#interrupt-cells"),
                               [1], node + " interrupt cell count")
                 cpu_handle = cells(node, "phandle")[0]
-                require_equal(cells(f"/cpus/cpu-map/cluster0/core0/thread{hart}", "cpu"),
+                core, thread = divmod(hart, threads)
+                require_equal(cells(f"{cluster}/core{core}/thread{thread}", "cpu"),
                               [cpu_handle], node + " core/thread topology")
                 clint_interrupts.extend((intc, 3, intc, 7))
                 plic_interrupts.extend((intc, 11, intc, 9))

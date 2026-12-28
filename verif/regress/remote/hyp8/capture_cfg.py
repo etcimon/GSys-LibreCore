@@ -6,6 +6,7 @@
 The simulator evaluates build_config; this script does not reimplement its
 derived fields. Packed arrays are explicitly excluded from this scalar map.
 This is a configuration probe, not execution or timing evidence for the CPU.
+HYP8_CFG_PROFILE=all includes MC8; the legacy default "both" is SC + SMT2.
 """
 import hashlib
 import json
@@ -16,11 +17,17 @@ import shutil
 import subprocess
 
 
-RUNTIME = Path("/opt/testharness/runs/review-private-runtime-20260915/runtime")
-RUNTIME_HASH = "dfbc2c4aa3c1065d4465027c893c9677de10da4cfe7fb152e485eb32b8125166"
-DRIVER = Path("/opt/testharness/src/verilator-causal/bin/verilator")
-SOURCES = ("config_pkg.sv", "g6lc_hyp_pkg.sv",
-           "g6lc64_hyp8_config_pkg.sv", "build_config_pkg.sv")
+TOOLCHAIN = Path("/opt/testharness/toolchains/verilator-v5.008-g6lc-clkskip")
+RUNTIME = TOOLCHAIN / "runtime"
+RUNTIME_HASH = "1248bcd5fbaec2640ef0ef0422a54d948618bb154c0f16a881b78b09b47786a4"
+DRIVER = TOOLCHAIN / "bin/verilator"
+COMMON = ("config_pkg.sv", "build_config_pkg.sv", "g6lc_hyp_pkg.sv")
+PROFILES = {
+    # Each target package declares g6lc_config_pkg. Compile exactly one at a time.
+    "scalar": ("g6lc64_hyp8_config_pkg.sv", [], 1, 1, 4),
+    "smt2": ("g6lc64_hyp8_config_pkg.sv", ["-DG6LC_HYP8_SMT2"], 1, 2, 4),
+    "mc": ("g6lc64_hyp8_mc_config_pkg.sv", ["-DG6LC_HYP8_MC"], 4, 2, 8),
+}
 
 
 def sha(path):
@@ -39,8 +46,8 @@ def members(text, typename):
         line = line.split("//", 1)[0].strip()
         if not line:
             continue
-        match = re.fullmatch(r"(int(?:\s+unsigned)?|bit|\w+_t)\s+(\w+)\s*;", line)
-        if match and (match[1] in {"int", "int unsigned", "bit"} or match[1] in enums):
+        match = re.fullmatch(r"(int|bit|\w+_[te])(?:\s+unsigned)?\s+(\w+)\s*;", line)
+        if match and (match[1] in {"int", "bit"} or match[1] in enums):
             result.append(match[2])
         else:
             skipped.append(line)
@@ -52,10 +59,15 @@ def members(text, typename):
 def main():
     data = Path(os.environ["TH_DATA_DIR"])
     out = Path(os.environ["TH_OUT_DIR"])
+    selected = os.environ.get("HYP8_CFG_PROFILE", "both")
+    if selected not in {"both", "all", *PROFILES}:
+        raise ValueError("HYP8_CFG_PROFILE must be both, all, scalar, smt2, or mc")
+    names = {"both": ("scalar", "smt2"), "all": tuple(PROFILES)}.get(selected, (selected,))
     src = out / "source"
     src.mkdir(exist_ok=True)
     hashes = {}
-    for name in SOURCES:
+    packages = sorted({PROFILES[name][0] for name in names})
+    for name in (*COMMON, *packages):
         found = [p for p in data.rglob(name) if p.is_file()]
         if len(found) != 1:
             raise ValueError(f"expected one {name}, found {len(found)}")
@@ -77,8 +89,10 @@ def main():
         "module g6lc_hyp8_cfg_probe;\n"
         "localparam config_pkg::g6lc_cfg_t C = "
         "build_config_pkg::build_config(g6lc_config_pkg::g6lc_cfg);\n"
-        "localparam g6lc_hyp_pkg::g6lc_hyp_cfg_t H = g6lc_hyp_pkg::Hyp8;\n"
+        "localparam g6lc_hyp_pkg::g6lc_hyp_cfg_t H = g6lc_config_pkg::HypCfg;\n"
         "initial begin\n"
+        "  config_pkg::check_cfg(C);\n"
+        "  assert (g6lc_hyp_pkg::hyp_cfg_ok(H));\n"
         f"  $display({json.dumps(fmt)}, {args});\n"
         "  $finish;\nend\nendmodule\n")
     if sha(RUNTIME / "include/verilated_funcs.h") != RUNTIME_HASH:
@@ -87,21 +101,18 @@ def main():
                VPATH=str(RUNTIME / "include"))
     report = {"sourceHashes": hashes, "probeSha256": sha(probe),
               "runnerSha256": sha(Path(__file__)),
+              "runtimeHeaderSha256": RUNTIME_HASH, "driverSha256": sha(DRIVER),
               "scope": "scalar fields evaluated by the configured elaborator; no CPU execution",
               "excludedDeclarations": {"G6LCCfg": skipped,
                                        "G6LCCfg.AiCfg": ai_skipped, "HypCfg": hyp_skipped},
               "profiles": {}}
-    selected = os.environ.get("HYP8_CFG_PROFILE", "both")
-    if selected not in {"both", "scalar", "smt2"}:
-        raise ValueError("HYP8_CFG_PROFILE must be both, scalar, or smt2")
-    for name, harts, defines in (("scalar", 1, []), ("smt2", 2, ["-DG6LC_HYP8_SMT2"])):
-        if selected not in {"both", name}:
-            continue
+    for name in names:
+        package, defines, cores, harts, issue = PROFILES[name]
         model = out / ("model-" + name)
-        cmd = [str(DRIVER), "--binary", "--timing", "--threads", "1", "-j", "2",
+        cmd = [str(DRIVER), "--binary", "--timing", "--assert", "--threads", "1", "-j", "2",
                "-Wno-fatal", "--top-module", "g6lc_hyp8_cfg_probe",
                "--Mdir", str(model), *defines,
-               *(str(src / source) for source in SOURCES), str(probe)]
+               *(str(src / source) for source in (*COMMON, package)), str(probe)]
         with (out / (name + "-build.log")).open("w") as log:
             subprocess.run(cmd, env=env, stdout=log, stderr=subprocess.STDOUT,
                            check=True, timeout=300)
@@ -116,14 +127,15 @@ def main():
         values = json.loads(rows[0])
         if set(values) != {key for key, _ in expressions}:
             raise ValueError("configuration probe omitted or added fields")
-        for key, expected in {"G6LCCfg.XLEN": 64, "G6LCCfg.NrHarts": harts,
-                              "G6LCCfg.NrIssuePorts": 2, "G6LCCfg.NR_SB_ENTRIES": 32,
-                              "G6LCCfg.MultStages": 8, "HypCfg.AluStages": 3,
-                              "HypCfg.IqSpecWakeup": 0, "HypCfg.CsrReadStages": 2}.items():
+        for key, expected in {"G6LCCfg.XLEN": 64, "G6LCCfg.NrCores": cores,
+                              "G6LCCfg.NrHarts": harts, "G6LCCfg.NrIssuePorts": issue,
+                              "G6LCCfg.NrCommitPorts": 4, "G6LCCfg.OoOEn": 1}.items():
             if values[key] != expected:
                 raise ValueError(f"unexpected configured value {key}={values[key]}")
-        (out / (name + "-param-map.json")).write_text(json.dumps(values, indent=2) + "\n")
-        report["profiles"][name] = {"harts": harts, "fields": len(values),
+        pmap = out / (name + "-param-map.json")
+        pmap.write_text(json.dumps(values, indent=2) + "\n")
+        report["profiles"][name] = {"cores": cores, "harts": harts, "fields": len(values),
+                                    "paramMapSha256": sha(pmap),
                                     "command": cmd, "modelSha256": sha(exe)}
     (out / "cfg-capture.json").write_text(json.dumps(report, indent=2) + "\n")
     print("HYP8_CFG_CAPTURED")
