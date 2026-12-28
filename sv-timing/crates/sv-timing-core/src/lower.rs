@@ -1879,9 +1879,14 @@ fn collect_pipe_pragmas(
     start: &SourceLoc,
     end: &u32,
 ) -> Vec<crate::ir::PipePragma> {
+    if start.origin != OriginKind::UserFile {
+        return Default::default();
+    }
     let lo = start.byte_start as usize;
-    let hi = (*end as usize).max(lo).min(bytes.len());
-    let text = String::from_utf8_lossy(&bytes[lo..hi]);
+    let Some(span) = bytes.get(lo..*end as usize) else {
+        return Default::default();
+    };
+    let text = crate::parse::source_text(span);
     let line_base = start.start_line;
     let mut out = Vec::new();
     let mut offset = lo;
@@ -1957,9 +1962,14 @@ fn collect_pipe_pragmas(
 }
 
 fn collect_onehot_facts(bytes: &[u8], start: &SourceLoc, end: &u32) -> Vec<String> {
+    if start.origin != OriginKind::UserFile {
+        return Default::default();
+    }
     let lo = start.byte_start as usize;
-    let hi = (*end as usize).max(lo).min(bytes.len());
-    let text = String::from_utf8_lossy(&bytes[lo..hi]);
+    let Some(span) = bytes.get(lo..*end as usize) else {
+        return Default::default();
+    };
+    let text = crate::parse::source_text(span);
     let mut out = Vec::new();
     for key in ["$onehot0(", "$onehot("] {
         let mut from = 0usize;
@@ -5477,6 +5487,37 @@ endmodule",
             "expected named always_comb begin : comb_datapath"
         );
         assert!(!out.design.paths.is_empty());
+    }
+
+    #[test]
+    fn source_scans_preserve_legacy_offsets_and_reject_foreign_origins() {
+        let bytes = b"// legacy \x97 \xe2\x82\n// svt-pipe: no-cut q\n// svt-stage: begin A\n$onehot0(grant)\n// svt-stage: end A\n";
+        let text = crate::parse::source_text(bytes);
+        assert_eq!(text.len(), bytes.len());
+        let end = bytes.len() as u32;
+        let mut start = SourceLoc::file_start("m.sv");
+        let pipe = collect_pipe_pragmas(bytes, "m.sv", &start, &end);
+        assert!(bytes[pipe[0].loc.byte_start as usize..].starts_with(b"// svt-pipe:"));
+        let stages = crate::stage_pragma::collect_stage_pragmas(bytes, "m.sv", &start, &end);
+        assert!(bytes[stages.stages[0].begin.byte_start as usize..].starts_with(b"// svt-stage:"));
+        assert_eq!(collect_onehot_facts(bytes, &start, &end), ["grant"]);
+        for origin in [
+            OriginKind::IncludeExpanded,
+            OriginKind::ExpandedMacro,
+            OriginKind::Unknown,
+        ] {
+            start.origin = origin;
+            assert!(collect_pipe_pragmas(bytes, "m.sv", &start, &end).is_empty());
+            assert!(
+                crate::stage_pragma::collect_stage_pragmas(bytes, "m.sv", &start, &end)
+                    .stages
+                    .is_empty()
+            );
+            assert!(collect_onehot_facts(bytes, &start, &end).is_empty());
+        }
+        start.origin = OriginKind::UserFile;
+        start.byte_start = end + 2;
+        assert!(collect_onehot_facts(bytes, &start, &end).is_empty());
     }
 
     #[test]

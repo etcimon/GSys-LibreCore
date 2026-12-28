@@ -150,9 +150,14 @@ pub fn collect_stage_pragmas(
     start: &SourceLoc,
     end: &u32,
 ) -> ModuleStages {
+    if start.origin != OriginKind::UserFile {
+        return Default::default();
+    }
     let lo = start.byte_start as usize;
-    let hi = (*end as usize).max(lo).min(bytes.len());
-    let text = String::from_utf8_lossy(&bytes[lo..hi]);
+    let Some(span) = bytes.get(lo..*end as usize) else {
+        return Default::default();
+    };
+    let text = crate::parse::source_text(span);
     let line_base = start.start_line;
     let mut out = ModuleStages::default();
     let mut open: Vec<OpenStage> = Vec::new();

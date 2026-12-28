@@ -10,7 +10,9 @@ pub const PACKAGE_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// v6: `TimingModule::const_exprs` is populated from
 /// `LocalParameterDeclaration` / `ParamAssignment` nodes (was a
 /// shallow top-level scan; cached IR would resolve no values).
-pub const IR_VERSION: &str = "ir-v6";
+/// v7: legacy comment bytes preserve source offsets; expanded modules cannot
+/// inherit one-hot facts or pipeline directives from their includer.
+pub const IR_VERSION: &str = "ir-v7";
 
 /// Opportunity/structural-emission semantics, independent of delay costs.
 /// v1 adds typed +/- offset candidates and unsigned selector indexing.

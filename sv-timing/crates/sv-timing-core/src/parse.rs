@@ -3,6 +3,7 @@
 
 //! Parse SystemVerilog files with the vendored `sv-parser` and attach line maps.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -296,6 +297,23 @@ pub fn mask_translate_off(text: &str) -> (String, usize) {
     )
 }
 
+/// Keep parser and pragma offsets in the original byte coordinates. A lossy
+/// UTF-8 replacement can expand one legacy comment byte to three. Use a
+/// non-printing, non-SV byte per invalid byte, never a token or whitespace.
+pub(crate) fn source_text(bytes: &[u8]) -> Cow<'_, str> {
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return Cow::Borrowed(text);
+    }
+    let mut text = String::with_capacity(bytes.len());
+    for chunk in bytes.utf8_chunks() {
+        text.push_str(chunk.valid());
+        for _ in chunk.invalid() {
+            text.push('\x7f');
+        }
+    }
+    Cow::Owned(text)
+}
+
 /// Read + parse a single file (the unit of work shared by the serial and parallel paths).
 fn parse_one_file(
     path: &PathBuf,
@@ -307,10 +325,8 @@ fn parse_one_file(
         path: path.clone(),
         source,
     })?;
-    let text = String::from_utf8_lossy(&bytes).into_owned();
-    // Offsets are preserved, so the index is valid for both the original and the
-    // masked buffer; `bytes` stays the true file content for CRC/cache identity.
-    let line_index = LineIndex::from_bytes(path.clone(), text.as_bytes());
+    let text = source_text(&bytes);
+    let line_index = LineIndex::from_bytes(path.clone(), &bytes);
     let (synth_text, _masked_regions) = mask_translate_off(&text);
 
     // parse_sv_str(s, path, defines, includes, ignore_include_error, allow_incomplete)

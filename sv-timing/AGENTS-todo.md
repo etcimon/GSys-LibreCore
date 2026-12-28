@@ -21,6 +21,7 @@ Live tracker for **this package only**. Read [`AGENTS.md`](AGENTS.md) and
   staged 3:2 CSA + chunked carry-select CPA, flat De Morgan ready, zero-adder
   subnormal bit-0 OR, pre-mux threshold flags & flat classification) to
   Part XII of `ALGORITHMS-EXPERTS.md`. Documentation only.
+- [x] ir-v7: preserve byte coordinates through legacy comments and exclude foreign module offsets from one-hot, pipeline and stage scans.
 
 ## r99 - Loop-carried liveness + CI test truth (implemented and tested)
 
