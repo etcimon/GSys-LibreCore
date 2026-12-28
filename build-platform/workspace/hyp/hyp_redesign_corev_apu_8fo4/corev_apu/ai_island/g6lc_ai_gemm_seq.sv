@@ -1235,7 +1235,7 @@ module g6lc_ai_gemm_seq #(
   logic [LaneW-1:0]     c_wx_bank [OutCols];
   logic [BankAddrW-1:0] c_wx_addr [OutCols];
   logic [31:0]          c_wx_data [OutCols];
-  logic [LaneW-1:0]     c_r0_bank, c_r1_bank, c_w_bank;
+  logic [LaneW-1:0]     c_r0_bank, c_r0_store_bank, c_r1_bank, c_w_bank;
   logic [BankAddrW-1:0] c_r0_addr, c_r1_addr, c_w_addr;
   logic [31:0]          c_r0_data, c_r1_data, c_w_data;
   logic [31:0]          c_r_data_b [PeLanes];
@@ -1402,14 +1402,6 @@ module g6lc_ai_gemm_seq #(
   end
   // `c_r0_data` (`c_r_data`) is ONLY consumed by the C-store datapath (`w_payload_q` / `c_lo_q`),
   // NEVER by `seed_capture` (which captures `c_r_data_b[p]` per bank directly at `gen_seed_response`!).
-  // Indexing `c_r0_data` by `c_r0_store_bank` (pure store-cursor flops!) + 2-level genvar OR gather
-  // removes `seed_j` -> `c_r0_bank` -> `c_r0_data` -> `w_payload_q` (`21.00 -> <=12.0 FO4`!)
-  logic [LaneW-1:0] c_r0_store_bank;
-`ifdef G6LC_AI_GEMM_LEGACY_CONTROL
-  assign c_r0_store_bank = c_r0_bank;
-`else
-  assign c_r0_store_bank = sp_q0 ? (DualCRead ? rd_bank_c[0] : rd_hold_bank_c) : rd_single_bank_c;
-`endif
   for (genvar b = 0; b < 32; b++) begin : gen_cr0_data_col
     logic [CReadMuxInputs-1:0] dcol;
     for (genvar p = 0; p < CReadMuxInputs; p++) begin : gen_p
@@ -1441,7 +1433,7 @@ module g6lc_ai_gemm_seq #(
     if (StoreWordsMax > 1) r41_cx_ref[1] = r41_c1_ref;
   end
   always @(posedge clk_i) if (rst_ni) begin
-    if (c_r0_req) assert (c_r0_data === r41_c0_ref) else $fatal(1, "r41 C read port 0");
+    if (c_r0_req && !seed_capture) assert (c_r0_data === r41_c0_ref) else $fatal(1, "r41 C read port 0");
     if (c_r1_req) assert (c_r1_data === r41_c1_ref) else $fatal(1, "r41 C read port 1");
     for (int unsigned w = 2; w < StoreWordsMax; w++)
       if (c_rx_req[w]) assert (c_rx_data[w] === r41_cx_ref[w]) else $fatal(1, "r41 C wide read");
@@ -2736,6 +2728,7 @@ module g6lc_ai_gemm_seq #(
   wire c_r0_use_seed = (state_m0_q == ST_MAC) && acc_m0_q;
   assign c_r0_req  = rd_sel_seed || rd_sel_single || rd_sel_pair;
   wire [LaneW-1:0] pair_bk = DualCRead ? rd_bank_c[0] : rd_hold_bank_c;
+  assign c_r0_store_bank   = sp_q0 ? pair_bk : rd_single_bank_c;
   assign c_r0_bank = ({LaneW{c_r0_use_seed}}                  & seed_bank_c)   |
                      ({LaneW{!c_r0_use_seed &&  sp_q0}}       & pair_bk)       |
                      ({LaneW{!c_r0_use_seed && !sp_q0}}       & rd_single_bank_c);
