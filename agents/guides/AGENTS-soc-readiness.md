@@ -1,5 +1,10 @@
 # Guide: SoC / tape-out readiness (cross-cutting)
 
+For the Hyp8 FP MAC, run the `hyp8_fp_widen.ys` combinational miter as
+well as the `fp_mac` pipeline bench. Require the 272 rate checks from
+`desc_island` for PMU changes; a reset-only proof cannot check the quotient.
+Keep module-local FO4, cross-module estimates and physical STA separate.
+
 For APU pixel ordering, run both default-off module rejection and opt-in
 ShaderCore retirement checks. A leaf result does not establish primitive
 order at the raster producer or memory visibility across work records.

@@ -17,6 +17,15 @@ matching row here so "which spec chapter is this test protecting?" stays answera
 
 ---
 
+## Hyp8 AI arithmetic - component evidence
+
+`verif/tb/ai_island/hyp8_fp_widen.ys` compares the MAC input converter
+against the package function across all formats, including unsupported
+codes. The `fp_mac` C++ oracle separately checks pipeline behavior.
+`run-hyp-suite.sh` exercises `island_wide` and the `desc_island`
+`+review_rate_math` divider checks. This is not architectural F or Zfh
+compliance testing.
+
 ## Storamic M0 — bounded protocol and configuration evidence
 
 The optional `storamic-remote-leaf` build-platform suite invokes

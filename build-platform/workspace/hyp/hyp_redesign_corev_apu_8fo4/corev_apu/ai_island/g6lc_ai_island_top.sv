@@ -2527,11 +2527,11 @@ module g6lc_ai_pmu_rate #(
   assign ready_o = (state_q == IDLE);
   assign valid_o = (state_q == REPORT);
 
-  // Constant-bit table lookup for ClockKhz & 1000 bit-test (avoids 32-bit dynamic `>> iteration_q`)
-  localparam logic [63:0] CLK_KHZ_BITS = 64'(ClockKhz);
-  localparam logic [63:0] K1000_BITS   = 64'd1000;
-  wire clk_bit_set  = (iteration_q < IterW'(64)) && CLK_KHZ_BITS[iteration_q];
-  wire k1000_bit_set= (iteration_q < IterW'(64)) && K1000_BITS[iteration_q];
+  // SCALE visits bits 0..ScaleSteps-1 of two 32-bit constants. IterW can
+  // be six, so casting a table bound of 64 to the counter width wraps to 0.
+  localparam logic [31:0] K1000_BITS = 32'd1000;
+  wire clk_bit_set   = ClockKhz[iteration_q[4:0]];
+  wire k1000_bit_set = K1000_BITS[iteration_q[4:0]];
 
   // Carry-select segmented `numerator_next`, `denominator_next`, and `difference`!
   logic [NS_W-1:0] ng_v, np_v, nci_v, dg_v, dp_v, dci_v, sg_v, sp_v, sci_v;

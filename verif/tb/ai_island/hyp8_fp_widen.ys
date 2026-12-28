@@ -1,0 +1,12 @@
+# Copyright (c) 2026 Etienne Cimon
+# SPDX-License-Identifier: MIT
+# Run from the source root with the testharness Yosys + Slang toolchain.
+read_slang --top g6lc_ai_fp_widen_miter \
+  build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/include/config_pkg.sv \
+  build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/ai_island/include/g6lc_ai_fp_pkg.sv \
+  build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/ai_island/g6lc_ai_fp_mac.sv \
+  verif/tb/ai_island/tb_g6lc_ai_fp_widen_miter.sv
+prep -top g6lc_ai_fp_widen_miter -flatten
+select -assert-none t:$dlatch* t:$dff*
+check -assert
+sat -verify -set-def-inputs -prove mismatch_o 0 -show-inputs -show-outputs

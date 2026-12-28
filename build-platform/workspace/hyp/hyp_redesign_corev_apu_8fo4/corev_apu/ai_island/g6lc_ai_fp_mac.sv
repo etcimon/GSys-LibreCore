@@ -1,4 +1,4 @@
-// hyp8 provenance: AS-IS (production corev_apu/ai_island copy)
+// hyp8: parallel fixed-format widening for the FP32 MAC.
 // Copyright 2026 Etienne Cimon
 // SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-GSys-Commercial
 
@@ -51,8 +51,8 @@ module g6lc_ai_fp_mac #(
     assign error_o = error_q;
     assign busy_o = active && state_q != IDLE;
     assign control_enable = testmode_i || accept_req || state_q != IDLE;
-    assign widened_a = g6lc_ai_fp_pkg::fp_widen(a_q, numfmt_q);
-    assign widened_b = g6lc_ai_fp_pkg::fp_widen(b_q, numfmt_q);
+    g6lc_ai_fp_widen i_widen_a (.raw_i(a_q), .fmt_i(numfmt_q), .wide_o(widened_a));
+    g6lc_ai_fp_widen i_widen_b (.raw_i(b_q), .fmt_i(numfmt_q), .wide_o(widened_b));
     assign fp_in_valid = active && (state_q == MUL_ISSUE || state_q == ADD_ISSUE);
     assign fp_out_ready = active && (state_q == MUL_WAIT || state_q == ADD_WAIT);
     assign fp_op = state_q == ADD_ISSUE ? fpnew_pkg::ADD : fpnew_pkg::MUL;
@@ -176,4 +176,64 @@ module g6lc_ai_fp_mac #(
   initial assert (!AiCfg.IslandFpEn || (AiCfg.MatrixEn && AiCfg.Queues > 0))
     else $fatal(1, "IslandFpEn requires MatrixEn and descriptor queues");
   //pragma translate_on
+endmodule
+
+// Each subnormal leading position has a constant exponent and fixed wiring.
+// Build all candidates in parallel instead of a priority scan and barrel shift.
+module g6lc_ai_fp_widen_narrow #(
+  parameter int unsigned ExpBits = 5,
+  parameter int unsigned ManBits = 10,
+  parameter int unsigned Bias = 15,
+  parameter bit FiniteE4M3 = 1'b0
+) (
+  input logic [ExpBits+ManBits:0] raw_i,
+  output g6lc_ai_fp_pkg::fp_widen_t wide_o
+);
+  wire sign_bit = raw_i[ExpBits+ManBits];
+  wire [ExpBits-1:0] exp = raw_i[ManBits +: ExpBits];
+  wire [ManBits-1:0] frac = raw_i[ManBits-1:0];
+  wire special = (&exp) && (!FiniteE4M3 || (&frac));
+  wire nan = special && (|frac);
+  wire [7:0] biased = 8'(exp) + 8'(127 - Bias);
+  wire [30:0] normal = {biased, frac, {(23-ManBits){1'b0}}};
+  wire [ManBits-1:0][30:0] candidate;
+  for (genvar i = 0; i < ManBits; i++) begin : gen_sub
+    localparam logic [7:0] SubExp = 8'(128 - Bias - ManBits + i);
+    wire highest = frac[i] && !(|(frac >> (i+1)));
+    wire [22:0] mant = 23'(frac) << (23-i);
+    assign candidate[i] = {31{highest}} & {SubExp, mant};
+  end
+  wire [30:0] subnormal;
+  for (genvar b = 0; b < 31; b++) begin : gen_merge
+    wire [ManBits-1:0] bits;
+    for (genvar k = 0; k < ManBits; k++) assign bits[k] = candidate[k][b];
+    assign subnormal[b] = |bits;
+  end
+  // No leading one selects signed zero. E4M3 only reserves its all-ones NaN.
+  assign wide_o.value = nan ? 32'h7fc0_0000 : {sign_bit, special ? 31'h7f80_0000 :
+                        (|exp) ? normal : subnormal};
+  assign wide_o.snan = nan && !FiniteE4M3 && !frac[ManBits-1];
+  assign wide_o.valid = 1'b1;
+endmodule
+
+module g6lc_ai_fp_widen (
+  input logic [31:0] raw_i,
+  input logic [2:0] fmt_i,
+  output g6lc_ai_fp_pkg::fp_widen_t wide_o
+);
+  g6lc_ai_fp_pkg::fp_widen_t e4, e5, half_val;
+  g6lc_ai_fp_widen_narrow #(.ExpBits(4), .ManBits(3), .Bias(7), .FiniteE4M3(1'b1))
+      i_e4 (.raw_i(raw_i[7:0]), .wide_o(e4));
+  g6lc_ai_fp_widen_narrow #(.ManBits(2)) i_e5 (.raw_i(raw_i[7:0]), .wide_o(e5));
+  g6lc_ai_fp_widen_narrow i_half (.raw_i(raw_i[15:0]), .wide_o(half_val));
+  always_comb begin
+    case (fmt_i)
+      3'(config_pkg::AI_FMT_FP8_E4M3): wide_o = e4;
+      3'(config_pkg::AI_FMT_FP8_E5M2): wide_o = e5;
+      3'(config_pkg::AI_FMT_FP16): wide_o = half_val;
+      3'(config_pkg::AI_FMT_BF16): wide_o = '{value: {raw_i[15:0], 16'd0}, snan: 1'b0, valid: 1'b1};
+      3'(config_pkg::AI_FMT_FP32): wide_o = '{value: raw_i, snan: 1'b0, valid: 1'b1};
+      default: wide_o = '0;
+    endcase
+  end
 endmodule

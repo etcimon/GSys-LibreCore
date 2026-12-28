@@ -15,6 +15,12 @@ headline view: it deliberately carries **no file references and no line numbers*
 
 ---
 
+## Hyp8 AI arithmetic
+
+The standalone MAC input converter is combinationally equivalent for
+all format codes. Directed divider checks cover final rates, not every
+input or all pipeline state. No ISA chapter is promoted.
+
 ## Storamic memory/storage — foundation only
 
 Committed flash exchange passed across two simulator builds in the

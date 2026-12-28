@@ -6,6 +6,34 @@ under `build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/`. Production
 record is `analysis/nine-module-r31-r39.md` in that overlay; its JSON companion
 links the reported paths to their operators and direct caller connections.
 
+## Hyp8 fixed-format widening and PMU rates
+
+The standalone FP32 MAC now widens E4M3, E5M2 and binary16 in parallel.
+Each possible leading bit of a subnormal selects a constant exponent and
+fixed fraction wiring. This trades replicated logic and activity for a
+shorter path without moving the multiply/add handshake or adding state.
+BF16 and FP32 still pass through without quieting NaNs. The independent
+package function remains the reference, not the implementation under test.
+
+`yosys -Q -s verif/tb/ai_island/hyp8_fp_widen.ys` from the repo root checks
+value, signaling-NaN and valid for unconstrained raw and format inputs.
+The remote `hyp8-w16-part7v-widen` proof passed (46,266 variables and
+126,126 clauses). The separate `ai_fp_dot_align_160b_comb` proof passed
+in `hyp8-w16-part7t-ai-formal` (37,528 variables and 103,453 clauses).
+Neither proof covers the entire MAC pipeline or the PMU divider.
+
+The PMU scales by bits of the 32-bit clock frequency and 1000. The scale
+phase visits at most 32 bits; a six-bit iteration counter cannot represent
+the former bound of 64. Use its low five bits as the table index only
+when scaling. `hyp8-w16-part7r-pmu-gemm-70202516` checked the wide case
+and 272 descriptor rate examples through the end of division. The earlier
+eight-step PMU miter does not reach that point.
+
+These changes preserve the existing enable, clock, reset, scan, SRAM and
+software interfaces. No new ISA, CSR, config field or device-tree entry
+is involved. The MAC is a separate leaf, not an MC8 execution witness.
+Physical timing, fanout, power and area still need backend measurements.
+
 ## Pipeline contracts
 
 - Floating dot decode occupies a new registered stage. The integer result and
