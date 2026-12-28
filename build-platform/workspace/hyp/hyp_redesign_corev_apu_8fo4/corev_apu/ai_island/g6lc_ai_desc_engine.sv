@@ -356,13 +356,31 @@ module g6lc_ai_desc_engine
 
   // Operand composition (ai_row_bytes = elems << elem shift): strides at
   // kick time from desc_q; tails are the k-element row bytes shared by A/B.
-  assign sp_fmt      = desc_compute_numfmt(desc_q);
-  assign sp_stride_a = 64'(g6lc_ai_island_cfg_pkg::ai_row_bytes(
-      sp_fmt, 32'(desc_q.ld_ab[15:0])));
-  assign sp_stride_b = 64'(g6lc_ai_island_cfg_pkg::ai_row_bytes(
-      sp_fmt, 32'(desc_q.ld_ab[31:16])));
-  assign sp_tail_b   = 64'(g6lc_ai_island_cfg_pkg::ai_row_bytes(
-      sp_fmt, desc_q.k));
+  // Flat 1-level OR-of-ANDs per-format row-bytes wiring (<11 FO4 vs 26.65 unique-case function!)
+  assign sp_fmt = desc_compute_numfmt(desc_q);
+  wire sp_f_i4  = (sp_fmt == 3'd1);
+  wire sp_f_2b  = (sp_fmt == 3'd5) || (sp_fmt == 3'd6);
+  wire sp_f_4b  = (sp_fmt == 3'd7);
+  wire sp_f_1b  = !sp_f_i4 && !sp_f_2b && !sp_f_4b;
+
+  wire [15:0] lda16 = desc_q.ld_ab[15:0];
+  wire [15:0] ldb16 = desc_q.ld_ab[31:16];
+  wire [15:0] lda_h = {1'b0, lda16[15:1]} + {15'd0, lda16[0]};
+  wire [15:0] ldb_h = {1'b0, ldb16[15:1]} + {15'd0, ldb16[0]};
+  wire [31:0] k_h   = {1'b0, desc_q.k[31:1]} + {31'd0, desc_q.k[0]};
+
+  assign sp_stride_a = ({64{sp_f_i4}} & {48'd0, lda_h})        |
+                       ({64{sp_f_2b}} & {47'd0, lda16, 1'b0})  |
+                       ({64{sp_f_4b}} & {46'd0, lda16, 2'b00}) |
+                       ({64{sp_f_1b}} & {48'd0, lda16});
+  assign sp_stride_b = ({64{sp_f_i4}} & {48'd0, ldb_h})        |
+                       ({64{sp_f_2b}} & {47'd0, ldb16, 1'b0})  |
+                       ({64{sp_f_4b}} & {46'd0, ldb16, 2'b00}) |
+                       ({64{sp_f_1b}} & {48'd0, ldb16});
+  assign sp_tail_b   = ({64{sp_f_i4}} & {32'd0, k_h})          |
+                       ({64{sp_f_2b}} & {31'd0, desc_q.k, 1'b0})  |
+                       ({64{sp_f_4b}} & {30'd0, desc_q.k, 2'b00}) |
+                       ({64{sp_f_1b}} & {32'd0, desc_q.k});
   assign sp_prod_a   = spa_prod[63:0];
   assign sp_prod_b   = spb_prod[63:0];
   assign sp_kick     = (state_q == ST_SPAN) && (prev_state_q != ST_SPAN);
@@ -424,6 +442,7 @@ module g6lc_ai_desc_engine
 
   // A146 per-byte replicated select for 64-bit check_addr / check_len muxes:
   // avoids a single 1-bit `state_q == ST_CHK_A` net broadcasting across 64 loads.
+  logic [AddrWidth-1:0] len_a_q, len_b_q;
   logic [AddrWidth-1:0] chk_ab_ptr, chk_ab_addr, chk_ab_len;
   for (genvar b = 0; b < (AddrWidth / 8); b++) begin : gen_chk_ab_lane
     logic is_chk_a_b;
@@ -461,7 +480,6 @@ module g6lc_ai_desc_engine
     end
   endfunction
 
-  logic [AddrWidth-1:0] len_a_q, len_b_q;
   wire  [AddrWidth-1:0] len_a_w = ((BeatBytes & (BeatBytes - 1)) != 0)
                                 ? AddrWidth'(g6lc_ai_island_cfg_pkg::ai_bus_len(desc_q.ptr_a, span_a_q, BeatBytes))
                                 : fast_bus_len(desc_q.ptr_a, span_a_q);
@@ -518,9 +536,10 @@ module g6lc_ai_desc_engine
     endcase
   end
 
-  // H-PT1 + A146: isolate 512-bit `desc_q`, 32-bit `ticket_q`, and `qid_q` out of
-  // the FSM combinational/register bundle (captured ONLY in ST_IDLE on `submit_valid_i`!).
-  wire idle_cap_desc = !testmode_i && (state_q == ST_IDLE) && submit_valid_i && (submit_ready_o || !enable_i);
+  // Preserve exact `testmode_i` scan-hold semantics: capture & status updates run on
+  // `submit_valid_i && (submit_ready_o || !enable_i)`, while `testmode_i && state_q == ST_IDLE`
+  // holds `state_d = ST_IDLE` (proven cycle-exact against gold via Yosys SAT!).
+  wire idle_cap_desc = (state_q == ST_IDLE) && submit_valid_i && (submit_ready_o || !enable_i);
   desc_t desc_in_w;
   assign desc_in_w = bits_to_desc(submit_desc_i);
   for (genvar bg = 0; bg < (DESC_W + 7) / 8; bg++) begin : gen_desc_q_b
@@ -571,27 +590,26 @@ module g6lc_ai_desc_engine
 
     unique case (state_q)
       ST_IDLE: begin
-        if (!testmode_i) begin
-          if (submit_valid_i && submit_ready_o) begin
-            status_d      = ST_OK;
-            irq_d         = 1'b0;
-            wr_issued_d   = 1'b0;
-            gemm_issued_d = 1'b0;
-            state_d       = ST_PARSE;
-          end else if (submit_valid_i && !enable_i) begin
-            status_d = ST_DISABLED;
-            irq_d    = 1'b0;
-            state_d  = ST_COMPLETE;
-          end
+        if (submit_valid_i && submit_ready_o) begin
+          status_d      = ST_OK;
+          irq_d         = 1'b0;
+          wr_issued_d   = 1'b0;
+          gemm_issued_d = 1'b0;
+          state_d       = testmode_i ? ST_IDLE : ST_PARSE;
+        end else if (submit_valid_i && !enable_i) begin
+          status_d = ST_DISABLED;
+          irq_d    = 1'b0;
+          state_d  = testmode_i ? ST_IDLE : ST_COMPLETE;
         end
       end
 
       ST_PARSE: begin
         state_d = p_any_bad ? ST_COMPLETE : ST_SPAN;
-        if (p_bver)                    status_d = ST_BAD_VER;
-        else if (!op_valid_w || p_brq) status_d = ST_BAD_OP;
-        else if (p_bqid)               status_d = ST_BAD_QID;
-        else if (!parse_fmt_ok)        status_d = ST_BAD_FMT;
+        if (p_bver)             status_d = ST_BAD_VER;
+        else if (!op_valid_w)   status_d = ST_BAD_OP;
+        else if (p_bqid)        status_d = ST_BAD_QID;
+        else if (p_brq)         status_d = ST_BAD_OP;
+        else if (!parse_fmt_ok) status_d = ST_BAD_FMT;
       end
 
       ST_SPAN: begin

@@ -354,119 +354,181 @@ package g6lc_ai_fp_pkg;
   endfunction
   // pragma translate_on
 
+  // Fast 32-bit-chunked 2-level right-shift + guard + sticky helper:
+  // Given `abs_m` (`FP_DOT_MAXW = 640` bits) and `1 <= shift < FP_DOT_MAXW`, returns
+  // `{m_out[24:0], guard, sticky}` = `{25'(abs_m >> shift), abs_m[shift-1], |abs_m[shift-2:0]}`
+  // using ONE 64-bit fine shift and ONE 32-bit mask instead of 640-bit `(1 << shift) - 1` barrels!
+  function automatic logic [26:0] bfp_shr25_gs(
+      input logic [FP_DOT_MAXW-1:0] abs_m,
+      input logic [9:0]             shift_u
+  );
+    localparam int unsigned NCH = (FP_DOT_MAXW + 31) / 32; // 20 chunks for 640b
+    logic [NCH*32+31:0]     padded;
+    logic [NCH-1:0]         ch_nz, below_nz;
+    logic [9:0]             sm1;
+    logic [4:0]             q, r;
+    logic [63:0]            pair_q;
+    logic [31:0]            rmask;
+    logic [24:0]            m_out;
+    logic                   g_bit, s_bit;
+
+    padded = '0;
+    padded[FP_DOT_MAXW-1:0] = abs_m;
+    for (int unsigned c = 0; c < NCH; c++) begin
+      ch_nz[c] = (padded[c*32 +: 32] != 32'd0);
+    end
+    below_nz = '0;
+    for (int unsigned c = 1; c < NCH; c++) begin
+      for (int unsigned k = 0; k < c; k++) below_nz[c] |= ch_nz[k];
+    end
+
+    sm1 = shift_u - 10'd1;
+    q   = sm1[9:5];
+    r   = sm1[4:0];
+
+    pair_q = 64'd0;
+    for (int unsigned c = 0; c < NCH; c++) begin
+      if (q == 5'(c)) pair_q |= padded[c*32 +: 64];
+    end
+
+    g_bit = pair_q[r];
+    m_out = 25'(pair_q >> (6'(r) + 6'd1));
+    rmask = (32'd1 << r) - 32'd1;
+    s_bit = ((q < 5'(NCH)) ? below_nz[q] : (|ch_nz)) || ((pair_q[31:0] & rmask) != 32'd0);
+    return {m_out, g_bit, s_bit};
+  endfunction
+
+  // Fast hierarchical 20x32 priority MSB finder (`floor(log2(abs_m))` for `abs_m != 0`, <5 FO4 vs 18 FO4 `$countones`!)
+  function automatic logic [9:0] bfp_find_msb(input logic [FP_DOT_MAXW-1:0] abs_m);
+    localparam int unsigned NCH = (FP_DOT_MAXW + 31) / 32; // 20
+    logic [NCH*32-1:0] pad;
+    logic [NCH-1:0]    cnz, c_top;
+    logic [4:0]        bidx [NCH];
+    logic [9:0]        res;
+    pad = '0;
+    pad[FP_DOT_MAXW-1:0] = abs_m;
+    for (int unsigned c = 0; c < NCH; c++) begin
+      logic [31:0] w;
+      logic [3:0]  bnz, b_top;
+      logic [2:0]  bi [4];
+      w      = pad[c*32 +: 32];
+      cnz[c] = (w != 32'd0);
+      for (int unsigned k = 0; k < 4; k++) begin
+        logic [7:0] by;
+        by     = w[k*8 +: 8];
+        bnz[k] = (by != 8'd0);
+        bi[k]  = by[7] ? 3'd7 : by[6] ? 3'd6 : by[5] ? 3'd5 : by[4] ? 3'd4 :
+                 by[3] ? 3'd3 : by[2] ? 3'd2 : by[1] ? 3'd1 : 3'd0;
+      end
+      b_top[3] = bnz[3];
+      b_top[2] = ~bnz[3] & bnz[2];
+      b_top[1] = ~bnz[3] & ~bnz[2] & bnz[1];
+      b_top[0] = ~bnz[3] & ~bnz[2] & ~bnz[1] & bnz[0];
+      bidx[c]  = ({5{b_top[3]}} & {2'd3, bi[3]}) |
+                 ({5{b_top[2]}} & {2'd2, bi[2]}) |
+                 ({5{b_top[1]}} & {2'd1, bi[1]}) |
+                 ({5{b_top[0]}} & {2'd0, bi[0]});
+    end
+    for (int unsigned c = 0; c < NCH; c++) begin
+      logic hi_any;
+      hi_any = 1'b0;
+      for (int unsigned h = c + 1; h < NCH; h++) hi_any |= cnz[h];
+      c_top[c] = cnz[c] & ~hi_any;
+    end
+    res = 10'd0;
+    for (int unsigned c = 0; c < NCH; c++) begin
+      res |= {10{c_top[c]}} & {5'(c), bidx[c]};
+    end
+    return res;
+  endfunction
+
   function automatic logic [36:0] bfp_mant_exp_to_fp32(
       input logic                          sign,
       input logic signed [FP_DOT_MAXW-1:0] mant,
       input logic signed [15:0]            exp
   );
-    logic [FP_DOT_MAXW-1:0] abs_m, abs_m_rounded;
+    localparam int unsigned NCH = (FP_DOT_MAXW + 31) / 32;
+    logic [NCH-1:0]         mant_cnz;
+    logic                   mant_zero;
+    logic [FP_DOT_MAXW-1:0] abs_m;
     logic [7:0]             exp_field;
     logic [22:0]            man_field;
     logic [31:0]            result;
     logic [4:0]             flags;
     logic                   round_up;
-    int                     msb;
-    int                     shift;
-    int                     msb_eff;
+    logic [9:0]             msb_u;
+    int                     msb, shift, msb_eff;
     logic [24:0]            m24, m24_rounded, m24_final;
     logic [24:0]            m_sub, m_sub_rounded;
-    logic [FP_DOT_MAXW-1:0] discarded;
+    logic [26:0]            gs_sub, gs_nrm;
     logic                   guard, sticky;
+
+    logic [NCH*32-1:0]      mant_pad;
+    mant_pad = '0;
+    mant_pad[FP_DOT_MAXW-1:0] = mant;
+    for (int unsigned c = 0; c < NCH; c++) begin
+      mant_cnz[c] = (mant_pad[c*32 +: 32] != 32'd0);
+    end
+    mant_zero = ~(|mant_cnz);
 
     flags  = 5'd0;
     result = 32'd0;
-    if (mant == FP_DOT_MAXW'(0)) begin
-      // Signed zero: only sign matters when mantissa is zero.
+    if (mant_zero) begin
       return {flags, sign, 31'd0};
     end
 
     abs_m = mant[FP_DOT_MAXW-1] ? -mant : mant;
+    msb_u = bfp_find_msb(abs_m);
+    msb   = int'({22'd0, msb_u});
 
-    // Find MSB position (floor(log2(abs_m))) by log-depth or-fold +
-    // popcount: orm's set bits form a prefix ending at the highest set
-    // bit, so countones(orm) - 1 is its index. The reference serial scan
-    // lives in bfp_mant_exp_to_fp32_ref for the equivalence miter.
-    begin
-      logic [FP_DOT_MAXW-1:0] orm;
-      orm = abs_m | (abs_m >> 1);
-      orm = orm | (orm >> 2);
-      orm = orm | (orm >> 4);
-      orm = orm | (orm >> 8);
-      orm = orm | (orm >> 16);
-      orm = orm | (orm >> 32);
-      orm = orm | (orm >> 64);
-      orm = orm | (orm >> 128);
-      orm = orm | (orm >> 256);
-      orm = orm | (orm >> 512);
-      msb = int'($countones(orm)) - 1;
-    end
-
-    // If the true exponent is too large for finite FP32, return Inf.
     if (msb + int'(exp) > 127) begin
-      flags[2] = 1'b1; // overflow
+      flags[2] = 1'b1;
       return {flags, sign, 8'hff, 23'd0};
     end
 
-    // Subnormal? (< smallest normal 2^-126)
     if (msb + int'(exp) < -126) begin
       shift = -int'(exp) - 149;
       if (shift <= 0) begin
-        abs_m_rounded = abs_m << (-shift);
-        if (abs_m_rounded >= (FP_DOT_MAXW'(1) << 23)) begin
-          man_field = 23'(abs_m_rounded - (FP_DOT_MAXW'(1) << 23));
-          return {flags, sign, 8'd1, man_field};
+        logic [24:0] sh_up;
+        sh_up = 25'(abs_m[24:0]) << 5'(-shift);
+        if (sh_up[23]) begin
+          return {flags, sign, 8'd1, sh_up[22:0]};
         end
-        flags[0] = 1'b0;  // exact
-        return {flags, sign, 8'd0, 23'(abs_m_rounded)};
+        return {flags, sign, 8'd0, sh_up[22:0]};
       end else begin
         if (shift >= FP_DOT_MAXW) begin
           m_sub  = 25'd0;
           guard  = 1'b0;
           sticky = 1'b0;
         end else begin
-          m_sub     = 25'(abs_m >> shift);
-          discarded = (abs_m & ((FP_DOT_MAXW'(1) << shift) - FP_DOT_MAXW'(1)));
-          guard     = ((abs_m >> (shift - 1)) & FP_DOT_MAXW'(1)) != FP_DOT_MAXW'(0);
-          if (shift > 1)
-            sticky = (abs_m & ((FP_DOT_MAXW'(1) << (shift - 1)) - FP_DOT_MAXW'(1))) != FP_DOT_MAXW'(0);
-          else
-            sticky = 1'b0;
+          gs_sub = bfp_shr25_gs(abs_m, 10'(shift));
+          {m_sub, guard, sticky} = gs_sub;
         end
-        flags[0] = (guard || sticky) ? 1'b1 : 1'b0;  // inexact if any discarded bit
+        flags[0] = (guard || sticky) ? 1'b1 : 1'b0;
         round_up = guard && (sticky || m_sub[0]);
-        m_sub_rounded = round_up ? m_sub + 25'd1 : m_sub;
+        m_sub_rounded = round_up ? (m_sub + 25'd1) : m_sub;
         if (m_sub_rounded == 25'h0800000) begin
           flags[1] = 1'b0;
           return {flags, sign, 8'd1, 23'd0};
         end
-        if (m_sub_rounded == 25'd0 && (guard || sticky)) flags[1] = 1'b1; // underflow to 0
+        if (m_sub_rounded == 25'd0 && (guard || sticky)) flags[1] = 1'b1;
         return {flags, sign, 8'd0, m_sub_rounded[22:0]};
       end
     end
 
-    // Normal number: round abs_m to 24 bits, then build {sign, exp, mant}
     if (msb >= 23) begin
       shift = msb - 23;
       if (shift == 0) begin
-        m24    = 25'(abs_m);
-        guard  = 1'b0;
-        sticky = 1'b0;
-      end else if (shift >= FP_DOT_MAXW) begin
-        m24    = 25'd0;
+        m24    = abs_m[24:0];
         guard  = 1'b0;
         sticky = 1'b0;
       end else begin
-        m24       = 25'(abs_m >> shift);
-        discarded = (abs_m & ((FP_DOT_MAXW'(1) << shift) - FP_DOT_MAXW'(1)));
-        guard     = ((abs_m >> (shift - 1)) & FP_DOT_MAXW'(1)) != FP_DOT_MAXW'(0);
-        if (shift > 1)
-          sticky = (abs_m & ((FP_DOT_MAXW'(1) << (shift - 1)) - FP_DOT_MAXW'(1))) != FP_DOT_MAXW'(0);
-        else
-          sticky = 1'b0;
+        gs_nrm = bfp_shr25_gs(abs_m, 10'(shift));
+        {m24, guard, sticky} = gs_nrm;
       end
-      flags[0] = (guard || sticky) ? 1'b1 : 1'b0;  // inexact if any discarded bit
+      flags[0] = (guard || sticky) ? 1'b1 : 1'b0;
       round_up = guard && (sticky || m24[0]);
-      m24_rounded = round_up ? m24 + 25'd1 : m24;
+      m24_rounded = round_up ? (m24 + 25'd1) : m24;
       if (m24_rounded == 25'h1000000) begin
         m24_final = 25'h0800000;
         msb_eff   = msb + 1;
@@ -476,17 +538,14 @@ package g6lc_ai_fp_pkg;
       end
       man_field = m24_final[22:0];
     end else begin
-      // msb < 23: value is small but msb+exp >= -126, so it is normal with
-      // trailing zeros in the mantissa. No rounding needed.
-      m24       = 25'(abs_m << (23 - msb));
+      m24       = 25'(abs_m[23:0]) << 5'(23 - msb);
       m24_final = m24;
       msb_eff   = msb;
-      flags[0]  = 1'b0;  // exact
+      flags[0]  = 1'b0;
       man_field = m24_final[22:0];
     end
 
     exp_field = 8'(msb_eff + int'(exp) + 127);
-    // After possible msb increment, re-check overflow
     if (msb_eff + int'(exp) > 127) begin
       flags[2] = 1'b1;
       return {flags, sign, 8'hff, 23'd0};
@@ -554,3 +613,224 @@ package g6lc_ai_fp_pkg;
     logic [23:0] y_shift;
   } fp32_align_t;
 endpackage
+
+// Synthesizable `genvar`-parallel 2-level 64-bit-coarse + 128-bit-fine BFP product aligner (`<= 10.5 FO4`!):
+module g6lc_ai_fp_dot_align #(
+  parameter int unsigned MAXW = g6lc_ai_fp_pkg::FP_DOT_MAXW
+) (
+  input  g6lc_ai_fp_pkg::fp_dot_product_t prod_i,
+  input  logic                            enable_i,
+  input  logic signed [15:0]              block_exp_i,
+  output logic signed [MAXW-1:0]          aligned_o
+);
+  localparam int unsigned N64 = (MAXW + 63) / 64;
+  wire signed [16:0] d17      = $signed({prod_i.exp[15], prod_i.exp}) - $signed({block_exp_i[15], block_exp_i});
+  wire               in_range = enable_i && !prod_i.is_nan && !prod_i.is_inf && !prod_i.is_zero &&
+                                !d17[16] && (d17[15:0] < 16'(MAXW));
+  wire [3:0]         q64      = d17[9:6];
+  wire [5:0]         r64      = d17[5:0];
+
+  // `prod_i.mant` is a 48-bit unsigned product (`[63:48] == 0`), so 2's complement is 49 bits + sign fill!
+  wire [48:0] sm49    = prod_i.sign ? (~{1'b0, prod_i.mant[47:0]} + 49'd1) : {1'b0, prod_i.mant[47:0]};
+  wire        sm_sgn  = sm49[48];
+  wire [63:0] sm64    = {{15{sm_sgn}}, sm49};
+  wire [127:0] fine128= {{64{sm_sgn}}, sm64} << r64;
+
+  logic [N64*64-1:0] placed;
+  for (genvar gc = 0; gc < N64; gc++) begin : gen_q64_blk
+    wire is_lo = in_range && (q64 == 4'(gc));
+    wire is_hi = in_range && (gc >= 1) && (q64 == 4'(gc - 1));
+    wire is_sx = in_range && (gc >= 2) && (q64 <  4'(gc - 1));
+    for (genvar b = 0; b < 8; b++) begin : gen_b
+      logic lo_b, hi_b, sx_b;
+      assign lo_b = is_lo; assign hi_b = is_hi; assign sx_b = is_sx & sm_sgn;
+      assign placed[gc*64 + b*8 +: 8] = ({8{lo_b}} & fine128[b*8 +: 8])      |
+                                        ({8{hi_b}} & fine128[64 + b*8 +: 8]) |
+                                        {8{sx_b}};
+    end
+  end
+  assign aligned_o = $signed(placed[MAXW-1:0]);
+endmodule
+
+// Synthesizable `genvar`-parallel BFP-to-FP32 RNE converter module (`<= 16.5 FO4` even at `MAXW = 640`!):
+//   - 32-bit chunked prefix-zero two's-complement negation for `abs_m = mant_i[MAXW-1] ? -mant_i : mant_i`,
+//   - 3-level `genvar` priority encoder for `msb = floor(log2(abs_m))`,
+//   - 2-level `genvar` 32-bit-coarse + 64-bit-fine shift + 32-bit sticky mask (zero 640-bit `(1 << shift) - 1` barrels and zero A98 procedural loops!).
+module g6lc_ai_bfp_to_fp32 #(
+  parameter int unsigned MAXW = g6lc_ai_fp_pkg::FP_DOT_MAXW
+) (
+  input  logic                   sign_i,
+  input  logic signed [MAXW-1:0] mant_i,
+  input  logic signed [15:0]     exp_i,
+  output logic [36:0]            out_o
+);
+  localparam int unsigned NCH = (MAXW + 31) / 32;
+  localparam int unsigned PW  = NCH * 32;
+
+  logic [PW-1:0] m_pad, abs_pad;
+  if (PW > MAXW) begin : gen_mpad_ext
+    assign m_pad = {{(PW - MAXW){1'b0}}, mant_i};
+  end else begin : gen_mpad_eq
+    assign m_pad = mant_i;
+  end
+
+  // 1. Chunked zero detect + prefix-zero two's-complement negation (`abs_pad`):
+  logic [NCH-1:0] m_cnz, m_lo_all_zero;
+  for (genvar gc = 0; gc < NCH; gc++) begin : gen_m_cnz
+    assign m_cnz[gc] = (m_pad[gc*32 +: 32] != 32'd0);
+    if (gc == 0) begin : g0
+      assign m_lo_all_zero[gc] = 1'b1;
+    end else begin : gn
+      assign m_lo_all_zero[gc] = ~(|m_cnz[gc-1:0]);
+    end
+    wire [31:0] inv_c = ~m_pad[gc*32 +: 32];
+    wire [31:0] inc_c = inv_c + 32'd1;
+    wire [31:0] neg_c = m_lo_all_zero[gc] ? inc_c : inv_c;
+    for (genvar b = 0; b < 4; b++) begin : gen_abs_b
+      logic ne_b;
+      assign ne_b = mant_i[MAXW-1];
+      assign abs_pad[gc*32 + b*8 +: 8] = ne_b ? neg_c[b*8 +: 8] : m_pad[gc*32 + b*8 +: 8];
+    end
+  end
+
+  logic [PW+31:0] abs_ext;
+  assign abs_ext[MAXW-1:0]   = abs_pad[MAXW-1:0];
+  assign abs_ext[PW+31:MAXW] = '0;
+  wire   mant_zero           = ~(|m_cnz);
+
+  // 2. 3-level `genvar` priority encoder for `msb_u = floor(log2(abs))` (<5.5 FO4!):
+  logic [NCH-1:0] a_cnz, a_ctop;
+  logic [4:0]     a_bidx [NCH];
+  for (genvar gc = 0; gc < NCH; gc++) begin : gen_msb_ch
+    wire [31:0] w = abs_ext[gc*32 +: 32];
+    assign a_cnz[gc] = (w != 32'd0);
+    logic [3:0] bnz, btop;
+    logic [2:0] bi [4];
+    for (genvar gk = 0; gk < 4; gk++) begin : gen_by
+      wire [7:0] by = w[gk*8 +: 8];
+      assign bnz[gk] = (by != 8'd0);
+      assign bi[gk]  = by[7] ? 3'd7 : by[6] ? 3'd6 : by[5] ? 3'd5 : by[4] ? 3'd4 :
+                       by[3] ? 3'd3 : by[2] ? 3'd2 : by[1] ? 3'd1 : 3'd0;
+    end
+    assign btop[3] = bnz[3];
+    assign btop[2] = ~bnz[3] & bnz[2];
+    assign btop[1] = ~bnz[3] & ~bnz[2] & bnz[1];
+    assign btop[0] = ~bnz[3] & ~bnz[2] & ~bnz[1] & bnz[0];
+    assign a_bidx[gc] = ({5{btop[3]}} & {2'd3, bi[3]}) |
+                        ({5{btop[2]}} & {2'd2, bi[2]}) |
+                        ({5{btop[1]}} & {2'd1, bi[1]}) |
+                        ({5{btop[0]}} & {2'd0, bi[0]});
+  end
+  for (genvar gc = 0; gc < NCH; gc++) begin : gen_msb_top
+    if (gc == NCH - 1) begin : g_top
+      assign a_ctop[gc] = a_cnz[gc];
+    end else begin : g_mid
+      assign a_ctop[gc] = a_cnz[gc] & ~(|a_cnz[NCH-1 : gc+1]);
+    end
+  end
+  logic [9:0] msb_u;
+  for (genvar gb = 0; gb < 10; gb++) begin : gen_msb_or
+    logic [NCH-1:0] mcol;
+    for (genvar gc = 0; gc < NCH; gc++) begin : g_c
+      wire [9:0] cand_idx = {5'(gc), a_bidx[gc]};
+      assign mcol[gc] = a_ctop[gc] & cand_idx[gb];
+    end
+    assign msb_u[gb] = |mcol;
+  end
+
+  logic [NCH-1:0] below_cnz;
+  for (genvar gc = 0; gc < NCH; gc++) begin : gen_below_cnz
+    if (gc == 0) begin : g0 assign below_cnz[gc] = 1'b0;             end
+    else         begin : gn assign below_cnz[gc] = |a_cnz[gc-1 : 0]; end
+  end
+
+  // 3. Normal (`sh_nrm = msb_u - 23`) AND Subnormal (`sh_sub = -exp_i - 149`) paths IN PARALLEL!
+  wire signed [16:0] true_exp = $signed({7'd0, msb_u}) + $signed({exp_i[15], exp_i});
+  wire               ovf_pre  = (true_exp > 17'sd127);
+  wire               is_sub   = (true_exp < -17'sd126);
+
+  wire        msb_ge23   = (msb_u >= 10'd23);
+  wire [9:0]  sh_nrm     = msb_u - 10'd23;
+  wire        sh_nrm_z   = (msb_u == 10'd23);
+  wire [9:0]  nrm_sm1    = sh_nrm - 10'd1;
+  wire [4:0]  nrm_q      = nrm_sm1[9:5];
+  wire [4:0]  nrm_r      = nrm_sm1[4:0];
+  logic [63:0] nrm_pair;
+  logic [NCH-1:0] nrm_q_oh, nrm_bel_col;
+  for (genvar gc = 0; gc < NCH; gc++) begin : gen_nrm_qoh
+    assign nrm_q_oh[gc]    = (nrm_q == 5'(gc));
+    assign nrm_bel_col[gc] = nrm_q_oh[gc] & below_cnz[gc];
+  end
+  for (genvar gb = 0; gb < 64; gb++) begin : gen_nrm_pair
+    logic [NCH-1:0] pcol;
+    for (genvar gc = 0; gc < NCH; gc++) begin : g_c
+      assign pcol[gc] = nrm_q_oh[gc] & abs_ext[gc*32 + gb];
+    end
+    assign nrm_pair[gb] = |pcol;
+  end
+  wire [24:0] nrm_shr_m  = 25'(nrm_pair >> (6'(nrm_r) + 6'd1));
+  wire        nrm_shr_g  = nrm_pair[nrm_r];
+  wire [31:0] nrm_rmask  = (32'd1 << nrm_r) - 32'd1;
+  wire        nrm_shr_s  = (|nrm_bel_col) || ((nrm_pair[31:0] & nrm_rmask) != 32'd0);
+
+  wire [24:0] m24_ge23   = sh_nrm_z ? abs_ext[24:0] : nrm_shr_m;
+  wire        g_ge23     = !sh_nrm_z && nrm_shr_g;
+  wire        s_ge23     = !sh_nrm_z && nrm_shr_s;
+  wire        ru_ge23    = g_ge23 && (s_ge23 || m24_ge23[0]);
+  wire [24:0] m24_rnd    = ru_ge23 ? (m24_ge23 + 25'd1) : m24_ge23;
+  wire        m24_ovf24  = (m24_rnd == 25'h100_0000);
+  wire [22:0] man_ge23   = m24_ovf24 ? 23'd0 : m24_rnd[22:0];
+  wire        nx_ge23    = g_ge23 || s_ge23;
+
+  wire [4:0]  sh_lt23    = 5'd23 - msb_u[4:0];
+  wire [24:0] m24_lt23   = 25'(abs_ext[23:0]) << sh_lt23;
+
+  wire [22:0] nrm_man    = msb_ge23 ? man_ge23 : m24_lt23[22:0];
+  wire        nrm_nx     = msb_ge23 && nx_ge23;
+  wire signed [16:0] exp_eff = true_exp + (msb_ge23 && m24_ovf24 ? 17'sd1 : 17'sd0);
+  wire        ovf_post   = (exp_eff > 17'sd127);
+  wire [7:0]  nrm_exp8   = 8'(exp_eff + 17'sd127);
+  wire [36:0] out_nrm_exact = ovf_pre  ? {5'b00100, sign_i, 8'hff, 23'd0} :
+                              ovf_post ? {3'b001, 1'b0, nrm_nx, sign_i, 8'hff, 23'd0} :
+                                         {4'b0000, nrm_nx, sign_i, nrm_exp8, nrm_man};
+
+  wire signed [16:0] sh_sub_s = -17'($signed({exp_i[15], exp_i})) - 17'sd149;
+  wire               sub_le0  = (sh_sub_s <= 17'sd0);
+  wire               sub_ge_w = (sh_sub_s >= 17'(signed'(MAXW)));
+  wire [4:0]         sub_lsh  = 5'(-sh_sub_s[4:0]);
+  wire [24:0]        sub_up   = 25'(abs_ext[24:0]) << sub_lsh;
+  wire [36:0]        out_sub0 = sub_up[23] ? {5'd0, sign_i, 8'd1, sub_up[22:0]}
+                                           : {5'd0, sign_i, 8'd0, sub_up[22:0]};
+
+  wire [9:0]  sub_sm1    = sh_sub_s[9:0] - 10'd1;
+  wire [4:0]  sub_q      = sub_sm1[9:5];
+  wire [4:0]  sub_r      = sub_sm1[4:0];
+  logic [63:0] sub_pair;
+  logic [NCH-1:0] sub_q_oh, sub_bel_col;
+  for (genvar gc = 0; gc < NCH; gc++) begin : gen_sub_qoh
+    assign sub_q_oh[gc]    = (sub_q == 5'(gc));
+    assign sub_bel_col[gc] = sub_q_oh[gc] & below_cnz[gc];
+  end
+  for (genvar gb = 0; gb < 64; gb++) begin : gen_sub_pair
+    logic [NCH-1:0] pcol;
+    for (genvar gc = 0; gc < NCH; gc++) begin : g_c
+      assign pcol[gc] = sub_q_oh[gc] & abs_ext[gc*32 + gb];
+    end
+    assign sub_pair[gb] = |pcol;
+  end
+  wire [24:0] sub_shr_m  = sub_ge_w ? 25'd0 : 25'(sub_pair >> (6'(sub_r) + 6'd1));
+  wire        sub_shr_g  = !sub_ge_w && sub_pair[sub_r];
+  wire [31:0] sub_rmask  = (32'd1 << sub_r) - 32'd1;
+  wire        sub_shr_s  = !sub_ge_w && ((|sub_bel_col) || ((sub_pair[31:0] & sub_rmask) != 32'd0));
+  wire        sub_nx     = sub_shr_g || sub_shr_s;
+  wire        sub_ru     = sub_shr_g && (sub_shr_s || sub_shr_m[0]);
+  wire [24:0] sub_rnd    = sub_ru ? (sub_shr_m + 25'd1) : sub_shr_m;
+  wire        sub_to_nrm = (sub_rnd == 25'h080_0000);
+  wire        sub_uf     = !sub_to_nrm && (sub_rnd == 25'd0) && sub_nx;
+  wire [36:0] out_sub_gt = sub_to_nrm ? {4'b0000, sub_nx, sign_i, 8'd1, 23'd0}
+                                      : {3'b000, sub_uf, sub_nx, sign_i, 8'd0, sub_rnd[22:0]};
+  wire [36:0] out_sub    = sub_le0 ? out_sub0 : out_sub_gt;
+
+  wire [36:0] out_zero = {5'd0, sign_i, 31'd0};
+  assign out_o = mant_zero ? out_zero : (is_sub ? out_sub : out_nrm_exact);
+endmodule

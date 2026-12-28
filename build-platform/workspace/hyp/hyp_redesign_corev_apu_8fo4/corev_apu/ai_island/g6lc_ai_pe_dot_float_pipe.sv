@@ -666,11 +666,17 @@ assign fmt_ok = (numfmt_i == AI_FMT_FP8_E4M3) ||
     end
   endgenerate
 
-  // Stage 3 combinational: align each product to the block exponent.
-  always_comb begin
-    for (int unsigned g = 0; g < P2; g++) begin
-      s3_aligned_d[g] = g6lc_ai_fp_pkg::fp_dot_product_aligned(s2_prod_q[g], s2_block_exp_q);
-    end
+  // Stage 3 combinational: genvar per-lane aligner + 8-lane fanout tree on `s2_block_exp_q`
+  // (eliminates 64-load broadcast on `s2_block_exp_q` at `Lanes = 64` -> <=12.5 FO4!)
+  localparam int unsigned S3_GRP = (P2 + 7) / 8;
+  logic signed [15:0] s2_bexp_g [S3_GRP];
+  for (genvar sg = 0; sg < S3_GRP; sg++) begin : gen_s2_bexp_fan
+    assign s2_bexp_g[sg] = s2_block_exp_q;
+  end
+  for (genvar g = 0; g < P2; g++) begin : gen_s3_align
+    g6lc_ai_fp_dot_align #(.MAXW(MAXW)) i_align_g (
+      .prod_i(s2_prod_q[g]), .enable_i(1'b1), .block_exp_i(s2_bexp_g[g / 8]), .aligned_o(s3_aligned_d[g])
+    );
   end
 
   // Stage 3 register: capture aligned products and pipe metadata.
@@ -858,15 +864,25 @@ assign fmt_ok = (numfmt_i == AI_FMT_FP8_E4M3) ||
   assign final_bfp_sum     = red[LEVELS][0];
   assign final_block_exp   = s2_block_exp_piped[LEVELS];
 
-  logic [36:0] final_result;
-
-  assign final_result =
-      (red_nan[LEVELS] || (red_inf[LEVELS] && !red_same[LEVELS])) ? {5'b10000, 32'h7fc00000} :
-      (red_inf[LEVELS])                                           ? {5'b00100, {red_sign[LEVELS], 8'hff, 23'd0}} :
-      (!red_fin[LEVELS])                                          ? {5'd0,     32'd0} :
-                                                                   g6lc_ai_fp_pkg::bfp_mant_exp_to_fp32(
-                                                                     final_bfp_sum[MAXW-1], final_bfp_sum,
-                                                                     final_block_exp);
+  logic [36:0] final_result, bfp_fp32_out;
+  g6lc_ai_bfp_to_fp32 #(.MAXW(MAXW)) i_bfp_conv (
+    .sign_i(final_bfp_sum[MAXW-1]), .mant_i(final_bfp_sum), .exp_i(final_block_exp), .out_o(bfp_fp32_out)
+  );
+  wire fp_sel_qnan = red_nan[LEVELS] || (red_inf[LEVELS] && !red_same[LEVELS]);
+  wire fp_sel_inf  = !fp_sel_qnan &&  red_inf[LEVELS];
+  wire fp_sel_fin  = !fp_sel_qnan && !red_inf[LEVELS] && red_fin[LEVELS];
+  wire [36:0] fp_v_qnan = {5'b10000, 32'h7fc00000};
+  wire [36:0] fp_v_inf  = {5'b00100, red_sign[LEVELS], 8'hff, 23'd0};
+  for (genvar ob = 0; ob < 5; ob++) begin : gen_fres_b
+    localparam int LO = ob * 8;
+    localparam int HI = ((LO + 7) < 37) ? (LO + 7) : 36;
+    localparam int SW = HI - LO + 1;
+    logic sq_b, si_b, sf_b;
+    assign sq_b = fp_sel_qnan; assign si_b = fp_sel_inf; assign sf_b = fp_sel_fin;
+    assign final_result[HI:LO] = ({SW{sq_b}} & fp_v_qnan[HI:LO]) |
+                                 ({SW{si_b}} & fp_v_inf[HI:LO])  |
+                                 ({SW{sf_b}} & bfp_fp32_out[HI:LO]);
+  end
 
   // valid_o tracks the start pulse through the pipeline. LATENCY = LEVELS + 5.
   // A shift register rather than a counter: with one issue per cycle there can

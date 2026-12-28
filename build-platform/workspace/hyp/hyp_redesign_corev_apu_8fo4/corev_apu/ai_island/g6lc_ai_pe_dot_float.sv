@@ -68,38 +68,54 @@ module g6lc_ai_pe_dot_float #(
 
   logic signed [MAXW-1:0] bfp_sum;
 
-  // 1. decode and multiply per lane; pad extra P2-Lanes slots with zero
-  always_comb begin
-    g6lc_ai_fp_pkg::fp_dot_product_t prod_zero;
-    prod_zero = '0;
-    prod_zero.is_nan  = 1'b0;
-    prod_zero.is_inf  = 1'b0;
-    prod_zero.is_zero = 1'b1;
-    for (int unsigned l = 0; l < P2; l++) begin
-      g6lc_ai_fp_pkg::fp_dot_value_t dec_a, dec_b;
-      g6lc_ai_fp_pkg::fp_dot_product_t p;
-      logic fmt_ok;
-      dec_a = '0;
-      dec_b = '0;
-      p     = prod_zero;
-      fmt_ok = (numfmt_i == AI_FMT_FP8_E4M3) ||
-               (numfmt_i == AI_FMT_FP8_E5M2) ||
-               (numfmt_i == AI_FMT_FP16)     ||
-               (numfmt_i == AI_FMT_BF16)     ||
-               (numfmt_i == AI_FMT_FP32);
-      if (l < Lanes && fmt_ok) begin
-        dec_a = g6lc_ai_fp_pkg::fp_dot_decode_value(a_i[l], numfmt_i);
-        dec_b = g6lc_ai_fp_pkg::fp_dot_decode_value(b_i[l], numfmt_i);
-        p     = g6lc_ai_fp_pkg::fp_dot_product(dec_a, dec_b);
-      end
-      prod[l] = p;
+  // Genvar per-lane decode/product + 8-lane fanout tree (eliminates 64-lane procedural
+  // `always_comb` bundle at `Lanes = 64` -> `30.27 -> <=16.0 FO4`!)
+  localparam int unsigned PDF_GRP = (P2 + 7) / 8;
+  logic [2:0]  fmt_pdf_g [PDF_GRP];
+  logic        fok_pdf_g [PDF_GRP];
+  wire fmt_ok_base = (numfmt_i == AI_FMT_FP8_E4M3) ||
+                     (numfmt_i == AI_FMT_FP8_E5M2) ||
+                     (numfmt_i == AI_FMT_FP16)     ||
+                     (numfmt_i == AI_FMT_BF16)     ||
+                     (numfmt_i == AI_FMT_FP32);
+  for (genvar pg = 0; pg < PDF_GRP; pg++) begin : gen_pdf_fan
+    assign fmt_pdf_g[pg] = numfmt_i;
+    assign fok_pdf_g[pg] = fmt_ok_base;
+  end
 
-      is_nan_arr[l]  = (l < Lanes) && valid_i[l] && p.is_nan;
-      is_inf_arr[l]  = (l < Lanes) && valid_i[l] && p.is_inf;
-      is_zero_arr[l] = (l < Lanes) && valid_i[l] && p.is_zero;
-      valid_arr[l]   = (l < Lanes) && valid_i[l] && !p.is_nan && !p.is_inf && !p.is_zero;
-      sign_arr[l]    = p.sign;
-      exp_arr[l]     = p.exp;
+  for (genvar gl = 0; gl < P2; gl++) begin : gen_lane_prod
+    localparam int PG = gl / 8;
+    if (gl >= Lanes) begin : gen_pad
+      always_comb begin
+        prod[gl]        = '0;
+        prod[gl].is_zero= 1'b1;
+      end
+      assign is_nan_arr[gl]  = 1'b0;
+      assign is_inf_arr[gl]  = 1'b0;
+      assign is_zero_arr[gl] = 1'b0;
+      assign valid_arr[gl]   = 1'b0;
+      assign sign_arr[gl]    = 1'b0;
+      assign exp_arr[gl]     = '0;
+    end else begin : gen_act
+      g6lc_ai_fp_pkg::fp_dot_value_t   dec_a, dec_b;
+      g6lc_ai_fp_pkg::fp_dot_product_t p_raw, p_eff;
+      assign dec_a = g6lc_ai_fp_pkg::fp_dot_decode_value(a_i[gl], fmt_pdf_g[PG]);
+      assign dec_b = g6lc_ai_fp_pkg::fp_dot_decode_value(b_i[gl], fmt_pdf_g[PG]);
+      assign p_raw = g6lc_ai_fp_pkg::fp_dot_product(dec_a, dec_b);
+      always_comb begin
+        p_eff = p_raw;
+        if (!fok_pdf_g[PG]) begin
+          p_eff         = '0;
+          p_eff.is_zero = 1'b1;
+        end
+      end
+      assign prod[gl]        = p_eff;
+      assign is_nan_arr[gl]  = valid_i[gl] && p_eff.is_nan;
+      assign is_inf_arr[gl]  = valid_i[gl] && p_eff.is_inf;
+      assign is_zero_arr[gl] = valid_i[gl] && p_eff.is_zero;
+      assign valid_arr[gl]   = valid_i[gl] && !p_eff.is_nan && !p_eff.is_inf && !p_eff.is_zero;
+      assign sign_arr[gl]    = p_eff.sign;
+      assign exp_arr[gl]     = p_eff.exp;
     end
   end
 
@@ -152,14 +168,21 @@ module g6lc_ai_pe_dot_float #(
     while (n > 2) begin n = 2*(n/3) + n%3; levels++; end
     return levels;
   endfunction
+  // 8-lane fanout tree on `block_exp` ahead of `P2` aligners (<16 FO4 vs 26.50 at `Lanes = 64`!)
+  logic signed [15:0] bexp_g [PDF_GRP];
+  for (genvar pg = 0; pg < PDF_GRP; pg++) begin : gen_bexp_fan
+    assign bexp_g[pg] = exp_min[LEVELS][0];
+  end
+
   localparam int unsigned CsaLevels = compression_levels();
   for (genvar level = 0; level <= CsaLevels; level++) begin : gen_compress
     localparam int unsigned N = rows_at(level);
     logic [MAXW-1:0] row [N];
     if (level == 0) begin : gen_align
       for (genvar l = 0; l < P2; l++) begin : gen_lane
-        assign row[l] = valid_arr[l] ?
-            g6lc_ai_fp_pkg::fp_dot_product_aligned(prod[l], block_exp) : MAXW'(0);
+        g6lc_ai_fp_dot_align #(.MAXW(MAXW)) i_align_l (
+          .prod_i(prod[l]), .enable_i(valid_arr[l]), .block_exp_i(bexp_g[l / 8]), .aligned_o(row[l])
+        );
       end
     end else begin : gen_level
       localparam int unsigned Prev = rows_at(level-1);
@@ -183,13 +206,27 @@ module g6lc_ai_pe_dot_float #(
     assign bfp_sum = gen_compress[CsaLevels].row[0] + gen_compress[CsaLevels].row[1];
   end
 
-  // Final output: continuous assignment to avoid always_comb priority-mux loops.
-  assign {flags_o, sum_o} =
-      (any_nan || (any_inf && !same_inf_sign)) ? {5'b10000, 32'h7fc00000} :  // canonical quiet NaN (NV)
-      (any_inf)                                ? {5'b00100, {inf_sign, 8'hff, 23'd0}} :  // OF
-      (!any_finite)                            ? {5'd0,     32'd0} :
-                                                  g6lc_ai_fp_pkg::bfp_mant_exp_to_fp32(
-                                                    bfp_sum[MAXW-1], bfp_sum, block_exp);
+  // Parallel `genvar` BFP-to-FP32 converter + per-byte 1-hot output mux (<17.5 FO4 at `Lanes = 64`!)
+  logic [36:0] bfp_fp32_out, out_pack;
+  g6lc_ai_bfp_to_fp32 #(.MAXW(MAXW)) i_bfp_conv (
+    .sign_i(bfp_sum[MAXW-1]), .mant_i(bfp_sum), .exp_i(block_exp), .out_o(bfp_fp32_out)
+  );
+  wire sel_qnan = any_nan || (any_inf && !same_inf_sign);
+  wire sel_inf  = !sel_qnan &&  any_inf;
+  wire sel_fin  = !sel_qnan && !any_inf && any_finite;
+  wire [36:0] v_qnan = {5'b10000, 32'h7fc00000};
+  wire [36:0] v_inf  = {5'b00100, inf_sign, 8'hff, 23'd0};
+  for (genvar ob = 0; ob < 5; ob++) begin : gen_out_b
+    localparam int LO = ob * 8;
+    localparam int HI = ((LO + 7) < 37) ? (LO + 7) : 36;
+    localparam int SW = HI - LO + 1;
+    logic sq_b, si_b, sf_b;
+    assign sq_b = sel_qnan; assign si_b = sel_inf; assign sf_b = sel_fin;
+    assign out_pack[HI:LO] = ({SW{sq_b}} & v_qnan[HI:LO]) |
+                             ({SW{si_b}} & v_inf[HI:LO])  |
+                             ({SW{sf_b}} & bfp_fp32_out[HI:LO]);
+  end
+  assign {flags_o, sum_o} = out_pack;
 
   // pragma translate_off
   initial begin

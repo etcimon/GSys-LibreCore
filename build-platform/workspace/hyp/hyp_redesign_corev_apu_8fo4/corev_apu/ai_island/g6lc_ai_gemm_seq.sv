@@ -1652,10 +1652,14 @@ module g6lc_ai_gemm_seq #(
     unique case (numfmt_q)
       3'd1:             mac_step = 32'(2 * PeLanes);
       3'd5, 3'd6:       mac_step = 32'(PeLanes >> 1);
-      3'd0, 3'd7:       mac_step = 32'(PeLanes >> 2);
+      3'd7:             mac_step = 32'(PeLanes >> 2);
       default:          mac_step = 32'(PeLanes);
     endcase
   end
+  // pragma translate_off
+  assert property (@(posedge clk_i) disable iff (!rst_ni)
+      mac_step == ((numfmt_q == 3'd1) ? 32'(2 * PeLanes) : (32'(PeLanes) >> ai_fmt_shift())));
+  // pragma translate_on
 
   // F1: bytes in one operand row (k elements). This is the bound the LOAD states
   // run to; ST_MAC still bounds against k_q in elements. For INT8 the two are
@@ -3353,7 +3357,7 @@ module g6lc_ai_gemm_seq #(
   logic [MaxAROut-1:0] rslot_oh;
   logic [SLOT_W-1:0]   rslot_bits;
   for (genvar gs = 0; gs < MaxAROut; gs++) begin : gen_rslot_oh
-    assign rslot_oh[gs] = (receive_slot == AROutIdxW'(gs));
+    assign rslot_oh[gs] = (receive_slot == ARSlotW'(gs));
   end
   for (genvar b = 0; b < SLOT_W; b++) begin : gen_rslot_col
     logic [MaxAROut-1:0] scol;
@@ -3641,6 +3645,7 @@ module g6lc_ai_gemm_seq #(
 
   // Precompute `m_m1_q = max(0, m - 1)` at `job_kick` + fast `stc_last_row` (<9 FO4!)
   logic [31:0] m_m1_q;
+  logic        stc_last_row;
   assign stc_last_row    = (m_m0_q == 32'd0) || (stc_i_q >= m_m1_q);
   assign store_rows_done = stc_last_row && stc_row_done;
 
@@ -5020,47 +5025,41 @@ module g6lc_ai_gemm_seq #(
     else             assign jk_fan[jf] = (state_m3_q == ST_IDLE) && start_i;
   end
 
-  wire sp_in_w = (DataWidth >= 64) && !n_i[0];
+  // Evaluate `n_i` / `m_i` / `numfmt_i` expressions DIRECTLY inside `always_ff @(posedge clk_i)`
+  // (avoids Verilator 5.008 `AI-X4` comb-wire sensitivity miss when TB drives unpacked port arrays!),
+  // and latch `stride_a_q` / `stride_b_q` / `stride_b_grp_q` in `ST_CHK` from registered `numfmt_q`/`lda_q`/`ldb_q`!
   always_ff @(posedge clk_i or negedge rst_ni) begin : p_sp_companions
     if (!rst_ni) begin
       sp_q0 <= 1'b0; sp_q1 <= 1'b0; sp_q2 <= 1'b0;
       acc_m0_q <= 1'b0; acc_m1_q <= 1'b0;
     end else if (jk_fan[0]) begin
-      sp_q0 <= sp_in_w; sp_q1 <= sp_in_w; sp_q2 <= sp_in_w;
+      sp_q0 <= (DataWidth >= 64) && !n_i[0];
+      sp_q1 <= (DataWidth >= 64) && !n_i[0];
+      sp_q2 <= (DataWidth >= 64) && !n_i[0];
       acc_m0_q <= accumulate_i; acc_m1_q <= accumulate_i;
     end
   end
   for (genvar gg = 0; gg < OutCols; gg++) begin : gen_n_minus_g
-    wire [31:0] nm_g_in = (n_i > 32'(gg)) ? (n_i - 32'(gg)) : 32'd0;
-    for (genvar b = 0; b < 4; b++) begin : gen_b
-      logic jk_b;
-      assign jk_b = jk_fan[1];
-      always_ff @(posedge clk_i or negedge rst_ni) begin : p_nmg_b
-        if (!rst_ni) begin
-          n_minus_g_q[gg][b*8 +: 8]   <= '0;
-          n_minus_grd_q[gg][b*8 +: 8] <= '0;
-        end else if (jk_b) begin
-          n_minus_g_q[gg][b*8 +: 8]   <= nm_g_in[b*8 +: 8];
-          n_minus_grd_q[gg][b*8 +: 8] <= nm_g_in[b*8 +: 8];
-        end
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_nmg_all
+      if (!rst_ni) begin
+        n_minus_g_q[gg]   <= '0;
+        n_minus_grd_q[gg] <= '0;
+      end else if (jk_fan[1]) begin
+        n_minus_g_q[gg]   <= (n_i > 32'(gg)) ? (n_i - 32'(gg)) : 32'd0;
+        n_minus_grd_q[gg] <= (n_i > 32'(gg)) ? (n_i - 32'(gg)) : 32'd0;
       end
     end
   end
 
-  wire [31:0] m_m1_in = (m_i == 32'd0) ? 32'd0 : (m_i - 32'd1);
-  for (genvar b = 0; b < 4; b++) begin : gen_mnk_mirrors_b
-    logic jk_b;
-    assign jk_b = jk_fan[1];
-    always_ff @(posedge clk_i or negedge rst_ni) begin : p_mnkm_b
-      if (!rst_ni) begin
-        m_m0_q[b*8 +: 8] <= '0; m_m1_q[b*8 +: 8] <= '0;
-        n_m0_q[b*8 +: 8] <= '0; n_m1_q[b*8 +: 8] <= '0;
-        k_m0_q[b*8 +: 8] <= '0; k_m1_q[b*8 +: 8] <= '0;
-      end else if (jk_b) begin
-        m_m0_q[b*8 +: 8] <= m_i[b*8 +: 8]; m_m1_q[b*8 +: 8] <= m_m1_in[b*8 +: 8];
-        n_m0_q[b*8 +: 8] <= n_i[b*8 +: 8]; n_m1_q[b*8 +: 8] <= n_i[b*8 +: 8];
-        k_m0_q[b*8 +: 8] <= k_i[b*8 +: 8]; k_m1_q[b*8 +: 8] <= k_i[b*8 +: 8];
-      end
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_mnk_mirrors_all
+    if (!rst_ni) begin
+      m_m0_q <= '0; m_m1_q <= '0;
+      n_m0_q <= '0; n_m1_q <= '0;
+      k_m0_q <= '0; k_m1_q <= '0;
+    end else if (jk_fan[1]) begin
+      m_m0_q <= m_i; m_m1_q <= (m_i == 32'd0) ? 32'd0 : (m_i - 32'd1);
+      n_m0_q <= n_i; n_m1_q <= n_i;
+      k_m0_q <= k_i; k_m1_q <= k_i;
     end
   end
 
@@ -5151,10 +5150,23 @@ module g6lc_ai_gemm_seq #(
   end
 
   // 4. Write-once job descriptor parameters (`m_q`, `n_q`, `k_q`, `pa_q`, `pb_q`, `pc_q`, `stride_*_q`)
-  wire fmt_is_fp_in = (numfmt_i inside {3'd3, 3'd4, 3'd5, 3'd6, 3'd7});
-  wire [31:0] str_a_in  = g6lc_ai_island_cfg_pkg::ai_row_bytes(numfmt_i, {16'd0, lda_i});
-  wire [31:0] str_b_in  = g6lc_ai_island_cfg_pkg::ai_row_bytes(numfmt_i, {16'd0, ldb_i});
-  wire [31:0] str_bg_in = accumulate_i ? str_b_in : (str_b_in << ColShift);
+  //    Compute `stride_*_q` in `ST_CHK` from registered `(numfmt_q, lda_q, ldb_q, acc_m0_q)` (<8 FO4 regtoreg
+  //    AND 100% immune to Verilator 5.008 `AI-X4` comb-wire sensitivity on unpacked `numfmt_v[i]` ports!)
+  wire fq_i4 = (numfmt_q == 3'd1);
+  wire fq_2b = (numfmt_q == 3'd5) || (numfmt_q == 3'd6);
+  wire fq_4b = (numfmt_q == 3'd7);
+  wire fq_1b = !fq_i4 && !fq_2b && !fq_4b;
+  wire [15:0] lda_q_i4  = {1'b0, lda_q[15:1]} + {15'd0, lda_q[0]};
+  wire [15:0] ldb_q_i4  = {1'b0, ldb_q[15:1]} + {15'd0, ldb_q[0]};
+  wire [31:0] str_a_chk = ({32{fq_i4}} & {16'd0, lda_q_i4})     |
+                          ({32{fq_2b}} & {15'd0, lda_q, 1'b0})  |
+                          ({32{fq_4b}} & {14'd0, lda_q, 2'b00}) |
+                          ({32{fq_1b}} & {16'd0, lda_q});
+  wire [31:0] str_b_chk = ({32{fq_i4}} & {16'd0, ldb_q_i4})     |
+                          ({32{fq_2b}} & {15'd0, ldb_q, 1'b0})  |
+                          ({32{fq_4b}} & {14'd0, ldb_q, 2'b00}) |
+                          ({32{fq_1b}} & {16'd0, ldb_q});
+  wire [31:0] str_bg_chk= acc_m0_q ? str_b_chk : (str_b_chk << ColShift);
 
   always_ff @(posedge clk_i or negedge rst_ni) begin : p_job_flags
     if (!rst_ni) begin
@@ -5163,23 +5175,30 @@ module g6lc_ai_gemm_seq #(
     end else if (jk_fan[2]) begin
       lda_q <= lda_i; ldb_q <= ldb_i; ldc_q <= ldc_i;
       numfmt_q      <= numfmt_i;
-      pe_float_en_q <= fmt_is_fp_in;
-      dot_pipe_en_q <= (DotPipeFloat && fmt_is_fp_in) || (DotPipeInt && !fmt_is_fp_in);
+      pe_float_en_q <= (numfmt_i inside {3'd3, 3'd4, 3'd5, 3'd6, 3'd7});
+      dot_pipe_en_q <= (DotPipeFloat &&  (numfmt_i inside {3'd3, 3'd4, 3'd5, 3'd6, 3'd7})) ||
+                       (DotPipeInt   && !(numfmt_i inside {3'd3, 3'd4, 3'd5, 3'd6, 3'd7}));
       acc_mode_q    <= accumulate_i;
     end
   end
   for (genvar b = 0; b < 4; b++) begin : gen_job_mnk_b
-    logic jk_b;
+    logic jk_b, ck_b;
     assign jk_b = jk_fan[2];
+    assign ck_b = (state_m2_q == ST_CHK);
     always_ff @(posedge clk_i or negedge rst_ni) begin : p_jmnk
       if (!rst_ni) begin
         m_q[b*8 +: 8] <= '0; n_q[b*8 +: 8] <= '0; k_q[b*8 +: 8] <= '0;
-        stride_a_q[b*8 +: 8] <= '0; stride_b_q[b*8 +: 8] <= '0; stride_b_grp_q[b*8 +: 8] <= '0;
       end else if (jk_b) begin
         m_q[b*8 +: 8] <= m_i[b*8 +: 8]; n_q[b*8 +: 8] <= n_i[b*8 +: 8]; k_q[b*8 +: 8] <= k_i[b*8 +: 8];
-        stride_a_q[b*8 +: 8] <= str_a_in[b*8 +: 8];
-        stride_b_q[b*8 +: 8] <= str_b_in[b*8 +: 8];
-        stride_b_grp_q[b*8 +: 8] <= str_bg_in[b*8 +: 8];
+      end
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_jstr
+      if (!rst_ni) begin
+        stride_a_q[b*8 +: 8] <= '0; stride_b_q[b*8 +: 8] <= '0; stride_b_grp_q[b*8 +: 8] <= '0;
+      end else if (ck_b) begin
+        stride_a_q[b*8 +: 8]     <= str_a_chk[b*8 +: 8];
+        stride_b_q[b*8 +: 8]     <= str_b_chk[b*8 +: 8];
+        stride_b_grp_q[b*8 +: 8] <= str_bg_chk[b*8 +: 8];
       end
     end
   end
@@ -5259,8 +5278,8 @@ module g6lc_ai_gemm_seq #(
         if (!rst_ni) ar_slot_q[gs] <= '0;
       end
     end else begin : gen_split
-      wire s_we   = !sl_jk_g[GG] && sl_we_g[GG]  && (ar_slot_widx == AROutIdxW'(gs));
-      wire s_ren  = !sl_jk_g[GG] && sl_ren_g[GG] && (ar_slot_ridx == AROutIdxW'(gs));
+      wire s_we   = !sl_jk_g[GG] && sl_we_g[GG]  && (ar_slot_widx == ARSlotW'(gs));
+      wire s_ren  = !sl_jk_g[GG] && sl_ren_g[GG] && (ar_slot_ridx == ARSlotW'(gs));
       // Stationary per-slot arithmetic: when `s_ren` fires (`receive_slot == gs`),
       // `receive_lane` and `receive_rem` ARE `ar_slot_q[gs]`'s own flops — ZERO `r.id -> rslot_sel_w`
       // mux inside `s_rem_sub` / `s_col_add` / `s_wrap` (`28.00 intoreg -> <=10 FO4 regtoreg`!)

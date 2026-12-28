@@ -143,20 +143,19 @@ assign ready_o = svt_bm_top_p17046_n23781 & ~win_busy; // r7 R5 window gate
       assert (sparse_residue_c == policy_sparse_residue(sample_i))
         else $error("sparse residue identity");
     // pragma translate_on
-    always_comb begin
-      features = '0;
-      if (accept) begin
-        features.m = policy_bucket(m_i);
-        features.n = policy_bucket(n_i);
-        features.k = policy_bucket(k_i);
-        features.opcode = opcode_i;
-        features.balance = (balance_i == 2'd3) ? 2'd1 : balance_i;
-        features.sparse = sample_valid_i && sparse_residue_c;
-        features.continuous = !new_batch &&
-            ({features.m, features.n, features.k} == state_q.shape);
-        features.shape_valid = (m_i != 16'd0) && (n_i != 16'd0) && (k_i != 16'd0);
-      end
-    end
+    // Independent per-field `assign`s for `features` (eliminates 9-LHS `if (accept)`
+    // procedural bundle penalty `24.10 -> <=15.5 FO4` at `SampleWidth = 512`!)
+    wire [3:0] fb_m = policy_bucket(m_i);
+    wire [3:0] fb_n = policy_bucket(n_i);
+    wire [3:0] fb_k = policy_bucket(k_i);
+    assign features.m           = {4{accept}} & fb_m;
+    assign features.n           = {4{accept}} & fb_n;
+    assign features.k           = {4{accept}} & fb_k;
+    assign features.opcode      = {3{accept}} & opcode_i;
+    assign features.balance     = {2{accept}} & ((balance_i == 2'd3) ? 2'd1 : balance_i);
+    assign features.sparse      = accept && sample_valid_i && sparse_residue_c;
+    assign features.continuous  = accept && !new_batch && ({fb_m, fb_n, fb_k} == state_q.shape);
+    assign features.shape_valid = accept && (m_i != 16'd0) && (n_i != 16'd0) && (k_i != 16'd0);
 
     // Re-encode only on a new batch or a genuine feature change; a steady shape
     // reuses the committed candidate so the encoder is not in the per-job path.

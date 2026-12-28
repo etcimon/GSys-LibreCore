@@ -63,13 +63,14 @@ module g6lc_ai_gemm_fp32_align (
   wire [8:0] diff_bz_w  = {1'b0, ea_nz} - 9'd150; // when !az && bz
   wire [7:0] dba_bz     = 8'd150 - ea_nz;
 
-  assign diff_ab_wide = (az &&  bz) ? 9'd0     :
-                        (az && !bz) ? diff_az_w :
-                        (!az && bz) ? diff_bz_w : diff_nz_w;
-  assign swap    = diff_ab_wide[8];
+  // 1-bit `swap_bit` OR-of-ANDs (only bit [8] of the exponent delta is needed -> <16.5 FO4!)
+  wire swap_bit = (!az && !bz && diff_nz_w[8]) ||
+                  ( az && !bz && diff_az_w[8]) ||
+                  (!az &&  bz && diff_bz_w[8]);
+  assign swap    = swap_bit;
   logic swap_ec, swap_s;
-  assign swap_ec = diff_ab_wide[8];
-  assign swap_s  = diff_ab_wide[8];
+  assign swap_ec = swap_bit;
+  assign swap_s  = swap_bit;
 
   // Parallel barrel shifts on non-zero delta AND E=150 zero-companion delta!
   wire [23:0] sh_ab_nz = mag_b >> dab_nz[4:0];
@@ -98,7 +99,7 @@ module g6lc_ai_gemm_fp32_align (
                                   ({8{sel_nz_n}} & yab_nz_b) |
                                   ({8{sel_nz_s}} & yba_nz_b);
     logic swap_x_b;
-    assign swap_x_b = diff_ab_wide[8];
+    assign swap_x_b = swap_bit;
     assign x_mag_w[bl*8 +: 8] = swap_x_b ? mag_b[bl*8 +: 8] : mag_a[bl*8 +: 8];
   end
   assign align_o.y_shift = y_shift_w;
@@ -113,8 +114,6 @@ module g6lc_ai_gemm_fp32_align (
       assign below_or_b[k] = |mag_b[k-1:0];
     end
   end
-  assign delta_ab = diff_ab_wide[7:0];
-  assign delta_ba = eb - ea;
   wire stk_ab_nz = ge24_ab_nz ? below_or_b[24] : below_or_b[dab_nz[4:0]];
   wire stk_ba_nz = ge24_ba_nz ? below_or_a[24] : below_or_a[dba_nz[4:0]];
   wire stk_ab_az = ge24_ab_az ? below_or_b[24] : below_or_b[diff_az_w[4:0]];
@@ -247,8 +246,11 @@ module g6lc_ai_gemm_fp32_norm (
     localparam int GHI = G * 5 + 4;
     logic [7:0] exponent_field;
     logic [22:0] fraction;
-    wire hi_grp_any = (G == 4) ? 1'b0 : (|m_grp_any[4:G+1]);
-    wire hi_in_grp  = (b == GHI) ? 1'b0 : (|mag_lead[GHI:b+1]);
+    logic hi_grp_any, hi_in_grp;
+    if (G < 4)   begin : g_hg assign hi_grp_any = |m_grp_any[4:G+1]; end
+    else         begin : g_ng assign hi_grp_any = 1'b0;              end
+    if (b < GHI) begin : g_hi assign hi_in_grp  = |mag_lead[GHI:b+1];end
+    else         begin : g_ni assign hi_in_grp  = 1'b0;              end
     assign leading[b] = mag_lead[b] && !hi_grp_any && !hi_in_grp;
     assign exponent_field = ec + 8'(b) - 8'd23;
     if (b == 24) begin : gen_round
@@ -417,8 +419,11 @@ module g6lc_ai_gemm_fp32_norm_p1 (
     localparam int GHI = G * 5 + 4;
     logic [7:0] exponent_field;
     logic [22:0] fraction;
-    wire hi_grp_any = (G == 4) ? 1'b0 : (|m_grp_any[4:G+1]);
-    wire hi_in_grp  = (b == GHI) ? 1'b0 : (|mag_lead[GHI:b+1]);
+    logic hi_grp_any, hi_in_grp;
+    if (G < 4)   begin : g_hg assign hi_grp_any = |m_grp_any[4:G+1]; end
+    else         begin : g_ng assign hi_grp_any = 1'b0;              end
+    if (b < GHI) begin : g_hi assign hi_in_grp  = |mag_lead[GHI:b+1];end
+    else         begin : g_ni assign hi_in_grp  = 1'b0;              end
     assign leading[b] = mag_lead[b] && !hi_grp_any && !hi_in_grp;
     assign exponent_field = ec + 8'(b) - 8'd23;
     if (b == 24) begin : gen_round
