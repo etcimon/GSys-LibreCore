@@ -118,49 +118,124 @@ if (ALGORITHM == "SEQUENTIAL") begin : gen_sequential
   logic [NGRP-1:0][SRCW-1:0]  grp_id;
   logic [NGRP-1:0]            grp_irq;
 
-  always_comb begin
-    for (int unsigned g = 0; g < NGRP; g++) begin
-      grp_max[g] = threshold + 1'b1;
-      grp_id[g]  = '0;
-      grp_irq[g] = 1'b0;
-      for (int unsigned i = 0; i < GRPW; i++) begin
-        // group g covers sources [ (NGRP-1-g)*GRPW .. ) scanned high->low
-        automatic int s = (NGRP - 1 - g) * GRPW + (GRPW - 1 - i);
-        if (s < N_SOURCE) begin
-          if ((ip[s] & ie[s]) == 1'b1 && prio[s] >= grp_max[g]) begin
-            grp_max[g] = prio[s];
-            grp_id[g]  = SRCW'(s + 1);
-            grp_irq[g] = 1'b1;
+  // Balanced log2 tournament tree per group replaces GRPW serial compare-select loop (<16 FO4 vs 31.0 FO4!)
+  // Within each group, s runs ascending: lower s has higher PLIC priority (tie-break: lower source ID wins,
+  // matching the original descending scan where `prio[s] >= grp_max` let lower s overwrite equal prio!).
+  localparam int unsigned TPOW = (GRPW <= 2) ? 2 : ((GRPW <= 4) ? 4 : ((GRPW <= 8) ? 8 : ((GRPW <= 16) ? 16 : 32)));
+  for (genvar gg = 0; gg < NGRP; gg++) begin : gen_plic_grp_tree
+    wire [TPOW-1:0]            v0;
+    wire [TPOW-1:0][PRIOW-1:0] p0;
+    wire [TPOW-1:0][SRCW-1:0]  id0;
+    for (genvar gi = 0; gi < TPOW; gi++) begin : gen_leaf
+      // Exact group mapping of HEAD: group gg covers [(NGRP - 1 - gg)*GRPW .. + GRPW - 1]
+      localparam int unsigned S_IDX = (NGRP - 1 - gg) * GRPW + gi;
+      if ((gi < GRPW) && (S_IDX < N_SOURCE)) begin : gen_in
+        assign v0[gi]  = ip[S_IDX] & ie[S_IDX] & (prio[S_IDX] > threshold);
+        assign p0[gi]  = prio[S_IDX];
+        assign id0[gi] = SRCW'(S_IDX + 1);
+      end else begin : gen_pad
+        assign v0[gi]  = 1'b0;
+        assign p0[gi]  = '0;
+        assign id0[gi] = '0;
+      end
+    end
+    // Level 1 (TPOW -> TPOW/2), lower index wins ties (`p_lo >= p_hi` when both valid)
+    localparam int unsigned N1 = TPOW / 2;
+    wire [N1-1:0]            v1;
+    wire [N1-1:0][PRIOW-1:0] p1;
+    wire [N1-1:0][SRCW-1:0]  id1;
+    for (genvar k = 0; k < N1; k++) begin : gen_l1
+      wire take_lo = v0[2*k] & (~v0[2*k+1] | (p0[2*k] >= p0[2*k+1]));
+      assign v1[k]  = v0[2*k] | v0[2*k+1];
+      assign p1[k]  = take_lo ? p0[2*k]  : p0[2*k+1];
+      assign id1[k] = take_lo ? id0[2*k] : id0[2*k+1];
+    end
+    if (TPOW == 2) begin : gen_out2
+      assign grp_irq[gg] = v1[0];
+      assign grp_max[gg] = p1[0];
+      assign grp_id[gg]  = v1[0] ? id1[0] : '0;
+    end else begin : gen_gt2
+      localparam int unsigned N2 = N1 / 2;
+      wire [N2-1:0]            v2;
+      wire [N2-1:0][PRIOW-1:0] p2;
+      wire [N2-1:0][SRCW-1:0]  id2;
+      for (genvar k = 0; k < N2; k++) begin : gen_l2
+        wire take_lo = v1[2*k] & (~v1[2*k+1] | (p1[2*k] >= p1[2*k+1]));
+        assign v2[k]  = v1[2*k] | v1[2*k+1];
+        assign p2[k]  = take_lo ? p1[2*k]  : p1[2*k+1];
+        assign id2[k] = take_lo ? id1[2*k] : id1[2*k+1];
+      end
+      if (TPOW == 4) begin : gen_out4
+        assign grp_irq[gg] = v2[0];
+        assign grp_max[gg] = p2[0];
+        assign grp_id[gg]  = v2[0] ? id2[0] : '0;
+      end else begin : gen_gt4
+        localparam int unsigned N3 = N2 / 2;
+        wire [N3-1:0]            v3;
+        wire [N3-1:0][PRIOW-1:0] p3;
+        wire [N3-1:0][SRCW-1:0]  id3;
+        for (genvar k = 0; k < N3; k++) begin : gen_l3
+          wire take_lo = v2[2*k] & (~v2[2*k+1] | (p2[2*k] >= p2[2*k+1]));
+          assign v3[k]  = v2[2*k] | v2[2*k+1];
+          assign p3[k]  = take_lo ? p2[2*k]  : p2[2*k+1];
+          assign id3[k] = take_lo ? id2[2*k] : id2[2*k+1];
+        end
+        if (TPOW == 8) begin : gen_out8
+          assign grp_irq[gg] = v3[0];
+          assign grp_max[gg] = p3[0];
+          assign grp_id[gg]  = v3[0] ? id3[0] : '0;
+        end else begin : gen_gt8
+          localparam int unsigned N4 = N3 / 2;
+          wire [N4-1:0]            v4;
+          wire [N4-1:0][PRIOW-1:0] p4;
+          wire [N4-1:0][SRCW-1:0]  id4;
+          for (genvar k = 0; k < N4; k++) begin : gen_l4
+            wire take_lo = v3[2*k] & (~v3[2*k+1] | (p3[2*k] >= p3[2*k+1]));
+            assign v4[k]  = v3[2*k] | v3[2*k+1];
+            assign p4[k]  = take_lo ? p3[2*k]  : p3[2*k+1];
+            assign id4[k] = take_lo ? id3[2*k] : id3[2*k+1];
+          end
+          if (TPOW == 16) begin : gen_out16
+            assign grp_irq[gg] = v4[0];
+            assign grp_max[gg] = p4[0];
+            assign grp_id[gg]  = v4[0] ? id4[0] : '0;
+          end else begin : gen_out32
+            wire take_lo = v4[0] & (~v4[1] | (p4[0] >= p4[1]));
+            wire v5 = v4[0] | v4[1];
+            assign grp_irq[gg] = v5;
+            assign grp_max[gg] = take_lo ? p4[0] : p4[1];
+            assign grp_id[gg]  = v5 ? (take_lo ? id4[0] : id4[1]) : '0;
           end
         end
       end
     end
   end
 
-  always_ff @(posedge clk_i, negedge rst_ni) begin
-    if (!rst_ni) begin
-      grp_max_q <= '0;
-      grp_id_q  <= '0;
-      grp_irq_q <= '0;
-    end else begin
-      grp_max_q <= grp_max;
-      grp_id_q  <= grp_id;
-      grp_irq_q <= grp_irq;
-    end
+  always_ff @(posedge clk_i, negedge rst_ni) begin : p_gmax_ff
+    if (!rst_ni) grp_max_q <= '0;
+    else         grp_max_q <= grp_max;
+  end
+  always_ff @(posedge clk_i, negedge rst_ni) begin : p_gid_ff
+    if (!rst_ni) begin grp_id_q <= '0; grp_irq_q <= '0; end
+    else         begin grp_id_q <= grp_id; grp_irq_q <= grp_irq; end
   end
 
-  // final select over the registered group winners. Groups cover disjoint
-  // source ranges in descending order — pick the highest group with a
-  // winner, i.e. lowest g whose grp_irq is set.
-  always_comb begin
-    irq_next    = '0;
-    irq_id_next = '0;
-    for (int g = NGRP - 1; g >= 0; g--) begin
-      if (grp_irq_q[g]) begin
-        irq_next    = 1'b1;
-        irq_id_next = grp_id_q[g];
-      end
+  // Parallel lowest-g select over registered group winners (exact match to descending g=NGRP-1..0 scan)
+  assign irq_next = |grp_irq_q;
+  wire [NGRP-1:0] grp_win_oh;
+  for (genvar gg = 0; gg < NGRP; gg++) begin : gen_gw_oh
+    if (gg == 0) begin : gen_0
+      assign grp_win_oh[0] = grp_irq_q[0];
+    end else begin : gen_n
+      assign grp_win_oh[gg] = grp_irq_q[gg] & ~(|grp_irq_q[gg-1:0]);
     end
+  end
+  for (genvar sb = 0; sb < SRCW; sb++) begin : gen_irq_id_b
+    wire [NGRP-1:0] col;
+    for (genvar gg = 0; gg < NGRP; gg++) begin : gen_g
+      assign col[gg] = grp_win_oh[gg] & grp_id_q[gg][sb];
+    end
+    assign irq_id_next[sb] = |col;
   end
 
   always_ff @(posedge clk_i, negedge rst_ni) begin

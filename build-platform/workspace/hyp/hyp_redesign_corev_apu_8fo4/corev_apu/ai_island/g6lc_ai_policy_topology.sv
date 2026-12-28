@@ -83,35 +83,62 @@ module g6lc_ai_policy_topology
   logic [3:0] slots;
   logic [2:0] bits;
   logic [15:0] active_k;
-  assign slots = FormatSlotsLog2[numfmt_i*4 +: 4];
-  assign bits = policy_element_bits_log2(numfmt_i);
-  assign active_k = k_i < (16'd1 << slots) ? k_i : (16'd1 << slots);
+  // Precompute per-format constant `slots`, `bits`, `(1<<slots)`, `(1<<(slots-1))`
+  // in parallel across `f = 0..7` so `rowbytes_q` and `underfilled_q` never pay a
+  // serial `numfmt_i -> slots -> (1<<slots) -> active_k -> << bits` chain (<13.5 FO4!).
+  logic [15:0] fmt_k_cap [8];
+  logic [15:0] fmt_uf_thr[8];
+  logic [11:0] fmt_rb_cand[8];
+  for (genvar gf = 0; gf < 8; gf++) begin : gen_fmt_pre
+    localparam logic [3:0] F_SLOTS = FormatSlotsLog2[gf*4 +: 4];
+    localparam logic [2:0] F_BITS  = policy_element_bits_log2(3'(gf));
+    localparam logic [15:0] F_CAP  = 16'd1 << F_SLOTS;
+    localparam logic [15:0] F_UF   = (F_SLOTS == 4'd0) ? 16'd0 : (16'd1 << (F_SLOTS - 4'd1));
+    assign fmt_k_cap[gf]   = F_CAP;
+    assign fmt_uf_thr[gf]  = F_UF;
+    wire [15:0] ak_f       = (k_i < F_CAP) ? k_i : F_CAP;
+    assign fmt_rb_cand[gf] = 12'(((32'(ak_f) << F_BITS) + 32'd7) >> 3);
+  end
+
+  assign slots    = FormatSlotsLog2[numfmt_i*4 +: 4];
+  assign bits     = policy_element_bits_log2(numfmt_i);
+  assign active_k = fmt_k_cap[numfmt_i] < k_i ? fmt_k_cap[numfmt_i] : k_i;
+  wire   uf_w     = (slots != 4'd0) && (k_i <= fmt_uf_thr[numfmt_i]);
+  wire [11:0] rb_w= fmt_rb_cand[numfmt_i];
+  wire   m_nz     = (m_i != 16'd0);
+  wire   n_nz     = (n_i != 16'd0);
+  wire   k_nz     = (k_i != 16'd0);
 
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) token_q <= '0;
     else if (flush_i) token_q <= '0;
     else token_q <= {token_q[4:0], valid_i};
   end
-  always_ff @(posedge clk_i or negedge rst_ni) begin
+  wire cap_in_ev = valid_i && !flush_i;
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_in_flags
     if (!rst_ni) begin
       known_q <= 1'b0; large_q <= 1'b0;
       row_max_q <= '0; col_max_q <= '0; slots_q <= '0; bits_q <= '0;
       balance_q <= '0; underfilled_q <= 1'b0; free_q <= 1'b0;
-      extent_q <= '0; rowbytes_q <= '0;
-    end else if (valid_i && !flush_i) begin
-      known_q <= policy_format_known(numfmt_i) && m_i != 0 && n_i != 0 &&
-                 k_i != 0 && slots >= 1 && slots <= 9;
-      large_q <= m_i >= 8 || n_i >= 8;
-      row_max_q <= aligned_max(m_i);
-      col_max_q <= aligned_max(n_i);
-      slots_q <= slots;
-      bits_q <= bits;
-      balance_q <= balance_i;
-      underfilled_q <= slots != 0 && k_i <= (16'd1 << (slots - 4'd1));
-      free_q <= ServiceFree[numfmt_i];
-      extent_q <= {1'b0,m_i} + {1'b0,n_i};
-      // active_k <=512 for a legal request, so rowbytes <=2048.
-      rowbytes_q <= 12'(((32'(active_k) << bits) + 32'd7) >> 3);
+    end else if (cap_in_ev) begin
+      known_q       <= policy_format_known(numfmt_i) && m_nz && n_nz && k_nz && (slots >= 4'd1) && (slots <= 4'd9);
+      large_q       <= (|m_i[15:3]) || (|n_i[15:3]);
+      row_max_q     <= aligned_max(m_i);
+      col_max_q     <= aligned_max(n_i);
+      slots_q       <= slots;
+      bits_q        <= bits;
+      balance_q     <= balance_i;
+      underfilled_q <= uf_w;
+      free_q        <= ServiceFree[numfmt_i];
+    end
+  end
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_in_arith
+    if (!rst_ni) begin
+      extent_q   <= '0;
+      rowbytes_q <= '0;
+    end else if (cap_in_ev) begin
+      extent_q   <= {1'b0, m_i} + {1'b0, n_i};
+      rowbytes_q <= rb_w;
     end
   end
 

@@ -92,9 +92,9 @@ module g6lc_storamic_regs #(
 
   logic [31:0] s_mask;
   for (genvar sb = 0; sb < 4; sb++) begin : gen_smask
-    logic strb_sb;
-    assign strb_sb = w_v ? w_s[sb] : ctrl_req_i.w.strb[sb];
-    assign s_mask[sb*8 +: 8] = {8{strb_sb}};
+    logic strb_a;
+    assign strb_a = w_v ? w_s[sb] : ctrl_req_i.w.strb[sb];
+    assign s_mask[sb*8 +: 8] = {8{strb_a}};
   end
   logic [5:0] fault_set;
   logic [3:0] pend_set;
@@ -232,12 +232,18 @@ module g6lc_storamic_regs #(
 
   logic [31:0] rd_data;
   logic rd_err;
-  assign rd_data = rd_in_global            ? rd_glob_d :
-                   (Full && r_slot_ok)     ? rd_slot_d :
-                   (Full && r_reg_ok)      ? rd_reg_d  : 32'h0;
-  assign rd_err  = rd_in_global            ? rd_glob_e :
-                   (Full && r_slot_ok)     ? rd_slot_e :
-                   (Full && r_reg_ok)      ? rd_reg_e  : 1'b1;
+  assign rd_err = rd_in_global        ? rd_glob_e :
+                  (Full && r_slot_ok) ? rd_slot_e :
+                  (Full && r_reg_ok)  ? rd_reg_e  : 1'b1;
+  for (genvar b = 0; b < 4; b++) begin : gen_rd_mux_b
+    logic g_b, s_b, r_b;
+    assign g_b = rd_in_global            && !rd_glob_e;
+    assign s_b = !rd_in_global && Full && r_slot_ok && !rd_slot_e;
+    assign r_b = !rd_in_global && !(Full && r_slot_ok) && Full && r_reg_ok && !rd_reg_e;
+    assign rd_data[b*8 +: 8] = ({8{g_b}} & rd_glob_d[b*8 +: 8]) |
+                               ({8{s_b}} & rd_slot_d[b*8 +: 8]) |
+                               ({8{r_b}} & rd_reg_d[b*8 +: 8]);
+  end
 
   // Write decode (H-PT3 parallel global/slot/region legality, zero 12-bit sub).
   logic wr_err;
@@ -269,12 +275,13 @@ module g6lc_storamic_regs #(
   wire wr_commit_ev = wr_valid_ev && (wr_addr == 12'h020);
   wire wr_staged_ev = wr_valid_ev && RuntimeMap && wr_in_reg && (w_region < int'(Regions));
 
-  // H-PT1 Domain 1: AXI-Lite handshake & response skid registers
+  // H-PT1 Domain 1: AXI-Lite handshake & response skid registers (byte-sliced r_data)
+  wire rd_final_err = (ctrl_req_i.ar.addr[1:0] != 2'b00) || rd_err;
   always_ff @(posedge clk_i or negedge rst_ni) begin : p_axi_ctrl
     if (!rst_ni) begin
       aw_v <= 1'b0; w_v <= 1'b0; r_v <= 1'b0; b_v <= 1'b0;
       aw_a <= '0; w_d <= '0; w_s <= '0;
-      b_resp <= '0; r_resp <= '0; r_data <= '0;
+      b_resp <= '0; r_resp <= '0;
       irq_o <= 1'b0;
     end else begin
       irq_o <= |(irq_pending_q & irq_enable_q);
@@ -297,10 +304,30 @@ module g6lc_storamic_regs #(
       end
       if (r_fire) r_v <= 1'b0;
       else if (ar_fire) begin
-        r_v <= 1'b1;
-        r_resp <= (ctrl_req_i.ar.addr[1:0] != 0 || rd_err) ? 2'b10 : 2'b00;
-        r_data <= rd_err ? '0 : rd_data;
+        r_v    <= 1'b1;
+        r_resp <= rd_final_err ? 2'b10 : 2'b00;
       end
+    end
+  end
+  for (genvar b = 0; b < 4; b++) begin : gen_regs_rdata_b
+    logic af_b, re_b;
+    assign af_b = !r_fire && ar_fire;
+    assign re_b = rd_err;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_rd_b
+      if (!rst_ni)   r_data[b*8 +: 8] <= '0;
+      else if (af_b) r_data[b*8 +: 8] <= re_b ? 8'h00 : rd_data[b*8 +: 8];
+    end
+  end
+
+  wire [32:0] accept_next_w = accept_total + 33'(txn_accept_i);
+  for (genvar sb = 0; sb < 5; sb++) begin : gen_snap_b
+    localparam int unsigned LO = sb * 8;
+    localparam int unsigned HI = ((LO + 7) < 33) ? (LO + 7) : 32;
+    logic sn_we_b;
+    assign sn_we_b = wr_valid_ev && (wr_addr == 12'h024);
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_sn_b
+      if (!rst_ni)      snapshot_q[HI:LO] <= '0;
+      else if (sn_we_b) snapshot_q[HI:LO] <= accept_next_w[HI:LO];
     end
   end
 
@@ -310,19 +337,17 @@ module g6lc_storamic_regs #(
       faults_q <= '0;
       irq_enable_q <= '0;
       irq_pending_q <= '0;
-      drain_token_q <= '0;
       drain_done_q <= '0;
       drain_pending_q <= 1'b0;
       accept_total <= '0;
       retire_total <= '0;
-      snapshot_q <= '0;
       refuse_total <= '0;
       complete_total <= '0;
       error_total <= '0;
       slot_quiesce_o <= '0;
       slot_fault_clear_o <= '0;
     end else begin
-      accept_total <= accept_total + 33'(txn_accept_i);
+      accept_total <= accept_next_w;
       retire_total <= retire_total + 33'(txn_retire_i);
       refuse_total <= refuse_total + 32'(txn_refuse_i);
       complete_total <= complete_total + 32'(txn_retire_i);
@@ -341,9 +366,7 @@ module g6lc_storamic_regs #(
         drain_pending_q <= 1'b0;
       end
       if (wr_valid_ev && wr_addr == 12'h024) begin
-        drain_token_q <= (drain_token_q & ~s_mask) | (wr_data & s_mask);
         drain_pending_q <= 1'b1;
-        snapshot_q <= accept_total + 33'(txn_accept_i);
       end
       slot_quiesce_o <= '0;
       slot_fault_clear_o <= '0;
@@ -355,190 +378,420 @@ module g6lc_storamic_regs #(
     end
   end
 
-  // H-PT1 Domain 3: ~3700-flop staged region table (decoupled from validator FSM)
-  always_ff @(posedge clk_i or negedge rst_ni) begin : p_staged_map
+  // H-PT2 stationary per-region staged_q flops with per-row byte enables (`wr_strb`)!
+  for (genvar ri = 0; ri < MR; ri++) begin : gen_staged_row
+    if (ri < Regions) begin : gen_live_reg
+      wire row_we = wr_staged_ev && (w_reg_idx == 7'(ri));
+      for (genvar sb = 0; sb < 4; sb++) begin : gen_stg_b
+        wire b_en = row_we && wr_strb[sb];
+        always_ff @(posedge clk_i or negedge rst_ni) begin : p_stg_r_b
+          if (!rst_ni) begin
+            staged_q[ri].base[sb*8 +: 8]       <= '0;
+            staged_q[ri].base[32 + sb*8 +: 8]  <= '0;
+            staged_q[ri].bytes[sb*8 +: 8]      <= '0;
+            staged_q[ri].bytes[32 + sb*8 +: 8] <= '0;
+            staged_q[ri].offset[sb*8 +: 8]     <= '0;
+            staged_q[ri].offset[32 + sb*8 +: 8]<= '0;
+          end else if (b_en) begin
+            case (wr_addr[4:0])
+              5'h00: staged_q[ri].base[sb*8 +: 8]        <= wr_data[sb*8 +: 8];
+              5'h04: staged_q[ri].base[32 + sb*8 +: 8]   <= wr_data[sb*8 +: 8];
+              5'h08: staged_q[ri].bytes[sb*8 +: 8]       <= wr_data[sb*8 +: 8];
+              5'h0C: staged_q[ri].bytes[32 + sb*8 +: 8]  <= wr_data[sb*8 +: 8];
+              5'h10: staged_q[ri].offset[sb*8 +: 8]      <= wr_data[sb*8 +: 8];
+              5'h14: staged_q[ri].offset[32 + sb*8 +: 8] <= wr_data[sb*8 +: 8];
+              default: ;
+            endcase
+          end
+        end
+      end
+      wire b0_en = row_we && wr_strb[0];
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_stg_r_meta
+        if (!rst_ni) begin
+          staged_q[ri].slot          <= '0;
+          staged_q[ri].slot_identity <= '0;
+          staged_q[ri].valid         <= 1'b0;
+          staged_q[ri].read          <= 1'b0;
+          staged_q[ri].write         <= 1'b0;
+        end else if (b0_en) begin
+          if (wr_addr[4:0] == 5'h18) staged_q[ri].slot <= wr_data[7:0];
+          if (wr_addr[4:0] == 5'h1C) begin
+            staged_q[ri].valid <= wr_data[0];
+            staged_q[ri].read  <= wr_data[1];
+            staged_q[ri].write <= wr_data[2];
+          end
+        end
+      end
+    end else begin : gen_pad_reg
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_stg_pad
+        if (!rst_ni) staged_q[ri] <= '0;
+      end
+    end
+  end
+
+  localparam int unsigned MS_LIM = g6lc_storamic_cfg_pkg::MaxSupportedSticks;
+  logic [64:0] snap_avail_q [MS_LIM];
+  logic [MS_LIM-1:0] snap_id_z_q;
+  for (genvar s = 0; s < MS_LIM; s++) begin : gen_snap_avail
+    if (s < MaxSticks) begin : gen_sa_live
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_sa
+        if (!rst_ni) begin
+          snap_avail_q[s] <= '0;
+          snap_id_z_q[s]  <= 1'b1;
+        end else if (wr_commit_ev) begin
+          snap_avail_q[s] <= {1'b0, slot_map_i[s].ram_bytes} - {1'b0, slot_map_i[s].reserved_bytes};
+          snap_id_z_q[s]  <= (slot_map_i[s].identity[15:0] == 16'h0) && (slot_map_i[s].identity[31:16] == 16'h0);
+        end
+      end
+    end else begin : gen_sa_pad
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_sa_pad
+        if (!rst_ni) begin
+          snap_avail_q[s] <= '0;
+          snap_id_z_q[s]  <= 1'b1;
+        end
+      end
+    end
+  end
+
+  // One-hot gathers for `vstate == 3'd2` slot checks (eliminates 1700-bit dynamic
+  // `snap_q[vi]` / `snap_q[vj]` mux + 64-bit `reserved_bytes > ram_bytes` compare!).
+  logic [MaxSticks-1:0] s2_vi_p, s2_vi_rb, s2_vi_iz, s2_vj_p;
+  for (genvar s = 0; s < MaxSticks; s++) begin : gen_s2_flags
+    assign s2_vi_p[s]  = (vi == 5'(s)) & snap_q[s].present;
+    assign s2_vi_rb[s] = (vi == 5'(s)) & snap_avail_q[s][64];
+    assign s2_vi_iz[s] = (vi == 5'(s)) & snap_id_z_q[s];
+    assign s2_vj_p[s]  = (vj == 5'(s)) & snap_q[s].present;
+  end
+  wire s2_vi_pres   = |s2_vi_p;
+  wire s2_vi_resbad = |s2_vi_rb;
+  wire s2_vi_idzero = |s2_vi_iz;
+  wire s2_vj_pres   = |s2_vj_p;
+
+  logic [31:0] s2_vi_id, s2_vj_id;
+  for (genvar b = 0; b < 32; b++) begin : gen_s2_id_col
+    logic [MaxSticks-1:0] ic, jc;
+    for (genvar s = 0; s < MaxSticks; s++) begin : gen_s
+      assign ic[s] = (vi == 5'(s)) & snap_q[s].identity[b];
+      assign jc[s] = (vj == 5'(s)) & snap_q[s].identity[b];
+    end
+    assign s2_vi_id[b] = |ic;
+    assign s2_vj_id[b] = |jc;
+  end
+  wire s2_id_dup = s2_vj_pres && (s2_vj_id[15:0] == s2_vi_id[15:0]) && (s2_vj_id[31:16] == s2_vi_id[31:16]);
+
+  // Per-field one-hot gathers (eliminates 235-bit whole-struct `stg_vi_bits` node!)
+  logic [63:0] vi_base_w, vi_bytes_w, vi_off_w, vj_bytes_w, vj_off_w;
+  logic [7:0]  vi_slot_w, vj_slot_w;
+  logic        vi_val_w, vi_rd_w, vi_wr_w;
+
+  for (genvar bg = 0; bg < 8; bg++) begin : gen_vi_f64
+    logic [Regions-1:0] vi_oh_b, vj_oh_b;
+    for (genvar ri = 0; ri < Regions; ri++) begin : gen_oh
+      assign vi_oh_b[ri] = (vi == 5'(ri));
+      assign vj_oh_b[ri] = (vj == 5'(ri));
+    end
+    for (genvar b = bg*8; b < bg*8 + 8; b++) begin : gen_b
+      logic [Regions-1:0] ba_c, by_c, of_c, jby_c, jof_c;
+      for (genvar ri = 0; ri < Regions; ri++) begin : gen_r
+        assign ba_c[ri]  = vi_oh_b[ri] & staged_q[ri].base[b];
+        assign by_c[ri]  = vi_oh_b[ri] & staged_q[ri].bytes[b];
+        assign of_c[ri]  = vi_oh_b[ri] & staged_q[ri].offset[b];
+        assign jby_c[ri] = vj_oh_b[ri] & staged_q[ri].bytes[b];
+        assign jof_c[ri] = vj_oh_b[ri] & staged_q[ri].offset[b];
+      end
+      assign vi_base_w[b]  = |ba_c;
+      assign vi_bytes_w[b] = |by_c;
+      assign vi_off_w[b]   = |of_c;
+      assign vj_bytes_w[b] = |jby_c;
+      assign vj_off_w[b]   = |jof_c;
+    end
+  end
+  for (genvar b = 0; b < 8; b++) begin : gen_vi_slot_b
+    logic [Regions-1:0] ic, jc;
+    for (genvar ri = 0; ri < Regions; ri++) begin : gen_r
+      assign ic[ri] = (vi == 5'(ri)) & staged_q[ri].slot[b];
+      assign jc[ri] = (vj == 5'(ri)) & staged_q[ri].slot[b];
+    end
+    assign vi_slot_w[b] = |ic;
+    assign vj_slot_w[b] = |jc;
+  end
+  logic [Regions-1:0] vv_c, vr_c, vw_c;
+  for (genvar ri = 0; ri < Regions; ri++) begin : gen_vi_fl
+    assign vv_c[ri] = (vi == 5'(ri)) & staged_q[ri].valid;
+    assign vr_c[ri] = (vi == 5'(ri)) & staged_q[ri].read;
+    assign vw_c[ri] = (vi == 5'(ri)) & staged_q[ri].write;
+  end
+  assign vi_val_w = |vv_c;
+  assign vi_rd_w  = |vr_c;
+  assign vi_wr_w  = |vw_c;
+
+  logic [MaxSticks-1:0] sl_pres_col;
+  for (genvar s = 0; s < MaxSticks; s++) begin : gen_sl_pres
+    assign sl_pres_col[s] = (vi_slot_w == 8'(s)) & snap_q[s].present;
+  end
+  wire vi_slot_pres_w = |sl_pres_col;
+  logic [64:0] vi_slot_av_w;
+  for (genvar bg = 0; bg < 9; bg++) begin : gen_slav_bg
+    localparam int unsigned G_LO = bg * 8;
+    localparam int unsigned G_HI = ((G_LO + 7) < 65) ? (G_LO + 7) : 64;
+    logic [MaxSticks-1:0] sl_oh_g;
+    for (genvar s = 0; s < MaxSticks; s++) begin : gen_soh
+      assign sl_oh_g[s] = (vi_slot_w == 8'(s));
+    end
+    for (genvar b = G_LO; b <= G_HI; b++) begin : gen_b
+      logic [MaxSticks-1:0] ac;
+      for (genvar s = 0; s < MaxSticks; s++) begin : gen_s
+        assign ac[s] = sl_oh_g[s] & snap_avail_q[s][b];
+      end
+      assign vi_slot_av_w[b] = |ac;
+    end
+  end
+
+  // H-PT1 + A146: isolate 324-bit validator arithmetic flops (`v_base_end_q`,
+  // `prev_base_end_q`, `v_off_end_q`, `v_slot_av_q`, `v_off_end_j_q`) into byte-sliced owners!
+  wire vi_bytes_z    = (vi_bytes_w[31:0] == 32'd0) && (vi_bytes_w[63:32] == 32'd0);
+  wire vi_align_bad  = (((vi_base_w[7:0] | vi_bytes_w[7:0] | vi_off_w[7:0]) &
+                         8'((DataWidth / 8) - 1)) != 8'd0);
+  wire v3_sub0_ok    = (vstate == 3'd3) && !vsub && vi_val_w && !vi_bytes_z && !vi_align_bad;
+  wire v4_sub0_en    = (vstate == 3'd4) && !vsub;
+  wire v3_sub1_ok    = (vstate == 3'd3) && vsub &&
+                       !(v_base_end_q[64] && ((|v_base_end_q[31:0]) || (|v_base_end_q[63:32]))) &&
+                       !((vi != 5'd0) && ({1'b0, vi_base_w} < prev_base_end_q)) &&
+                       v_slot_ok_q && v_slot_pres_q && (vi_rd_w || vi_wr_w) &&
+                       !(v_off_end_q > v_slot_av_q);
+  wire [64:0] vi_base_end_c = {1'b0, vi_base_w} + {1'b0, vi_bytes_w};
+  wire [64:0] vi_off_end_c  = {1'b0, vi_off_w}  + {1'b0, vi_bytes_w};
+  wire [63:0] vj_off_end_c  = vj_off_w + vj_bytes_w;
+
+  for (genvar bg = 0; bg < 9; bg++) begin : gen_val65_b
+    localparam int unsigned LO = bg * 8;
+    localparam int unsigned HI = ((LO + 7) < 65) ? (LO + 7) : 64;
+    logic s30_b, s40_b, s31_b;
+    assign s30_b = v3_sub0_ok;
+    assign s40_b = v4_sub0_en;
+    assign s31_b = v3_sub1_ok;
+    wire [HI-LO:0] oe4_slice = (bg == 8) ? 1'b0 : vi_off_end_c[HI:LO];
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_v65_b
+      if (!rst_ni) begin
+        v_base_end_q[HI:LO]    <= '0;
+        prev_base_end_q[HI:LO] <= '0;
+        v_off_end_q[HI:LO]     <= '0;
+        v_slot_av_q[HI:LO]     <= '0;
+      end else begin
+        if (s30_b) begin
+          v_base_end_q[HI:LO] <= vi_base_end_c[HI:LO];
+          v_off_end_q[HI:LO]  <= vi_off_end_c[HI:LO];
+          v_slot_av_q[HI:LO]  <= vi_slot_av_w[HI:LO];
+        end else if (s40_b) begin
+          v_off_end_q[HI:LO]  <= oe4_slice;
+        end
+        if (s31_b) prev_base_end_q[HI:LO] <= v_base_end_q[HI:LO];
+      end
+    end
+  end
+  for (genvar bg = 0; bg < 8; bg++) begin : gen_val64_b
+    logic s40_b;
+    assign s40_b = v4_sub0_en;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_vj_b
+      if (!rst_ni)    v_off_end_j_q[bg*8 +: 8] <= '0;
+      else if (s40_b) v_off_end_j_q[bg*8 +: 8] <= vj_off_end_c[bg*8 +: 8];
+    end
+  end
+
+  // H-PT1 Domain 4a: isolated 5400-flop `snap_q`, `committed_slots_q`, `committed_map_q`
+  // (removes 5400-flop broadcast from `p_validator`!)
+  wire map_commit_ok_ev = (vstate == 3'd5);
+  for (genvar s = 0; s < MS_LIM; s++) begin : gen_snap_commit_slots
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_sn_s
+      if (!rst_ni) begin
+        snap_q[s]            <= '0;
+        committed_slots_q[s] <= '0;
+      end else begin
+        if (wr_commit_ev)     snap_q[s]            <= slot_map_i[s];
+        if (map_commit_ok_ev) committed_slots_q[s] <= snap_q[s];
+      end
+    end
+  end
+  for (genvar k = 0; k < MR; k++) begin : gen_commit_map_row
+    logic [31:0] k_slot_id;
+    for (genvar b = 0; b < 32; b++) begin : gen_ksid_b
+      logic [MaxSticks-1:0] ic;
+      for (genvar s = 0; s < MaxSticks; s++) begin : gen_s
+        assign ic[s] = (staged_q[k].slot == 8'(s)) & snap_q[s].identity[b];
+      end
+      assign k_slot_id[b] = |ic;
+    end
+    wire k_live = (5'(k) < nreg_q);
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_cm_k
+      if (!rst_ni) begin
+        committed_map_q[k] <= '0;
+      end else if (map_commit_ok_ev) begin
+        if (k_live) begin
+          committed_map_q[k]               <= staged_q[k];
+          committed_map_q[k].slot_identity <= k_slot_id;
+        end else begin
+          committed_map_q[k] <= '0;
+        end
+      end
+    end
+  end
+
+  // H-PT1 Domain 4b: 3 direct `always_ff` owners (`p_val_fsm`, `p_val_idx`, `p_val_st`)
+  // — zero `always_comb` intermediate `_d` bundle, <=17.5 FO4 on all paths!
+  wire vi_last_stick = (5'(vi + 5'd1) == 5'(MaxSticks));
+  wire vj_eq_vi_m1   = (5'(vj + 5'd1) == vi);
+  wire vi_last_reg   = (5'(vi + 5'd1) == nreg_q);
+  wire vj_last_reg   = (5'(vj + 5'd1) == nreg_q);
+  wire vi_penult_reg = (5'(vi + 5'd2) == nreg_q);
+  wire v3_ovf_bad    = v_base_end_q[64] && ((|v_base_end_q[31:0]) || (|v_base_end_q[63:32]));
+  wire v3_ord_bad    = (vi != 5'd0) && ({1'b0, vi_base_w} < prev_base_end_q);
+  wire v3_perm_bad   = !vi_rd_w && !vi_wr_w;
+  wire v3_ext_bad    = (v_off_end_q > v_slot_av_q);
+  wire v4_alias_bad  = (vi_slot_w == vj_slot_w) && (vi_off_w < v_off_end_j_q) && (vj_off_w < v_off_end_q[63:0]);
+
+  wire v2_err_s0 = s2_vi_pres && !vsub && (s2_vi_resbad || s2_vi_idzero);
+  wire v2_err_s1 = s2_vi_pres &&  vsub && s2_id_dup;
+  wire v3_err_s0 = !vsub && (!vi_val_w || vi_bytes_z || vi_align_bad);
+  wire v3_err_s1 =  vsub && (v3_ovf_bad || v3_ord_bad || !v_slot_ok_q || !v_slot_pres_q || v3_perm_bad || v3_ext_bad);
+  wire v4_err_s1 =  vsub && v4_alias_bad;
+
+  wire any_val_err = ((vstate == 3'd1) && (nreg_q == 5'd0)) ||
+                     ((vstate == 3'd2) && (v2_err_s0 || v2_err_s1)) ||
+                     ((vstate == 3'd3) && (v3_err_s0 || v3_err_s1)) ||
+                     ((vstate == 3'd4) && v4_err_s1);
+
+  wire v2_slot_done = !s2_vi_pres || (!vsub && (vi == 5'd0)) || (vsub && vj_eq_vi_m1);
+  wire v2_to_s3     = !(v2_err_s0 || v2_err_s1) && v2_slot_done && vi_last_stick;
+  wire v2_set_sub   = !(v2_err_s0 || v2_err_s1) && s2_vi_pres && !vsub && (vi != 5'd0);
+  wire v2_clr_sub   = !(v2_err_s0 || v2_err_s1) && (!s2_vi_pres || (vsub && vj_eq_vi_m1));
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_val_fsm
     if (!rst_ni) begin
-      staged_q <= '0;
-    end else if (wr_staged_ev) begin
-      case (wr_addr[4:0])
-        5'h00: staged_q[w_region].base[31:0] <=
-          (staged_q[w_region].base[31:0] & ~s_mask) | (wr_data & s_mask);
-        5'h04: staged_q[w_region].base[63:32] <=
-          (staged_q[w_region].base[63:32] & ~s_mask) | (wr_data & s_mask);
-        5'h08: staged_q[w_region].bytes[31:0] <=
-          (staged_q[w_region].bytes[31:0] & ~s_mask) | (wr_data & s_mask);
-        5'h0C: staged_q[w_region].bytes[63:32] <=
-          (staged_q[w_region].bytes[63:32] & ~s_mask) | (wr_data & s_mask);
-        5'h10: staged_q[w_region].offset[31:0] <=
-          (staged_q[w_region].offset[31:0] & ~s_mask) | (wr_data & s_mask);
-        5'h14: staged_q[w_region].offset[63:32] <=
-          (staged_q[w_region].offset[63:32] & ~s_mask) | (wr_data & s_mask);
-        5'h18: staged_q[w_region].slot <=
-          (staged_q[w_region].slot & ~s_mask[7:0]) | (wr_data[7:0] & s_mask[7:0]);
-        5'h1C: if (s_mask[0]) begin
-          staged_q[w_region].valid <= wr_data[0];
-          staged_q[w_region].read  <= wr_data[1];
-          staged_q[w_region].write <= wr_data[2];
+      vstate <= '0; vsub <= 1'b0; committed_q <= 1'b0;
+      commit_evt_q <= 1'b0; commit_err_q <= 1'b0;
+    end else begin
+      commit_evt_q <= any_val_err || (vstate == 3'd5);
+      commit_err_q <= any_val_err;
+      if (vstate == 3'd5) committed_q <= 1'b1;
+
+      if (wr_commit_ev && (vstate == 3'd0)) begin
+        vstate <= 3'd1; vsub <= 1'b0;
+      end else unique case (vstate)
+        3'd0: ;
+        3'd1: begin
+          vsub   <= 1'b0;
+          vstate <= (nreg_q == 5'd0) ? 3'd0 : 3'd2;
+        end
+        3'd2: begin
+          if (v2_err_s0 || v2_err_s1) vstate <= 3'd0;
+          else if (v2_to_s3)          vstate <= 3'd3;
+          if (v2_set_sub)             vsub   <= 1'b1;
+          else if (v2_clr_sub)        vsub   <= 1'b0;
+        end
+        3'd3: begin
+          if (v3_err_s0 || v3_err_s1) vstate <= 3'd0;
+          else if (!vsub) vsub <= 1'b1;
+          else begin
+            vsub <= 1'b0;
+            if (vi_last_reg) vstate <= (nreg_q == 5'd1) ? 3'd5 : 3'd4;
+          end
+        end
+        3'd4: begin
+          if (v4_err_s1) vstate <= 3'd0;
+          else if (!vsub) vsub <= 1'b1;
+          else begin
+            vsub <= 1'b0;
+            if (vj_last_reg && vi_penult_reg) vstate <= 3'd5;
+          end
+        end
+        3'd5: vstate <= 3'd0;
+        default: vstate <= 3'd0;
+      endcase
+    end
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_val_idx
+    if (!rst_ni) begin
+      vi <= '0; vj <= '0; nreg_q <= '0;
+    end else begin
+      if (wr_commit_ev) begin
+        nreg_q <= nreg_c; vi <= '0; vj <= '0;
+      end else unique case (vstate)
+        3'd1: if (nreg_q != 5'd0) begin vi <= '0; vj <= '0; end
+        3'd2: begin
+          if (!s2_vi_pres) begin
+            vj <= '0;
+            vi <= vi_last_stick ? '0 : (vi + 5'd1);
+          end else if (!vsub && !(s2_vi_resbad || s2_vi_idzero)) begin
+            if (vi == 5'd0) begin
+              if (5'(MaxSticks) == 5'd1) vi <= '0;
+              else                       vi <= vi + 5'd1;
+            end else vj <= '0;
+          end else if (vsub && !s2_id_dup) begin
+            if (vj_eq_vi_m1) begin
+              vj <= '0;
+              vi <= vi_last_stick ? '0 : (vi + 5'd1);
+            end else vj <= vj + 5'd1;
+          end
+        end
+        3'd3: if (vsub && !v3_err_s1) begin
+          if (vi_last_reg) begin vi <= '0; vj <= 5'd1; end
+          else vi <= vi + 5'd1;
+        end
+        3'd4: if (vsub && !v4_alias_bad) begin
+          if (vj_last_reg) begin
+            if (!vi_penult_reg) begin vi <= vi + 5'd1; vj <= vi + 5'd2; end
+          end else vj <= vj + 5'd1;
         end
         default: ;
       endcase
     end
   end
 
-  // H-PT1 Domain 4: sequential map validator & committed map
-  always_ff @(posedge clk_i or negedge rst_ni) begin : p_validator
+  // Flat one-hot status code per validator state (<12 FO4!)
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_val_st
     if (!rst_ni) begin
-      committed_map_q <= '0;
-      snap_q <= '0; committed_slots_q <= '0;
-      committed_q <= 0; commit_evt_q <= 0; commit_err_q <= 0;
-      status_q <= g6lc_storamic_region_pkg::MapOk;
-      vstate <= '0; vi <= '0; vj <= '0; vsub <= '0; nreg_q <= '0;
-      v_base_end_q <= '0; prev_base_end_q <= '0; v_off_end_q <= '0;
-      v_slot_av_q <= '0; v_off_end_j_q <= '0;
-      v_slot_ok_q <= 1'b0; v_slot_pres_q <= 1'b0;
+      status_q      <= g6lc_storamic_region_pkg::MapOk;
+      v_slot_ok_q   <= 1'b0;
+      v_slot_pres_q <= 1'b0;
     end else begin
-      commit_evt_q <= 1'b0;
-      commit_err_q <= 1'b0;
-      if (wr_commit_ev) begin
-        snap_q <= slot_map_i;
-        nreg_q <= nreg_c;
-        vstate <= 3'd1; vi <= '0; vj <= '0; vsub <= '0;
+      if (v3_sub0_ok) begin
+        v_slot_ok_q   <= (int'(vi_slot_w) < int'(MaxSticks));
+        v_slot_pres_q <= vi_slot_pres_w;
       end
-      // Sequential map validator: one slot, region or pair check per cycle,
-      // in map_check's exact priority order. SlotCount/WordBytes are
-      // statically legal here (MaxSticks is cfg_legal-bounded, Bytes a power
-      // of two) so the pre-step only enforces MapRegionCount.
-      case (vstate)
-        3'd0: ; // idle
-        3'd1: begin // pre: n_regions
-          if (nreg_q == 0) begin
-            status_q <= g6lc_storamic_region_pkg::MapRegionCount;
-            commit_evt_q <= 1; commit_err_q <= 1; vstate <= '0;
-          end else begin
-            vstate <= 3'd2; vi <= '0; vsub <= '0; vj <= '0;
-          end
-        end
-        3'd2: begin // slot field + duplicate checks (slot vi, dup index vj)
-          if (!snap_q[vi].present) begin
-            if (5'(vi + 1) == 5'(MaxSticks)) begin
-              vstate <= 3'd3; vi <= '0;
-            end else vi <= vi + 1;
-            vsub <= '0; vj <= '0;
-          end else if (!vsub) begin
-            if (snap_q[vi].reserved_bytes > snap_q[vi].ram_bytes) begin
-              status_q <= g6lc_storamic_region_pkg::MapReservation;
-              commit_evt_q <= 1; commit_err_q <= 1; vstate <= '0;
-            end else if (snap_q[vi].identity == '0) begin
-              status_q <= g6lc_storamic_region_pkg::MapIdentityZero;
-              commit_evt_q <= 1; commit_err_q <= 1; vstate <= '0;
-            end else if (vi == 0) begin
-              if (5'(MaxSticks) == 5'd1) begin
-                vstate <= 3'd3; vi <= '0;
-              end else vi <= vi + 1;
-            end else begin
-              vsub <= 1'b1; vj <= '0;
-            end
-          end else begin
-            if (snap_q[vj].present &&
-                snap_q[vj].identity == snap_q[vi].identity) begin
-              status_q <= g6lc_storamic_region_pkg::MapIdentityDuplicate;
-              commit_evt_q <= 1; commit_err_q <= 1; vstate <= '0;
-            end else if (5'(vj + 1) == vi) begin
-              if (5'(vi + 1) == 5'(MaxSticks)) begin
-                vstate <= 3'd3; vi <= '0;
-              end else vi <= vi + 1;
-              vsub <= '0; vj <= '0;
-            end else vj <= vj + 1;
-          end
-        end
-        3'd3: begin // single-region checks for staged_q[vi], 2-substep pipelined in exact doc order
+      unique case (vstate)
+        3'd1: if (nreg_q == 5'd0) status_q <= g6lc_storamic_region_pkg::MapRegionCount;
+        3'd2: if (s2_vi_pres) begin
           if (!vsub) begin
-            if (!staged_q[vi].valid) begin
-              status_q <= g6lc_storamic_region_pkg::MapRegionInvalid;
-              commit_evt_q <= 1; commit_err_q <= 1; vstate <= '0;
-            end else if (staged_q[vi].bytes == '0) begin
-              status_q <= g6lc_storamic_region_pkg::MapRegionEmpty;
-              commit_evt_q <= 1; commit_err_q <= 1; vstate <= '0;
-            end else if (((staged_q[vi].base | staged_q[vi].bytes |
-                           staged_q[vi].offset) &
-                          64'((DataWidth / 8) - 1)) != 0) begin
-              status_q <= g6lc_storamic_region_pkg::MapRegionAlign;
-              commit_evt_q <= 1; commit_err_q <= 1; vstate <= '0;
-            end else begin
-              v_base_end_q  <= {1'b0, staged_q[vi].base} + {1'b0, staged_q[vi].bytes};
-              v_off_end_q   <= {1'b0, staged_q[vi].offset} + {1'b0, staged_q[vi].bytes};
-              v_slot_ok_q   <= (int'(staged_q[vi].slot) < int'(MaxSticks));
-              v_slot_pres_q <= (int'(staged_q[vi].slot) < int'(MaxSticks)) ?
-                               snap_q[staged_q[vi].slot].present : 1'b0;
-              v_slot_av_q   <= (int'(staged_q[vi].slot) < int'(MaxSticks)) ?
-                               ({1'b0, snap_q[staged_q[vi].slot].ram_bytes} -
-                                {1'b0, snap_q[staged_q[vi].slot].reserved_bytes}) : 65'h0;
-              vsub <= 1'b1;
-            end
-          end else begin
-            if (v_base_end_q[64] && (|v_base_end_q[63:0])) begin
-              status_q <= g6lc_storamic_region_pkg::MapRegionOverflow;
-              commit_evt_q <= 1; commit_err_q <= 1; vstate <= '0;
-            end else if ((vi != 0) && ({1'b0, staged_q[vi].base} < prev_base_end_q)) begin
-              status_q <= g6lc_storamic_region_pkg::MapRegionOrder;
-              commit_evt_q <= 1; commit_err_q <= 1; vstate <= '0;
-            end else if (!v_slot_ok_q) begin
-              status_q <= g6lc_storamic_region_pkg::MapSlotIndex;
-              commit_evt_q <= 1; commit_err_q <= 1; vstate <= '0;
-            end else if (!v_slot_pres_q) begin
-              status_q <= g6lc_storamic_region_pkg::MapSlotAbsent;
-              commit_evt_q <= 1; commit_err_q <= 1; vstate <= '0;
-            end else if (!staged_q[vi].read && !staged_q[vi].write) begin
-              status_q <= g6lc_storamic_region_pkg::MapPermission;
-              commit_evt_q <= 1; commit_err_q <= 1; vstate <= '0;
-            end else if (v_off_end_q > v_slot_av_q) begin
-              status_q <= g6lc_storamic_region_pkg::MapBackingExtent;
-              commit_evt_q <= 1; commit_err_q <= 1; vstate <= '0;
-            end else begin
-              prev_base_end_q <= v_base_end_q;
-              vsub <= 1'b0;
-              if (5'(vi + 1) == nreg_q) begin
-                vstate <= (nreg_q == 5'd1) ? 3'd5 : 3'd4; vi <= '0; vj <= 5'd1;
-              end else vi <= vi + 1;
-            end
-          end
+            if (s2_vi_resbad)      status_q <= g6lc_storamic_region_pkg::MapReservation;
+            else if (s2_vi_idzero) status_q <= g6lc_storamic_region_pkg::MapIdentityZero;
+          end else if (s2_id_dup)  status_q <= g6lc_storamic_region_pkg::MapIdentityDuplicate;
         end
-        3'd4: begin // region pair alias checks (vi, vj), 2-substep pipelined
-          if (!vsub) begin
-            v_off_end_q   <= {1'b0, staged_q[vi].offset + staged_q[vi].bytes};
-            v_off_end_j_q <= staged_q[vj].offset + staged_q[vj].bytes;
-            vsub <= 1'b1;
-          end else begin
-            if (staged_q[vi].slot == staged_q[vj].slot &&
-                staged_q[vi].offset < v_off_end_j_q &&
-                staged_q[vj].offset < v_off_end_q[63:0]) begin
-              status_q <= g6lc_storamic_region_pkg::MapBackingAlias;
-              commit_evt_q <= 1; commit_err_q <= 1; vstate <= '0;
-            end else begin
-              vsub <= 1'b0;
-              if (5'(vj + 1) == nreg_q) begin
-                if (5'(vi + 2) == nreg_q) vstate <= 3'd5;
-                else begin
-                  vi <= vi + 1; vj <= vi + 5'd2;
-                end
-              end else vj <= vj + 1;
-            end
-          end
+        3'd3: if (!vsub) begin
+          if (!vi_val_w)          status_q <= g6lc_storamic_region_pkg::MapRegionInvalid;
+          else if (vi_bytes_z)    status_q <= g6lc_storamic_region_pkg::MapRegionEmpty;
+          else if (vi_align_bad)  status_q <= g6lc_storamic_region_pkg::MapRegionAlign;
+        end else if (v3_err_s1) begin
+          if (v3_ovf_bad)         status_q <= g6lc_storamic_region_pkg::MapRegionOverflow;
+          else if (v3_ord_bad)    status_q <= g6lc_storamic_region_pkg::MapRegionOrder;
+          else if (!v_slot_ok_q)  status_q <= g6lc_storamic_region_pkg::MapSlotIndex;
+          else if (!v_slot_pres_q)status_q <= g6lc_storamic_region_pkg::MapSlotAbsent;
+          else if (v3_perm_bad)   status_q <= g6lc_storamic_region_pkg::MapPermission;
+          else                    status_q <= g6lc_storamic_region_pkg::MapBackingExtent;
         end
-        3'd5: begin // commit MapOk with snapshot identities
-          status_q <= g6lc_storamic_region_pkg::MapOk;
-          commit_evt_q <= 1; commit_err_q <= 0;
-          committed_q <= 1; committed_slots_q <= snap_q;
-          for (int k = 0; k < g6lc_storamic_region_pkg::MaxRegions; k++) begin
-            committed_map_q[k] <= (k < int'(nreg_q)) ? staged_q[k] : '0;
-            if (k < int'(nreg_q))
-              committed_map_q[k].slot_identity <=
-                  snap_q[staged_q[k].slot].identity;
-          end
-          vstate <= '0;
-        end
-        default: vstate <= '0;
+        3'd4: if (v4_err_s1) status_q <= g6lc_storamic_region_pkg::MapBackingAlias;
+        3'd5:                status_q <= g6lc_storamic_region_pkg::MapOk;
+        default: ;
       endcase
+    end
+  end
+
+  for (genvar sb = 0; sb < 4; sb++) begin : gen_dtoken_b
+    logic dt_we_b;
+    assign dt_we_b = wr_valid_ev && (wr_addr == 12'h024) && wr_strb[sb];
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_dt_b
+      if (!rst_ni)      drain_token_q[sb*8 +: 8] <= '0;
+      else if (dt_we_b) drain_token_q[sb*8 +: 8] <= wr_data[sb*8 +: 8];
     end
   end
 

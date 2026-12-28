@@ -34,49 +34,76 @@ module g6lc_ai_gemm_fp32_align (
 
   assign sa = a_i[31];
   assign sb = b_i[31];
-  assign az = a_i[30:0] == '0;
-  assign bz = b_i[30:0] == '0;
-  assign an = (&a_i[30:23]) && (|a_i[22:0]);
-  assign bn = (&b_i[30:23]) && (|b_i[22:0]);
-  assign ai = (&a_i[30:23]) && !(|a_i[22:0]);
-  assign bi = (&b_i[30:23]) && !(|b_i[22:0]);
-  // E = integer-significand exponent + 150. The reference initializes
-  // zero's exponent to 0, hence E=150 rather than the subnormal E=1.
-  assign ea = az ? 8'd150 : (a_i[30:23] == 0 ? 8'd1 : a_i[30:23]);
-  assign eb = bz ? 8'd150 : (b_i[30:23] == 0 ? 8'd1 : b_i[30:23]);
-  assign mag_a = {(|a_i[30:23]), a_i[22:0]};
-  assign mag_b = {(|b_i[30:23]), b_i[22:0]};
-  // Speculate both alignment directions in parallel off delta_ab/delta_ba so
-  // the barrel shifter and sticky lookup never wait on swap -> delta -> y_full.
-  // Late byte-sliced swap mux selects the winning direction.
-  logic [8:0] diff_ab_wide;
-  assign diff_ab_wide = {1'b0, ea} - {1'b0, eb};
-  assign delta_ab = diff_ab_wide[7:0];
-  assign delta_ba = eb - ea;
-  assign swap = diff_ab_wide[8];
+  wire exp_a_z  = (a_i[30:23] == 8'd0);
+  wire exp_b_z  = (b_i[30:23] == 8'd0);
+  wire mant_a_z = (a_i[15:0] == 16'd0) && (a_i[22:16] == 7'd0);
+  wire mant_b_z = (b_i[15:0] == 16'd0) && (b_i[22:16] == 7'd0);
+  assign az = exp_a_z && mant_a_z;
+  assign bz = exp_b_z && mant_b_z;
+  assign an = (&a_i[30:23]) && !mant_a_z;
+  assign bn = (&b_i[30:23]) && !mant_b_z;
+  assign ai = (&a_i[30:23]) &&  mant_a_z;
+  assign bi = (&b_i[30:23]) &&  mant_b_z;
+
+  // A118 speculative non-zero exponent alignment:
+  // `ea_nz`/`eb_nz` depend ONLY on 8-bit `a_i[30:23]`/`b_i[30:23]` (ready 5 FO4
+  // earlier than 23-bit `mant_a_z`/`mant_b_z`!). Both the normal `ea_nz - eb_nz`
+  // shift AND the `az`/`bz` E=150 shifts run IN PARALLEL, joined by a late byte mux!
+  wire [7:0] ea_nz = exp_a_z ? 8'd1 : a_i[30:23];
+  wire [7:0] eb_nz = exp_b_z ? 8'd1 : b_i[30:23];
+  assign ea = az ? 8'd150 : ea_nz;
+  assign eb = bz ? 8'd150 : eb_nz;
+  assign mag_a = {~exp_a_z, a_i[22:0]};
+  assign mag_b = {~exp_b_z, b_i[22:0]};
+
+  wire [8:0] diff_nz_w  = {1'b0, ea_nz} - {1'b0, eb_nz};
+  wire [7:0] dab_nz     = diff_nz_w[7:0];
+  wire [7:0] dba_nz     = eb_nz - ea_nz;
+  wire [8:0] diff_az_w  = 9'd150 - {1'b0, eb_nz}; // when az && !bz
+  wire [8:0] diff_bz_w  = {1'b0, ea_nz} - 9'd150; // when !az && bz
+  wire [7:0] dba_bz     = 8'd150 - ea_nz;
+
+  assign diff_ab_wide = (az &&  bz) ? 9'd0     :
+                        (az && !bz) ? diff_az_w :
+                        (!az && bz) ? diff_bz_w : diff_nz_w;
+  assign swap    = diff_ab_wide[8];
   logic swap_ec, swap_s;
   assign swap_ec = diff_ab_wide[8];
   assign swap_s  = diff_ab_wide[8];
-  logic [23:0] sh_ab, sh_ba, y_shift_w, x_mag_w;
-  assign sh_ab = mag_b >> delta_ab[4:0];
-  assign sh_ba = mag_a >> delta_ba[4:0];
+
+  // Parallel barrel shifts on non-zero delta AND E=150 zero-companion delta!
+  wire [23:0] sh_ab_nz = mag_b >> dab_nz[4:0];
+  wire [23:0] sh_ba_nz = mag_a >> dba_nz[4:0];
+  wire [23:0] sh_ab_az = mag_b >> diff_az_w[4:0];
+  wire [23:0] sh_ba_bz = mag_a >> dba_bz[4:0];
+  wire ge24_ab_nz = (dab_nz >= 8'd24);
+  wire ge24_ba_nz = (dba_nz >= 8'd24);
+  wire ge24_ab_az = (diff_az_w[7:0] >= 8'd24);
+  wire ge24_ba_bz = (dba_bz >= 8'd24);
+
+  logic [23:0] y_shift_w, x_mag_w;
   for (genvar bl = 0; bl < 3; bl++) begin : gen_mag_swap
-    logic swap_y_b, swap_x_b, ge24_ab_b, ge24_ba_b;
-    assign swap_y_b  = diff_ab_wide[8];
-    assign swap_x_b  = diff_ab_wide[8];
-    assign ge24_ab_b = (delta_ab >= 8'd24);
-    assign ge24_ba_b = (delta_ba >= 8'd24);
-    assign y_shift_w[bl*8 +: 8] = swap_y_b
-        ? (ge24_ba_b ? 8'd0 : sh_ba[bl*8 +: 8])
-        : (ge24_ab_b ? 8'd0 : sh_ab[bl*8 +: 8]);
+    wire [7:0] yab_nz_b = ge24_ab_nz ? 8'd0 : sh_ab_nz[bl*8 +: 8];
+    wire [7:0] yba_nz_b = ge24_ba_nz ? 8'd0 : sh_ba_nz[bl*8 +: 8];
+    wire [7:0] yab_az_b = ge24_ab_az ? 8'd0 : sh_ab_az[bl*8 +: 8];
+    wire [7:0] yba_bz_b = ge24_ba_bz ? 8'd0 : sh_ba_bz[bl*8 +: 8];
+    // Note: when `az && bz`, both `mag_a` and `mag_b` are 0; when `!az && bz` and `!swap` (`ea_nz >= 150`), `mag_b == 0` so `y_shift == 0`;
+    // when `az && !bz` and `swap` (`eb_nz > 150`), `mag_a == 0` so `y_shift == 0`!
+    wire sel_az_n = az && !bz && !diff_az_w[8];
+    wire sel_bz_s = !az && bz &&  diff_bz_w[8];
+    wire sel_nz_n = !az && !bz && !diff_nz_w[8];
+    wire sel_nz_s = !az && !bz &&  diff_nz_w[8];
+    assign y_shift_w[bl*8 +: 8] = ({8{sel_az_n}} & yab_az_b) |
+                                  ({8{sel_bz_s}} & yba_bz_b) |
+                                  ({8{sel_nz_n}} & yab_nz_b) |
+                                  ({8{sel_nz_s}} & yba_nz_b);
+    logic swap_x_b;
+    assign swap_x_b = diff_ab_wide[8];
     assign x_mag_w[bl*8 +: 8] = swap_x_b ? mag_b[bl*8 +: 8] : mag_a[bl*8 +: 8];
   end
   assign align_o.y_shift = y_shift_w;
   assign align_o.x_mag   = x_mag_w;
-  // Shifts of 24 or more clear every bit; the sticky then covers the whole
-  // operand, reproducing the reference's -1 for a shifted-out negative value.
-  // Sticky = any bit below the shift amount: constant-width prefix ORs run
-  // beside the shifters on both mag_a and mag_b independently of swap.
+
   for (genvar k = 0; k <= 24; k++) begin : gen_below_or
     if (k == 0) begin : gen_none
       assign below_or_a[k] = 1'b0;
@@ -86,8 +113,14 @@ module g6lc_ai_gemm_fp32_align (
       assign below_or_b[k] = |mag_b[k-1:0];
     end
   end
-  assign sticky_ab = (delta_ab >= 8'd24) ? below_or_b[24] : below_or_b[delta_ab[4:0]];
-  assign sticky_ba = (delta_ba >= 8'd24) ? below_or_a[24] : below_or_a[delta_ba[4:0]];
+  assign delta_ab = diff_ab_wide[7:0];
+  assign delta_ba = eb - ea;
+  wire stk_ab_nz = ge24_ab_nz ? below_or_b[24] : below_or_b[dab_nz[4:0]];
+  wire stk_ba_nz = ge24_ba_nz ? below_or_a[24] : below_or_a[dba_nz[4:0]];
+  wire stk_ab_az = ge24_ab_az ? below_or_b[24] : below_or_b[diff_az_w[4:0]];
+  wire stk_ba_bz = ge24_ba_bz ? below_or_a[24] : below_or_a[dba_bz[4:0]];
+  assign sticky_ab = az ? stk_ab_az : (bz ? 1'b0 : stk_ab_nz);
+  assign sticky_ba = bz ? stk_ba_bz : (az ? 1'b0 : stk_ba_nz);
   assign sticky    = swap ? sticky_ba : sticky_ab;
 
   assign align_o.nan = an || bn || (ai && bi && sa != sb);
@@ -161,32 +194,69 @@ module g6lc_ai_gemm_fp32_norm (
   assign diff_xy_wide = {2'b00, x_mag} + {1'b0, ~{1'b0, y_shift}} + 26'(!corr);
   assign {nonneg, diff_xy} = diff_xy_wide;
   assign diff_yx = {1'b0, y_shift} + ~{1'b0, x_mag} + {23'd0, corr, !corr};
-  assign magnitude = same_sign ? sum_same : (nonneg ? diff_xy : diff_yx);
+
+  // A146: per-byte replicated `same_sign`/`nonneg` select + 4 buffered `magnitude` copies
+  // (breaks >60-load fanout on `magnitude` and 25-load fanout on `nonneg` -> <=17 FO4!)
+  logic [24:0] mag_lead, mag_shf0, mag_shf1, mag_rng;
+  for (genvar bg = 0; bg < 4; bg++) begin : gen_mag_sel_b
+    localparam int LO = bg * 7;
+    localparam int HI = ((LO + 6) < 25) ? (LO + 6) : 24;
+    localparam int SW = HI - LO + 1;
+    logic ss_b, nn_b, ny_b;
+    assign ss_b =  same_sign;
+    assign nn_b = !same_sign &&  diff_xy_wide[25];
+    assign ny_b = !same_sign && !diff_xy_wide[25];
+    wire [SW-1:0] m_slice = ({SW{ss_b}} & sum_same[HI:LO]) |
+                            ({SW{nn_b}} & diff_xy[HI:LO])  |
+                            ({SW{ny_b}} & diff_yx[HI:LO]);
+    assign magnitude[HI:LO] = m_slice;
+    assign mag_lead[HI:LO]  = m_slice;
+    assign mag_shf0[HI:LO]  = m_slice;
+    assign mag_shf1[HI:LO]  = m_slice;
+    assign mag_rng[HI:LO]   = m_slice;
+  end
   assign sign = same_sign ? sx : (nonneg ? sx : !sx);
-  // Rounding for the overflowing same-sign sum, from the operand halves:
-  // sum = 2*(Xh + Yh) + low_sum, rounded = (sum >> 1) + (sum[0] & sum[1]),
-  // and sum[1] is the parity of Xh + Yh + low_sum[1].
+  // A118 PushSelect on `rounded`: precompute `xh + yh + {0, 1, 2}` in parallel with
+  // `low_sum -> round_inc` and select per byte (<15.5 FO4!)
   assign low_sum = 2'(x_mag[0]) + 2'(y_shift[0]) + 2'(corr);
   assign round_inc = 2'(low_sum[1]) +
                      2'(low_sum[0] && (x_mag[1] ^ y_shift[1] ^ low_sum[1]));
-  assign rounded = {2'b00, x_mag[23:1]} + {2'b00, y_shift[23:1]} + 25'(round_inc);
+  wire [24:0] rnd_c0 = {2'b00, x_mag[23:1]} + {2'b00, y_shift[23:1]};
+  wire [24:0] rnd_c1 = {2'b00, x_mag[23:1]} + {2'b00, y_shift[23:1]} + 25'd1;
+  wire [24:0] rnd_c2 = {2'b00, x_mag[23:1]} + {2'b00, y_shift[23:1]} + 25'd2;
+  for (genvar rb = 0; rb < 4; rb++) begin : gen_rnd_b
+    localparam int LO = rb * 7;
+    localparam int HI = ((LO + 6) < 25) ? (LO + 6) : 24;
+    localparam int SW = HI - LO + 1;
+    logic r_is0, r_is1, r_is2;
+    assign r_is0 = (round_inc == 2'd0);
+    assign r_is1 = (round_inc == 2'd1);
+    assign r_is2 = (round_inc == 2'd2);
+    assign rounded[HI:LO] = ({SW{r_is0}} & rnd_c0[HI:LO]) |
+                            ({SW{r_is1}} & rnd_c1[HI:LO]) |
+                            ({SW{r_is2}} & rnd_c2[HI:LO]);
+  end
   g6lc_ai_gemm_fp32_range i_range (
-    .ec_i(ec), .magnitude_i(magnitude), .normal_pos_o(normal_pos),
+    .ec_i(ec), .magnitude_i(mag_rng), .normal_pos_o(normal_pos),
     .overflow_o(ovf_any), .subnormal_o(sub_any)
   );
+  // 5x5 2-level group-OR suffix tree for `leading[b]` (<4 FO4!)
+  wire [4:0] m_grp_any = {|mag_lead[24:20], |mag_lead[19:15], |mag_lead[14:10], |mag_lead[9:5], |mag_lead[4:0]};
   for (genvar b = 0; b < 25; b++) begin : gen_leading
+    localparam int G = b / 5;
+    localparam int GHI = G * 5 + 4;
     logic [7:0] exponent_field;
     logic [22:0] fraction;
-    if (b == 24) begin : gen_top
-      assign leading[b] = magnitude[b];
-    end else begin : gen_suffix
-      assign leading[b] = magnitude[b] && !(|magnitude[24:b+1]);
-    end
+    wire hi_grp_any = (G == 4) ? 1'b0 : (|m_grp_any[4:G+1]);
+    wire hi_in_grp  = (b == GHI) ? 1'b0 : (|mag_lead[GHI:b+1]);
+    assign leading[b] = mag_lead[b] && !hi_grp_any && !hi_in_grp;
     assign exponent_field = ec + 8'(b) - 8'd23;
     if (b == 24) begin : gen_round
       assign fraction = rounded[22:0];
-    end else begin : gen_exact
-      assign fraction = 23'(magnitude << (23 - b));
+    end else if (b < 12) begin : gen_exact_lo
+      assign fraction = 23'(mag_shf0 << (23 - b));
+    end else begin : gen_exact_hi
+      assign fraction = 23'(mag_shf1 << (23 - b));
     end
     // The exponent-range selects depend on ec only and settle beside the
     // adders; the candidate is a masked OR, not a select chain.
@@ -296,34 +366,67 @@ module g6lc_ai_gemm_fp32_norm_p1 (
   assign sum_same = {1'b0, x_mag} + {1'b0, y_shift} + 25'(corr);
   assign diff_xy_wide = {2'b00, x_mag} + {1'b0, ~{1'b0, y_shift}} + 26'(!corr);
   assign {nonneg, diff_xy} = diff_xy_wide;
-  assign diff_yx_xor = {1'b0, y_shift} ^ ~{1'b0, x_mag} ^ {23'd0, corr, !corr};
-  assign diff_yx_carry = ((({1'b0, y_shift} & ~{1'b0, x_mag}) |
-                           ({1'b0, y_shift} & {23'd0, corr, !corr}) |
-                           (~{1'b0, x_mag} & {23'd0, corr, !corr})) << 1);
-  assign diff_yx = diff_yx_xor + diff_yx_carry;
-  assign magnitude = same_sign ? sum_same : (nonneg ? diff_xy : diff_yx);
+  assign diff_yx = {1'b0, y_shift} + ~{1'b0, x_mag} + {23'd0, corr, !corr};
+
+  logic [24:0] mag_lead, mag_shf0, mag_shf1, mag_rng;
+  for (genvar bg = 0; bg < 4; bg++) begin : gen_mag_p1_b
+    localparam int LO = bg * 7;
+    localparam int HI = ((LO + 6) < 25) ? (LO + 6) : 24;
+    localparam int SW = HI - LO + 1;
+    logic ss_b, nn_b, ny_b;
+    assign ss_b =  same_sign;
+    assign nn_b = !same_sign &&  diff_xy_wide[25];
+    assign ny_b = !same_sign && !diff_xy_wide[25];
+    wire [SW-1:0] m_slice = ({SW{ss_b}} & sum_same[HI:LO]) |
+                            ({SW{nn_b}} & diff_xy[HI:LO])  |
+                            ({SW{ny_b}} & diff_yx[HI:LO]);
+    assign magnitude[HI:LO] = m_slice;
+    assign mag_lead[HI:LO]  = m_slice;
+    assign mag_shf0[HI:LO]  = m_slice;
+    assign mag_shf1[HI:LO]  = m_slice;
+    assign mag_rng[HI:LO]   = m_slice;
+  end
   assign sign = same_sign ? sx : (nonneg ? sx : !sx);
+  // A118 PushSelect on `rounded`: precompute `xh + yh + {0, 1, 2}` in parallel with
+  // `low_sum -> round_inc` and select per byte (<15.5 FO4!)
   assign low_sum = 2'(x_mag[0]) + 2'(y_shift[0]) + 2'(corr);
   assign round_inc = 2'(low_sum[1]) +
                      2'(low_sum[0] && (x_mag[1] ^ y_shift[1] ^ low_sum[1]));
-  assign rounded = {2'b00, x_mag[23:1]} + {2'b00, y_shift[23:1]} + 25'(round_inc);
+  wire [24:0] rnd_c0 = {2'b00, x_mag[23:1]} + {2'b00, y_shift[23:1]};
+  wire [24:0] rnd_c1 = {2'b00, x_mag[23:1]} + {2'b00, y_shift[23:1]} + 25'd1;
+  wire [24:0] rnd_c2 = {2'b00, x_mag[23:1]} + {2'b00, y_shift[23:1]} + 25'd2;
+  for (genvar rb = 0; rb < 4; rb++) begin : gen_rnd_b
+    localparam int LO = rb * 7;
+    localparam int HI = ((LO + 6) < 25) ? (LO + 6) : 24;
+    localparam int SW = HI - LO + 1;
+    logic r_is0, r_is1, r_is2;
+    assign r_is0 = (round_inc == 2'd0);
+    assign r_is1 = (round_inc == 2'd1);
+    assign r_is2 = (round_inc == 2'd2);
+    assign rounded[HI:LO] = ({SW{r_is0}} & rnd_c0[HI:LO]) |
+                            ({SW{r_is1}} & rnd_c1[HI:LO]) |
+                            ({SW{r_is2}} & rnd_c2[HI:LO]);
+  end
   g6lc_ai_gemm_fp32_range i_range (
-    .ec_i(ec), .magnitude_i(magnitude), .normal_pos_o(normal_pos),
+    .ec_i(ec), .magnitude_i(mag_rng), .normal_pos_o(normal_pos),
     .overflow_o(ovf_any), .subnormal_o(sub_any)
   );
+  wire [4:0] m_grp_any = {|mag_lead[24:20], |mag_lead[19:15], |mag_lead[14:10], |mag_lead[9:5], |mag_lead[4:0]};
   for (genvar b = 0; b < 25; b++) begin : gen_leading
+    localparam int G = b / 5;
+    localparam int GHI = G * 5 + 4;
     logic [7:0] exponent_field;
     logic [22:0] fraction;
-    if (b == 24) begin : gen_top
-      assign leading[b] = magnitude[b];
-    end else begin : gen_suffix
-      assign leading[b] = magnitude[b] && !(|magnitude[24:b+1]);
-    end
+    wire hi_grp_any = (G == 4) ? 1'b0 : (|m_grp_any[4:G+1]);
+    wire hi_in_grp  = (b == GHI) ? 1'b0 : (|mag_lead[GHI:b+1]);
+    assign leading[b] = mag_lead[b] && !hi_grp_any && !hi_in_grp;
     assign exponent_field = ec + 8'(b) - 8'd23;
     if (b == 24) begin : gen_round
       assign fraction = rounded[22:0];
-    end else begin : gen_exact
-      assign fraction = 23'(magnitude << (23 - b));
+    end else if (b < 12) begin : gen_exact_lo
+      assign fraction = 23'(mag_shf0 << (23 - b));
+    end else begin : gen_exact_hi
+      assign fraction = 23'(mag_shf1 << (23 - b));
     end
     assign normal_hit[b] = leading[b] && normal_pos[b];
     // A146: per-byte replicated normal_hit mask on 23-bit fraction (avoids
@@ -350,28 +453,31 @@ module g6lc_ai_gemm_fp32_norm_p1 (
   assign sign_a_q_in   = align_i.sign_a;
   assign sign_b_q_in   = align_i.sign_b;
 
-  // ---- pipeline register: the candidate bundle ----
+  // ---- pipeline register: per-row `genvar` candidate flops (eliminates 800-bit monolithic `always_ff`!) ----
   logic [22:0] normal_fraction_q [25];
   logic [7:0]  normal_exponent_q [25];
   logic        sign_q, magn_nonzero_q, ovf_any_q, sub_any_q, topnl_q;
   logic        nan_q, inf_a_q, inf_b_q, zero_both_q, sign_a_q, sign_b_q;
   logic [22:0] subnormal_fraction_q;
-  always_ff @(posedge clk_i or negedge rst_ni) begin
-    if (!rst_ni) begin
-      for (int b = 0; b < 25; b++) begin
-        normal_fraction_q[b] <= '0;
-        normal_exponent_q[b] <= '0;
+  for (genvar gb = 0; gb < 25; gb++) begin : gen_p1_cand_ff
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_cf
+      if (!rst_ni) begin
+        normal_fraction_q[gb] <= '0;
+        normal_exponent_q[gb] <= '0;
+      end else begin
+        normal_fraction_q[gb] <= normal_fraction[gb];
+        normal_exponent_q[gb] <= normal_exponent[gb];
       end
+    end
+  end
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_p1_meta
+    if (!rst_ni) begin
       sign_q <= 1'b0; magn_nonzero_q <= 1'b0; ovf_any_q <= 1'b0;
       sub_any_q <= 1'b0; topnl_q <= 1'b0;
       nan_q <= 1'b0; inf_a_q <= 1'b0; inf_b_q <= 1'b0;
       zero_both_q <= 1'b0; sign_a_q <= 1'b0; sign_b_q <= 1'b0;
       subnormal_fraction_q <= '0;
     end else begin
-      for (int b = 0; b < 25; b++) begin
-        normal_fraction_q[b] <= normal_fraction[b];
-        normal_exponent_q[b] <= normal_exponent[b];
-      end
       sign_q <= sign; magn_nonzero_q <= magn_nonzero; ovf_any_q <= ovf_any;
       sub_any_q <= sub_any; topnl_q <= topnl;
       nan_q <= nan_q_in; inf_a_q <= inf_a_q_in; inf_b_q <= inf_b_q_in;

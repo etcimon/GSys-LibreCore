@@ -9,6 +9,7 @@
 // specific language governing permissions and limitations under the License.
 // Modified 2026 Etienne Cimon: opt-in Hyp8 snapshot console.
 
+`include "axi/assign.svh"
 `include "register_interface/assign.svh"
 `include "register_interface/typedef.svh"
 
@@ -345,7 +346,7 @@ module g6lc_peripherals #(
         );
     end else begin
         // Sim TB uses InclUART=0 + mock_uart. Keep mock_uart out of
-        // pragma translate_off so Verilator elaborates it (otherwise APB
+        // the simulation-only region so Verilator elaborates it (otherwise APB
         // UART is undriven and OpenSBI console polls hang — R3a RTL hang).
 `ifndef G6LC_SIM_SNAPSHOT
         assign irq_sources[0] = 1'b0;

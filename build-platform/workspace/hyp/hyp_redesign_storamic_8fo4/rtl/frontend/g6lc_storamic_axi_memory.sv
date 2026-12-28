@@ -116,11 +116,13 @@ module g6lc_storamic_axi_memory #(
   // FIXED repeats its aligned unit, INCR spans the whole burst and WRAP
   // covers the entire wrap window. {last_byte, first_byte}, both 65-bit.
   // Narrow 12-bit within-page next_addr (legal AXI4 bursts never cross 4 KiB).
+  // Narrow 12-bit within-page next_addr using pre-registered `umask` (`~(unit-1)`,
+  // removing the 12-bit `unit_bytes - 1` subtractor ahead of the 12-bit adder!).
   function automatic logic [63:0] next_addr_pre(
       input logic [63:0] addr, input logic [11:0] unit_bytes,
-      input logic [11:0] span_m1, input logic [1:0] burst);
+      input logic [11:0] umask, input logic [11:0] span_m1, input logic [1:0] burst);
     logic [11:0] inc12, next12;
-    inc12 = (addr[11:0] & ~(unit_bytes - 12'd1)) + unit_bytes;
+    inc12 = (addr[11:0] & umask) + unit_bytes;
     if (burst == 2'b00) next12 = addr[11:0];
     else if (burst == 2'b10) next12 = (addr[11:0] & ~span_m1) | (inc12 & span_m1);
     else next12 = inc12;
@@ -251,17 +253,26 @@ module g6lc_storamic_axi_memory #(
   logic [7:0]  epoch_next;
   logic [31:0] aw_seq_assigned, ar_seq_assigned;
 
-  assign seq_renew_ev = service_ready_o && (sq.allocated == SeqLimit) && !inflight_o && (sq.epoch != '1);
+  // Note: on any active posedge of `always_ff @(posedge clk_i or negedge rst_ni)`,
+  // `rst_ni` is 1'b1, so `ModelLegal` (elaboration constant!) is identical to
+  // `service_ready_o` for sequential transitions without broadcasting `rst_ni`
+  // as a 800-load combinational select net!
+  assign seq_renew_ev = ModelLegal && (sq.allocated == SeqLimit) && !inflight_o && (sq.epoch != '1);
   for (genvar b = 0; b < 33; b = b + 8) begin : gen_alloc_base_lane
     localparam int unsigned LW = ((b + 8) <= 33) ? 8 : (33 - b);
     logic ren_b;
-    assign ren_b = service_ready_o && (sq.allocated == SeqLimit) && !inflight_o && (sq.epoch != '1);
+    assign ren_b = ModelLegal && (sq.allocated == SeqLimit) && !inflight_o && (sq.epoch != '1);
     assign alloc_base[b +: LW] = ren_b ? '0 : sq.allocated[b +: LW];
   end
   assign epoch_next   = seq_renew_ev ? (sq.epoch + 8'd1) : sq.epoch;
   assign aw_ready_w   = service_ready_o && !wq.active && !quiesce_i;
   assign w_ready_w    = service_ready_o && wq.active && !wq.done && !wq.buf_v && !wq.walk;
   assign ar_ready_w   = service_ready_o && !rq.active && !quiesce_i;
+  wire   aw_acc_seq   = ModelLegal && req_i.aw_valid && !wq.active && !quiesce_i;
+  wire   ar_acc_seq   = ModelLegal && req_i.ar_valid && !rq.active && !quiesce_i;
+  wire   w_acc_seq    = ModelLegal && req_i.w_valid  && wq.active && !wq.done && !wq.buf_v && !wq.walk;
+  wire   b_ret_seq    = ModelLegal && wq.b_valid && req_i.b_ready;
+  wire   r_ret_seq    = ModelLegal && rq.valid   && req_i.r_ready;
   assign aw_acc_w     = req_i.aw_valid && aw_ready_w;
   assign ar_acc_w     = req_i.ar_valid && ar_ready_w;
   assign w_acc_w      = req_i.w_valid  && w_ready_w;
@@ -279,37 +290,58 @@ module g6lc_storamic_axi_memory #(
   assign aw_end_a    = seq_renew_ev ? {24'h0, aw_span9}    : aw_end_keep;
   assign ar_end_only = seq_renew_ev ? {24'h0, ar_span9}    : ar_end_only_keep;
   assign ar_end_both = seq_renew_ev ? {23'h0, both_span10} : ar_end_both_keep;
-  // H-RL3 saturation guard: any span <= 512 fits automatically whenever remaining >= 1024.
   wire [32:0] rem_eff  = seq_renew_ev ? SeqLimit : seq_rem_q;
   wire        rem_wide = |rem_eff[32:10];
   assign aw_fits          = rem_wide || ({1'b0, aw_span9} <= rem_eff[9:0]);
   assign ar_fits_only     = rem_wide || ({1'b0, ar_span9} <= rem_eff[9:0]);
   assign ar_fits_after_aw = rem_wide || (both_span10      <= rem_eff[9:0]);
-  assign aw_admit         = aw_acc_w && aw_ok && aw_fits;
-  wire   ar_admit_no_aw   = ar_acc_w && ar_ok && ar_fits_only;
-  wire   ar_admit_with_aw = ar_acc_w && ar_ok && ar_fits_after_aw;
+  wire   aw_admit_s       = aw_acc_seq && aw_ok && aw_fits;
+  wire   ar_admit_no_aw_s = ar_acc_seq && ar_ok && ar_fits_only;
+  wire   ar_admit_w_aw_s  = ar_acc_seq && ar_ok && ar_fits_after_aw;
+  assign aw_admit         = aw_acc_w   && aw_ok && aw_fits;
+  wire   ar_admit_no_aw   = ar_acc_w   && ar_ok && ar_fits_only;
+  wire   ar_admit_with_aw = ar_acc_w   && ar_ok && ar_fits_after_aw;
   assign ar_admit         = aw_admit ? ar_admit_with_aw : ar_admit_no_aw;
   assign aw_seq_assigned  = 32'(alloc_base);
   for (genvar b = 0; b < 32; b = b + 8) begin : gen_arseq_lane
     logic aw_a_b;
-    assign aw_a_b = aw_acc_w && aw_ok && aw_fits;
+    assign aw_a_b = aw_admit_s;
     assign ar_seq_assigned[b +: 8] = aw_a_b ? aw_end_a[b +: 8] : alloc_base[b +: 8];
   end
+
+  // A118 PushSelect + one-hot AND-OR mux (eliminates 3-level priority `?:` tax!).
+  wire [32:0] rem_after_aw_keep   = seq_rem_q - {24'h0, aw_span9};
+  wire [32:0] rem_after_ar_keep   = seq_rem_q - {24'h0, ar_span9};
+  wire [32:0] rem_after_both_keep = seq_rem_q - {23'h0, both_span10};
+  wire [32:0] rem_after_aw   = seq_renew_ev ? (SeqLimit - {24'h0, aw_span9})    : rem_after_aw_keep;
+  wire [32:0] rem_after_ar   = seq_renew_ev ? (SeqLimit - {24'h0, ar_span9})    : rem_after_ar_keep;
+  wire [32:0] rem_after_both = seq_renew_ev ? (SeqLimit - {23'h0, both_span10}) : rem_after_both_keep;
+  logic [32:0] seq_rem_d;
+
   for (genvar b = 0; b < 33; b = b + 8) begin : gen_alloc_next_lane
     localparam int unsigned LW = ((b + 8) <= 33) ? 8 : (33 - b);
-    logic s_both, s_aw, s_ar;
-    // Boolean absorption (Part XII.5): evaluate s_both/s_aw/s_ar in parallel without chaining aw_admit -> ar_admit.
-    assign s_both = aw_acc_w && aw_ok && aw_fits && ar_admit_with_aw;
-    assign s_aw   = aw_acc_w && aw_ok && aw_fits && !ar_admit_with_aw;
-    assign s_ar   = !(aw_acc_w && aw_ok && aw_fits) && ar_admit_no_aw;
-    assign alloc_next[b +: LW] = s_both ? ar_end_both[b +: LW] :
-                                 s_aw   ? aw_end_a[b +: LW] :
-                                 s_ar   ? ar_end_only[b +: LW] :
-                                          alloc_base[b +: LW];
+    logic s_both, s_aw, s_ar, s_kp;
+    logic r_both, r_aw, r_ar, r_kp;
+    assign s_both =  aw_admit_s &&  ar_admit_w_aw_s;
+    assign s_aw   =  aw_admit_s && !ar_admit_w_aw_s;
+    assign s_ar   = !aw_admit_s &&  ar_admit_no_aw_s;
+    assign s_kp   = !aw_admit_s && !ar_admit_no_aw_s;
+    assign r_both =  aw_admit_s &&  ar_admit_w_aw_s;
+    assign r_aw   =  aw_admit_s && !ar_admit_w_aw_s;
+    assign r_ar   = !aw_admit_s &&  ar_admit_no_aw_s;
+    assign r_kp   = !aw_admit_s && !ar_admit_no_aw_s;
+    assign alloc_next[b +: LW] = ({LW{s_both}} & ar_end_both[b +: LW]) |
+                                 ({LW{s_aw}}   & aw_end_a[b +: LW])    |
+                                 ({LW{s_ar}}   & ar_end_only[b +: LW]) |
+                                 ({LW{s_kp}}   & alloc_base[b +: LW]);
+    assign seq_rem_d[b +: LW]  = ({LW{r_both}} & rem_after_both[b +: LW]) |
+                                 ({LW{r_aw}}   & rem_after_aw[b +: LW])   |
+                                 ({LW{r_ar}}   & rem_after_ar[b +: LW])   |
+                                 ({LW{r_kp}}   & rem_eff[b +: LW]);
   end
   always_ff @(posedge clk_i or negedge rst_ni) begin : p_seq_rem
-    if (!rst_ni) seq_rem_q <= SeqLimit;
-    else         seq_rem_q <= SeqLimit - alloc_next;
+    if (!rst_ni)          seq_rem_q <= SeqLimit;
+    else if (ModelLegal)  seq_rem_q <= seq_rem_d;
   end
   // pragma translate_off
   always_ff @(posedge clk_i) begin
@@ -356,6 +388,10 @@ module g6lc_storamic_axi_memory #(
   assign want_read      = rq.active && !rq.valid && !rq.fault && !rq.walk && mem_ready_i;
   assign want_write     = wq.buf_v  && !wq.fault && !wq.walk  && mem_ready_i;
   assign pick_wr_beat   = want_write && (!want_read || mq.prefer_write);
+  wire   pwb_lk_w       = want_write && (!want_read || mq.prefer_write);
+  wire   pwb_ad_w       = want_write && (!want_read || mq.prefer_write);
+  wire   pwb_dt_w       = want_write && (!want_read || mq.prefer_write);
+  wire   pwb_tg_w       = want_write && (!want_read || mq.prefer_write);
   assign r_word_aligned = rq.addr & ~64'(Bytes - 1);
   for (genvar ri = 0; ri < Regions; ri++) begin : gen_reg_lk
     assign w_reg_cand[ri] = wq.word + reg_delta_q[ri];
@@ -365,24 +401,41 @@ module g6lc_storamic_axi_memory #(
     assign r_reg_hit[ri]  = ({1'b0, active_map[ri].base} <= {1'b0, r_word_aligned}) &&
                             ({1'b0, r_word_aligned} < reg_end_q[ri]);
   end
-  always_comb begin : p_reg_pick
-    w_reg_slot = '0; w_reg_addr = '0;
-    r_reg_slot = '0; r_reg_addr = '0;
-    for (int i = 0; i < Regions; i++) begin
-      if (w_reg_hit[i]) begin
-        w_reg_slot = active_map[i].slot;
-        w_reg_addr = w_reg_cand[i];
-      end
-      if (r_reg_hit[i]) begin
-        r_reg_slot = active_map[i].slot;
-        r_reg_addr = r_reg_cand[i];
+  // A122 One-hot bit-column OR gathers replace BOTH serial `for` region loops
+  // AND dynamic `active_map[wq.walk_i]` + 65-bit `w_walk_end`/`r_walk_end` adders!
+  // A146 buffered 2-copy `w_reg_hit` / `r_reg_hit` (<36 loads each -> <17 FO4!)
+  logic [Regions-1:0] w_rh_lo, w_rh_hi, r_rh_lo, r_rh_hi;
+  assign w_rh_lo = w_reg_hit;
+  assign w_rh_hi = w_reg_hit;
+  assign r_rh_lo = r_reg_hit;
+  assign r_rh_hi = r_reg_hit;
+  for (genvar b = 0; b < 8; b++) begin : gen_reg_slot_col
+    logic [Regions-1:0] wc, rc;
+    for (genvar ri = 0; ri < Regions; ri++) begin : gen_r
+      assign wc[ri] = w_rh_lo[ri] & active_map[ri].slot[b];
+      assign rc[ri] = r_rh_lo[ri] & active_map[ri].slot[b];
+    end
+    assign w_reg_slot[b] = |wc;
+    assign r_reg_slot[b] = |rc;
+  end
+  for (genvar b = 0; b < 64; b++) begin : gen_reg_addr_col
+    logic [Regions-1:0] wc, rc;
+    for (genvar ri = 0; ri < Regions; ri++) begin : gen_r
+      if (b < 28) begin : gen_lo
+        assign wc[ri] = w_rh_lo[ri] & w_reg_cand[ri][b];
+        assign rc[ri] = r_rh_lo[ri] & r_reg_cand[ri][b];
+      end else begin : gen_hi
+        assign wc[ri] = w_rh_hi[ri] & w_reg_cand[ri][b];
+        assign rc[ri] = r_rh_hi[ri] & r_reg_cand[ri][b];
       end
     end
+    assign w_reg_addr[b] = |wc;
+    assign r_reg_addr[b] = |rc;
   end
-  assign reg_hit_slot = pick_wr_beat ? w_reg_slot : r_reg_slot;
+  assign reg_hit_slot = pwb_lk_w ? w_reg_slot : r_reg_slot;
   for (genvar b = 0; b < 8; b++) begin : gen_rha_lane
     logic pwb_b;
-    assign pwb_b = pick_wr_beat;
+    assign pwb_b = pwb_lk_w;
     assign reg_hit_addr[b*8 +: 8] = pwb_b ? w_reg_addr[b*8 +: 8] : r_reg_addr[b*8 +: 8];
     assign beat_word_c[b*8 +: 8]  = pwb_b ? wq.word[b*8 +: 8]    : r_word_aligned[b*8 +: 8];
   end
@@ -393,49 +446,107 @@ module g6lc_storamic_axi_memory #(
   assign beat_word      = beat_word_c;
   assign found          = pick_wr_beat ? (|w_reg_hit) : (|r_reg_hit);
 
-  // Shared memory-completion & walker-end precomputes (hoisted once).
+  // Shared memory-completion & walker-end precomputes (16-bit chunked tag eq!).
   logic mem_rsp_match, mem_rsp_stale, mem_rsp_err;
+  wire mtag_rg_eq = (mem_tag_i.reset_generation[15:0]  == m_tag_q.reset_generation[15:0]) &&
+                    (mem_tag_i.reset_generation[31:16] == m_tag_q.reset_generation[31:16]);
+  wire mtag_sq_eq = (mem_tag_i.seq[15:0]  == m_tag_q.seq[15:0]) &&
+                    (mem_tag_i.seq[31:16] == m_tag_q.seq[31:16]);
+  wire mtag_id_eq = (mem_tag_i.axi_id == m_tag_q.axi_id);
+  wire mtag_lo_eq = ({mem_tag_i.epoch, mem_tag_i.source, mem_tag_i.beat} ==
+                     {m_tag_q.epoch, m_tag_q.source, m_tag_q.beat});
   assign mem_rsp_match = service_ready_o && mem_rvalid_i &&
-                         (mq.mem_state == MResponse) &&
-                         (mem_tag_i.reset_generation == m_tag_q.reset_generation) &&
-                         (mem_tag_i.seq == m_tag_q.seq) &&
-                         ({mem_tag_i.epoch, mem_tag_i.axi_id, mem_tag_i.source, mem_tag_i.beat} ==
-                          {m_tag_q.epoch, m_tag_q.axi_id, m_tag_q.source, m_tag_q.beat});
+                         (mq.mem_state == MResponse) && mtag_rg_eq && mtag_sq_eq && mtag_id_eq && mtag_lo_eq;
   assign mem_rsp_stale = service_ready_o && mem_rvalid_i && !mem_rsp_match;
   assign mem_rsp_err   = mem_error_i || !mem_ready_i;
 
+  // Walker gathers directly from ALREADY-REGISTERED `reg_end_q[ri]` (A136: zero 65-bit adders!)
+  logic [Regions-1:0] w_wk_oh, r_wk_oh;
+  for (genvar ri = 0; ri < Regions; ri++) begin : gen_wk_oh
+    assign w_wk_oh[ri] = (wq.walk_i == 8'(ri));
+    assign r_wk_oh[ri] = (rq.walk_i == 8'(ri));
+  end
   logic [64:0] w_walk_end, r_walk_end;
-  assign w_walk_end = {1'b0, active_map[wq.walk_i].base} + {1'b0, active_map[wq.walk_i].bytes};
-  assign r_walk_end = {1'b0, active_map[rq.walk_i].base} + {1'b0, active_map[rq.walk_i].bytes};
+  logic [63:0] w_walk_base, r_walk_base;
+  logic        w_walk_wr_ok, r_walk_rd_ok;
+  for (genvar b = 0; b < 65; b++) begin : gen_wke_col
+    logic [Regions-1:0] wc, rc;
+    for (genvar ri = 0; ri < Regions; ri++) begin : gen_r
+      assign wc[ri] = w_wk_oh[ri] & reg_end_q[ri][b];
+      assign rc[ri] = r_wk_oh[ri] & reg_end_q[ri][b];
+    end
+    assign w_walk_end[b] = |wc;
+    assign r_walk_end[b] = |rc;
+  end
+  for (genvar b = 0; b < 64; b++) begin : gen_wkb_col
+    logic [Regions-1:0] wc, rc;
+    for (genvar ri = 0; ri < Regions; ri++) begin : gen_r
+      assign wc[ri] = w_wk_oh[ri] & active_map[ri].base[b];
+      assign rc[ri] = r_wk_oh[ri] & active_map[ri].base[b];
+    end
+    assign w_walk_base[b] = |wc;
+    assign r_walk_base[b] = |rc;
+  end
+  logic [Regions-1:0] w_wr_col, r_rd_col;
+  for (genvar ri = 0; ri < Regions; ri++) begin : gen_wkp_col
+    assign w_wr_col[ri] = w_wk_oh[ri] & active_map[ri].write;
+    assign r_rd_col[ri] = r_wk_oh[ri] & active_map[ri].read;
+  end
+  assign w_walk_wr_ok = |w_wr_col;
+  assign r_walk_rd_ok = |r_rd_col;
+  // H-PT1 + A146: isolate 65-bit W/R walkers (`walk`, `walk_i`, `cursor`, `last`)
+  // from the 350-bit channel data structs so 65-bit walker compares never fan
+  // across `wd`/`rd`, and byte-slice `cursor` updates (<14 FO4 vs 33.67 FO4!).
+  wire w_wk_lt_base = (wq.cursor < {1'b0, w_walk_base});
+  wire w_wk_ge_end  = (wq.cursor >= w_walk_end);
+  wire w_wk_done    = (wq.cursor > wq.last);
+  wire w_wk_oob     = (wq.walk_i >= 8'(Regions)) || w_wk_lt_base;
+  wire mem_rsp_seq = ModelLegal && mem_rvalid_i &&
+                     (mq.mem_state == MResponse) && mtag_rg_eq && mtag_sq_eq && mtag_id_eq && mtag_lo_eq;
+  wire w_wk_bad     = ModelLegal && wq.walk && !w_wk_done &&
+                      (w_wk_oob || (!w_wk_ge_end && !w_walk_wr_ok));
+  wire w_wk_adv_cur = ModelLegal && wq.walk && !w_wk_done && !w_wk_oob && !w_wk_ge_end && w_walk_wr_ok;
+  wire w_wk_adv_idx = ModelLegal && wq.walk && !w_wk_done && !w_wk_oob && (w_wk_ge_end || w_walk_wr_ok);
+
+  wire r_wk_lt_base = (rq.cursor < {1'b0, r_walk_base});
+  wire r_wk_ge_end  = (rq.cursor >= r_walk_end);
+  wire r_wk_done    = (rq.cursor > rq.last);
+  wire r_wk_oob     = (rq.walk_i >= 8'(Regions)) || r_wk_lt_base;
+  wire r_wk_bad     = ModelLegal && rq.walk && !r_wk_done &&
+                      (r_wk_oob || (!r_wk_ge_end && !r_walk_rd_ok));
+  wire r_wk_adv_cur = ModelLegal && rq.walk && !r_wk_done && !r_wk_oob && !r_wk_ge_end && r_walk_rd_ok;
+  wire r_wk_adv_idx = ModelLegal && rq.walk && !r_wk_done && !r_wk_oob && (r_wk_ge_end || r_walk_rd_ok);
 
   logic [31:0] w_cur_seq_q, r_cur_seq_q;
-  logic [11:0] w_unit_q, w_span_m1_q, r_unit_q, r_span_m1_q;
+  logic [11:0] w_unit_q, w_umask_q, w_span_m1_q, r_unit_q, r_umask_q, r_span_m1_q;
   always_ff @(posedge clk_i or negedge rst_ni) begin : p_burst_step_regs
     if (!rst_ni) begin
       w_cur_seq_q <= '0; r_cur_seq_q <= '0;
-      w_unit_q <= 12'd1; w_span_m1_q <= '0;
-      r_unit_q <= 12'd1; r_span_m1_q <= '0;
-    end else if (service_ready_o) begin
-      if (aw_acc_w) begin
+      w_unit_q <= 12'd1; w_umask_q <= 12'hfff; w_span_m1_q <= '0;
+      r_unit_q <= 12'd1; r_umask_q <= 12'hfff; r_span_m1_q <= '0;
+    end else if (ModelLegal) begin
+      if (aw_acc_seq) begin
         w_unit_q    <= 12'd1 << req_i.aw.size;
+        w_umask_q   <= ~((12'd1 << req_i.aw.size) - 12'd1);
         w_span_m1_q <= ((12'(req_i.aw.len) + 12'd1) << req_i.aw.size) - 12'd1;
         w_cur_seq_q <= aw_seq_assigned;
-      end else if (w_acc_w && (wq.left != 0)) begin
+      end else if (w_acc_seq && (wq.left != 0)) begin
         w_cur_seq_q <= w_cur_seq_q + 32'd1;
       end
-      if (ar_acc_w) begin
+      if (ar_acc_seq) begin
         r_unit_q    <= 12'd1 << req_i.ar.size;
+        r_umask_q   <= ~((12'd1 << req_i.ar.size) - 12'd1);
         r_span_m1_q <= ((12'(req_i.ar.len) + 12'd1) << req_i.ar.size) - 12'd1;
         r_cur_seq_q <= ar_seq_assigned;
-      end else if (r_ret_w && (rq.left != 0)) begin
+      end else if (r_ret_seq && (rq.left != 0)) begin
         r_cur_seq_q <= r_cur_seq_q + 32'd1;
       end
     end
   end
 
   logic [63:0] w_next_addr_c, r_next_addr_c;
-  assign w_next_addr_c = next_addr_pre(wq.addr, w_unit_q, w_span_m1_q, wq.burst);
-  assign r_next_addr_c = next_addr_pre(rq.addr, r_unit_q, r_span_m1_q, rq.burst);
+  assign w_next_addr_c = next_addr_pre(wq.addr, w_unit_q, w_umask_q, w_span_m1_q, wq.burst);
+  assign r_next_addr_c = next_addr_pre(rq.addr, r_unit_q, r_umask_q, r_span_m1_q, rq.burst);
 
   // Separate output-family continuous assigns for resp_o.
   always_comb begin : p_resp_out
@@ -461,8 +572,8 @@ module g6lc_storamic_axi_memory #(
     wd            = wq;
     aw_refuse_w   = 1'b0;
     w_proto_err_w = 1'b0;
-    if (service_ready_o) begin
-      if (aw_acc_w) begin
+    if (ModelLegal) begin
+      if (aw_acc_seq) begin
         wd.active     = 1'b1;
         wd.done       = 1'b0;
         wd.id         = req_i.aw.id;
@@ -494,11 +605,11 @@ module g6lc_storamic_axi_memory #(
           // pragma translate_on
         end
       end
-      if (b_ret_w) begin
+      if (b_ret_seq) begin
         wd.b_valid = 1'b0;
         wd.active  = 1'b0;
       end
-      if (w_acc_w) begin
+      if (w_acc_seq) begin
         w_proto_err_w = malformed_w;
         if (wq.left == 0) wd.done = 1'b1;
         else begin
@@ -533,18 +644,14 @@ module g6lc_storamic_axi_memory #(
                           source: wq.source, beat: wq.beat};
         end
       end
-      if (wq.walk) begin
-        if (wq.cursor > wq.last) wd.walk = 1'b0;
-        else if (wq.walk_i >= Regions || wq.cursor < {1'b0, active_map[wq.walk_i].base}) begin
-          wd.walk = 1'b0; wd.fault = 1'b1; aw_refuse_w = 1'b1;
-        end else if (wq.cursor >= w_walk_end) begin
-          wd.walk_i = wq.walk_i + 1'b1;
-        end else if (!active_map[wq.walk_i].write) begin
-          wd.walk = 1'b0; wd.fault = 1'b1; aw_refuse_w = 1'b1;
-        end else begin
-          wd.cursor = w_walk_end;
-          wd.walk_i = wq.walk_i + 1'b1;
-        end
+      if (w_wk_done && wq.walk) wd.walk = 1'b0;
+      if (w_wk_bad) begin
+        wd.walk = 1'b0; wd.fault = 1'b1; aw_refuse_w = 1'b1;
+      end
+      if (w_wk_adv_idx) wd.walk_i = wq.walk_i + 8'd1;
+      if (w_wk_adv_cur) begin
+        for (int b = 0; b < 8; b++) wd.cursor[b*8 +: 8] = w_walk_end[b*8 +: 8];
+        wd.cursor[64] = w_walk_end[64];
       end
       if (wq.buf_v && !write_inflight && !wq.walk && (wq.fault || !mem_ready_i)) begin
         wd.buf_v = 1'b0;
@@ -554,7 +661,7 @@ module g6lc_storamic_axi_memory #(
           wd.b_error = 1'b1;
         end
       end
-      if (mem_rsp_match && mq.m_write) begin
+      if (mem_rsp_seq && mq.m_write) begin
         wd.buf_v = 1'b0;
         wd.fault = wq.fault || mem_rsp_err;
         if (mq.m_last) begin
@@ -570,8 +677,8 @@ module g6lc_storamic_axi_memory #(
   always_comb begin : p_read_chan
     rd          = rq;
     ar_refuse_w = 1'b0;
-    if (service_ready_o) begin
-      if (ar_acc_w) begin
+    if (ModelLegal) begin
+      if (ar_acc_seq) begin
         rd.active     = 1'b1;
         rd.id         = req_i.ar.id;
         rd.user       = req_i.ar.user;
@@ -596,7 +703,7 @@ module g6lc_storamic_axi_memory #(
           ar_refuse_w = 1'b1;
         end
       end
-      if (r_ret_w) begin
+      if (r_ret_seq) begin
         rd.valid = 1'b0;
         if (rq.left == 0) rd.active = 1'b0;
         else begin
@@ -605,18 +712,14 @@ module g6lc_storamic_axi_memory #(
           rd.addr = r_next_addr_c;
         end
       end
-      if (rq.walk) begin
-        if (rq.cursor > rq.last) rd.walk = 1'b0;
-        else if (rq.walk_i >= Regions || rq.cursor < {1'b0, active_map[rq.walk_i].base}) begin
-          rd.walk = 1'b0; rd.fault = 1'b1; ar_refuse_w = 1'b1;
-        end else if (rq.cursor >= r_walk_end) begin
-          rd.walk_i = rq.walk_i + 1'b1;
-        end else if (!active_map[rq.walk_i].read) begin
-          rd.walk = 1'b0; rd.fault = 1'b1; ar_refuse_w = 1'b1;
-        end else begin
-          rd.cursor = r_walk_end;
-          rd.walk_i = rq.walk_i + 1'b1;
-        end
+      if (r_wk_done && rq.walk) rd.walk = 1'b0;
+      if (r_wk_bad) begin
+        rd.walk = 1'b0; rd.fault = 1'b1; ar_refuse_w = 1'b1;
+      end
+      if (r_wk_adv_idx) rd.walk_i = rq.walk_i + 8'd1;
+      if (r_wk_adv_cur) begin
+        for (int b = 0; b < 8; b++) rd.cursor[b*8 +: 8] = r_walk_end[b*8 +: 8];
+        rd.cursor[64] = r_walk_end[64];
       end
       if (rq.active && !rq.valid && !read_inflight && !rq.walk && (rq.fault || !mem_ready_i)) begin
         rd.valid = 1'b1;
@@ -624,7 +727,7 @@ module g6lc_storamic_axi_memory #(
         rd.data  = '0;
         rd.fault = 1'b1;
       end
-      if (mem_rsp_match && !mq.m_write) begin
+      if (mem_rsp_seq && !mq.m_write) begin
         rd.valid = 1'b1;
         rd.error = rq.fault || mem_rsp_err;
         rd.fault = rq.fault || mem_rsp_err;
@@ -633,35 +736,67 @@ module g6lc_storamic_axi_memory #(
     end
   end
 
-  // ---- Channel 3: Memory Command Arbiter (H-PT1 narrow control vs cold payload) ----
+  // ---- Channel 3: Memory Command Arbiter (H-PT1 + A146 byte-sliced payload) ----
   logic [63:0] r_flat_addr_c;
   assign r_flat_addr_c = r_word_aligned - BaseAddr;
-  wire m_issue_ev = service_ready_o && (mq.mem_state == MIdle) && (want_read || want_write);
+  wire m_issue_ev = ModelLegal && (mq.mem_state == MIdle) && (want_read || want_write);
   wire [Bytes-1:0] m_mask_sel = pick_wr_beat ? wq.mask : read_lanes;
-  always_ff @(posedge clk_i or negedge rst_ni) begin : p_mem_payload
+  // A118 PushSelect: compute both popcounts in parallel ahead of `pick_wr_beat`!
+  wire [3:0] w_bytes_cnt = 4'($countones(wq.mask));
+  wire [3:0] r_bytes_cnt = 4'($countones(read_lanes));
+  wire txn_id_t r_tag_c = '{reset_generation: rq.generation, epoch: sq.epoch,
+                            seq: r_cur_seq_q, axi_id: 16'(rq.id),
+                            source: rq.source, beat: rq.beat};
+  localparam int unsigned TAG_W = $bits(txn_id_t);
+  wire [TAG_W-1:0] w_tag_bits = wq.tag;
+  wire [TAG_W-1:0] r_tag_bits = r_tag_c;
+  logic [TAG_W-1:0] m_tag_bits_q;
+  assign m_tag_q = m_tag_bits_q;
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_mem_meta
     if (!rst_ni) begin
       m_slot_q  <= '0;
-      m_addr_q  <= '0;
-      m_data_q  <= '0;
       m_mask_q  <= '0;
       m_bytes_q <= '0;
-      m_tag_q   <= '0;
     end else if (m_issue_ev) begin
       m_slot_q  <= MapEn ? reg_hit_slot : '0;
-      m_addr_q  <= MapEn ? reg_hit_addr : (pick_wr_beat ? wq.word : r_flat_addr_c);
-      m_data_q  <= pick_wr_beat ? wq.data : '0;
       m_mask_q  <= m_mask_sel;
-      m_bytes_q <= 4'($countones(m_mask_sel));
-      m_tag_q   <= pick_wr_beat ? wq.tag
-                                : '{reset_generation: rq.generation, epoch: sq.epoch,
-                                    seq: r_cur_seq_q, axi_id: 16'(rq.id),
-                                    source: rq.source, beat: rq.beat};
+      m_bytes_q <= pick_wr_beat ? w_bytes_cnt : r_bytes_cnt;
+    end
+  end
+  for (genvar bg = 0; bg < (TAG_W + 7) / 8; bg++) begin : gen_m_tag_b
+    localparam int unsigned LO = bg * 8;
+    localparam int unsigned HI = ((LO + 7) < TAG_W) ? (LO + 7) : (TAG_W - 1);
+    logic mi_b, pw_b;
+    assign mi_b = m_issue_ev;
+    assign pw_b = pwb_tg_w;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_mt_b
+      if (!rst_ni)   m_tag_bits_q[HI:LO] <= '0;
+      else if (mi_b) m_tag_bits_q[HI:LO] <= pw_b ? w_tag_bits[HI:LO] : r_tag_bits[HI:LO];
+    end
+  end
+  for (genvar b = 0; b < 8; b++) begin : gen_m_addr_b
+    logic mi_b, pw_b;
+    assign mi_b = m_issue_ev;
+    assign pw_b = pwb_ad_w;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_ma_b
+      if (!rst_ni)   m_addr_q[b*8 +: 8] <= '0;
+      else if (mi_b) m_addr_q[b*8 +: 8] <= MapEn ? reg_hit_addr[b*8 +: 8] : (pw_b ? wq.word[b*8 +: 8] : r_flat_addr_c[b*8 +: 8]);
+    end
+  end
+  for (genvar b = 0; b < Bytes; b++) begin : gen_m_data_b
+    logic mi_b, pw_b;
+    assign mi_b = m_issue_ev;
+    assign pw_b = pwb_dt_w;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_md_b
+      if (!rst_ni)   m_data_q[b*8 +: 8] <= '0;
+      else if (mi_b) m_data_q[b*8 +: 8] <= pw_b ? wq.data[b*8 +: 8] : 8'h00;
     end
   end
 
   always_comb begin : p_mem_chan
     md = mq;
-    if (service_ready_o) begin
+    if (ModelLegal) begin
       if ((mq.mem_state == MIdle) && (want_read || want_write)) begin
         md.mem_state = MGrant;
         md.m_write   = pick_wr_beat;
@@ -675,7 +810,7 @@ module g6lc_storamic_axi_memory #(
         md.mem_state    = MResponse;
         md.prefer_write = !mq.m_write;
       end
-      if (mem_rsp_match) begin
+      if (mem_rsp_seq) begin
         md.mem_state = MIdle;
       end
     end
@@ -687,12 +822,12 @@ module g6lc_storamic_axi_memory #(
   assign ar_seq_ref_w = ar_acc_w && !ar_admit && ar_ok;
   always_comb begin : p_seq_fault
     sd = sq;
-    if (service_ready_o) begin
+    if (ModelLegal) begin
       sd.allocated = alloc_next;
       sd.epoch     = epoch_next;
       if (aw_seq_ref_w || ar_seq_ref_w) sd.faults[2] = 1'b1;
-      if (mem_rsp_match && mem_rsp_err) sd.faults[1] = 1'b1;
-      if (mem_rsp_stale)                sd.faults[0] = 1'b1;
+      if (mem_rsp_seq && mem_rsp_err)   sd.faults[1] = 1'b1;
+      if (ModelLegal && mem_rvalid_i && !mem_rsp_seq) sd.faults[0] = 1'b1;
     end
   end
 

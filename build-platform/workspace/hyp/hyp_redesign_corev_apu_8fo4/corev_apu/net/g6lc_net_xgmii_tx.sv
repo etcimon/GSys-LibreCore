@@ -104,12 +104,15 @@ module g6lc_net_xgmii_tx #(
   assign dic_lut[2] = (dic_q >= 2'd2) ? (dic_q - 2'd2) : (dic_q + 2'd2);
   assign dic_lut[3] = (dic_q == 2'd0) ? 2'd3 : (dic_q - 2'd1);
 
-  // ---- Stage 0 (Plan): 8-bit parallel EOF window off registered pack_rd_ptr_q ----
+  // ---- Stage 0 (Plan): 8-bit parallel EOF window off low-fanout pointer copies ----
+  logic [4:0] rd_ptr_lo, rd_ptr_hi;
+  assign rd_ptr_lo = pack_rd_ptr_q;
+  assign rd_ptr_hi = pack_rd_ptr_q;
   wire [7:0] eof_win = {
-    pack_eof_mem[pack_rd_ptr_q + 5'd7], pack_eof_mem[pack_rd_ptr_q + 5'd6],
-    pack_eof_mem[pack_rd_ptr_q + 5'd5], pack_eof_mem[pack_rd_ptr_q + 5'd4],
-    pack_eof_mem[pack_rd_ptr_q + 5'd3], pack_eof_mem[pack_rd_ptr_q + 5'd2],
-    pack_eof_mem[pack_rd_ptr_q + 5'd1], pack_eof_mem[pack_rd_ptr_q]
+    pack_eof_mem[rd_ptr_hi + 5'd7], pack_eof_mem[rd_ptr_hi + 5'd6],
+    pack_eof_mem[rd_ptr_hi + 5'd5], pack_eof_mem[rd_ptr_hi + 5'd4],
+    pack_eof_mem[rd_ptr_lo + 5'd3], pack_eof_mem[rd_ptr_lo + 5'd2],
+    pack_eof_mem[rd_ptr_lo + 5'd1], pack_eof_mem[rd_ptr_lo]
   };
 
   // Helper: availability mask from 3-bit avail (0..4)
@@ -143,71 +146,53 @@ module g6lc_net_xgmii_tx #(
   wire [3:0] st0_gap  = e0_st_hit ? (ifg_lut[c0_st_em] - {2'b00, (2'd3 - e0_st_pos)}) : 4'd0;
   wire [2:0] st0_cons = e0_st_hit ? ({1'b0, e0_st_pos} + 3'd1) : 3'd4;
 
-  // Column 0 planner (purely off registered state)
-  logic [3:0] c0_mode;
-  logic       c0_active, c0_term, c0_udf;
-  logic [1:0] c0_mod, c0_dic;
-  logic [3:0] c0_gap;
-  logic [2:0] c0_cons;
+  // Flat parallel Column-0 planner (eliminates 5-level nested if/else-if/case -> <15 FO4!)
+  wire c0_b_eof = tx_active_q &&  e0_act_hit;
+  wire c0_b_udf = tx_active_q && !e0_act_hit && (avail0 < 3'd4);
+  wire c0_b_dat = tx_active_q && !e0_act_hit && (avail0 >= 3'd4);
+  wire c0_b_gap = !tx_active_q && (gap_left_q != 4'd0);
+  wire c0_b_st0 = !tx_active_q && (gap_left_q == 4'd0) && wm_ok0;
+  wire c0_b_idl = !tx_active_q && (gap_left_q == 4'd0) && !wm_ok0;
 
-  always_comb begin : p_col0_plan
-    c0_mode   = M_IDLE;
-    c0_active = tx_active_q;
-    c0_term   = term_pending_q;
-    c0_mod    = frame_mod_q;
-    c0_dic    = dic_q;
-    c0_gap    = gap_left_q;
-    c0_cons   = 3'd0;
-    c0_udf    = 1'b0;
+  wire [3:0] c0_eof_mode = (e0_act_pos == 2'd0) ? M_EOF0 :
+                           (e0_act_pos == 2'd1) ? M_EOF1 :
+                           (e0_act_pos == 2'd2) ? M_EOF2 : M_DATA4;
+  wire [3:0] c0_udf_mode = (avail0 == 3'd0) ? M_ERR0 :
+                           (avail0 == 3'd1) ? M_ERR1 :
+                           (avail0 == 3'd2) ? M_ERR2 : M_ERR3;
+  wire [3:0] c0_udf_gap  = 4'd9 + {2'b00, avail0[1:0]};
+  wire [3:0] c0_eof_gap  = ifg_lut[c0_act_em] - {2'b00, (2'd3 - e0_act_pos)};
+  wire [3:0] c0_dec_gap  = (gap_left_q > 4'd4) ? (gap_left_q - 4'd4) : 4'd0;
 
-    if (tx_active_q) begin
-      if (e0_act_hit) begin
-        unique case (e0_act_pos)
-          2'd0: c0_mode = M_EOF0;
-          2'd1: c0_mode = M_EOF1;
-          2'd2: c0_mode = M_EOF2;
-          default: c0_mode = M_DATA4;
-        endcase
-        c0_active = 1'b0;
-        c0_term   = (e0_act_pos == 2'd3);
-        c0_mod    = c0_act_em;
-        c0_dic    = dic_lut[c0_act_em];
-        c0_gap    = ifg_lut[c0_act_em] - {2'b00, (2'd3 - e0_act_pos)};
-        c0_cons   = {1'b0, e0_act_pos} + 3'd1;
-      end else if (avail0 < 3'd4) begin
-        unique case (avail0)
-          3'd0: begin c0_mode = M_ERR0; c0_gap = 4'd9;  c0_term = 1'b0; end
-          3'd1: begin c0_mode = M_ERR1; c0_gap = 4'd10; c0_term = 1'b0; end
-          3'd2: begin c0_mode = M_ERR2; c0_gap = 4'd11; c0_term = 1'b0; end
-          default: begin c0_mode = M_ERR3; c0_gap = 4'd12; c0_term = 1'b1; end
-        endcase
-        c0_udf    = 1'b1;
-        c0_active = 1'b0;
-        c0_mod    = frame_mod_q + avail0[1:0];
-        c0_cons   = avail0;
-      end else begin
-        c0_mode   = M_DATA4;
-        c0_active = 1'b1;
-        c0_cons   = 3'd4;
-      end
-    end else if (gap_left_q != 4'd0) begin
-      c0_mode = term_pending_q ? M_TERM0 : M_IDLE;
-      c0_term = 1'b0;
-      c0_gap  = (gap_left_q > 4'd4) ? (gap_left_q - 4'd4) : 4'd0;
-    end else if (wm_ok0) begin
-      c0_mode   = st0_mode;
-      c0_active = st0_act;
-      c0_term   = st0_term;
-      c0_mod    = st0_mod;
-      c0_dic    = st0_dic;
-      c0_gap    = st0_gap;
-      c0_cons   = st0_cons;
-    end
-  end
+  wire [3:0] c0_mode = ({4{c0_b_eof}} & c0_eof_mode) |
+                       ({4{c0_b_udf}} & c0_udf_mode) |
+                       ({4{c0_b_dat}} & M_DATA4)     |
+                       ({4{c0_b_gap}} & (term_pending_q ? M_TERM0 : M_IDLE)) |
+                       ({4{c0_b_st0}} & st0_mode);
+  wire c0_active = c0_b_dat || (c0_b_st0 && st0_act);
+  wire c0_term   = (c0_b_eof && (e0_act_pos == 2'd3)) ||
+                   (c0_b_udf && (avail0 == 3'd3))     ||
+                   (c0_b_dat && term_pending_q)       |
+                   (c0_b_st0 && st0_term)             |
+                   (c0_b_idl && term_pending_q);
+  wire [1:0] c0_mod = ({2{c0_b_eof}} & c0_act_em) |
+                      ({2{c0_b_udf}} & (frame_mod_q + avail0[1:0])) |
+                      ({2{c0_b_dat | c0_b_gap | c0_b_idl}} & frame_mod_q) |
+                      ({2{c0_b_st0}} & st0_mod);
+  wire [1:0] c0_dic = c0_b_eof ? dic_lut[c0_act_em] :
+                      c0_b_st0 ? st0_dic            : dic_q;
+  wire [3:0] c0_gap = ({4{c0_b_eof}} & c0_eof_gap) |
+                      ({4{c0_b_udf}} & c0_udf_gap) |
+                      ({4{c0_b_dat}} & gap_left_q) |
+                      ({4{c0_b_gap}} & c0_dec_gap) |
+                      ({4{c0_b_st0}} & st0_gap);
+  wire [2:0] c0_cons= ({3{c0_b_eof}} & ({1'b0, e0_act_pos} + 3'd1)) |
+                      ({3{c0_b_udf}} & avail0) |
+                      ({3{c0_b_dat}} & 3'd4)   |
+                      ({3{c0_b_st0}} & st0_cons);
+  wire c0_udf = c0_b_udf;
 
-  // ---- Speculative Column-1 Active Continuation (100% PARALLEL with col0!) ----
-  // Valid whenever c0_active == 1 (which guarantees c0_cons == 4, and
-  // c0_mod == (tx_active_q ? frame_mod_q : 2'd0), and c0_dic == dic_q!).
+  // ---- Speculative Column-1 Active Continuation (flat parallel AND-OR!) ----
   wire [5:0] cnt_m4  = pack_count_q - 6'd4;
   wire [2:0] avail1p = (pack_count_q >= 6'd8) ? 3'd4 :
                        (pack_count_q >= 6'd4) ? cnt_m4[2:0] : 3'd0;
@@ -221,48 +206,30 @@ module g6lc_net_xgmii_tx #(
   wire [1:0] c1_bmod = tx_active_q ? frame_mod_q : 2'd0;
   wire [1:0] c1_em   = c1_bmod + (e1_pos + 2'd1);
 
-  logic [3:0] a1_mode, a1_gap;
-  logic       a1_active, a1_term, a1_udf;
-  logic [1:0] a1_mod, a1_dic;
-  logic [2:0] a1_cons;
-
-  always_comb begin : p_col1_act_spec
-    a1_udf = 1'b0;
-    if (e1_hit) begin
-      unique case (e1_pos)
-        2'd0: a1_mode = M_EOF0;
-        2'd1: a1_mode = M_EOF1;
-        2'd2: a1_mode = M_EOF2;
-        default: a1_mode = M_DATA4;
-      endcase
-      a1_active = 1'b0;
-      a1_term   = (e1_pos == 2'd3);
-      a1_mod    = c1_em;
-      a1_dic    = dic_lut[c1_em];
-      a1_gap    = ifg_lut[c1_em] - {2'b00, (2'd3 - e1_pos)};
-      a1_cons   = {1'b0, e1_pos} + 3'd1;
-    end else if (avail1p < 3'd4) begin
-      unique case (avail1p)
-        3'd0: begin a1_mode = M_ERR0; a1_gap = 4'd9;  a1_term = 1'b0; end
-        3'd1: begin a1_mode = M_ERR1; a1_gap = 4'd10; a1_term = 1'b0; end
-        3'd2: begin a1_mode = M_ERR2; a1_gap = 4'd11; a1_term = 1'b0; end
-        default: begin a1_mode = M_ERR3; a1_gap = 4'd12; a1_term = 1'b1; end
-      endcase
-      a1_udf    = 1'b1;
-      a1_active = 1'b0;
-      a1_mod    = c1_bmod + avail1p[1:0];
-      a1_dic    = dic_q;
-      a1_cons   = avail1p;
-    end else begin
-      a1_mode   = M_DATA4;
-      a1_active = 1'b1;
-      a1_term   = 1'b0;
-      a1_mod    = c1_bmod;
-      a1_dic    = dic_q;
-      a1_gap    = 4'd0;
-      a1_cons   = 3'd4;
-    end
-  end
+  wire a1_b_eof = e1_hit;
+  wire a1_b_udf = !e1_hit && (avail1p < 3'd4);
+  wire a1_b_dat = !e1_hit && (avail1p >= 3'd4);
+  wire [3:0] a1_eof_mode = (e1_pos == 2'd0) ? M_EOF0 :
+                           (e1_pos == 2'd1) ? M_EOF1 :
+                           (e1_pos == 2'd2) ? M_EOF2 : M_DATA4;
+  wire [3:0] a1_udf_mode = (avail1p == 3'd0) ? M_ERR0 :
+                           (avail1p == 3'd1) ? M_ERR1 :
+                           (avail1p == 3'd2) ? M_ERR2 : M_ERR3;
+  wire [3:0] a1_mode   = ({4{a1_b_eof}} & a1_eof_mode) |
+                         ({4{a1_b_udf}} & a1_udf_mode) |
+                         ({4{a1_b_dat}} & M_DATA4);
+  wire       a1_active = a1_b_dat;
+  wire       a1_term   = (a1_b_eof && (e1_pos == 2'd3)) || (a1_b_udf && (avail1p == 3'd3));
+  wire [1:0] a1_mod    = ({2{a1_b_eof}} & c1_em) |
+                         ({2{a1_b_udf}} & (c1_bmod + avail1p[1:0])) |
+                         ({2{a1_b_dat}} & c1_bmod);
+  wire [1:0] a1_dic    = a1_b_eof ? dic_lut[c1_em] : dic_q;
+  wire [3:0] a1_gap    = ({4{a1_b_eof}} & (ifg_lut[c1_em] - {2'b00, (2'd3 - e1_pos)})) |
+                         ({4{a1_b_udf}} & (4'd9 + {2'b00, avail1p[1:0]}));
+  wire [2:0] a1_cons   = ({3{a1_b_eof}} & ({1'b0, e1_pos} + 3'd1)) |
+                         ({3{a1_b_udf}} & avail1p) |
+                         ({3{a1_b_dat}} & 3'd4);
+  wire       a1_udf    = a1_b_udf;
 
   // ---- Final shallow 3-way select for Column 1 (zero serial arithmetic!) ----
   wire c1_is_gap   = !c0_active && (c0_gap != 4'd0);

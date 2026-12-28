@@ -2152,7 +2152,7 @@ module g6lc_testharness #(
     .NetPcsLoopback   ( NetPcsLoopback       ),
     .NetGearboxLoopback ( NetGearboxLoopback   ),
     .NetSerialLoopback  ( NetSerialLoopback    ),
-    .NetMacBase      ( NetMacBase          ),
+    .NetMacBase      ( NetMacBase          )
   ) i_g6lc_peripherals (
     .clk_i     ( clk_i                        ),
     .rst_ni    ( ndmreset_n                   ),

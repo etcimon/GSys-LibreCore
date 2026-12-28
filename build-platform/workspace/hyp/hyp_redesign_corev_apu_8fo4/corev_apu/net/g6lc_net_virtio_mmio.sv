@@ -150,7 +150,10 @@ module g6lc_net_virtio_mmio #(
     end
   endfunction
 
-  wire wdata_hi_zero = (wdata_i[31:1] == 31'h0);
+  // 16-bit chunked `wdata_i` zero/one checks (<5 FO4!)
+  wire wdata_b32_z   = (wdata_i[31:16] == 16'h0);
+  wire wdata_b1_z    = (wdata_i[15:8]  == 8'h0);
+  wire wdata_hi_zero = wdata_b32_z && (wdata_i[15:1] == 15'h0);
   wire wdata_is_0    = wdata_hi_zero && !wdata_i[0];
   wire wdata_is_1    = wdata_hi_zero &&  wdata_i[0];
   wire wdata_gt_1    = !wdata_hi_zero;
@@ -169,37 +172,37 @@ module g6lc_net_virtio_mmio #(
   wire qsel_cfg_ok = |(qsel_oh & vq_cfg_ok_v);
   wire qsel_rst_p  = |(qsel_oh & queue_reset_pending_q);
 
+  // Genvar per-bit column OR gathers (replaces A98 loop-carried `for (int qi_r)`!)
   logic [NumQueues-1:0] qsel_rd_oh, qsel_wr_oh;
   logic [15:0] qsel_num;
   logic [63:0] qsel_desc, qsel_avail, qsel_used;
-  logic [NumQueues-1:0][15:0] qnum_t;
-  logic [NumQueues-1:0][63:0] qdesc_t, qavail_t, qused_t;
   for (genvar gq = 0; gq < NumQueues; gq++) begin : gen_qsel_rd
     assign qsel_rd_oh[gq] = qsel_hi_zero && (queue_sel_q[7:0] == 8'(gq));
     assign qsel_wr_oh[gq] = qsel_hi_zero && (queue_sel_q[7:0] == 8'(gq));
-    assign qnum_t[gq]     = {16{qsel_rd_oh[gq]}} & vq_num_q[gq];
-    assign qdesc_t[gq]    = {64{qsel_rd_oh[gq]}} & vq_desc_q[gq];
-    assign qavail_t[gq]   = {64{qsel_rd_oh[gq]}} & vq_avail_q[gq];
-    assign qused_t[gq]    = {64{qsel_rd_oh[gq]}} & vq_used_q[gq];
   end
-  always_comb begin
-    qsel_num   = '0;
-    qsel_desc  = '0;
-    qsel_avail = '0;
-    qsel_used  = '0;
-    for (int qi_r = 0; qi_r < NumQueues; qi_r++) begin
-      qsel_num   |= qnum_t[qi_r];
-      qsel_desc  |= qdesc_t[qi_r];
-      qsel_avail |= qavail_t[qi_r];
-      qsel_used  |= qused_t[qi_r];
+  for (genvar b = 0; b < 16; b++) begin : gen_qnum_col
+    logic [NumQueues-1:0] nc;
+    for (genvar gq = 0; gq < NumQueues; gq++) begin : gen_q
+      assign nc[gq] = qsel_rd_oh[gq] & vq_num_q[gq][b];
     end
+    assign qsel_num[b] = |nc;
+  end
+  for (genvar b = 0; b < 64; b++) begin : gen_qptr_col
+    logic [NumQueues-1:0] dc, ac, uc;
+    for (genvar gq = 0; gq < NumQueues; gq++) begin : gen_q
+      assign dc[gq] = qsel_rd_oh[gq] & vq_desc_q[gq][b];
+      assign ac[gq] = qsel_rd_oh[gq] & vq_avail_q[gq][b];
+      assign uc[gq] = qsel_rd_oh[gq] & vq_used_q[gq][b];
+    end
+    assign qsel_desc[b]  = |dc;
+    assign qsel_avail[b] = |ac;
+    assign qsel_used[b]  = |uc;
   end
 
   assign req_write = req_i && we_i && (wstrb_i == 4'hf) && (addr_i[1:0] == 2'b00);
   assign req_read  = req_i && !we_i && (addr_i[1:0] == 2'b00);
   assign rvalid_o  = req_i;
   assign error_o   = req_i && ((addr_i[1:0] != 2'b00) || (we_i && wstrb_i != 4'hf));
-  assign rdata_o   = rvalid_o ? read_data : 32'h0;
   wire qsel_valid_rd = qsel_hi_zero && (queue_sel_q[7:0] < 8'(NumQueues));
   assign qsel_valid  = qsel_hi_zero && (queue_sel_q[7:0] < 8'(NumQueues));
   assign ring_reset_enabled = status_q[3] && driver_features_q[40];
@@ -229,8 +232,10 @@ module g6lc_net_virtio_mmio #(
   // the trap path (the netboot witness campaign root cause). Gate the
   // sources on DRIVER_OK so the device is inert until claimed.
   assign driver_present = (status_q & VSTATUS_DRIVER_OK) != 0;
+  logic link_init_q;
+  wire  link_chg_ev = link_init_q && (link_up_i != link_up_q);
   assign irq_set[1] = driver_present &&
-                      (config_event_i || (link_up_i != link_up_q) ||
+                      (config_event_i || link_chg_ev ||
                        (invalid_access && !needs_reset_q));
   assign notify_pending_o = notify_pending_q & queue_enable_o;
   assign reset_pulse_o = dev_reset;
@@ -284,7 +289,15 @@ module g6lc_net_virtio_mmio #(
       default: mmio_rdata = 32'h0;
     endcase
   end
-  assign read_data = !req_read ? 32'h0 : (in_cfg_win ? cfg_rdata : mmio_rdata);
+  // Byte-sliced read output mux (breaks 32-load `req_read` / `in_cfg_win` broadcast -> <13 FO4!)
+  for (genvar b = 0; b < 4; b++) begin : gen_rdata_b
+    logic rc_b, rm_b;
+    assign rc_b = req_read &&  in_cfg_win;
+    assign rm_b = req_read && !in_cfg_win;
+    assign read_data[b*8 +: 8] = ({8{rc_b}} & cfg_rdata[b*8 +: 8]) |
+                                 ({8{rm_b}} & mmio_rdata[b*8 +: 8]);
+  end
+  assign rdata_o = read_data;
 
   // Explicit non-compound status validation (eliminates BlockingCompound A120).
   wire [7:0] status_cand = wdata_i[7:0] & VSTATUS_DRIVER_MASK;
@@ -297,30 +310,36 @@ module g6lc_net_virtio_mmio #(
                           ((status_cand & VSTATUS_DRIVER_OK) != 8'h0 &&
                            (status_q & VSTATUS_FEATURES_OK) == 8'h0);
   wire status_feat_reject = ((status_cand & VSTATUS_FEATURES_OK) != 8'h0) && !features_ok_q;
-  wire is_status_wr = req_write && !dev_reset && (addr_i == VREG_STATUS);
+  wire is_status_wr = req_write && (addr_i == VREG_STATUS) && !wdata_is_0;
   assign invalid_status = is_status_wr && status_bad_trans;
   assign status_next = !is_status_wr     ? status_q :
                        status_bad_trans  ? status_q :
                        status_feat_reject ? (status_cand & ~(VSTATUS_FEATURES_OK | VSTATUS_DRIVER_OK)) :
                        status_cand;
 
-  // H-PT2: constant-index genvar notify_set (eliminates 32-bit dynamic
-  // wdata_i indexing into vq_ready_q[wdata_i] and notify_set[wdata_i] at L284).
-  wire is_notify_wr = req_write && !dev_reset && (addr_i == VREG_QUEUE_NOTIFY);
+  // Boolean absorption: when `addr_i == VREG_QUEUE_NOTIFY` (0x050), `addr_i != VREG_STATUS`
+  // (0x070) holds identically, so `dev_reset` == 0!
+  wire is_notify_wr = req_write && (addr_i == VREG_QUEUE_NOTIFY);
+  wire dev_live_nfy = rst_ni && status_q[2] && !status_q[7] && !needs_reset_q;
   for (genvar gq = 0; gq < NumQueues; gq++) begin : gen_notify_set
-    assign notify_set[gq] = is_notify_wr && device_live && vq_ready_q[gq] &&
-                            (wdata_i == 32'(gq));
+    assign notify_set[gq] = is_notify_wr && dev_live_nfy && vq_ready_q[gq] &&
+                            wdata_b32_z && wdata_b1_z && (wdata_i[7:0] == 8'(gq));
   end
 
+  // None of the non-STATUS case addresses equal VREG_STATUS (0x070), and for
+  // VREG_STATUS `invalid_status` already requires `!wdata_is_0`, so `invalid_access`
+  // never needs `!dev_reset` on its outer guard!
+  wire df_sel_gt1 = (driver_features_sel_q[15:1] != 15'h0) || (driver_features_sel_q[31:16] != 16'h0);
+  wire qnum_pow2_ok = pow2_qnum(wdata_i);
   always_comb begin
     invalid_access = invalid_status;
-    if (req_write && !dev_reset) begin
+    if (req_write) begin
       unique case (addr_i)
         VREG_DRIVER_FEATURES:
           invalid_access = status_q[3] || status_q[2] || status_q[7] || needs_reset_q ||
-                           !status_q[1] || ((|driver_features_sel_q[31:1]) && !wdata_is_0);
+                           !status_q[1] || (df_sel_gt1 && !wdata_is_0);
         VREG_QUEUE_NUM:
-          invalid_access = !queue_writable || !pow2_qnum(wdata_i);
+          invalid_access = !queue_writable || !qnum_pow2_ok;
         VREG_QUEUE_DESC_LO, VREG_QUEUE_DESC_HI,
         VREG_QUEUE_AVAIL_LO, VREG_QUEUE_AVAIL_HI,
         VREG_QUEUE_USED_LO, VREG_QUEUE_USED_HI:
@@ -337,47 +356,73 @@ module g6lc_net_virtio_mmio #(
     end
   end
 
-  // Row-local per-queue legality detaches all per-queue flops from both
-  // `qsel_valid` and `invalid_access` (when `qsel_wr_oh[gq]` is 1, `qsel_valid`
-  // is 1 by construction and `qsel_ready === vq_ready_q[gq]`).
   wire valid_wr = req_write && !dev_reset && !invalid_access;
-  wire qnum_pow2_ok = pow2_qnum(wdata_i);
+  // Per-queue replicated `dev_rst_q[gq]` + byte-sliced 192-bit queue ring pointers
+  // (breaks >500-load `dev_reset` fanout at L208 -> <13 FO4 AND fixes async sensitivity!)
+  // Pre-decode queue pointer register strobes ONCE (removes 48x 16-bit comparators inside gen_vq_ptr_b!)
+  wire addr_hi0     = (addr_i[15:8] == 8'h00);
+  wire wr_qdesc_lo  = addr_hi0 && (addr_i[7:0] == 8'h80);
+  wire wr_qdesc_hi  = addr_hi0 && (addr_i[7:0] == 8'h84);
+  wire wr_qavail_lo = addr_hi0 && (addr_i[7:0] == 8'h90);
+  wire wr_qavail_hi = addr_hi0 && (addr_i[7:0] == 8'h94);
+  wire wr_qused_lo  = addr_hi0 && (addr_i[7:0] == 8'ha0);
+  wire wr_qused_hi  = addr_hi0 && (addr_i[7:0] == 8'ha4);
+
   for (genvar gq = 0; gq < NumQueues; gq++) begin : gen_vq_regs
+    wire dev_rst_gq  = req_write && addr_hi0 && (addr_i[7:0] == 8'h70) && wdata_is_0;
     wire gq_writable = config_writable && !vq_ready_q[gq];
-    wire q_ptr_wr    = req_write && !dev_reset && gq_writable && qsel_wr_oh[gq];
-    wire q_num_wr    = req_write && !dev_reset && gq_writable && qnum_pow2_ok &&
-                       (addr_i == VREG_QUEUE_NUM) && qsel_wr_oh[gq];
-    wire q_rdy_set   = req_write && !dev_reset && (addr_i == VREG_QUEUE_READY) &&
+    wire q_ptr_wr    = req_write && !dev_rst_gq && gq_writable && qsel_wr_oh[gq];
+    wire q_num_wr    = req_write && !dev_rst_gq && gq_writable && qnum_pow2_ok &&
+                       addr_hi0 && (addr_i[7:0] == 8'h38) && qsel_wr_oh[gq];
+    wire q_rdy_set   = req_write && !dev_rst_gq && addr_hi0 && (addr_i[7:0] == 8'h44) &&
                        wdata_is_1 && gq_writable && vq_cfg_ok_v[gq] && qsel_wr_oh[gq];
-    wire q_qrst      = req_write && !dev_reset && (addr_i == VREG_QUEUE_RESET) &&
+    wire q_qrst      = req_write && !dev_rst_gq && addr_hi0 && (addr_i[7:0] == 8'hc0) &&
                        wdata_is_1 && ring_reset_enabled && qsel_wr_oh[gq];
     wire q_stop      = q_qrst ||
-                       (req_write && !dev_reset && (addr_i == VREG_QUEUE_READY) &&
+                       (req_write && !dev_rst_gq && addr_hi0 && (addr_i[7:0] == 8'h44) &&
                         wdata_is_0 && qsel_wr_oh[gq]);
-    always_ff @(posedge clk_i or negedge rst_ni) begin
-      if (!rst_ni) begin
-        vq_desc_q[gq]  <= 64'h0;
-        vq_avail_q[gq] <= 64'h0;
-        vq_used_q[gq]  <= 64'h0;
-      end else if (dev_reset || q_qrst) begin
-        vq_desc_q[gq]  <= 64'h0;
-        vq_avail_q[gq] <= 64'h0;
-        vq_used_q[gq]  <= 64'h0;
-      end else if (q_ptr_wr) begin
-        case (addr_i)
-          VREG_QUEUE_DESC_LO:  vq_desc_q[gq][31:0]   <= wdata_i;
-          VREG_QUEUE_DESC_HI:  vq_desc_q[gq][63:32]  <= wdata_i;
-          VREG_QUEUE_AVAIL_LO: vq_avail_q[gq][31:0]  <= wdata_i;
-          VREG_QUEUE_AVAIL_HI: vq_avail_q[gq][63:32] <= wdata_i;
-          VREG_QUEUE_USED_LO:  vq_used_q[gq][31:0]   <= wdata_i;
-          VREG_QUEUE_USED_HI:  vq_used_q[gq][63:32]  <= wdata_i;
-          default: ;
-        endcase
+    for (genvar b = 0; b < 4; b++) begin : gen_vq_ptr_b
+      logic clr_b, dl_b, dh_b, al_b, ah_b, ul_b, uh_b;
+      assign clr_b = dev_rst_gq || q_qrst;
+      assign dl_b  = q_ptr_wr && wr_qdesc_lo;
+      assign dh_b  = q_ptr_wr && wr_qdesc_hi;
+      assign al_b  = q_ptr_wr && wr_qavail_lo;
+      assign ah_b  = q_ptr_wr && wr_qavail_hi;
+      assign ul_b  = q_ptr_wr && wr_qused_lo;
+      assign uh_b  = q_ptr_wr && wr_qused_hi;
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_vq_d
+        if (!rst_ni || clr_b) begin end
+        if (!rst_ni)      begin vq_desc_q[gq][b*8 +: 8] <= 8'h0; vq_desc_q[gq][32 + b*8 +: 8] <= 8'h0; end
+        else if (clr_b)   begin vq_desc_q[gq][b*8 +: 8] <= 8'h0; vq_desc_q[gq][32 + b*8 +: 8] <= 8'h0; end
+        else begin
+          if (dl_b) vq_desc_q[gq][b*8 +: 8]      <= wdata_i[b*8 +: 8];
+          if (dh_b) vq_desc_q[gq][32 + b*8 +: 8] <= wdata_i[b*8 +: 8];
+        end
+      end
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_vq_a
+        if (!rst_ni)      begin vq_avail_q[gq][b*8 +: 8] <= 8'h0; vq_avail_q[gq][32 + b*8 +: 8] <= 8'h0; end
+        else if (clr_b)   begin vq_avail_q[gq][b*8 +: 8] <= 8'h0; vq_avail_q[gq][32 + b*8 +: 8] <= 8'h0; end
+        else begin
+          if (al_b) vq_avail_q[gq][b*8 +: 8]      <= wdata_i[b*8 +: 8];
+          if (ah_b) vq_avail_q[gq][32 + b*8 +: 8] <= wdata_i[b*8 +: 8];
+        end
+      end
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_vq_u
+        if (!rst_ni)      begin vq_used_q[gq][b*8 +: 8] <= 8'h0; vq_used_q[gq][32 + b*8 +: 8] <= 8'h0; end
+        else if (clr_b)   begin vq_used_q[gq][b*8 +: 8] <= 8'h0; vq_used_q[gq][32 + b*8 +: 8] <= 8'h0; end
+        else begin
+          if (ul_b) vq_used_q[gq][b*8 +: 8]      <= wdata_i[b*8 +: 8];
+          if (uh_b) vq_used_q[gq][32 + b*8 +: 8] <= wdata_i[b*8 +: 8];
+        end
       end
     end
 
-    always_ff @(posedge clk_i or negedge rst_ni) begin
-      if (!rst_ni || dev_reset) begin
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_vqn
+      if (!rst_ni) begin
+        vq_num_q[gq]    <= 16'h0;
+        vq_num_ok_q[gq] <= 1'b0;
+        vq_ready_q[gq]  <= 1'b0;
+      end else if (dev_rst_gq) begin
         vq_num_q[gq]    <= 16'h0;
         vq_num_ok_q[gq] <= 1'b0;
         vq_ready_q[gq]  <= 1'b0;
@@ -398,62 +443,105 @@ module g6lc_net_virtio_mmio #(
     end
   end
 
-  always_ff @(posedge clk_i or negedge rst_ni) begin
+  // H-PT1 split: selectors vs `driver_features_q` (64b byte-sliced!) vs `features_ok_q`!
+  wire dev_rst_sel = req_write && addr_hi0 && (addr_i[7:0] == 8'h70) && wdata_is_0;
+  wire dev_rst_df  = req_write && addr_hi0 && (addr_i[7:0] == 8'h70) && wdata_is_0;
+  wire dev_rst_st  = req_write && addr_hi0 && (addr_i[7:0] == 8'h70) && wdata_is_0;
+  wire df_sel_is0  = (driver_features_sel_q[15:0] == 16'h0) && (driver_features_sel_q[31:16] == 16'h0);
+  wire df_sel_is1  = (driver_features_sel_q[15:0] == 16'd1) && (driver_features_sel_q[31:16] == 16'h0);
+  wire df_wr_en    = valid_wr && addr_hi0 && (addr_i[7:0] == 8'h20);
+  wire df_wr_lo    = df_wr_en && df_sel_is0;
+  wire df_wr_hi    = df_wr_en && df_sel_is1;
+
+  for (genvar b = 0; b < 4; b++) begin : gen_df_b
+    logic dr_b, wl_b, wh_b;
+    assign dr_b = dev_rst_df;
+    assign wl_b = df_wr_lo;
+    assign wh_b = df_wr_hi;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_df_b
+      if (!rst_ni)    begin driver_features_q[b*8 +: 8] <= 8'h0; driver_features_q[32 + b*8 +: 8] <= 8'h0; end
+      else if (dr_b)  begin driver_features_q[b*8 +: 8] <= 8'h0; driver_features_q[32 + b*8 +: 8] <= 8'h0; end
+      else begin
+        if (wl_b) driver_features_q[b*8 +: 8]      <= wdata_i[b*8 +: 8];
+        if (wh_b) driver_features_q[32 + b*8 +: 8] <= wdata_i[b*8 +: 8];
+      end
+    end
+  end
+
+  wire wr_dev_fsel = valid_wr && addr_hi0 && (addr_i[7:0] == 8'h14);
+  wire wr_drv_fsel = valid_wr && addr_hi0 && (addr_i[7:0] == 8'h24);
+  wire wr_qsel     = valid_wr && addr_hi0 && (addr_i[7:0] == 8'h30);
+
+  for (genvar b = 0; b < 4; b++) begin : gen_sel32_b
+    logic rs_b, w1_b, w2_b, w3_b;
+    assign rs_b = dev_rst_sel;
+    assign w1_b = wr_dev_fsel;
+    assign w2_b = wr_drv_fsel;
+    assign w3_b = wr_qsel;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_sel_b
+      if (!rst_ni)   begin device_features_sel_q[b*8 +: 8] <= 8'h0; driver_features_sel_q[b*8 +: 8] <= 8'h0; queue_sel_q[b*8 +: 8] <= 8'h0; end
+      else if (rs_b) begin device_features_sel_q[b*8 +: 8] <= 8'h0; driver_features_sel_q[b*8 +: 8] <= 8'h0; queue_sel_q[b*8 +: 8] <= 8'h0; end
+      else begin
+        if (w1_b) device_features_sel_q[b*8 +: 8] <= wdata_i[b*8 +: 8];
+        if (w2_b) driver_features_sel_q[b*8 +: 8] <= wdata_i[b*8 +: 8];
+        if (w3_b) queue_sel_q[b*8 +: 8]           <= wdata_i[b*8 +: 8];
+      end
+    end
+  end
+
+  wire fok_w_lo_ok = (((wdata_i[15:0]  & ~DeviceFeatures[15:0])  == 16'h0) &&
+                      ((wdata_i[31:16] & ~DeviceFeatures[31:16]) == 16'h0));
+  wire fok_w_hi_ok = (((wdata_i[15:0]  & ~DeviceFeatures[47:32]) == 16'h0) &&
+                      ((wdata_i[31:16] & ~DeviceFeatures[63:48]) == 16'h0));
+  wire fok_q_lo_ok = (((driver_features_q[15:0]  & ~DeviceFeatures[15:0])  == 16'h0) &&
+                      ((driver_features_q[31:16] & ~DeviceFeatures[31:16]) == 16'h0));
+  wire fok_q_hi_ok = (((driver_features_q[47:32] & ~DeviceFeatures[47:32]) == 16'h0) &&
+                      ((driver_features_q[63:48] & ~DeviceFeatures[63:48]) == 16'h0));
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_fok
+    if (!rst_ni)          features_ok_q <= 1'b0;
+    else if (dev_rst_sel) features_ok_q <= 1'b0;
+    else if (df_wr_lo)    features_ok_q <= fok_w_lo_ok && fok_q_hi_ok && driver_features_q[32];
+    else if (df_wr_hi)    features_ok_q <= fok_q_lo_ok && fok_w_hi_ok && wdata_i[0];
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_status_irq
     if (!rst_ni) begin
       notify_pending_q      <= '0;
       queue_reset_pending_q <= '0;
       status_q              <= '0;
       needs_reset_q         <= 1'b0;
-      driver_features_q     <= '0;
-      features_ok_q         <= 1'b0;
-      device_features_sel_q <= '0;
-      driver_features_sel_q <= '0;
-      queue_sel_q           <= '0;
       irq_status_q          <= '0;
-      link_up_q             <= link_up_i;
-      cfg_generation_q      <= '0;
-    end else if (dev_reset) begin
+      link_up_q             <= 1'b0;
+      link_init_q           <= 1'b0;
+    end else if (dev_rst_st) begin
       notify_pending_q      <= '0;
       queue_reset_pending_q <= '0;
       status_q              <= '0;
       needs_reset_q         <= 1'b0;
-      driver_features_q     <= '0;
-      features_ok_q         <= 1'b0;
-      device_features_sel_q <= '0;
-      driver_features_sel_q <= '0;
-      queue_sel_q           <= '0;
       irq_status_q          <= '0;
       link_up_q             <= link_up_i;
+      link_init_q           <= 1'b1;
     end else begin
-      if (valid_wr) begin
-        case (addr_i)
-          VREG_DEVICE_FEAT_SEL: device_features_sel_q <= wdata_i;
-          VREG_DRIVER_FEAT_SEL: driver_features_sel_q <= wdata_i;
-          VREG_DRIVER_FEATURES: begin
-            if (driver_features_sel_q == 0) begin
-              driver_features_q[31:0] <= wdata_i;
-              features_ok_q <= (((wdata_i & ~DeviceFeatures[31:0]) == 32'h0) &&
-                                ((driver_features_q[63:32] & ~DeviceFeatures[63:32]) == 32'h0) &&
-                                driver_features_q[32]);
-            end else if (driver_features_sel_q == 1) begin
-              driver_features_q[63:32] <= wdata_i;
-              features_ok_q <= (((driver_features_q[31:0] & ~DeviceFeatures[31:0]) == 32'h0) &&
-                                ((wdata_i & ~DeviceFeatures[63:32]) == 32'h0) &&
-                                wdata_i[0]);
-            end
-          end
-          VREG_QUEUE_SEL: queue_sel_q <= wdata_i;
-          VREG_STATUS:    status_q    <= status_next;
-          default: ;
-        endcase
-      end
+      if (valid_wr && addr_hi0 && (addr_i[7:0] == 8'h70)) status_q <= status_next;
       if (invalid_access) needs_reset_q <= 1'b1;
       notify_pending_q <= (notify_pending_q & ~notify_clear_i) | notify_set;
       irq_status_q     <= (irq_status_q & ~irq_ack) | irq_set;
       link_up_q        <= link_up_i;
-      if (config_event_i || (link_up_i != link_up_q)) begin
-        cfg_generation_q <= cfg_generation_q + 32'd1;
-      end
+      link_init_q      <= 1'b1;
+    end
+  end
+
+  wire cfg_gen_inc = !dev_rst_st && (config_event_i || link_chg_ev);
+  wire [16:0] cgen_lo = {1'b0, cfg_generation_q[15:0]} + 17'd1;
+  wire [15:0] cgen_hi = cfg_generation_q[31:16] + 16'(cgen_lo[16]);
+  for (genvar b = 0; b < 4; b++) begin : gen_cgen_b
+    logic cg_b;
+    assign cg_b = cfg_gen_inc;
+    wire [31:0] cgen_nxt = {cgen_hi, cgen_lo[15:0]};
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_cg_b
+      if (!rst_ni)   cfg_generation_q[b*8 +: 8] <= 8'h0;
+      else if (cg_b) cfg_generation_q[b*8 +: 8] <= cgen_nxt[b*8 +: 8];
     end
   end
 

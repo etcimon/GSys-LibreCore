@@ -11,6 +11,7 @@
 // names a float format is not this module.
 
 module g6lc_ai_fp_dot;
+  // pragma translate_off
   function automatic real pow2(input int e);
     real r;
     int i;
@@ -97,4 +98,5 @@ module g6lc_ai_fp_dot;
   );
     return pack_f32(unpack_f32(acc) + widen(fmt, a) * widen(fmt, b));
   endfunction
+  // pragma translate_on
 endmodule

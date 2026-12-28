@@ -180,7 +180,8 @@ module g6lc_storamic_checkpoint_ctrl #(
                        (metadata_pending_q && metadata_publish_ack_i && metadata_publish_error_i);
   wire timer_expired = (timer_q == TW'(TimeoutCycles - 1));
 
-  // Parallel abort condition terms
+  // Parallel abort condition terms + flat one-hot priority encode (eliminates
+  // 7-level priority-if chain AND splits `abort_now` into 4 low-fanout companions!).
   wire ab_pwr   = power_cut_i;
   wire ab_ctx   = !context_matches || ((restoring_q || !metadata_issued_q) && !image_matches);
   wire ab_perr  = any_producer_error && (state_q != CSync);
@@ -190,50 +191,66 @@ module g6lc_storamic_checkpoint_ctrl #(
   wire ab_nrd   = !restoring_q && !protection_ok_i;
   wire ab_tmo   = timer_expired;
 
-  always_comb begin : p_abort_eval
-    abort_now = active && (ab_pwr || ab_ctx || ab_perr || ab_proto || ab_media || ab_nrd || ab_tmo);
-    abort_result = CP_OK;
-    lock_on_error = restore_started_q || metadata_issued_q;
-    if (active) begin
-      if (ab_pwr)        begin abort_result = CP_POWER_CUT;       lock_on_error = 1'b1; end
-      else if (ab_ctx)   begin abort_result = CP_CONTEXT_CHANGED; lock_on_error = 1'b1; end
-      else if (ab_perr)  begin abort_result = CP_PRODUCER_ERROR;  end
-      else if (ab_proto) begin abort_result = CP_PROTOCOL_ERROR;  lock_on_error = 1'b1; end
-      else if (ab_media) begin abort_result = CP_MEDIA_ERROR;     end
-      else if (ab_nrd)   begin abort_result = CP_NOT_READY;       end
-      else if (ab_tmo)   begin abort_result = CP_TIMEOUT;         lock_on_error = 1'b1; end
-    end
-  end
+  wire ab_any_raw  = (ab_pwr || ab_ctx || ab_perr || ab_proto) || (ab_media || ab_nrd || ab_tmo);
+  wire abort_out_w = active && ab_any_raw;
+  wire abort_fsm_w = active && ab_any_raw;
+  wire abort_hld_w = active && ab_any_raw;
+  wire abort_tmr_w = active && ab_any_raw;
+  assign abort_now = abort_out_w;
+
+  wire w_ab0 = ab_pwr;
+  wire w_ab1 = !ab_pwr && ab_ctx;
+  wire w_ab2 = !(ab_pwr || ab_ctx) && ab_perr;
+  wire w_ab3 = !(ab_pwr || ab_ctx || ab_perr) && ab_proto;
+  wire w_ab4 = !(ab_pwr || ab_ctx || ab_perr || ab_proto) && ab_media;
+  wire w_ab5 = !(ab_pwr || ab_ctx || ab_perr || ab_proto || ab_media) && ab_nrd;
+  wire w_ab6 = !(ab_pwr || ab_ctx || ab_perr || ab_proto || ab_media || ab_nrd) && ab_tmo;
+
+  assign abort_result = !active ? CP_OK :
+      checkpoint_result_e'(({$bits(checkpoint_result_e){w_ab0}} & CP_POWER_CUT)       |
+                           ({$bits(checkpoint_result_e){w_ab1}} & CP_CONTEXT_CHANGED) |
+                           ({$bits(checkpoint_result_e){w_ab2}} & CP_PRODUCER_ERROR)  |
+                           ({$bits(checkpoint_result_e){w_ab3}} & CP_PROTOCOL_ERROR)  |
+                           ({$bits(checkpoint_result_e){w_ab4}} & CP_MEDIA_ERROR)     |
+                           ({$bits(checkpoint_result_e){w_ab5}} & CP_NOT_READY)       |
+                           ({$bits(checkpoint_result_e){w_ab6}} & CP_TIMEOUT));
+  assign lock_on_error = (restore_started_q || metadata_issued_q) ||
+                         (active && (w_ab0 || w_ab1 || w_ab3 || w_ab6));
 
   wire init_fire = !initialized_q && metadata_recovered_i && metadata_ok_i &&
                    boot_memory_ready_i && identity_valid_i && !power_cut_i;
-  wire cmd_accept = !abort_now && (state_q == CIdle) && command_valid_i && command_ready_o;
-  wire cwait_prep_pub = !abort_now && (state_q == CWaitPrepare) &&
+  wire cmd_accept = !abort_fsm_w && (state_q == CIdle) && command_valid_i && command_ready_o;
+  wire cwait_prep_pub = !abort_fsm_w && (state_q == CWaitPrepare) &&
                         ram_prepared_i && flash_done_q &&
                         (ram_prepared_bank_i != old_bank_q) &&
                         flash_idle_i && metadata_idle_i;
-  wire csync_done = !abort_now && (state_q == CSync) &&
+  wire csync_done = !abort_fsm_w && (state_q == CSync) &&
                     restore_resume_safe_i && all_producers_paused &&
                     !any_producer_error && axi_quiesced_i &&
                     flash_idle_i && metadata_idle_i;
 
-  // Separate command validation comb (CIdle only)
+  // Flat one-hot priority encode for CIdle command validation (replaces 8-deep else-if).
+  wire ic0 = !authorized_i;
+  wire ic1 = !ic0 && power_cut_i;
+  wire ic2 = !(ic0 || ic1) && (!identity_valid_i || !metadata_recovered_i || !metadata_ok_i);
+  wire ic3 = !(ic0 || ic1 || ic2) && (locked_q || !service_matches) &&
+             (!command_restore_i || !all_producers_paused || any_producer_error);
+  wire ic4 = !(ic0 || ic1 || ic2 || ic3) && command_restore_i && !checkpoint_valid_i;
+  wire ic5 = !(ic0 || ic1 || ic2 || ic3 || ic4) && !command_restore_i && !protection_ok_i;
+  wire chk_gen_all1 = (&checkpoint_generation_i[15:0])  && (&checkpoint_generation_i[31:16]) &&
+                      (&checkpoint_generation_i[47:32]) && (&checkpoint_generation_i[63:48]);
+  wire ic6 = !(ic0 || ic1 || ic2 || ic3 || ic4 || ic5) && !command_restore_i && chk_gen_all1;
+  wire ic7 = !(ic0 || ic1 || ic2 || ic3 || ic4 || ic5 || ic6) && any_producer_error;
+  wire idle_cmd_ok = !(ic0 || ic1 || ic2 || ic3 || ic4 || ic5 || ic6 || ic7);
   checkpoint_result_e idle_cmd_result;
-  always_comb begin : p_idle_cmd
-    idle_cmd_result = CP_OK;
-    if (!authorized_i) idle_cmd_result = CP_DENIED;
-    else if (power_cut_i) idle_cmd_result = CP_POWER_CUT;
-    else if (!identity_valid_i || !metadata_recovered_i || !metadata_ok_i)
-      idle_cmd_result = CP_NOT_READY;
-    else if ((locked_q || !service_matches) &&
-             (!command_restore_i || !all_producers_paused || any_producer_error))
-      idle_cmd_result = CP_RECOVERY_REQUIRED;
-    else if (command_restore_i && !checkpoint_valid_i) idle_cmd_result = CP_NO_CHECKPOINT;
-    else if (!command_restore_i && !protection_ok_i) idle_cmd_result = CP_NOT_READY;
-    else if (!command_restore_i && (&checkpoint_generation_i))
-      idle_cmd_result = CP_GENERATION_EXHAUSTED;
-    else if (any_producer_error) idle_cmd_result = CP_PRODUCER_ERROR;
-  end
+  assign idle_cmd_result = idle_cmd_ok ? CP_OK :
+      checkpoint_result_e'(({$bits(checkpoint_result_e){ic0}} & CP_DENIED)               |
+                           ({$bits(checkpoint_result_e){ic1}} & CP_POWER_CUT)            |
+                           ({$bits(checkpoint_result_e){ic2 | ic5}} & CP_NOT_READY)      |
+                           ({$bits(checkpoint_result_e){ic3}} & CP_RECOVERY_REQUIRED)    |
+                           ({$bits(checkpoint_result_e){ic4}} & CP_NO_CHECKPOINT)        |
+                           ({$bits(checkpoint_result_e){ic6}} & CP_GENERATION_EXHAUSTED) |
+                           ({$bits(checkpoint_result_e){ic7}} & CP_PRODUCER_ERROR));
 
   state_e             state_step;
   logic               locked_step, result_valid_step, event_error_step;
@@ -340,16 +357,15 @@ module g6lc_storamic_checkpoint_ctrl #(
     end
   end
 
-  // Late 2:1 abort override (zero guard-chain nesting across unique case arms):
+  // Late 2:1 abort override using low-fanout companions:
   wire idle_err_w = initialized_q && (state_q == CIdle) &&
                     (!service_matches || !metadata_recovered_i || !metadata_ok_i) && !locked_q;
-  assign state_d        = abort_now ? CAbort : state_step;
-  assign locked_d       = power_cut_i ? 1'b1 : (abort_now ? (locked_q || lock_on_error) : locked_step);
-  assign result_d       = abort_now ? abort_result : result_step;
-  assign result_valid_d = abort_now ? 1'b1 : result_valid_step;
-  assign event_error_d  = (abort_now || idle_err_w) ? 1'b1 : event_error_step;
-  // On abort_now, hold non-aborted step side effects unchanged (matches original `if (!abort_now)`):
-  wire hold_on_abort = abort_now;
+  assign state_d        = abort_fsm_w ? CAbort : state_step;
+  assign locked_d       = power_cut_i ? 1'b1 : (abort_fsm_w ? (locked_q || lock_on_error) : locked_step);
+  assign result_d       = abort_fsm_w ? abort_result : result_step;
+  assign result_valid_d = abort_fsm_w ? 1'b1 : result_valid_step;
+  assign event_error_d  = (abort_fsm_w || idle_err_w) ? 1'b1 : event_error_step;
+  wire hold_on_abort    = abort_hld_w;
 
   always_ff @(posedge clk_i or negedge rst_ni) begin : p_fsm_regs
     if (!rst_ni) begin
@@ -396,7 +412,7 @@ module g6lc_storamic_checkpoint_ctrl #(
     localparam int unsigned HI = ((LO + 7) < $bits(timer_q)) ? (LO + 7) : ($bits(timer_q) - 1);
     logic t_clr_b, t_inc_b;
     assign t_clr_b = timer_clr;
-    assign t_inc_b = !timer_clr && active && !abort_now;
+    assign t_inc_b = !timer_clr && active && !abort_tmr_w;
     assign timer_d[HI:LO] = t_clr_b ? '0
                           : t_inc_b ? timer_p1[HI:LO]
                           :           timer_q[HI:LO];

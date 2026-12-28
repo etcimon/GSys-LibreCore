@@ -92,7 +92,22 @@ module g6lc_hdmi_linebuf #(
     // Bank evictable when invalid or its pos was already displayed.
     wire evict0 = !valid0_q || (tag0_q < scan_pos_q);
     wire evict1 = !valid1_q || (tag1_q < scan_pos_q);
+    // H-RL1 incremental `(pos % VAct) * Stride` recurrence (eliminates BOTH
+    // the 32-bit `% VAct` divider AND the 32-bit `* Stride` multiplier at L120 -> <=9.5 FO4!)
+    localparam logic [15:0] VActM1     = 16'(VAct - 1);
+    localparam logic [31:0] Stride32   = 32'(Stride);
+    localparam logic [31:0] LastLineOff= 32'(VAct - 1) * 32'(Stride);
+
     logic [31:0] scan_pos_p1_q;
+    logic [15:0] scan_y_q, scan_p1_y_q, next_y_q, fetch_y_q;
+    logic [31:0] scan_off_q, scan_p1_off_q, next_off_q;
+
+    wire use_next_pos = (next_pos_q > min_pos_w);
+    wire [15:0] min_y_w   = run_q ? scan_p1_y_q   : scan_y_q;
+    wire [31:0] min_off_w = run_q ? scan_p1_off_q : scan_off_q;
+    wire [15:0] want_y_w  = use_next_pos ? next_y_q   : min_y_w;
+    wire [31:0] want_off_w= use_next_pos ? next_off_q : min_off_w;
+
     wire fetch_start = !fetch_q && !armed_q && (evict0 || evict1);
 
     assign run_o      = run_q;
@@ -104,50 +119,82 @@ module g6lc_hdmi_linebuf #(
     assign ar_burst_o = 2'b01;
     assign r_ready_o  = fetch_q && armed_q;
 
-    // H-PT1 Domain 1a: AXI fetch FSM
-    always_ff @(posedge clk_i or negedge rst_ni) begin
+    // H-PT1 Domain 1a: AXI fetch FSM + byte-sliced tag/offset registers
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_fetch_ctrl
       if (!rst_ni) begin
-        valid0_q    <= 1'b0; valid1_q    <= 1'b0;
-        tag0_q      <= '0;   tag1_q      <= '0;
-        fetch_q     <= 1'b0; armed_q     <= 1'b0;
-        run_q       <= 1'b0; victim_q    <= 1'b0;
-        next_pos_q  <= '0;   fetch_tag_q <= '0;
-        line_off_q  <= '0;   beat_q      <= '0;
+        valid0_q <= 1'b0; valid1_q <= 1'b0;
+        fetch_q  <= 1'b0; armed_q  <= 1'b0;
+        run_q    <= 1'b0; victim_q <= 1'b0;
+        beat_q   <= '0;   fetch_y_q<= '0;
+        next_y_q <= '0;
       end else begin
         if (fetch_start) begin
-          fetch_q     <= 1'b1;
-          fetch_tag_q <= want_pos_w;
-          line_off_q  <= 32'(want_pos_w % VAct) * 32'(Stride);
-          victim_q    <= (!valid0_q)       ? 1'b0 :
-                         (!valid1_q)       ? 1'b1 :
-                         (tag0_q < tag1_q) ? 1'b0 : 1'b1;
+          fetch_q   <= 1'b1;
+          fetch_y_q <= want_y_w;
+          victim_q  <= (!valid0_q)       ? 1'b0 :
+                       (!valid1_q)       ? 1'b1 :
+                       (tag0_q < tag1_q) ? 1'b0 : 1'b1;
         end
         if (fetch_q && !armed_q && ar_ready_i) armed_q <= 1'b1;
         if (r_end) begin
-          fetch_q <= 1'b0;
-          armed_q <= 1'b0;
-          beat_q  <= '0;
-          if (victim_q) begin valid1_q <= 1'b1; tag1_q <= fetch_tag_q; end
-          else          begin valid0_q <= 1'b1; tag0_q <= fetch_tag_q; end
-          if (fetch_tag_q == 32'd0) run_q <= 1'b1;
-          next_pos_q <= fetch_tag_q + 32'd1;
+          fetch_q  <= 1'b0;
+          armed_q  <= 1'b0;
+          beat_q   <= '0;
+          if (victim_q) valid1_q <= 1'b1;
+          else          valid0_q <= 1'b1;
+          if ((fetch_tag_q[15:0] == 16'd0) && (fetch_tag_q[31:16] == 16'd0)) run_q <= 1'b1;
+          next_y_q <= (fetch_y_q == VActM1) ? 16'd0 : (fetch_y_q + 16'd1);
         end else if (r_beat) begin
           beat_q <= beat_q + 8'd1;
         end
       end
     end
 
-    // H-PT1 Domain 1b: Scan-line position + precomputed +1 companion (A88)
-    always_ff @(posedge clk_i or negedge rst_ni) begin
+    wire [31:0] ftag_p1_w    = fetch_tag_q + 32'd1;
+    wire [31:0] foff_step_w  = (fetch_y_q == VActM1) ? 32'd0 : (line_off_q + Stride32);
+    for (genvar b = 0; b < 4; b++) begin : gen_lb_pos_b
+      logic fs_b, re_b, t0_b, t1_b;
+      assign fs_b = fetch_start;
+      assign re_b = r_end;
+      assign t0_b = r_end && !victim_q;
+      assign t1_b = r_end &&  victim_q;
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_ft_b
+        if (!rst_ni)   begin fetch_tag_q[b*8 +: 8] <= '0; line_off_q[b*8 +: 8] <= '0; end
+        else if (fs_b) begin fetch_tag_q[b*8 +: 8] <= want_pos_w[b*8 +: 8]; line_off_q[b*8 +: 8] <= want_off_w[b*8 +: 8]; end
+      end
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_nx_b
+        if (!rst_ni)   begin next_pos_q[b*8 +: 8] <= '0; next_off_q[b*8 +: 8] <= '0; end
+        else if (re_b) begin next_pos_q[b*8 +: 8] <= ftag_p1_w[b*8 +: 8]; next_off_q[b*8 +: 8] <= foff_step_w[b*8 +: 8]; end
+      end
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_tg_b
+        if (!rst_ni) begin tag0_q[b*8 +: 8] <= '0; tag1_q[b*8 +: 8] <= '0; end
+        else begin
+          if (t0_b) tag0_q[b*8 +: 8] <= fetch_tag_q[b*8 +: 8];
+          if (t1_b) tag1_q[b*8 +: 8] <= fetch_tag_q[b*8 +: 8];
+        end
+      end
+    end
+
+    // H-PT1 Domain 1b: Scan-line position + incremental `(scan_pos % VAct) * Stride`
+    wire [31:0] sp1_off_nxt = (scan_p1_y_q == VActM1) ? 32'd0 : (scan_p1_off_q + Stride32);
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_scan_pos
       if (!rst_ni) begin
         prev_fby_q    <= '0;
         scan_pos_q    <= '0;
         scan_pos_p1_q <= 32'd1;
+        scan_y_q      <= 16'd0;
+        scan_p1_y_q   <= (VAct <= 1) ? 16'd0 : 16'd1;
+        scan_off_q    <= 32'd0;
+        scan_p1_off_q <= (VAct <= 1) ? 32'd0 : Stride32;
       end else begin
         prev_fby_q <= fb_y_i;
         if (new_scan_line) begin
           scan_pos_q    <= scan_pos_p1_q;
           scan_pos_p1_q <= scan_pos_p1_q + 32'd1;
+          scan_y_q      <= scan_p1_y_q;
+          scan_off_q    <= scan_p1_off_q;
+          scan_p1_y_q   <= (scan_p1_y_q == VActM1) ? 16'd0 : (scan_p1_y_q + 16'd1);
+          scan_p1_off_q <= sp1_off_nxt;
         end
       end
     end

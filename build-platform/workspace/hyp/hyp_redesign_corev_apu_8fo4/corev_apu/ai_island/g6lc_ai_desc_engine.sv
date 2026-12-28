@@ -267,36 +267,57 @@ module g6lc_ai_desc_engine
     if (!rst_ni) sp_tail_q <= '0;
     else if (sp_kick) sp_tail_q <= sp_tail_b;
   end
-  assign span_a_sum = {1'b0, sp_prod_a} + {1'b0, sp_tail_q};
-  assign span_b_sum = {1'b0, sp_prod_b} + {1'b0, sp_tail_q};
+  // True parallel 32-bit carry-select `span_a_sum` / `span_b_sum` + byte-sliced `span_{a,b,c}_q` (<15 FO4!)
+  wire [32:0] sa_lo  = {1'b0, sp_prod_a[31:0]}  + {1'b0, sp_tail_q[31:0]};
+  wire [32:0] sa_hi0 = {1'b0, sp_prod_a[63:32]} + {1'b0, sp_tail_q[63:32]};
+  wire [32:0] sa_hi1 = {1'b0, sp_prod_a[63:32]} + {1'b0, sp_tail_q[63:32]} + 33'd1;
+  wire [32:0] sb_lo  = {1'b0, sp_prod_b[31:0]}  + {1'b0, sp_tail_q[31:0]};
+  wire [32:0] sb_hi0 = {1'b0, sp_prod_b[63:32]} + {1'b0, sp_tail_q[63:32]};
+  wire [32:0] sb_hi1 = {1'b0, sp_prod_b[63:32]} + {1'b0, sp_tail_q[63:32]} + 33'd1;
+
+  assign span_a_sum[31:0] = sa_lo[31:0];
+  assign span_b_sum[31:0] = sb_lo[31:0];
+  assign span_a_sum[64]   = sa_lo[32] ? sa_hi1[32] : sa_hi0[32];
+  assign span_b_sum[64]   = sb_lo[32] ? sb_hi1[32] : sb_hi0[32];
+  for (genvar b = 0; b < 4; b++) begin : gen_span_hi_b
+    logic ca_b, cb_b;
+    assign ca_b = sa_lo[32];
+    assign cb_b = sb_lo[32];
+    assign span_a_sum[32 + b*8 +: 8] = ca_b ? sa_hi1[b*8 +: 8] : sa_hi0[b*8 +: 8];
+    assign span_b_sum[32 + b*8 +: 8] = cb_b ? sb_hi1[b*8 +: 8] : sb_hi0[b*8 +: 8];
+  end
   // pragma translate_off
   assert property (@(posedge clk_i) disable iff (!rst_ni)
       (spa_done || spb_done) |-> sp_tail_q == sp_tail_b);
   // pragma translate_on
-  assign a_empty = desc_q.m == 0;
-  assign b_empty = desc_q.n == 0;
+  assign a_empty = (desc_q.m[15:0] == 16'd0) && (desc_q.m[31:16] == 16'd0);
+  assign b_empty = (desc_q.n[15:0] == 16'd0) && (desc_q.n[31:16] == 16'd0);
   assign c_empty = a_empty || b_empty;
-  assign a_over = !a_empty && ((|spa_prod[95:64]) || span_a_sum[64]);
-  assign b_over = !b_empty && ((|spb_prod[95:64]) || span_b_sum[64]);
-  assign c_over = !c_empty && (|spc_prod[63:62]);
-  assign a_zero = !a_over && span_a_sum[63:0] == 0;
-  assign b_zero = !b_over && span_b_sum[63:0] == 0;
-  // r127: the same three clamped spans, selected per byte lane. Each lane
-  // forms its own empty/overflow/zero terms, so no predicate drives a
-  // 64-bit select; the whole-word forms are kept below as the reference.
+  wire spa_hi_nz = (|spa_prod[79:64]) || (|spa_prod[95:80]);
+  wire spb_hi_nz = (|spb_prod[79:64]) || (|spb_prod[95:80]);
+  assign a_over  = !a_empty && (spa_hi_nz || span_a_sum[64]);
+  assign b_over  = !b_empty && (spb_hi_nz || span_b_sum[64]);
+  assign c_over  = !c_empty && (|spc_prod[63:62]);
+  wire sas_z = (span_a_sum[15:0] == 16'd0) && (span_a_sum[31:16] == 16'd0) &&
+               (span_a_sum[47:32] == 16'd0) && (span_a_sum[63:48] == 16'd0);
+  wire sbs_z = (span_b_sum[15:0] == 16'd0) && (span_b_sum[31:16] == 16'd0) &&
+               (span_b_sum[47:32] == 16'd0) && (span_b_sum[63:48] == 16'd0);
+  assign a_zero = !a_over && sas_z;
+  assign b_zero = !b_over && sbs_z;
+
   logic [63:0] span_c_w;
   assign span_c_w = {spc_prod[61:0], 2'b00};
   for (genvar sl = 0; sl < 8; sl++) begin : gen_span_lane
     localparam logic [7:0] ONE = (sl == 0) ? 8'd1 : 8'd0;
     logic ae, ao, az, be, bo, bz, ce, co;
-    assign ae = desc_q.m == 0;
-    assign be = desc_q.n == 0;
-    assign ce = ae || be;
-    assign ao = !ae && ((|spa_prod[95:64]) || span_a_sum[64]);
-    assign bo = !be && ((|spb_prod[95:64]) || span_b_sum[64]);
-    assign co = !ce && (|spc_prod[63:62]);
-    assign az = !ao && span_a_sum[63:0] == 0;
-    assign bz = !bo && span_b_sum[63:0] == 0;
+    assign ae = a_empty;
+    assign be = b_empty;
+    assign ce = c_empty;
+    assign ao = a_over;
+    assign bo = b_over;
+    assign co = c_over;
+    assign az = a_zero;
+    assign bz = b_zero;
     assign span_a_c[8*sl +: 8] = ({8{ae || az}} & ONE) | {8{ao}} |
                                  ({8{!ae && !ao && !az}} & span_a_sum[8*sl +: 8]);
     assign span_b_c[8*sl +: 8] = ({8{be || bz}} & ONE) | {8{bo}} |
@@ -368,19 +389,31 @@ module g6lc_ai_desc_engine
       .done_o    (spc_done),
       .product_o (spc_prod));
 
-  always_ff @(posedge clk_i or negedge rst_ni) begin
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_gemm_strobes
     if (!rst_ni) begin
-      busy_q           <= 1'b0;
-      wr_start_q       <= 1'b0;
-      gemm_start_q     <= 1'b0;
-      last_status_o_q  <= '0;
-      gemm_desc_q      <= '0;
+      busy_q          <= 1'b0;
+      wr_start_q      <= 1'b0;
+      gemm_start_q    <= 1'b0;
+      last_status_o_q <= '0;
     end else begin
-      busy_q           <= (state_d != ST_IDLE);
-      wr_start_q       <= wr_start_n;
-      gemm_start_q     <= gemm_start_n;
-      last_status_o_q  <= last_status_q;
-      if (gemm_start_n) gemm_desc_q <= desc_q;
+      busy_q          <= (state_d != ST_IDLE);
+      wr_start_q      <= wr_start_n;
+      gemm_start_q    <= gemm_start_n;
+      last_status_o_q <= last_status_q;
+    end
+  end
+  localparam int unsigned DESC_W = $bits(desc_t);
+  logic [DESC_W-1:0] desc_q_bits, gemm_desc_bits;
+  assign desc_q      = desc_t'(desc_q_bits);
+  assign gemm_desc_q = desc_t'(gemm_desc_bits);
+  for (genvar bg = 0; bg < (DESC_W + 7) / 8; bg++) begin : gen_gdesc_b
+    localparam int LO = bg * 8;
+    localparam int HI = ((LO + 7) < DESC_W) ? (LO + 7) : (DESC_W - 1);
+    logic gs_b;
+    assign gs_b = gemm_start_n;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_gd_b
+      if (!rst_ni)   gemm_desc_bits[HI:LO] <= '0;
+      else if (gs_b) gemm_desc_bits[HI:LO] <= desc_q_bits[HI:LO];
     end
   end
 
@@ -400,12 +433,47 @@ module g6lc_ai_desc_engine
   end
   assign chk_ab_addr = AddrWidth'(g6lc_ai_island_cfg_pkg::ai_beat_lo(chk_ab_ptr, BeatBytes));
 
+  // Fast bit-exact `ai_bus_len(ptr, span, BeatBytes)` via 32-bit carry-select
+  // (`(nbytes - 1) > (~addr)` <==> carry-out of `{1'b0, addr} + {1'b0, nbytes - 1}`!)
+  localparam int unsigned BeatSh = (BeatBytes <= 1) ? 0 : $clog2(BeatBytes);
+  function automatic logic [AddrWidth-1:0] fast_bus_len(
+      input logic [63:0] addr, input logic [63:0] nbytes);
+    logic        nb_z, nb_ff, ovf_sum, hi_ovf;
+    logic [63:0] nb_m1, last, blen;
+    logic [32:0] s_lo, s_hi0, s_hi1;
+    nb_z         = (nbytes[31:0] == 32'd0)       && (nbytes[63:32] == 32'd0);
+    nb_ff        = (nbytes[31:0] == 32'hFFFF_FFFF) && (nbytes[63:32] == 32'hFFFF_FFFF);
+    nb_m1[31:0]  = nbytes[31:0] - 32'd1;
+    nb_m1[63:32] = (nbytes[31:0] == 32'd0) ? (nbytes[63:32] - 32'd1) : nbytes[63:32];
+    s_lo         = {1'b0, addr[31:0]}  + {1'b0, nb_m1[31:0]};
+    s_hi0        = {1'b0, addr[63:32]} + {1'b0, nb_m1[63:32]};
+    s_hi1        = {1'b0, addr[63:32]} + {1'b0, nb_m1[63:32]} + 33'd1;
+    ovf_sum      = s_lo[32] ? s_hi1[32] : s_hi0[32];
+    last         = {s_lo[32] ? s_hi1[31:0] : s_hi0[31:0], s_lo[31:0]};
+    if (BeatBytes <= 1) begin
+      return (nb_z || nb_ff || ovf_sum) ? {AddrWidth{1'b1}} : AddrWidth'(nbytes);
+    end else begin
+      logic [63-BeatSh:0] bdiff;
+      hi_ovf = (&last[63:BeatSh]);
+      bdiff  = last[63:BeatSh] - addr[63:BeatSh] + (64-BeatSh)'(1);
+      blen   = {bdiff, {BeatSh{1'b0}}};
+      return (nb_z || nb_ff || ovf_sum || hi_ovf) ? {AddrWidth{1'b1}} : AddrWidth'(blen);
+    end
+  endfunction
+
   logic [AddrWidth-1:0] len_a_q, len_b_q;
-  always_ff @(posedge clk_i or negedge rst_ni) begin
-    if (!rst_ni) begin len_a_q <= '0; len_b_q <= '0; end
-    else begin
-      len_a_q <= AddrWidth'(g6lc_ai_island_cfg_pkg::ai_bus_len(desc_q.ptr_a, span_a_q, BeatBytes));
-      len_b_q <= AddrWidth'(g6lc_ai_island_cfg_pkg::ai_bus_len(desc_q.ptr_b, span_b_q, BeatBytes));
+  wire  [AddrWidth-1:0] len_a_w = ((BeatBytes & (BeatBytes - 1)) != 0)
+                                ? AddrWidth'(g6lc_ai_island_cfg_pkg::ai_bus_len(desc_q.ptr_a, span_a_q, BeatBytes))
+                                : fast_bus_len(desc_q.ptr_a, span_a_q);
+  wire  [AddrWidth-1:0] len_b_w = ((BeatBytes & (BeatBytes - 1)) != 0)
+                                ? AddrWidth'(g6lc_ai_island_cfg_pkg::ai_bus_len(desc_q.ptr_b, span_b_q, BeatBytes))
+                                : fast_bus_len(desc_q.ptr_b, span_b_q);
+  for (genvar bg = 0; bg < (AddrWidth + 7) / 8; bg++) begin : gen_len_ab_b
+    localparam int LO = bg * 8;
+    localparam int HI = ((LO + 7) < AddrWidth) ? (LO + 7) : (AddrWidth - 1);
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_lab
+      if (!rst_ni) begin len_a_q[HI:LO] <= '0; len_b_q[HI:LO] <= '0; end
+      else         begin len_a_q[HI:LO] <= len_a_w[HI:LO]; len_b_q[HI:LO] <= len_b_w[HI:LO]; end
     end
   end
   // pragma translate_off
@@ -450,12 +518,49 @@ module g6lc_ai_desc_engine
     endcase
   end
 
-  // Default check idle
+  // H-PT1 + A146: isolate 512-bit `desc_q`, 32-bit `ticket_q`, and `qid_q` out of
+  // the FSM combinational/register bundle (captured ONLY in ST_IDLE on `submit_valid_i`!).
+  wire idle_cap_desc = !testmode_i && (state_q == ST_IDLE) && submit_valid_i && (submit_ready_o || !enable_i);
+  desc_t desc_in_w;
+  assign desc_in_w = bits_to_desc(submit_desc_i);
+  for (genvar bg = 0; bg < (DESC_W + 7) / 8; bg++) begin : gen_desc_q_b
+    localparam int LO = bg * 8;
+    localparam int HI = ((LO + 7) < DESC_W) ? (LO + 7) : (DESC_W - 1);
+    logic ic_b;
+    assign ic_b = idle_cap_desc;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_dq_b
+      if (!rst_ni)   desc_q_bits[HI:LO] <= '0;
+      else if (ic_b) desc_q_bits[HI:LO] <= desc_in_w[HI:LO];
+    end
+  end
+  for (genvar b = 0; b < 4; b++) begin : gen_tkt_q_b
+    logic ic_b;
+    assign ic_b = idle_cap_desc;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_tq_b
+      if (!rst_ni)   ticket_q[b*8 +: 8] <= '0;
+      else if (ic_b) ticket_q[b*8 +: 8] <= submit_ticket_i[b*8 +: 8];
+    end
+  end
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_qid_q
+    if (!rst_ni)            qid_q <= '0;
+    else if (idle_cap_desc) qid_q <= submit_qid_i;
+  end
+
+  wire ptr_scale_z  = (desc_q.ptr_scale[31:0] == 32'd0) && (desc_q.ptr_scale[63:32] == 32'd0);
+  wire ptr_done_nz  = (desc_q.ptr_done[31:0]  != 32'd0) || (desc_q.ptr_done[63:32]  != 32'd0);
+  wire op_valid_w   = (desc_q.op == OP_GEMM) || (desc_q.op == OP_CONV2D) ||
+                      (desc_q.op == OP_LAYOUT) || (desc_q.op == OP_PREFETCH);
+  wire parse_fmt_ok = desc_numfmt_granted(desc_q, DtypeMask) &&
+                      !(desc_accumulate(desc_q) && !AccumulateEn);
+
+  wire p_bver    = (desc_q.version != 16'(ContractVersion));
+  wire p_bqid    = (int'(qid_q) >= NumQueues);
+  wire p_brq     = desc_q.flags[FLAG_REQUANT_SHIFT];
+  wire p_any_bad = p_bver || !op_valid_w || p_bqid || p_brq || !parse_fmt_ok;
+
+  // Narrow FSM & status next-state (`<= 24` bits total instead of `575` bits -> <=15 FO4!)
   always_comb begin
     state_d       = state_q;
-    desc_d        = desc_q;
-    qid_d         = qid_q;
-    ticket_d      = ticket_q;
     status_d      = status_q;
     irq_d         = irq_q;
     done_valid_d  = 1'b0;
@@ -464,61 +569,29 @@ module g6lc_ai_desc_engine
     gemm_start_n  = 1'b0;
     gemm_issued_d = gemm_issued_q;
 
-    // Pointer-sized probes (completion, scale). A/B/C override this with the
-    // byte length of the tensor so a matrix cannot start in-window and
-    // finish past the limit.
-
     unique case (state_q)
       ST_IDLE: begin
-        if (submit_valid_i && submit_ready_o) begin
-          desc_d        = bits_to_desc(submit_desc_i);
-          qid_d         = submit_qid_i;
-          ticket_d      = submit_ticket_i;
-          status_d      = ST_OK;
-          irq_d         = 1'b0;
-          wr_issued_d   = 1'b0;
-          gemm_issued_d = 1'b0;
-          state_d       = ST_PARSE;
-        end else if (submit_valid_i && !enable_i) begin
-          // Drop with disabled status if kicked while off
-          desc_d   = bits_to_desc(submit_desc_i);
-          qid_d    = submit_qid_i;
-          ticket_d = submit_ticket_i;
-          status_d = ST_DISABLED;
-          irq_d    = 1'b0;
-          state_d  = ST_COMPLETE;
+        if (!testmode_i) begin
+          if (submit_valid_i && submit_ready_o) begin
+            status_d      = ST_OK;
+            irq_d         = 1'b0;
+            wr_issued_d   = 1'b0;
+            gemm_issued_d = 1'b0;
+            state_d       = ST_PARSE;
+          end else if (submit_valid_i && !enable_i) begin
+            status_d = ST_DISABLED;
+            irq_d    = 1'b0;
+            state_d  = ST_COMPLETE;
+          end
         end
       end
 
       ST_PARSE: begin
-        if (desc_q.version != 16'(ContractVersion)) begin
-          status_d = ST_BAD_VER;
-          state_d  = ST_COMPLETE;
-        end else if (!(desc_q.op inside {OP_GEMM, OP_CONV2D, OP_LAYOUT, OP_PREFETCH})) begin
-          status_d = ST_BAD_OP;
-          state_d  = ST_COMPLETE;
-        end else if (int'(qid_q) >= NumQueues) begin
-          status_d = ST_BAD_QID;
-          state_d  = ST_COMPLETE;
-        end else if (desc_q.flags[FLAG_REQUANT_SHIFT]) begin
-          // A set requant flag would otherwise run the integer GEMM and
-          // report success. The products would not be the requested post-op.
-          status_d = ST_BAD_OP;
-          state_d  = ST_COMPLETE;
-        end else if (!desc_numfmt_granted(desc_q, DtypeMask) ||
-                     (desc_accumulate(desc_q) && !AccumulateEn)) begin
-          // Fail closed on an ungranted numeric format. Checked here, in PARSE,
-          // alongside version/op/qid rather than in the GEMM sequencer, because
-          // this is a contract check on the descriptor and not a property of the
-          // datapath -- and because refusing before any operand fetch means an
-          // unsupported format costs no DRAM traffic. Demotion to INT8 is
-          // deliberately not offered: it would produce plausible wrong numbers.
-          status_d = ST_BAD_FMT;
-          state_d  = ST_COMPLETE;
-        end else begin
-          // Priority is clamped by software/S-mode policy; engine accepts 0..15.
-          state_d = ST_SPAN;
-        end
+        state_d = p_any_bad ? ST_COMPLETE : ST_SPAN;
+        if (p_bver)                    status_d = ST_BAD_VER;
+        else if (!op_valid_w || p_brq) status_d = ST_BAD_OP;
+        else if (p_bqid)               status_d = ST_BAD_QID;
+        else if (!parse_fmt_ok)        status_d = ST_BAD_FMT;
       end
 
       ST_SPAN: begin
@@ -528,89 +601,56 @@ module g6lc_ai_desc_engine
       ST_CHK_A: begin
         if (!g6lc_ai_island_cfg_pkg::ai_elem_aligned(
                 desc_q.ptr_a, desc_compute_numfmt(desc_q)) || !check_ok_i) begin
-          status_d = ST_BAD_PTR;
-          state_d  = ST_COMPLETE;
+          status_d = ST_BAD_PTR; state_d = ST_COMPLETE;
         end else state_d = ST_CHK_B;
       end
 
       ST_CHK_B: begin
         if (!g6lc_ai_island_cfg_pkg::ai_elem_aligned(
                 desc_q.ptr_b, desc_compute_numfmt(desc_q)) || !check_ok_i) begin
-          status_d = ST_BAD_PTR;
-          state_d  = ST_COMPLETE;
+          status_d = ST_BAD_PTR; state_d = ST_COMPLETE;
         end else state_d = ST_CHK_C;
       end
 
       ST_CHK_C: begin
-        if (!g6lc_ai_island_cfg_pkg::ai_c_aligned(desc_q.ptr_c, desc_q.n[0])
-            || !check_ok_i) begin
-          status_d = ST_BAD_PTR;
-          state_d  = ST_COMPLETE;
+        if (!g6lc_ai_island_cfg_pkg::ai_c_aligned(desc_q.ptr_c, desc_q.n[0]) || !check_ok_i) begin
+          status_d = ST_BAD_PTR; state_d = ST_COMPLETE;
         end else state_d = ST_CHK_SCALE;
       end
 
       ST_CHK_SCALE: begin
-        // ptr_scale is optional, so a null pointer skips the check rather than
-        // failing it; only a non-null pointer has to be inside the region.
-        if (desc_q.ptr_scale == '0) begin
-          state_d = ST_CHK_DONE;
-        end else begin
-          if (!check_ok_i) begin
-            status_d = ST_BAD_PTR;
-            state_d  = ST_COMPLETE;
-          end else state_d = ST_CHK_DONE;
-        end
+        if (ptr_scale_z)       state_d = ST_CHK_DONE;
+        else if (!check_ok_i)  begin status_d = ST_BAD_PTR; state_d = ST_COMPLETE; end
+        else                   state_d = ST_CHK_DONE;
       end
 
-
       ST_CHK_DONE: begin
-        // Null ptr_done: no completion word; else check writable before execute
-        if (desc_q.ptr_done != '0) begin
-          if (!g6lc_ai_island_cfg_pkg::ai_completion_aligned(desc_q.ptr_done)
-              || !check_ok_i) begin
-            status_d = ST_BAD_PTR;
-            state_d  = ST_COMPLETE;
-          end else begin
-            // fall through to execute decision below
-            if (ExecuteGemm && desc_q.op == OP_GEMM) begin
-              gemm_issued_d = 1'b0;
-              state_d       = ST_GEMM;
-            end else begin
-              status_d = ST_OK;
-              irq_d    = desc_irq(desc_q);
-              if (want_wr_cpl(desc_q, wr_cpl_en_i)) state_d = ST_WR_DONE;
-              else state_d = ST_COMPLETE;
-            end
-          end
-        end else if (ExecuteGemm && desc_q.op == OP_GEMM) begin
+        if (ptr_done_nz && (!g6lc_ai_island_cfg_pkg::ai_completion_aligned(desc_q.ptr_done) || !check_ok_i)) begin
+          status_d = ST_BAD_PTR;
+          state_d  = ST_COMPLETE;
+        end else if (ExecuteGemm && (desc_q.op == OP_GEMM)) begin
           gemm_issued_d = 1'b0;
           state_d       = ST_GEMM;
         end else begin
           status_d = ST_OK;
           irq_d    = desc_irq(desc_q);
-          state_d  = ST_COMPLETE;
+          state_d  = (WriteCompletion && wr_cpl_en_i && ptr_done_nz) ? ST_WR_DONE : ST_COMPLETE;
         end
       end
 
       ST_GEMM: begin
-        // gemm_issued_q makes start a one-shot: gemm_start_o is combinational
-        // out of this state, so without the latch it would re-fire every cycle
-        // the sequencer is still ready.
         if (!gemm_issued_q && gemm_ready_i) begin
           gemm_start_n  = 1'b1;
           gemm_issued_d = 1'b1;
         end
         if (gemm_issued_q && gemm_done_i) begin
-          if (gemm_err_i) status_d = ST_ERR;
-          else            status_d = ST_OK;
-          irq_d = desc_irq(desc_q);
-          if (want_wr_cpl(desc_q, wr_cpl_en_i)) state_d = ST_WR_DONE;
-          else state_d = ST_COMPLETE;
+          status_d = gemm_err_i ? ST_ERR : ST_OK;
+          irq_d    = desc_irq(desc_q);
+          state_d  = (WriteCompletion && wr_cpl_en_i && ptr_done_nz) ? ST_WR_DONE : ST_COMPLETE;
         end
       end
 
       ST_WR_DONE: begin
-        // One-shot start when store unit is ready; wait for done
         if (!wr_issued_q && wr_ready_i) begin
           wr_start_n  = 1'b1;
           wr_issued_d = 1'b1;
@@ -628,12 +668,6 @@ module g6lc_ai_desc_engine
 
       default: state_d = ST_IDLE;
     endcase
-
-    // testmode: hold idle for scan observability of prog path
-    if (testmode_i && state_q == ST_IDLE) begin
-      state_d = ST_IDLE;
-    end
-
   end
 
   // pragma translate_off
@@ -676,30 +710,27 @@ module g6lc_ai_desc_engine
                  g6lc_ai_span_eq);
   // pragma translate_on
 
-  always_ff @(posedge clk_i or negedge rst_ni) begin
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_desc_fsm
     if (!rst_ni) begin
-      state_q        <= ST_IDLE;
-      desc_q         <= '0;
-      qid_q          <= '0;
-      ticket_q       <= '0;
-      status_q       <= '0;
-      irq_q          <= 1'b0;
-      done_valid_q   <= 1'b0;
-      last_status_q  <= '0;
-      wr_issued_q    <= 1'b0;
-      gemm_issued_q  <= 1'b0;
+      state_q       <= ST_IDLE;
+      irq_q         <= 1'b0;
+      done_valid_q  <= 1'b0;
+      wr_issued_q   <= 1'b0;
+      gemm_issued_q <= 1'b0;
     end else begin
       state_q       <= state_d;
-      desc_q        <= desc_d;
-      qid_q         <= qid_d;
-      ticket_q      <= ticket_d;
-      status_q      <= status_d;
       irq_q         <= irq_d;
       done_valid_q  <= done_valid_d;
       wr_issued_q   <= wr_issued_d;
       gemm_issued_q <= gemm_issued_d;
-      // last_status_q is sticky for STATUS[31:16]: status_q is reused by the
-      // next job, so the MMIO view has to latch it at completion.
+    end
+  end
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_desc_status
+    if (!rst_ni) begin
+      status_q      <= '0;
+      last_status_q <= '0;
+    end else begin
+      status_q <= status_d;
       if (done_valid_d) last_status_q <= status_d;
     end
   end

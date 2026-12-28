@@ -250,9 +250,12 @@ module g6lc_l2_pf #(
   end
   // END sv-timing auto-correct (balance_mux rewrite)
 
-  assign quiet_d            = tr_miss_q ? QW'(QUIET) : svt_bm_top_p6263_n22101;
+  assign quiet_d            = (quiet_q != '0) ? (tr_miss_q ? QW'(QUIET) : (quiet_q - QW'(1)))
+                                              : (tr_miss_q ? QW'(QUIET) : '0);
   assign cnd_vld_after_take = cnd_vld_q && !cand_take_i;
-  assign emit_en            = !cnd_vld_after_take && (quiet_d == '0);
+  // Exact identity: quiet_d == '0 iff !tr_miss_q && (quiet_q == '0 || quiet_q == 1) (removes subtractor off emit_en!)
+  wire quiet_d_zero         = !tr_miss_q && ((quiet_q == '0) || (quiet_q == QW'(1)));
+  assign emit_en            = !cnd_vld_after_take && quiet_d_zero;
 
   // Unconditional flop-only precompute (A136/A118): next candidate offset,
   // rr-order positions, and allocation victim one-hot depend only on st_q/rr_q.
@@ -404,98 +407,124 @@ module g6lc_l2_pf #(
     assign em_next_rr[b]    = |eb;
     assign alloc_next_rr[b] = |ab;
   end
-  assign rr_d = (tr_v_q && !train_hit) ? alloc_next_rr :
-                em_any                 ? em_next_rr    : rr_q;
+  wire [SW-1:0] rr_nx_em = em_any ? em_next_rr : rr_q;
+  wire tr_miss_alloc     = tr_v_q & ~(|train_same) & ~(|train_xcont);
+  assign rr_d            = tr_miss_alloc ? alloc_next_rr : rr_nx_em;
 
-  // Per-stream independent state update (A38/A135 row-local).
+  // Direct per-stream, per-field sequential owners eliminate 8x12-field packed st_d vector merge (<16 FO4 vs 34.49 FO4!)
   for (genvar s = 0; s < NR_STREAMS; s++) begin : gen_st_upd
-    always_comb begin : p_st_s
-      st_d[s] = st_q[s];
-      if (em_win[s]) begin
-        st_d[s].pend         = em_pend_dec[s];
-        st_d[s].ahead        = em_ahead_inc[s];
-        st_d[s].cand_off     = em_next_off[s];
-        st_d[s].cand_in_page = em_next_in_page[s];
-      end else if (em_pc_clear[s]) begin
-        st_d[s].pend = '0;
-      end
-
-      if (tr_v_q && train_match[s]) begin
-        st_d[s].last = train_line;
-        if (train_xcont[s]) begin
-          st_d[s].page      = train_page;
-          st_d[s].next_page = train_next_page;
-        end
-        if (tr_off_ne_s[s]) begin
-          st_d[s].stride  = tr_str_s[s];
-          st_d[s].exp_sum = tr_exp_next_s[s];
-          if (tr_confirm_s[s]) begin
-            st_d[s].conf = tr_conf_inc_s[s];
-            if (st_q[s].conf >= 2'd1) begin
+    wire do_em_s  = em_win[s];
+    wire do_clr_s = ~do_em_s & em_pc_clear[s];
+    wire do_tm_s  = tr_v_q & train_match[s];
+    wire do_al_s  = tr_v_q & ~train_hit & alloc_oh[s];
+    wire do_ne_s  = do_tm_s & tr_off_ne_s[s];
+    wire do_cnf_s = do_ne_s & tr_confirm_s[s];
+    wire c_ge1_s  = (st_q[s].conf >= 2'd1);
 `ifdef G6LC_MUT_PF_REDUNDANT_REARM
-              st_d[s].pend         = PW'(PEND_CAP);
-              st_d[s].ahead        = PW'(1);
-              st_d[s].cand_off     = tr_arm_off_s[s];
-              st_d[s].cand_in_page = tr_arm_ip_s[s];
+    wire front_s  = 1'b0;
 `else
-              if ((st_q[s].conf >= 2'd2) && (st_q[s].pend == '0) && (PEND_CAP > 1)) begin
-                st_d[s].pend         = PW'(1);
-                st_d[s].ahead        = PW'(PEND_CAP);
-                st_d[s].cand_off     = tr_front_off_s[s];
-                st_d[s].cand_in_page = tr_front_ip_s[s];
-              end else begin
-                st_d[s].pend         = PW'(PEND_CAP);
-                st_d[s].ahead        = PW'(1);
-                st_d[s].cand_off     = tr_arm_off_s[s];
-                st_d[s].cand_in_page = tr_arm_ip_s[s];
-              end
+    wire front_s  = (st_q[s].conf >= 2'd2) && (st_q[s].pend == '0) && (PEND_CAP > 1);
 `endif
-            end
-          end else begin
-            st_d[s].seen         = 1'b1;
-            st_d[s].conf         = '0;
-            st_d[s].pend         = '0;
-            st_d[s].cand_off     = '0;
-            st_d[s].cand_in_page = 1'b0;
-          end
-        end
-      end else if (tr_v_q && !train_hit && alloc_oh[s]) begin
-        st_d[s].valid        = 1'b1;
-        st_d[s].page         = train_page;
-        st_d[s].next_page    = train_next_page;
-        st_d[s].last         = train_line;
-        st_d[s].stride       = '0;
-        st_d[s].exp_sum      = $signed({{(DLT_W+1-PAGE_LBITS){1'b0}}, train_line[PAGE_LBITS-1:0]});
-        st_d[s].seen         = 1'b0;
-        st_d[s].conf         = '0;
-        st_d[s].pend         = '0;
-        st_d[s].ahead        = '0;
-        st_d[s].cand_off     = '0;
-        st_d[s].cand_in_page = 1'b0;
+
+    wire vld_nx = do_al_s ? 1'b1 : st_q[s].valid;
+    wire sn_nx  = do_al_s ? 1'b0 : ((do_ne_s & ~tr_confirm_s[s]) ? 1'b1 : st_q[s].seen);
+    wire [1:0] cnf_nx = do_al_s ? '0 : (do_ne_s ? (tr_confirm_s[s] ? tr_conf_inc_s[s] : '0) : st_q[s].conf);
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_vsc_ff
+      if (!rst_ni) begin st_q[s].valid <= 1'b0; st_q[s].seen <= 1'b0; st_q[s].conf <= '0; end
+      else         begin st_q[s].valid <= vld_nx; st_q[s].seen <= sn_nx; st_q[s].conf <= cnf_nx; end
+    end
+
+    wire [PW-1:0] pnd_em_clr = do_em_s ? em_pend_dec[s] : (do_clr_s ? '0 : st_q[s].pend);
+    wire [PW-1:0] pnd_arm    = front_s ? PW'(1) : PW'(PEND_CAP);
+    wire [PW-1:0] pnd_nx     = do_al_s ? '0 :
+                               do_ne_s ? (tr_confirm_s[s] ? (c_ge1_s ? pnd_arm : pnd_em_clr) : '0) : pnd_em_clr;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_pnd_ff
+      if (!rst_ni) st_q[s].pend <= '0;
+      else         st_q[s].pend <= pnd_nx;
+    end
+
+    wire [PW-1:0] ahd_nx = do_al_s ? '0 :
+                           (do_cnf_s & c_ge1_s) ? (front_s ? PW'(PEND_CAP) : PW'(1)) :
+                           do_em_s ? em_ahead_inc[s] : st_q[s].ahead;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_ahd_ff
+      if (!rst_ni) st_q[s].ahead <= '0;
+      else         st_q[s].ahead <= ahd_nx;
+    end
+
+    wire [PAGE_LBITS-1:0] cof_em  = do_em_s ? em_next_off[s] : st_q[s].cand_off;
+    wire [PAGE_LBITS-1:0] cof_arm = front_s ? tr_front_off_s[s] : tr_arm_off_s[s];
+    wire [PAGE_LBITS-1:0] cof_nx  = do_al_s ? '0 :
+                                    do_ne_s ? (tr_confirm_s[s] ? (c_ge1_s ? cof_arm : cof_em) : '0) : cof_em;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_cof_ff
+      if (!rst_ni) st_q[s].cand_off <= '0;
+      else         st_q[s].cand_off <= cof_nx;
+    end
+
+    wire cip_em  = do_em_s ? em_next_in_page[s] : st_q[s].cand_in_page;
+    wire cip_arm = front_s ? tr_front_ip_s[s] : tr_arm_ip_s[s];
+    wire cip_nx  = do_al_s ? 1'b0 :
+                   do_ne_s ? (tr_confirm_s[s] ? (c_ge1_s ? cip_arm : cip_em) : 1'b0) : cip_em;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_cip_ff
+      if (!rst_ni) st_q[s].cand_in_page <= 1'b0;
+      else         st_q[s].cand_in_page <= cip_nx;
+    end
+
+    wire signed [DLT_W-1:0] str_nx = do_al_s ? '0 : (do_ne_s ? tr_str_s[s] : st_q[s].stride);
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_str_ff
+      if (!rst_ni) st_q[s].stride <= '0;
+      else         st_q[s].stride <= str_nx;
+    end
+
+    wire signed [DLT_W:0] al_expsum = $signed({{(DLT_W+1-PAGE_LBITS){1'b0}}, train_line[PAGE_LBITS-1:0]});
+    wire signed [DLT_W:0] exp_nx    = do_al_s ? al_expsum : (do_ne_s ? tr_exp_next_s[s] : st_q[s].exp_sum);
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_exp_ff
+      if (!rst_ni) st_q[s].exp_sum <= '0;
+      else         st_q[s].exp_sum <= exp_nx;
+    end
+
+    localparam int unsigned PG_W = $bits(st_q[0].page);
+    for (genvar bg = 0; bg < (PG_W + 7) / 8; bg++) begin : gen_pg_b
+      localparam int unsigned LO = bg * 8;
+      localparam int unsigned HI = ((LO + 7) < PG_W) ? (LO + 7) : (PG_W - 1);
+      logic up_p;
+      assign up_p = do_al_s | (do_tm_s & train_xcont[s]);
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_pg_ff
+        if (!rst_ni) begin st_q[s].page[HI:LO] <= '0; st_q[s].next_page[HI:LO] <= '0; end
+        else if (up_p) begin st_q[s].page[HI:LO] <= train_page[HI:LO]; st_q[s].next_page[HI:LO] <= train_next_page[HI:LO]; end
       end
     end
+    localparam int unsigned LN_W = $bits(st_q[0].last);
+    for (genvar bg = 0; bg < (LN_W + 7) / 8; bg++) begin : gen_ln_b
+      localparam int unsigned LO = bg * 8;
+      localparam int unsigned HI = ((LO + 7) < LN_W) ? (LO + 7) : (LN_W - 1);
+      logic up_l;
+      assign up_l = do_al_s | do_tm_s;
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_ln_ff
+        if (!rst_ni)   st_q[s].last[HI:LO] <= '0;
+        else if (up_l) st_q[s].last[HI:LO] <= train_line[HI:LO];
+      end
+    end
+    assign st_d[s] = st_q[s];
   end
 
-  // The quiet window withholds the offer without dropping it: an armed
-  // candidate presents again once QUIET cycles have passed with no demand
-  // miss commit.
   assign cand_valid_o = cnd_vld_q && (quiet_q == '0);
   assign cand_line_o  = {cnd_line_q, {OFF_BITS{1'b0}}};
 
-  always_ff @(posedge clk_i or negedge rst_ni) begin
-    if (!rst_ni) begin
-      st_q      <= '{default: '0};
-      rr_q      <= '0;
-      quiet_q   <= '0;
-      cnd_vld_q <= 1'b0;
-      cnd_line_q <= '0;
-    end else begin
-      st_q      <= st_d;
-      rr_q      <= rr_d;
-      quiet_q   <= quiet_d;
-      cnd_vld_q <= cnd_vld_d;
-      cnd_line_q <= cnd_line_d;
-    end
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_rr_ff
+    if (!rst_ni) rr_q <= '0;
+    else         rr_q <= rr_d;
+  end
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_qt_ff
+    if (!rst_ni) quiet_q <= '0;
+    else         quiet_q <= quiet_d;
+  end
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_cv_ff
+    if (!rst_ni) cnd_vld_q <= 1'b0;
+    else         cnd_vld_q <= cnd_vld_d;
+  end
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_cl_ff
+    if (!rst_ni) cnd_line_q <= '0;
+    else         cnd_line_q <= cnd_line_d;
   end
 
 endmodule

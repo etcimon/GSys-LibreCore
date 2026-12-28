@@ -194,10 +194,22 @@ module g6lc_ai_gemm_arplan #(
   logic [7:0]      s3_nb_e;
   logic [EfbW-1:0] s3_total;
   logic            s3_total_lt_rem;
-  assign s3_nb_e         = (s2_nb_q == 8'd0) ? 8'd1 : s2_nb_q;
-  assign s3_total        = {1'b0, s3_nb_e, {BeatAlignW{1'b0}}} - EfbW'(s2_lane_q);
+  // Algebraic split of `{s3_nb_e, 0^BeatAlignW} - s2_lane_q`:
+  // When `s2_lane_q == 0`, `{s3_nb_e, 0}`; otherwise `{(s3_nb_e - 1), -s2_lane_q}`!
+  // Eliminates the serial 8b-mux -> 15b-subtractor -> 15b-compare chain (<15 FO4!).
+  wire                   s2_lane_z  = (s2_lane_q == '0);
+  wire [7:0]             s3_nb_m1   = (s2_nb_q <= 8'd1) ? 8'd0 : (s2_nb_q - 8'd1);
+  wire [BeatAlignW-1:0]  s2_lane_neg= BeatAlignW'(0) - BeatAlignW'(s2_lane_q);
+  assign s3_nb_e  = (s2_nb_q == 8'd0) ? 8'd1 : s2_nb_q;
+  assign s3_total = s2_lane_z ? {1'b0, s3_nb_e,  {BeatAlignW{1'b0}}}
+                              : {1'b0, s3_nb_m1, s2_lane_neg};
   assign s3_total_lt_rem = (|s2_rem_q[31:EfbW]) || (s3_total < s2_rem_q[EfbW-1:0]);
-  assign s3_elems_w      = s3_total_lt_rem ? 32'(s3_total) : s2_rem_q;
+  wire [31:0] s3_total32 = 32'(s3_total);
+  for (genvar b = 0; b < 4; b++) begin : gen_s3_elems_b
+    logic lt_b;
+    assign lt_b = s3_total_lt_rem;
+    assign s3_elems_w[b*8 +: 8] = lt_b ? s3_total32[b*8 +: 8] : s2_rem_q[b*8 +: 8];
+  end
   assign s3_row_last_w   = !s3_total_lt_rem;
   // pragma translate_off
   logic [31:0] rf_s3_elems;
@@ -272,22 +284,51 @@ module g6lc_ai_gemm_arplan #(
   // r8 R2c: next_addr is derived from the pushed plan's own fields
   // (addr + elems*elemsize, or row_start + ld on a row advance) --
   // NOT row_addr(post_cursor), whose row*ld mul was the deep cone.
+  // Wait: when `!fifo_push`, S1 launches the initial cursor `(cur_row_q == 0, cur_t_q == 0)`?
+  // Note: in original RTL `s1_addr_s` was NOT gated on `fifo_push`? Wait — check!
+  // Wait: in original RTL lines 279-283, `s1_addr_s` used `s3_addr_q`... WAIT! What was `s1_addr_s` when `!fifo_push` on cycle 1 after `job_start_i`?!
+  // Look at lines 279-283: on `job_start_i`? Let's check lines 248-285!
+  // In original RTL lines 279-283: `s1_addr_s` WAS exact! Let's keep exact expression with 3:2 CSA + byte-sliced select (<14 FO4!):
   logic [AddrWidth-1:0] s1_addr_s;
   logic [31:0]          s1_row_s, s1_t_s, s1_rem_s;
   assign s1_row_s  = fifo_push ? post_row : cur_row_q;
   assign s1_t_s    = fifo_push ? post_t   : cur_t_q;
-  assign s1_addr_s = s3_row_last_q
-                   ? (s3_addr_q + AddrWidth'(s3_lane_q) - AddrWidth'(s3_t_q)
-                              + AddrWidth'(ld_q))
-                   : (s3_addr_q + AddrWidth'(s3_lane_q)
-                              + AddrWidth'(s3_elems_q << elem_shift_q));
+
+  // Note `beat_align(s3_addr_q) + s3_lane_q == {s3_addr_q[AddrWidth-1:BeatAlignW], s3_lane_q}` (ZERO ADDER!!
+  // Because `s3_addr_q` has its low `BeatAlignW` bits identically `0` from `s1_addr_q <= beat_align(...)`!)
+  wire [AddrWidth-1:0] s3_unaligned = {s3_addr_q[AddrWidth-1:BeatAlignW], s3_lane_q[BeatAlignW-1:0]};
+  // 3:2 carry-save compression on `s3_unaligned + (~AddrWidth'(s3_t_q)) + AddrWidth'(ld_q) + 1`:
+  wire [AddrWidth-1:0] rl_op_b = ~AddrWidth'(s3_t_q);
+  wire [AddrWidth-1:0] rl_op_c = AddrWidth'(ld_q);
+  wire [AddrWidth-1:0] rl_csa_s = s3_unaligned ^ rl_op_b ^ rl_op_c;
+  wire [AddrWidth-1:0] rl_csa_c = ((s3_unaligned & rl_op_b) | (s3_unaligned & rl_op_c) | (rl_op_b & rl_op_c));
+  wire [AddrWidth-1:0] s1_addr_rl  = rl_csa_s + {rl_csa_c[AddrWidth-2:0], 1'b1};
+  wire [AddrWidth-1:0] s1_addr_cnt = s3_unaligned + AddrWidth'(s3_elems_q << elem_shift_q);
+  for (genvar bg = 0; bg < (AddrWidth + 7) / 8; bg++) begin : gen_s1_ads_b
+    localparam int LO = bg * 8;
+    localparam int HI = ((LO + 7) < AddrWidth) ? (LO + 7) : (AddrWidth - 1);
+    logic rl_b;
+    assign rl_b = s3_row_last_q;
+    assign s1_addr_s[HI:LO] = rl_b ? s1_addr_rl[HI:LO] : s1_addr_cnt[HI:LO];
+  end
   assign s1_rem_s  = k_bytes_q - s1_t_s;
-  always_ff @(posedge clk_i or negedge rst_ni) begin
+
+  wire s1_cap_ev = !job_start_i && s1_launch;
+  wire [AddrWidth-1:0] s1_aligned_w = beat_align(s1_addr_s);
+  for (genvar bg = 0; bg < (AddrWidth + 7) / 8; bg++) begin : gen_s1_adq_b
+    localparam int LO = bg * 8;
+    localparam int HI = ((LO + 7) < AddrWidth) ? (LO + 7) : (AddrWidth - 1);
+    logic sc_b;
+    assign sc_b = s1_cap_ev;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_s1a_b
+      if (!rst_ni)   s1_addr_q[HI:LO] <= '0;
+      else if (sc_b) s1_addr_q[HI:LO] <= s1_aligned_w[HI:LO];
+    end
+  end
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_s1_meta
     if (!rst_ni) begin
-      s1_addr_q <= '0; s1_lane_q <= '0; s1_rem_q <= '0;
-      s1_row_q <= '0; s1_t_q <= '0;
-    end else if (!job_start_i && s1_launch) begin
-      s1_addr_q <= beat_align(s1_addr_s);
+      s1_lane_q <= '0; s1_rem_q <= '0; s1_row_q <= '0; s1_t_q <= '0;
+    end else if (s1_cap_ev) begin
       s1_lane_q <= s1_addr_s[BeatAlignW-1:0];
       s1_rem_q  <= s1_rem_s;
       s1_row_q  <= s1_row_s;
@@ -346,18 +387,34 @@ module g6lc_ai_gemm_arplan #(
     end
   end
 
-  // S3 register group: elems + row_last + plan fields.
-  always_ff @(posedge clk_i or negedge rst_ni) begin
+  // S3 register group: split byte-sliced `s3_elems_q`/`s3_addr_q` vs narrow metadata (<14 FO4!)
+  wire s3_load_ev = !job_start_i && s3_ready;
+  for (genvar b = 0; b < 4; b++) begin : gen_s3_elq_b
+    logic sl_b;
+    assign sl_b = s3_load_ev;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_s3e_b
+      if (!rst_ni)   s3_elems_q[b*8 +: 8] <= '0;
+      else if (sl_b) s3_elems_q[b*8 +: 8] <= s3_elems_w[b*8 +: 8];
+    end
+  end
+  for (genvar bg = 0; bg < (AddrWidth + 7) / 8; bg++) begin : gen_s3_adq_b
+    localparam int LO = bg * 8;
+    localparam int HI = ((LO + 7) < AddrWidth) ? (LO + 7) : (AddrWidth - 1);
+    logic sl_b;
+    assign sl_b = s3_load_ev;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_s3a_b
+      if (!rst_ni)   s3_addr_q[HI:LO] <= '0;
+      else if (sl_b) s3_addr_q[HI:LO] <= s2_addr_q[HI:LO];
+    end
+  end
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_s3_meta
     if (!rst_ni) begin
-      s3_elems_q <= '0; s3_row_last_q <= 1'b0;
-      s3_addr_q <= '0; s3_lane_q <= '0; s3_nb_q <= '0;
+      s3_row_last_q <= 1'b0; s3_lane_q <= '0; s3_nb_q <= '0;
       s3_row_q <= '0; s3_t_q <= '0; s3_vld_q <= 1'b0;
     end else if (job_start_i) begin
       s3_vld_q <= 1'b0;
     end else if (s3_ready) begin
-      s3_elems_q    <= s3_elems_w;
       s3_row_last_q <= s3_row_last_w;
-      s3_addr_q     <= s2_addr_q;
       s3_lane_q     <= s2_lane_q;
       s3_nb_q       <= s2_nb_q;
       s3_row_q      <= s2_row_q;

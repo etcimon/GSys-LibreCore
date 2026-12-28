@@ -95,28 +95,110 @@ module g6lc_axi2mem_reg #(
                       {LOG_NR_BYTES{1'b0}}};
   wire [AXI_ADDR_WIDTH-1:0] cons_addr = next_addr(aligned_q, cnt_q);
 
-  // ---------------- main FSM (all datapath state is registered) ---------
+  // Pre-register `step_addr_q` one cycle ahead (`READ_WAIT` / `WRITE_WAIT` always
+  // precede `READ_SEND` / `WRITE_BEAT` by >=1 cycle while `aligned_q` / `cnt_q` /
+  // `upper_wrap_q` are stable!), matching `g6lc_axi2apb_reg` (<13 FO4 vs 24.3 FO4!).
+  logic [AXI_ADDR_WIDTH-1:0] step_addr_c, step_addr_q;
+  wire  [7:0]                cnt_p1_w    = cnt_q + 8'd1;
+  wire  [AXI_ADDR_WIDTH-1:0] nxt_lin_w   = aligned_q + (AXI_ADDR_WIDTH'(cnt_p1_w) << LOG_NR_BYTES);
+  wire  [AXI_ADDR_WIDTH-1:0] wrap_base_w = {upper_wrap_q[AXI_ADDR_WIDTH-1:LOG_NR_BYTES], {LOG_NR_BYTES{1'b0}}} -
+                                           (AXI_ADDR_WIDTH'(ax_len_q + 8'd1) << LOG_NR_BYTES);
+  localparam int unsigned MREG_ACHK = (AXI_ADDR_WIDTH + 15) / 16;
+  wire [MREG_ACHK-1:0] m_weq_c;
+  for (genvar gc = 0; gc < MREG_ACHK; gc++) begin : gen_mreg_weq
+    localparam int unsigned LO = gc * 16;
+    localparam int unsigned HI = ((LO + 15) < AXI_ADDR_WIDTH) ? (LO + 15) : (AXI_ADDR_WIDTH - 1);
+    assign m_weq_c[gc] = (nxt_lin_w[HI:LO] == upper_wrap_q[HI:LO]);
+  end
+  wire do_mwrap_step = (ax_burst_q == axi_pkg::BURST_WRAP) & (&m_weq_c);
+  for (genvar bg = 0; bg < (AXI_ADDR_WIDTH + 7) / 8; bg++) begin : gen_mreg_step_b
+    localparam int unsigned LO = bg * 8;
+    localparam int unsigned HI = ((LO + 7) < AXI_ADDR_WIDTH) ? (LO + 7) : (AXI_ADDR_WIDTH - 1);
+    logic dw_b;
+    assign dw_b = do_mwrap_step;
+    assign step_addr_c[HI:LO] = dw_b ? wrap_base_w[HI:LO] : nxt_lin_w[HI:LO];
+  end
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_mstep_addr_pre
+    if (!rst_ni) step_addr_q <= '0;
+    else         step_addr_q <= step_addr_c;
+  end
+
+  wire idle_take_ar = (state_q == IDLE) &&  slv_req_i.ar_valid;
+  wire idle_take_aw = (state_q == IDLE) && !slv_req_i.ar_valid && slv_req_i.aw_valid;
+  wire step_req_adr = ((state_q == READ_SEND)  && slv_req_i.r_ready && (cnt_q != ax_len_q)) ||
+                      ((state_q == WRITE_BEAT) && !(w_last_q || (cnt_q == ax_len_q)));
+  for (genvar bg = 0; bg < (AXI_ADDR_WIDTH + 7) / 8; bg++) begin : gen_mreq_adr_ff
+    localparam int unsigned LO = bg * 8;
+    localparam int unsigned HI = ((LO + 7) < AXI_ADDR_WIDTH) ? (LO + 7) : (AXI_ADDR_WIDTH - 1);
+    logic ta_b, tw_b, sr_b;
+    assign ta_b = idle_take_ar;
+    assign tw_b = idle_take_aw;
+    assign sr_b = step_req_adr;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_rqa_b
+      if (!rst_ni)    req_addr_q[HI:LO] <= '0;
+      else if (ta_b)  req_addr_q[HI:LO] <= slv_req_i.ar.addr[HI:LO];
+      else if (tw_b)  req_addr_q[HI:LO] <= slv_req_i.aw.addr[HI:LO];
+      else if (sr_b)  req_addr_q[HI:LO] <= step_addr_q[HI:LO];
+    end
+  end
+  for (genvar bg = 0; bg < (AXI_ADDR_WIDTH + 7) / 8; bg++) begin : gen_max_adr_ff
+    localparam int unsigned LO = bg * 8;
+    localparam int unsigned HI = ((LO + 7) < AXI_ADDR_WIDTH) ? (LO + 7) : (AXI_ADDR_WIDTH - 1);
+    logic ta_b, tw_b;
+    assign ta_b = idle_take_ar;
+    assign tw_b = idle_take_aw;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_axa_b
+      if (!rst_ni)   ax_addr_q[HI:LO] <= '0;
+      else if (ta_b) ax_addr_q[HI:LO] <= slv_req_i.ar.addr[HI:LO];
+      else if (tw_b) ax_addr_q[HI:LO] <= slv_req_i.aw.addr[HI:LO];
+    end
+  end
+  wire [AXI_ADDR_WIDTH-1:0] uwrap_ar = get_wrap_boundary(slv_req_i.ar.addr, slv_req_i.ar.len);
+  wire [AXI_ADDR_WIDTH-1:0] uwrap_aw = get_wrap_boundary(slv_req_i.aw.addr, slv_req_i.aw.len);
+  for (genvar bg = 0; bg < (AXI_ADDR_WIDTH + 7) / 8; bg++) begin : gen_muw_ff
+    localparam int unsigned LO = bg * 8;
+    localparam int unsigned HI = ((LO + 7) < AXI_ADDR_WIDTH) ? (LO + 7) : (AXI_ADDR_WIDTH - 1);
+    logic ta_b, tw_b;
+    assign ta_b = idle_take_ar;
+    assign tw_b = idle_take_aw;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_uw_b
+      if (!rst_ni)   upper_wrap_q[HI:LO] <= '0;
+      else if (ta_b) upper_wrap_q[HI:LO] <= uwrap_ar[HI:LO];
+      else if (tw_b) upper_wrap_q[HI:LO] <= uwrap_aw[HI:LO];
+    end
+  end
+  for (genvar bg = 0; bg < (AXI_DATA_WIDTH + 7) / 8; bg++) begin : gen_mrw_dat_ff
+    localparam int unsigned LO = bg * 8;
+    localparam int unsigned HI = ((LO + 7) < AXI_DATA_WIDTH) ? (LO + 7) : (AXI_DATA_WIDTH - 1);
+    logic rd_b, wr_b;
+    assign rd_b = (state_q == READ_WAIT)  && (rd_wait_q <= 4'd1);
+    assign wr_b = (state_q == WRITE_WAIT) && slv_req_i.w_valid;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_rd_b
+      if (!rst_ni)   r_data_q[HI:LO] <= '0;
+      else if (rd_b) r_data_q[HI:LO] <= rdata_i[HI:LO];
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_wd_b
+      if (!rst_ni)   w_data_q[HI:LO] <= '0;
+      else if (wr_b) w_data_q[HI:LO] <= slv_req_i.w.data[HI:LO];
+    end
+  end
+
+  // ---------------- main FSM (control state only!) ---------
 
   always_ff @(posedge clk_i or negedge rst_ni) begin : p_axi2mem_reg
     if (!rst_ni) begin
       state_q     <= IDLE;
       id_q        <= '0;
-      ax_addr_q   <= '0;
       ax_len_q    <= '0;
       ax_burst_q  <= axi_pkg::BURST_FIXED;
       cnt_q       <= '0;
-      req_addr_q  <= '0;
-      upper_wrap_q <= '0;
       req_q       <= 1'b0;
       we_q        <= 1'b0;
-      w_data_q    <= '0;
       w_strb_q    <= '0;
       w_last_q    <= 1'b0;
       w_pending_q <= 1'b0;
-      r_data_q    <= '0;
       rd_wait_q   <= '0;
     end else begin
-      // defaults: single-cycle request pulse
       req_q <= 1'b0;
       we_q  <= 1'b0;
 
@@ -124,35 +206,24 @@ module g6lc_axi2mem_reg #(
         IDLE: begin
           cnt_q <= '0;
           if (slv_req_i.ar_valid) begin
-            id_q         <= slv_req_i.ar.id;
-            ax_addr_q    <= slv_req_i.ar.addr;
-            ax_len_q     <= slv_req_i.ar.len;
-            ax_burst_q   <= slv_req_i.ar.burst;
-            upper_wrap_q <= get_wrap_boundary(slv_req_i.ar.addr,
-                                              slv_req_i.ar.len);
-            req_addr_q   <= slv_req_i.ar.addr;
-            // issue the first beat's request from the captured fields
-            req_q    <= 1'b1;
-            rd_wait_q <= 4'(RD_LAT);
-            state_q  <= READ_WAIT;
+            id_q       <= slv_req_i.ar.id;
+            ax_len_q   <= slv_req_i.ar.len;
+            ax_burst_q <= slv_req_i.ar.burst;
+            req_q      <= 1'b1;
+            rd_wait_q  <= 4'(RD_LAT);
+            state_q    <= READ_WAIT;
           end else if (slv_req_i.aw_valid) begin
-            id_q         <= slv_req_i.aw.id;
-            ax_addr_q    <= slv_req_i.aw.addr;
-            ax_len_q     <= slv_req_i.aw.len;
-            ax_burst_q   <= slv_req_i.aw.burst;
-            upper_wrap_q <= get_wrap_boundary(slv_req_i.aw.addr,
-                                              slv_req_i.aw.len);
-            req_addr_q   <= slv_req_i.aw.addr;
-            cnt_q        <= '0;
-            state_q      <= WRITE_WAIT;
+            id_q       <= slv_req_i.aw.id;
+            ax_len_q   <= slv_req_i.aw.len;
+            ax_burst_q <= slv_req_i.aw.burst;
+            cnt_q      <= '0;
+            state_q    <= WRITE_WAIT;
           end
         end
 
-        // ---- reads: one beat at a time; request then RdLat-cycle data ----
         READ_WAIT: begin
           if (rd_wait_q <= 1) begin
-            r_data_q <= rdata_i;
-            state_q  <= READ_SEND;
+            state_q <= READ_SEND;
           end else begin
             rd_wait_q <= rd_wait_q - 1;
           end
@@ -163,21 +234,7 @@ module g6lc_axi2mem_reg #(
             if (cnt_q == ax_len_q) begin
               state_q <= IDLE;
             end else begin
-              // issue next beat
-              cnt_q <= cnt_q + 1;
-              unique case (ax_burst_q)
-                axi_pkg::BURST_WRAP: begin
-                  if (next_addr(aligned_q, cnt_q + 1) == upper_wrap_q) begin
-                    req_addr_q <= {upper_wrap_q[AXI_ADDR_WIDTH-1:LOG_NR_BYTES],
-                                   {LOG_NR_BYTES{1'b0}}}
-                                  - (AXI_ADDR_WIDTH'(ax_len_q + 1)
-                                     << LOG_NR_BYTES);
-                  end else begin
-                    req_addr_q <= next_addr(aligned_q, cnt_q + 1);
-                  end
-                end
-                default: req_addr_q <= next_addr(aligned_q, cnt_q + 1);
-              endcase
+              cnt_q     <= cnt_q + 1;
               req_q     <= 1'b1;
               rd_wait_q <= 4'(RD_LAT);
               state_q   <= READ_WAIT;
@@ -185,10 +242,8 @@ module g6lc_axi2mem_reg #(
           end
         end
 
-        // ---- writes: capture a W beat, then issue one request pulse ------
         WRITE_WAIT: begin
           if (slv_req_i.w_valid) begin
-            w_data_q    <= slv_req_i.w.data;
             w_strb_q    <= slv_req_i.w.strb;
             w_last_q    <= slv_req_i.w.last;
             w_pending_q <= 1'b1;
@@ -199,25 +254,11 @@ module g6lc_axi2mem_reg #(
         end
 
         WRITE_BEAT: begin
-          // write lands on the cycle after the request pulse; next beat
           w_pending_q <= 1'b0;
           if (w_last_q || (cnt_q == ax_len_q)) begin
             state_q <= SEND_B;
           end else begin
-            cnt_q <= cnt_q + 1;
-            unique case (ax_burst_q)
-              axi_pkg::BURST_WRAP: begin
-                if (next_addr(aligned_q, cnt_q + 1) == upper_wrap_q) begin
-                  req_addr_q <= {upper_wrap_q[AXI_ADDR_WIDTH-1:LOG_NR_BYTES],
-                                 {LOG_NR_BYTES{1'b0}}}
-                                - (AXI_ADDR_WIDTH'(ax_len_q + 1)
-                                   << LOG_NR_BYTES);
-                end else begin
-                  req_addr_q <= next_addr(aligned_q, cnt_q + 1);
-                end
-              end
-              default: req_addr_q <= next_addr(aligned_q, cnt_q + 1);
-            endcase
+            cnt_q   <= cnt_q + 1;
             state_q <= WRITE_WAIT;
           end
         end

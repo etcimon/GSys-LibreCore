@@ -87,11 +87,10 @@ module g6lc_pcie_tlp_tx (
     end
   end
 
-  // Domain 2: Write-once request metadata
+  // Domain 2: Write-once request metadata + byte-sliced 64-bit `addr_q` (<9.5 FO4!)
   always_ff @(posedge clk_i or negedge rst_ni) begin : p_req_meta
     if (!rst_ni) begin
       fmttype_q  <= 8'd0;
-      addr_q     <= 64'd0;
       len_q      <= 10'd0;
       len_m1_q   <= 10'd0;
       tag_q      <= 8'd0;
@@ -104,7 +103,6 @@ module g6lc_pcie_tlp_tx (
       is_cpl_q   <= 1'b0;
     end else if (ev_cap) begin
       fmttype_q  <= req_fmttype_w;
-      addr_q     <= req_addr_i;
       len_q      <= req_len_i;
       len_m1_q   <= req_len_i - 10'd1;
       tag_q      <= req_tag_i;
@@ -117,6 +115,14 @@ module g6lc_pcie_tlp_tx (
       is_cpl_q   <= req_is_cpl_w;
     end
   end
+  for (genvar b = 0; b < 8; b++) begin : gen_tlp_ad_b
+    logic ec_b;
+    assign ec_b = ev_cap;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_ad_b
+      if (!rst_ni)   addr_q[b*8 +: 8] <= 8'd0;
+      else if (ec_b) addr_q[b*8 +: 8] <= req_addr_i[b*8 +: 8];
+    end
+  end
 
   // Domain 3: Payload dword counter
   always_ff @(posedge clk_i or negedge rst_ni) begin : p_paycnt
@@ -125,53 +131,48 @@ module g6lc_pcie_tlp_tx (
     else if (ev_pay)  paycnt_q <= paycnt_q + 10'd1;
   end
 
-  // Domain 4: Output dword stream
+  // Domain 4: Output dword stream (byte-sliced `out_data_o` -> <=9.5 FO4!)
+  wire [31:0] dw0_word = {fmttype_q, 14'd0, len_q};
   wire [31:0] dw1_word = is_cpl_q ? {rid_q, 16'd0} : {rid_q, tag_q, lbe_q, fbe_q};
   wire [31:0] dw2_word = is_cfg_q ? {8'd0, addr_q[23:0]} :
                          is_cpl_q ? {rid_q, 12'd0, addr_q[6:2], 2'd0} :
                          is64_q   ? addr_q[63:32] : {addr_q[31:2], 2'b00};
+  wire [31:0] dw3_word = {addr_q[31:2], 2'b00};
+
+  wire s_dw0 = (st_q == X_DW0) && out_ready_i;
+  wire s_dw1 = (st_q == X_DW1) && out_ready_i;
+  wire s_dw2 = (st_q == X_DW2) && out_ready_i;
+  wire s_dw3 = (st_q == X_DW3) && out_ready_i;
+  wire s_pay = (st_q == X_PAY) && pay_valid_i && out_ready_i;
+  wire out_d_we = s_dw0 || s_dw1 || s_dw2 || s_dw3 || s_pay;
+
+  for (genvar b = 0; b < 4; b++) begin : gen_tlp_out_b
+    logic we_b;
+    assign we_b = out_d_we;
+    wire [7:0] nxt_b = ({8{s_dw0}} & dw0_word[b*8 +: 8]) |
+                       ({8{s_dw1}} & dw1_word[b*8 +: 8]) |
+                       ({8{s_dw2}} & dw2_word[b*8 +: 8]) |
+                       ({8{s_dw3}} & dw3_word[b*8 +: 8]) |
+                       ({8{s_pay}} & pay_data_i[b*8 +: 8]);
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_od_b
+      if (!rst_ni)   out_data_o[b*8 +: 8] <= 8'd0;
+      else if (we_b) out_data_o[b*8 +: 8] <= nxt_b;
+    end
+  end
 
   always_ff @(posedge clk_i or negedge rst_ni) begin : p_out
     if (!rst_ni) begin
-      out_data_o  <= 32'd0;
       out_valid_o <= 1'b0;
       out_sop_o   <= 1'b0;
       out_eop_o   <= 1'b0;
     end else begin
-      out_sop_o <= 1'b0;
-      out_eop_o <= 1'b0;
-      case (st_q)
-        X_IDLE: out_valid_o <= 1'b0;
-        X_DW0: if (out_ready_i) begin
-          out_data_o  <= {fmttype_q, 14'd0, len_q};
-          out_valid_o <= 1'b1;
-          out_sop_o   <= 1'b1;
-        end
-        X_DW1: if (out_ready_i) begin
-          out_data_o  <= dw1_word;
-          out_valid_o <= 1'b1;
-        end
-        X_DW2: if (out_ready_i) begin
-          out_data_o  <= dw2_word;
-          out_valid_o <= 1'b1;
-          if (!is64_q && !has_data_q) out_eop_o <= 1'b1;
-        end
-        X_DW3: if (out_ready_i) begin
-          out_data_o  <= {addr_q[31:2], 2'b00};
-          out_valid_o <= 1'b1;
-          if (!has_data_q) out_eop_o <= 1'b1;
-        end
-        X_PAY: begin
-          if (pay_valid_i && out_ready_i) begin
-            out_data_o  <= pay_data_i;
-            out_valid_o <= 1'b1;
-            if (pay_end) out_eop_o <= 1'b1;
-          end else if (!pay_valid_i) begin
-            out_valid_o <= 1'b0;
-          end
-        end
-        default: ;
-      endcase
+      out_sop_o <= s_dw0;
+      out_eop_o <= (s_dw2 && !is64_q && !has_data_q) ||
+                   (s_dw3 && !has_data_q) ||
+                   (s_pay && pay_end);
+      if (st_q == X_IDLE)                     out_valid_o <= 1'b0;
+      else if (out_d_we)                      out_valid_o <= 1'b1;
+      else if ((st_q == X_PAY) && !pay_valid_i) out_valid_o <= 1'b0;
     end
   end
 

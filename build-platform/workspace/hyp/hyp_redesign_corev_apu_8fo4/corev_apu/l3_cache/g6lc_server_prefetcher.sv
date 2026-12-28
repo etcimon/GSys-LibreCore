@@ -196,15 +196,45 @@ assign dn_req_o  = up_req_i;
       // (removes !match_s -> retrain_s hop off hit_stream / any_hit / issue).
       assign hit_stream[s] = match_s[s] | raw_retrain_s;
       assign hit_issue_s[s] = match_s[s] && (st_q[s].conf >= 3'd2);
-      assign str_ext      = {{(AXI_ADDR_WIDTH-32){st_q[s].stride[31]}}, st_q[s].stride};
+      // A146 byte-sliced str_ext + 16b carry-select adders for hit_pf_addr / match_exp_s / rt_exp_s (<16 FO4 vs 23.0 FO4!)
+      assign str_ext[31:0] = st_q[s].stride;
+      for (genvar sb = 4; sb < (AXI_ADDR_WIDTH + 7) / 8; sb++) begin : gen_str_ext_b
+        localparam int unsigned SW_B = ((AXI_ADDR_WIDTH - sb*8) < 8) ? (AXI_ADDR_WIDTH - sb*8) : 8;
+        logic sg_b;
+        assign sg_b = st_q[s].stride[31];
+        assign str_ext[sb*8 +: SW_B] = {SW_B{sg_b}};
+      end
       if (PF_DIST_POW2) begin : gen_dist_sh
         assign rt_pf_str_s[s] = rt_d_q[s] <<< PF_DIST_SH;
       end else begin : gen_dist_mul
         assign rt_pf_str_s[s] = rt_d_q[s] * $signed(AXI_ADDR_WIDTH'(PF_DISTANCE));
       end
-      assign hit_pf_addr[s]   = tr_line_q + AXI_ADDR_WIDTH'(st_q[s].pf_stride);
-      assign match_exp_s[s]   = tr_line_q + AXI_ADDR_WIDTH'(str_ext);
-      assign rt_exp_s[s]      = rt_line_q[s] + AXI_ADDR_WIDTH'(rt_d_q[s]);
+
+      wire [63:0] tl64  = 64'(tr_line_q);
+      wire [63:0] pfs64 = 64'(AXI_ADDR_WIDTH'(st_q[s].pf_stride));
+      wire [63:0] ste64 = 64'(AXI_ADDR_WIDTH'(str_ext));
+      wire [63:0] rtl64 = 64'(rt_line_q[s]);
+      wire [63:0] rtd64 = 64'(AXI_ADDR_WIDTH'(rt_d_q[s]));
+      wire [63:0] hpf64, mex64, rex64;
+      wire [4:0]  hc_g, mc_g, rc_g;
+      assign hc_g[0] = 1'b0; assign mc_g[0] = 1'b0; assign rc_g[0] = 1'b0;
+      for (genvar cg = 0; cg < 4; cg++) begin : gen_csa64
+        wire [16:0] hs0 = {1'b0, tl64[cg*16 +: 16]}  + {1'b0, pfs64[cg*16 +: 16]};
+        wire [16:0] hs1 = {1'b0, tl64[cg*16 +: 16]}  + {1'b0, pfs64[cg*16 +: 16]} + 17'd1;
+        wire [16:0] ms0 = {1'b0, tl64[cg*16 +: 16]}  + {1'b0, ste64[cg*16 +: 16]};
+        wire [16:0] ms1 = {1'b0, tl64[cg*16 +: 16]}  + {1'b0, ste64[cg*16 +: 16]} + 17'd1;
+        wire [16:0] rs0 = {1'b0, rtl64[cg*16 +: 16]} + {1'b0, rtd64[cg*16 +: 16]};
+        wire [16:0] rs1 = {1'b0, rtl64[cg*16 +: 16]} + {1'b0, rtd64[cg*16 +: 16]} + 17'd1;
+        wire [16:0] hs  = hc_g[cg] ? hs1 : hs0;
+        wire [16:0] ms  = mc_g[cg] ? ms1 : ms0;
+        wire [16:0] rs  = rc_g[cg] ? rs1 : rs0;
+        assign hpf64[cg*16 +: 16] = hs[15:0]; assign hc_g[cg+1] = hs[16];
+        assign mex64[cg*16 +: 16] = ms[15:0]; assign mc_g[cg+1] = ms[16];
+        assign rex64[cg*16 +: 16] = rs[15:0]; assign rc_g[cg+1] = rs[16];
+      end
+      assign hit_pf_addr[s] = hpf64[AXI_ADDR_WIDTH-1:0];
+      assign match_exp_s[s] = mex64[AXI_ADDR_WIDTH-1:0];
+      assign rt_exp_s[s]    = rex64[AXI_ADDR_WIDTH-1:0];
     end
     assign any_hit = |hit_stream;
     // A146 per-byte sign-extension of delta_s into 64-bit rt_d_next (avoids
@@ -219,26 +249,32 @@ assign dn_req_o  = up_req_i;
         assign rt_d_next[s][bi*8 +: W] = {W{sb_b}};
       end
     end
-    always_ff @(posedge clk_i or negedge rst_ni) begin : p_rt_pipe
-      if (!rst_ni) begin
-        rt_pend_q <= '0;
-        for (int unsigned s = 0; s < NR_STREAMS; s++) begin
-          rt_d_q[s]    <= '0;
-          rt_line_q[s] <= '0;
+    // A146 byte-sliced rt_d_q & rt_line_q per stream eliminates 128-load broadcast on tr_ar_q & retrain_s[s] (<14 FO4!)
+    for (genvar s = 0; s < NR_STREAMS; s++) begin : gen_rt_pipe_s
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_rtp_ff
+        if (!rst_ni) rt_pend_q[s] <= 1'b0;
+        else         rt_pend_q[s] <= tr_ar_q & retrain_s[s];
+      end
+      for (genvar bi = 0; bi < (AXI_ADDR_WIDTH + 7) / 8; bi++) begin : gen_rtd_b
+        localparam int unsigned LO = bi * 8;
+        localparam int unsigned HI = ((LO + 7) < AXI_ADDR_WIDTH) ? (LO + 7) : (AXI_ADDR_WIDTH - 1);
+        logic en_d, en_l;
+        assign en_d = tr_ar_q & retrain_s[s];
+        assign en_l = tr_ar_q & retrain_s[s];
+        always_ff @(posedge clk_i or negedge rst_ni) begin : p_d_ff
+          if (!rst_ni)   rt_d_q[s][HI:LO] <= '0;
+          else if (en_d) rt_d_q[s][HI:LO] <= rt_d_next[s][HI:LO];
         end
-      end else begin
-        for (int unsigned s = 0; s < NR_STREAMS; s++) begin
-          rt_pend_q[s] <= tr_ar_q && retrain_s[s];
-          if (tr_ar_q && retrain_s[s]) begin
-            rt_d_q[s]    <= rt_d_next[s];
-            rt_line_q[s] <= tr_line_q;
-          end
+        always_ff @(posedge clk_i or negedge rst_ni) begin : p_l_ff
+          if (!rst_ni)   rt_line_q[s][HI:LO] <= '0;
+          else if (en_l) rt_line_q[s][HI:LO] <= tr_line_q[HI:LO];
         end
       end
     end
 
-    // Decoupled hit/alloc issue select (A38/A140 flat priority-last match gather
-    // matching the original loop override order when multiple streams match).
+    // A146 group-buffered match_last_oh across hit_addr bytes!
+    logic                      hit_issue;
+    logic [AXI_ADDR_WIDTH-1:0] hit_addr;
     logic [NR_STREAMS-1:0] match_last_oh;
     for (genvar s = 0; s < NR_STREAMS; s++) begin : gen_match_last
       if (s == NR_STREAMS - 1) begin : gen_ml_top
@@ -247,15 +283,20 @@ assign dn_req_o  = up_req_i;
         assign match_last_oh[s] = match_s[s] & ~(|match_s[NR_STREAMS-1:s+1]);
       end
     end
-    logic                      hit_issue;
-    logic [AXI_ADDR_WIDTH-1:0] hit_addr;
     assign hit_issue = |(match_last_oh & hit_issue_s);
-    for (genvar b = 0; b < AXI_ADDR_WIDTH; b++) begin : gen_hit_addr
-      logic [NR_STREAMS-1:0] hb;
-      for (genvar s = 0; s < NR_STREAMS; s++) begin : gen_s
-        assign hb[s] = match_last_oh[s] & hit_pf_addr[s][b];
+    for (genvar bg = 0; bg < (AXI_ADDR_WIDTH + 7) / 8; bg++) begin : gen_hit_addr_g
+      logic [NR_STREAMS-1:0] ml_g;
+      assign ml_g = match_last_oh;
+      for (genvar bl = 0; bl < 8; bl++) begin : gen_bl
+        localparam int unsigned b = bg * 8 + bl;
+        if (b < AXI_ADDR_WIDTH) begin : gen_in
+          wire [NR_STREAMS-1:0] hb;
+          for (genvar s = 0; s < NR_STREAMS; s++) begin : gen_s
+            assign hb[s] = ml_g[s] & hit_pf_addr[s][b];
+          end
+          assign hit_addr[b] = |hb;
+        end
       end
-      assign hit_addr[b] = |hb;
     end
     assign train   = tr_ar_q && (any_hit || any_free);
     assign issue   = tr_ar_q && (any_hit ? hit_issue : any_free);
@@ -267,38 +308,60 @@ assign dn_req_o  = up_req_i;
       assign pf_addr[HI:LO] = any_hit_b ? hit_addr[HI:LO] : alloc_pf_addr[HI:LO];
     end
 
-    // Per-stream independent state update (A38/A135 row-local).
+    // Per-field A146 byte-sliced stream state owners + buffered issue (<15 FO4 vs 22.0 FO4!)
     for (genvar s = 0; s < NR_STREAMS; s++) begin : gen_stream_upd
-      always_comb begin : p_st_s
-        st_d[s] = st_q[s];
-        if (rt_pend_q[s]) begin
-          st_d[s].pf_stride = rt_pf_str_s[s];
-          st_d[s].exp_addr  = rt_exp_s[s];
-        end
-        if (tr_ar_q) begin
-          if (match_s[s]) begin
-            st_d[s].addr     = tr_line_q;
-            st_d[s].exp_addr = match_exp_s[s];
-            if (st_q[s].conf != 3'b111) st_d[s].conf = st_q[s].conf + 1'b1;
-          end else if (retrain_s[s]) begin
-            st_d[s].stride    = delta_s[s];
-            st_d[s].addr      = tr_line_q;
-            st_d[s].conf      = 3'd1;
-          end else if (!any_hit && alloc_oh[s]) begin
-            st_d[s].valid     = 1'b1;
-            st_d[s].addr      = tr_line_q;
-            st_d[s].exp_addr  = alloc_exp_addr;
-            st_d[s].stride    = LINE_BYTES[31:0];
-            st_d[s].pf_stride = AXI_ADDR_WIDTH'(LINE_BYTES * PF_DISTANCE);
-            st_d[s].conf      = 3'd0;
-          end
-        end
-      end
-    end
+      wire do_mat_s = tr_ar_q & match_s[s];
+      wire do_ret_s = tr_ar_q & retrain_s[s];
+      wire do_alc_s = tr_ar_q & ~any_hit & alloc_oh[s];
 
-    always_ff @(posedge clk_i or negedge rst_ni) begin
-      if (!rst_ni) st_q <= '0;
-      else st_q <= st_d;
+      assign st_d[s].valid = do_alc_s ? 1'b1 : st_q[s].valid;
+      assign st_d[s].conf  = do_mat_s ? ((st_q[s].conf == 3'b111) ? 3'b111 : (st_q[s].conf + 3'd1))
+                           : do_ret_s ? 3'd1
+                           : do_alc_s ? 3'd0 : st_q[s].conf;
+
+      wire [31:0] line_b32 = LINE_BYTES[31:0];
+      for (genvar bi = 0; bi < 4; bi++) begin : gen_str_b
+        logic dr_b, da_b;
+        assign dr_b = do_ret_s;
+        assign da_b = do_alc_s;
+        assign st_d[s].stride[bi*8 +: 8] =
+            dr_b ? delta_s[s][bi*8 +: 8] : (da_b ? line_b32[bi*8 +: 8] : st_q[s].stride[bi*8 +: 8]);
+      end
+
+      wire [AXI_ADDR_WIDTH-1:0] pfs_init = AXI_ADDR_WIDTH'(LINE_BYTES * PF_DISTANCE);
+      for (genvar bi = 0; bi < (AXI_ADDR_WIDTH + 7) / 8; bi++) begin : gen_adr_b
+        localparam int unsigned LO = bi * 8;
+        localparam int unsigned HI = ((LO + 7) < AXI_ADDR_WIDTH) ? (LO + 7) : (AXI_ADDR_WIDTH - 1);
+        logic ua_b, dm_b, da_b, rp_b;
+        assign ua_b = do_mat_s | do_ret_s | do_alc_s;
+        assign dm_b = do_mat_s;
+        assign da_b = do_alc_s;
+        assign rp_b = rt_pend_q[s];
+        assign st_d[s].addr[HI:LO] = ua_b ? tr_line_q[HI:LO] : st_q[s].addr[HI:LO];
+        assign st_d[s].exp_addr[HI:LO] =
+            dm_b ? match_exp_s[s][HI:LO] :
+            da_b ? alloc_exp_addr[HI:LO] :
+            rp_b ? rt_exp_s[s][HI:LO]    : st_q[s].exp_addr[HI:LO];
+        assign st_d[s].pf_stride[HI:LO] =
+            da_b ? pfs_init[HI:LO] : (rp_b ? rt_pf_str_s[s][HI:LO] : st_q[s].pf_stride[HI:LO]);
+      end
+
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_st_ctl_ff
+        if (!rst_ni) begin st_q[s].valid <= 1'b0; st_q[s].conf <= '0; st_q[s].stride <= '0; end
+        else         begin st_q[s].valid <= st_d[s].valid; st_q[s].conf <= st_d[s].conf; st_q[s].stride <= st_d[s].stride; end
+      end
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_st_adr_ff
+        if (!rst_ni) st_q[s].addr <= '0;
+        else         st_q[s].addr <= st_d[s].addr;
+      end
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_st_exp_ff
+        if (!rst_ni) st_q[s].exp_addr <= '0;
+        else         st_q[s].exp_addr <= st_d[s].exp_addr;
+      end
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_st_pfs_ff
+        if (!rst_ni) st_q[s].pf_stride <= '0;
+        else         st_q[s].pf_stride <= st_d[s].pf_stride;
+      end
     end
 
     // --- AXI merge: demand always preferred; PF only when AR idle ---
@@ -331,40 +394,28 @@ assign dn_req_o  = up_req_i;
       assign pf_addr_d[HI:LO] = pf_addr_we_b ? pf_addr[HI:LO] : pf_addr_q[HI:LO];
     end
 
-    always_comb begin
-      pf_pending_d = pf_pending_q;
-      pf_ot_d      = pf_ot_q;
-      up_pfid_ot_d = up_pfid_ot_q;
-      if (issue && !pf_ot_q) begin
-        pf_pending_d = 1'b1;
-      end
-      if (pf_inject && dn_resp_i.ar_ready) begin
-        pf_pending_d = 1'b0;
-        pf_ot_d      = 1'b1;
-      end
-      if (pf_beat && dn_resp_i.r.last) begin
-        pf_ot_d = 1'b0;
-      end
-      if (!pf_inject && dn_req_o.ar_valid && dn_resp_i.ar_ready &&
-          dn_req_o.ar.id == PF_ID) begin
-        up_pfid_ot_d = up_pfid_ot_q + 1'b1;
-      end
-      if (up_resp_o.r_valid && up_req_i.r_ready && up_resp_o.r.last &&
-          up_resp_o.r.id == PF_ID) begin
-        up_pfid_ot_d = up_pfid_ot_d - 1'b1;
-      end
-    end
+    // Split pf_pending_d / pf_ot_d / up_pfid_ot_d + precomputed +1/-1 (eliminates +1 -> -1 cascade!)
+    wire pf_inj_fire = pf_inject & dn_resp_i.ar_ready;
+    assign pf_pending_d = pf_inj_fire ? 1'b0 : ((issue & ~pf_ot_q) ? 1'b1 : pf_pending_q);
+    assign pf_ot_d      = (pf_beat & dn_resp_i.r.last) ? 1'b0 : (pf_inj_fire ? 1'b1 : pf_ot_q);
 
-    always_ff @(posedge clk_i or negedge rst_ni) begin
-      if (!rst_ni) begin
-        pf_pending_q <= 1'b0;
-        pf_ot_q      <= 1'b0;
-        up_pfid_ot_q <= '0;
-      end else begin
-        pf_pending_q <= pf_pending_d;
-        pf_ot_q      <= pf_ot_d;
-        up_pfid_ot_q <= up_pfid_ot_d;
-      end
+    wire up_pf_inc = !pf_inject && dn_req_o.ar_valid && dn_resp_i.ar_ready && (dn_req_o.ar.id == PF_ID);
+    wire up_pf_dec = up_resp_o.r_valid && up_req_i.r_ready && up_resp_o.r.last && (up_resp_o.r.id == PF_ID);
+    wire [3:0] up_ot_p1 = up_pfid_ot_q + 4'd1;
+    wire [3:0] up_ot_m1 = up_pfid_ot_q - 4'd1;
+    assign up_pfid_ot_d = (up_pf_inc ^ up_pf_dec) ? (up_pf_inc ? up_ot_p1 : up_ot_m1) : up_pfid_ot_q;
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_pfp_ff
+      if (!rst_ni) pf_pending_q <= 1'b0;
+      else         pf_pending_q <= pf_pending_d;
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_pfo_ff
+      if (!rst_ni) pf_ot_q <= 1'b0;
+      else         pf_ot_q <= pf_ot_d;
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_pfu_ff
+      if (!rst_ni) up_pfid_ot_q <= '0;
+      else         up_pfid_ot_q <= up_pfid_ot_d;
     end
 
     always_ff @(posedge clk_i or negedge rst_ni) begin

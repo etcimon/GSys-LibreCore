@@ -131,40 +131,45 @@ module g6lc_net_rxq #(
   wire        rx_cap_ovf   = (rx_capture_next > 17'(MaxPacketBytes));
   wire [15:0] rx_cap_clamp = rx_cap_ovf ? 16'(MaxPacketBytes) : rx_capture_next[15:0];
 
-  // one corrupted frame cannot poison all following frames.
-  always_ff @(posedge clk_i or negedge rst_ni) begin
+  // H-PT1 + A146: split capture flags, `capture_len_q`, and byte-sliced `pkt_len_q`
+  // (breaks 36-bit compound guard broadcast at L157 -> <15 FO4!)
+  wire rx_beat_fire = enable_i && rx_valid_i && rx_ready_o;
+  wire rx_pkt_ok_ev = rx_beat_fire && rx_last_i && !rx_frame_drop_now &&
+                      !(capture_active_q && frame_drop_q) && (rx_len_i != 4'd0) && !rx_cap_ovf;
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_rx_cap_flags
     if (!rst_ni) begin
       capture_active_q <= 1'b0;
       packet_pending_q <= 1'b0;
-      packet_drop_q <= 1'b0;
-      frame_drop_q <= 1'b0;
-      capture_len_q <= 16'h0;
-      pkt_len_q <= 16'h0;
+      packet_drop_q    <= 1'b0;
+      frame_drop_q     <= 1'b0;
     end else if (enable_i) begin
+      if (state_q == S_DONE) packet_pending_q <= 1'b0;
       if (rx_valid_i && rx_ready_o) begin
         capture_active_q <= !rx_last_i;
-        if (!capture_active_q) frame_drop_q <= rx_frame_drop_now;
-        else frame_drop_q <= frame_drop_q || rx_frame_drop_now;
-        if (rx_frame_drop_now) packet_drop_q <= 1'b1;
-        if (rx_len_i == 4'd0) begin
-          frame_drop_q <= 1'b1;
-          packet_drop_q <= 1'b1;
-        end
-        capture_len_q <= rx_last_i ? 16'h0 : rx_cap_clamp;
-        if (rx_last_i) begin
-          if (!rx_frame_drop_now && !(capture_active_q && frame_drop_q) &&
-              rx_len_i != 4'd0 && !rx_cap_ovf) begin
-            pkt_len_q <= rx_capture_next[15:0];
-            packet_pending_q <= 1'b1;
-          end
-        end
+        frame_drop_q     <= (rx_len_i == 4'd0) || rx_frame_drop_now || (capture_active_q && frame_drop_q);
+        if (rx_frame_drop_now || (rx_len_i == 4'd0)) packet_drop_q <= 1'b1;
+        if (rx_pkt_ok_ev) packet_pending_q <= 1'b1;
       end
-      if (state_q == S_DONE) packet_pending_q <= 1'b0;
     end else begin
       capture_active_q <= 1'b0;
       packet_pending_q <= 1'b0;
-      frame_drop_q <= 1'b0;
-      capture_len_q <= 16'h0;
+      frame_drop_q     <= 1'b0;
+    end
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_rx_cap_len
+    if (!rst_ni)              capture_len_q <= 16'h0;
+    else if (!enable_i)       capture_len_q <= 16'h0;
+    else if (rx_beat_fire)    capture_len_q <= rx_last_i ? 16'h0 : rx_cap_clamp;
+  end
+
+  for (genvar b = 0; b < 2; b++) begin : gen_pkt_len_b
+    logic pk_b;
+    assign pk_b = rx_pkt_ok_ev;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_pl_b
+      if (!rst_ni)   pkt_len_q[b*8 +: 8] <= 8'h00;
+      else if (pk_b) pkt_len_q[b*8 +: 8] <= rx_capture_next[b*8 +: 8];
     end
   end
 

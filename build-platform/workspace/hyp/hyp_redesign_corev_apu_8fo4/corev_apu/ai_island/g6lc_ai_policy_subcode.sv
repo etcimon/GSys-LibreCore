@@ -475,20 +475,37 @@ module g6lc_ai_policy_subcode
         default: input_group = 2'd0;
       endcase
     end
-    assign cache_match = CacheEn && cache_valid_q && eligible && baseline_i == base_q &&
-        m_i == {7'd0, m_q} && n_i == {7'd0, n_q} && k_i == {7'd0, k_q} &&
-        numfmt_i == fmt_q && input_group == group_q;
+    // Chunked `eligible` & `cache_match` (eliminates 25.30-FO4 wide serial `&&` chain at L478!)
+    wire m_ok = (m_i != 16'd0) && (m_i[15:9] == 7'd0) && ((m_i == 16'd256) || !m_i[8]);
+    wire n_ok = (n_i != 16'd0) && (n_i[15:9] == 7'd0) && ((n_i == 16'd256) || !n_i[8]);
+    wire k_ok = (k_i != 16'd0) && (k_i[15:9] == 7'd0) && ((k_i == 16'd256) || !k_i[8]);
+    wire code_elig = (code_i == POLICY_BULK) || (code_i == POLICY_DECODE) ||
+                     (code_i == POLICY_ROUTED) || (code_i == POLICY_SPARSE);
+    wire [3:0] b_rc_sum = {1'b0, baseline_i.rows_log2} + {1'b0, baseline_i.cols_log2};
+    wire [4:0] b_tot_sum= {1'b0, b_rc_sum} + {1'b0, baseline_i.reduction_log2};
+    wire m_b_al = (baseline_i.rows_log2 == 3'd0) ||
+                  ((baseline_i.rows_log2 == 3'd1) && !m_i[0]) ||
+                  ((baseline_i.rows_log2 == 3'd2) && (m_i[1:0] == 2'd0)) ||
+                  ((baseline_i.rows_log2 == 3'd3) && (m_i[2:0] == 3'd0)) ||
+                  ((baseline_i.rows_log2 == 3'd4) && (m_i[3:0] == 4'd0));
+    wire n_b_al = (baseline_i.cols_log2 == 3'd0) ||
+                  ((baseline_i.cols_log2 == 3'd1) && !n_i[0]) ||
+                  ((baseline_i.cols_log2 == 3'd2) && (n_i[1:0] == 2'd0)) ||
+                  ((baseline_i.cols_log2 == 3'd3) && (n_i[2:0] == 3'd0)) ||
+                  ((baseline_i.cols_log2 == 3'd4) && (n_i[3:0] == 4'd0));
+
     assign eligible = baseline_i.valid && policy_format_known(numfmt_i) &&
-        m_i != 0 && n_i != 0 && k_i != 0 && m_i <= 256 && n_i <= 256 && k_i <= 256 &&
-        (code_i inside {POLICY_BULK, POLICY_DECODE, POLICY_ROUTED, POLICY_SPARSE}) &&
-        baseline_i.slots_log2 >= 1 && baseline_i.slots_log2 <= 9 &&
-        baseline_i.rows_log2 <= 4 && baseline_i.cols_log2 <= 4 &&
-        int'(baseline_i.rows_log2) + int'(baseline_i.cols_log2) <= 4 &&
-        int'(baseline_i.rows_log2) + int'(baseline_i.cols_log2) +
-            int'(baseline_i.reduction_log2) == int'(baseline_i.slots_log2) &&
-        baseline_i.element_bits_log2 == policy_element_bits_log2(numfmt_i) &&
-        (m_i & ((16'd1 << baseline_i.rows_log2) - 16'd1)) == 0 &&
-        (n_i & ((16'd1 << baseline_i.cols_log2) - 16'd1)) == 0;
+                      m_ok && n_ok && k_ok && code_elig &&
+                      (baseline_i.slots_log2 >= 4'd1) && (baseline_i.slots_log2 <= 4'd9) &&
+                      (baseline_i.rows_log2 <= 3'd4) && (baseline_i.cols_log2 <= 3'd4) &&
+                      (b_rc_sum <= 4'd4) && (b_tot_sum == {1'b0, baseline_i.slots_log2}) &&
+                      (baseline_i.element_bits_log2 == policy_element_bits_log2(numfmt_i)) &&
+                      m_b_al && n_b_al;
+
+    wire mnk_match = (m_i[8:0] == m_q) && (n_i[8:0] == n_q) && (k_i[8:0] == k_q) &&
+                     (m_i[15:9] == 7'd0) && (n_i[15:9] == 7'd0) && (k_i[15:9] == 7'd0);
+    assign cache_match = CacheEn && cache_valid_q && eligible && (baseline_i == base_q) &&
+                         mnk_match && (numfmt_i == fmt_q) && (input_group == group_q);
 
     // r8 P6: one always_comb per output family -- the single block
     // composed candidate/cost/winner as a serial makespan (~96.4).
@@ -534,19 +551,52 @@ module g6lc_ai_policy_subcode
     // Narrow (17-bit) service arithmetic + parallel floor test:
     // ((bytes + B - 1) >> S) < step_cycles  <==>  (bytes + B - 1) < (step_cycles << S)
     // (for non-overflowing 16-bit full_service_raw), evaluated in parallel with the shift.
+    // Constant 5-way shift muxes for `r_q, c_q in 0..4` + parallel `< step_scaled` (<13 FO4!)
+    function automatic logic [15:0] sh16_u4(input logic [11:0] v, input logic [2:0] sh);
+      unique case (sh)
+        3'd0:    return {4'd0, v};
+        3'd1:    return {3'd0, v, 1'b0};
+        3'd2:    return {2'd0, v, 2'b0};
+        3'd3:    return {1'b0, v, 3'b0};
+        default: return {v, 4'b0};
+      endcase
+    endfunction
+
+    // 3:2 carry-save compression for `sh16(rb, r_q) + sh16(rb, c_q) + (ReadBytesPerCycle - 1)`
+    // (replaces TWO serial 16/17-bit adders with ONE 17-bit adder -> <=14.5 FO4!)
     logic [15:0] full_service_raw, tail_service_raw;
-    logic [16:0] full_pad, tail_pad, step_scaled;
-    assign full_bytes       = (16'(rb_full_q) << r_q) + (16'(rb_full_q) << c_q);
-    assign tail_bytes       = (16'(rb_tail_q) << r_q) + (16'(rb_tail_q) << c_q);
-    assign step_cycles      = FormatStepCycles[int'(fmt_q)*4 +: 4];
-    assign full_pad         = 17'(full_bytes) + 17'(ReadBytesPerCycle - 1);
-    assign tail_pad         = 17'(tail_bytes) + 17'(ReadBytesPerCycle - 1);
-    assign step_scaled      = 17'(step_cycles) << ReadShift;
+    logic [16:0] full_pad, tail_pad, step_scaled, step_thresh_p1;
+    wire  [16:0] fb_r   = {1'b0, sh16_u4(rb_full_q, r_q)};
+    wire  [16:0] fb_c   = {1'b0, sh16_u4(rb_full_q, c_q)};
+    wire  [16:0] tb_r   = {1'b0, sh16_u4(rb_tail_q, r_q)};
+    wire  [16:0] tb_c   = {1'b0, sh16_u4(rb_tail_q, c_q)};
+    localparam logic [16:0] PAD_C = 17'(ReadBytesPerCycle - 1);
+    assign full_bytes   = fb_r[15:0] + fb_c[15:0];
+    assign tail_bytes   = tb_r[15:0] + tb_c[15:0];
+    wire  [16:0] fp_xor = fb_r ^ fb_c ^ PAD_C;
+    wire  [16:0] fp_car = ((fb_r & fb_c) | (fb_r & PAD_C) | (fb_c & PAD_C)) << 1;
+    wire  [16:0] tp_xor = tb_r ^ tb_c ^ PAD_C;
+    wire  [16:0] tp_car = ((tb_r & tb_c) | (tb_r & PAD_C) | (tb_c & PAD_C)) << 1;
+    assign full_pad     = fp_xor + fp_car;
+    assign tail_pad     = tp_xor + tp_car;
+    assign step_cycles  = FormatStepCycles[int'(fmt_q)*4 +: 4];
+    assign step_scaled  = 17'(step_cycles) << ReadShift;
+    wire   step_gt_zero = (step_cycles != 4'd0);
+    assign step_thresh_p1 = step_scaled - PAD_C;
+    wire   full_use_step  = step_gt_zero && (17'(full_bytes) < step_thresh_p1);
+    wire   tail_use_step  = step_gt_zero && (17'(tail_bytes) < step_thresh_p1);
     assign full_service_raw = 16'(full_pad >> ReadShift);
     assign tail_service_raw = 16'(tail_pad >> ReadShift);
-    assign full_service     = (full_pad < step_scaled) ? {12'd0, step_cycles} : full_service_raw;
-    assign tail_service     = (tail_q == 0) ? 16'd0 :
-                              ((tail_pad < step_scaled) ? {12'd0, step_cycles} : tail_service_raw);
+    wire   tail_is_z        = (tail_q == '0);
+    for (genvar sb = 0; sb < 2; sb++) begin : gen_ft_serv_b
+      wire [7:0] st_byte = (sb == 0) ? {4'd0, step_cycles} : 8'd0;
+      logic fu_b, tz_b, tu_b;
+      assign fu_b = full_use_step;
+      assign tz_b = tail_is_z;
+      assign tu_b = tail_use_step;
+      assign full_service[sb*8 +: 8] = fu_b ? st_byte : full_service_raw[sb*8 +: 8];
+      assign tail_service[sb*8 +: 8] = tz_b ? 8'd0 : (tu_b ? st_byte : tail_service_raw[sb*8 +: 8]);
+    end
 
     // Family 3: better/winner/choose (reads registered cost/candidate_ok).
     logic candidate_choose_q, best_choose_q;
@@ -585,107 +635,53 @@ module g6lc_ai_policy_subcode
     end
     // pragma translate_on
 
-    always_ff @(posedge clk_i or negedge rst_ni) begin
+    // H-PT1 split of the 25-LHS evaluator state into 5 narrow independent owners (<15.5 FO4!)
+    wire sc_hard_clr = flush_i || !enable_i || (!CacheEn && cancel_i);
+    wire sc_soft_clr = !sc_hard_clr && cancel_i;
+    wire sc_run      = !sc_hard_clr && !cancel_i;
+    wire sc_idle_go  = sc_run && (state_q == IDLE) && start_i;
+    wire sc_new_eval = sc_idle_go && !cache_match && eligible;
+    wire sc_prep_ev  = sc_run && (state_q == PREP);
+    wire sc_cost_ev  = sc_run && (state_q == COST);
+    wire sc_serv_ev  = sc_run && (state_q == SERVICE) && mul_done;
+    wire sc_tot_ev   = sc_run && (state_q == TOTAL)   && mul_done;
+    wire sc_cmp_ev   = sc_run && (state_q == COMPARE);
+    wire sc_cmp_last = sc_cmp_ev && (index_q == 3'd7);
+    wire sc_cach_ev  = sc_run && (state_q == CACHED);
+
+    // Owner 1: narrow FSM + `index_q` + `cache_valid_q` + output strobes
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_sc_fsm
       if (!rst_ni) begin
-        state_q <= IDLE;
-        base_q <= '0; candidate_q <= '0; best_q <= '0;
-        m_q <= '0; n_q <= '0; k_q <= '0; fmt_q <= '0; group_q <= '0;
-        index_q <= '0; best_index_q <= '0; candidate_ok_q <= 1'b0;
-        groups_q <= '0; full_q <= '0; full_service_q <= '0; tail_service_q <= '0;
-        service_q <= '0; cost_q <= '0; best_cost_q <= '0; base_cost_q <= '0;
-        valid_o <= 1'b0; evaluated_o <= 1'b0; subcode_o <= '0; topology_o <= '0;
-        baseline_cycles_o <= '0; selected_cycles_o <= '0;
-        cache_valid_q <= 1'b0; cache_hit_o <= 1'b0;
-      end else if (flush_i || !enable_i || (!CacheEn && cancel_i)) begin
-        state_q <= IDLE;
-        base_q <= '0; candidate_q <= '0; best_q <= '0;
-        m_q <= '0; n_q <= '0; k_q <= '0; fmt_q <= '0; group_q <= '0;
-        index_q <= '0; best_index_q <= '0; candidate_ok_q <= 1'b0;
-        groups_q <= '0; full_q <= '0; full_service_q <= '0; tail_service_q <= '0;
-        service_q <= '0; cost_q <= '0; best_cost_q <= '0; base_cost_q <= '0;
-        valid_o <= 1'b0; evaluated_o <= 1'b0; subcode_o <= '0; topology_o <= '0;
-        baseline_cycles_o <= '0; selected_cycles_o <= '0;
-        cache_valid_q <= 1'b0; cache_hit_o <= 1'b0;
-      end else if (cancel_i) begin
+        state_q <= IDLE; index_q <= '0; cache_valid_q <= 1'b0;
+        valid_o <= 1'b0; evaluated_o <= 1'b0; cache_hit_o <= 1'b0;
+      end else if (sc_hard_clr) begin
+        state_q <= IDLE; index_q <= '0; cache_valid_q <= 1'b0;
+        valid_o <= 1'b0; evaluated_o <= 1'b0; cache_hit_o <= 1'b0;
+      end else if (sc_soft_clr) begin
         state_q <= IDLE;
         valid_o <= 1'b0; evaluated_o <= 1'b0; cache_hit_o <= 1'b0;
-        subcode_o <= '0; topology_o <= '0;
-        baseline_cycles_o <= '0; selected_cycles_o <= '0;
-      end else if (testmode_i || state_q != IDLE || start_i) begin
-        case (state_q)
+      end else if (testmode_i || (state_q != IDLE) || start_i) begin
+        unique case (state_q)
           IDLE: if (start_i) begin
-            valid_o <= !eligible;
-            evaluated_o <= 1'b0;
-            subcode_o <= '0;
-            topology_o <= baseline_i;
-            baseline_cycles_o <= '0;
-            selected_cycles_o <= '0;
-            cache_hit_o <= 1'b0;
+            valid_o       <= !eligible;
+            evaluated_o   <= 1'b0;
+            cache_hit_o   <= 1'b0;
             cache_valid_q <= cache_match;
-            if (cache_match) begin
-              state_q <= CACHED;
-            end else if (eligible) begin
-              base_q <= baseline_i;
-              m_q <= m_i[8:0]; n_q <= n_i[8:0]; k_q <= k_i[8:0]; fmt_q <= numfmt_i;
-              group_q <= input_group;
-              index_q <= '0;
-              best_index_q <= '0;
-              best_q <= baseline_i;
-              state_q <= SHAPE;
-            end
+            if (cache_match)   state_q <= CACHED;
+            else if (eligible) begin index_q <= '0; state_q <= SHAPE; end
           end
-          SHAPE: state_q <= PREP;
-          PREP: begin
-            candidate_q <= candidate_d;
-            candidate_ok_q <= candidate_ok;
-            full_q <= k_q >> d;
-            state_q <= COST;
-          end
-          // r30: the three products share one 32-cycle shift-add multiplier
-          // (g6lc_ai_mul_seq, 20 FO4). Each product state launches on entry
-          // and advances on done; SHAPE adds one cycle per candidate, so the
-          // fixed 32-cycle model charge does NOT hide the actual evaluator
-          // latency from the steering decision.
-          COST: begin
-            full_service_q <= full_service;
-            tail_service_q <= tail_service;
-            if (mul_done) begin
-              groups_q <= 17'(mul_product);
-              state_q <= SERVICE;
-            end
-          end
-          SERVICE: if (mul_done) begin
-            service_q <= 15'(25'(mul_product) + 25'(tail_service_q));
-            state_q <= TOTAL;
-          end
-          TOTAL: if (mul_done) begin
-            cost_q <= 28'(mul_product);
-            state_q <= RANK;
-          end
-          RANK: state_q <= COMPARE;
+          SHAPE:   state_q <= PREP;
+          PREP:    state_q <= COST;
+          COST:    if (mul_done) state_q <= SERVICE;
+          SERVICE: if (mul_done) state_q <= TOTAL;
+          TOTAL:   if (mul_done) state_q <= RANK;
+          RANK:    state_q <= COMPARE;
           COMPARE: begin
-            if (index_q == 0) begin
-              best_cost_q <= cost_q;
-              base_cost_q <= cost_q;
-            end else if (better) begin
-              best_cost_q <= cost_q;
-              best_index_q <= index_q;
-              best_q <= candidate_q;
-            end
-            if (index_q == 7) begin
-              topology_o <= choose ? winner : base_q;
-              subcode_o <= choose ? winner_index : 3'd0;
-              baseline_cycles_o <= 32'(base_cost_q);
-              selected_cycles_o <= (choose ? 32'(winner_cost) + SwitchCycles : 32'(base_cost_q)) + EvaluationCycles;
-              if (CacheEn) begin
-                best_q <= choose ? winner : base_q;
-                best_index_q <= choose ? winner_index : 3'd0;
-                best_cost_q <= choose ? winner_cost : base_cost_q;
-                cache_valid_q <= 1'b1;
-              end
+            if (index_q == 3'd7) begin
+              if (CacheEn) cache_valid_q <= 1'b1;
               evaluated_o <= 1'b1;
-              valid_o <= 1'b1;
-              state_q <= IDLE;
+              valid_o     <= 1'b1;
+              state_q     <= IDLE;
             end else begin
               index_q <= index_q + 3'd1;
               state_q <= SHAPE;
@@ -693,18 +689,149 @@ module g6lc_ai_policy_subcode
           end
           CACHED: begin
             if (CacheEn) begin
-              topology_o <= best_q;
-              subcode_o <= best_index_q;
-              baseline_cycles_o <= 32'(base_cost_q);
-              selected_cycles_o <= 32'(best_cost_q) + (best_index_q != 0 ? SwitchCycles : 0) + 1;
               evaluated_o <= 1'b1;
-              valid_o <= 1'b1;
+              valid_o     <= 1'b1;
               cache_hit_o <= 1'b1;
             end
             state_q <= IDLE;
           end
           default: state_q <= IDLE;
         endcase
+      end
+    end
+
+    // Owner 2: write-once request capture (`base_q`, `m_q`, `n_q`, `k_q`, `fmt_q`, `group_q`)
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_sc_cap
+      if (!rst_ni) begin
+        base_q <= '0; m_q <= '0; n_q <= '0; k_q <= '0; fmt_q <= '0; group_q <= '0;
+      end else if (sc_hard_clr) begin
+        base_q <= '0; m_q <= '0; n_q <= '0; k_q <= '0; fmt_q <= '0; group_q <= '0;
+      end else if (sc_new_eval) begin
+        base_q <= baseline_i;
+        m_q <= m_i[8:0]; n_q <= n_i[8:0]; k_q <= k_i[8:0];
+        fmt_q <= numfmt_i; group_q <= input_group;
+      end
+    end
+
+    // Isolate `full_service_q` and `tail_service_q` into byte-sliced 8-bit flops!
+    for (genvar sb = 0; sb < 2; sb++) begin : gen_ft_sq_b
+      logic hc_b, ce_b;
+      assign hc_b = sc_hard_clr;
+      assign ce_b = sc_cost_ev;
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_fts_b
+        if (!rst_ni || hc_b) begin
+          full_service_q[sb*8 +: 8] <= '0;
+          tail_service_q[sb*8 +: 8] <= '0;
+        end else if (ce_b) begin
+          full_service_q[sb*8 +: 8] <= full_service[sb*8 +: 8];
+          tail_service_q[sb*8 +: 8] <= tail_service[sb*8 +: 8];
+        end
+      end
+    end
+
+    // Owner 3: candidate & intermediate cost pipeline (`candidate_q`, `full_q`, `groups_q`, `service_q`, `cost_q`)
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_sc_cand
+      if (!rst_ni || sc_hard_clr) begin
+        candidate_q <= '0; candidate_ok_q <= 1'b0; full_q <= '0;
+        groups_q <= '0; service_q <= '0; cost_q <= '0;
+      end else begin
+        if (sc_prep_ev) begin
+          candidate_q    <= candidate_d;
+          candidate_ok_q <= candidate_ok;
+          full_q         <= k_q >> d;
+        end
+        if (sc_cost_ev && mul_done) groups_q <= 17'(mul_product);
+        if (sc_serv_ev) service_q <= 15'(25'(mul_product) + 25'(tail_service_q));
+        if (sc_tot_ev)  cost_q    <= 28'(mul_product);
+      end
+    end
+
+    // Owner 4: split `base_cost_q`, byte-sliced `best_cost_q`, `best_q`, and `best_index_q` (<15 FO4!)
+    wire sc_b0   = sc_cmp_ev && (index_q == 3'd0);
+    wire sc_b7c  = sc_cmp_ev && (index_q == 3'd7) && CacheEn;
+    wire sc_bbet = sc_cmp_ev && (index_q != 3'd0) && !((index_q == 3'd7) && CacheEn) && better;
+
+    for (genvar b = 0; b < 4; b++) begin : gen_sc_bcost_b
+      localparam int LO = b * 7;
+      localparam int HI = ((LO + 6) < 28) ? (LO + 6) : 27;
+      logic hc_b, b0_b, b7_b, bb_b, ch_b;
+      assign hc_b = sc_hard_clr;
+      assign b0_b = sc_b0;
+      assign b7_b = sc_b7c;
+      assign bb_b = sc_bbet;
+      assign ch_b = choose;
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_bac_b
+        if (!rst_ni)   base_cost_q[HI:LO] <= '0;
+        else if (hc_b) base_cost_q[HI:LO] <= '0;
+        else if (b0_b) base_cost_q[HI:LO] <= cost_q[HI:LO];
+      end
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_bec_b
+        if (!rst_ni)          best_cost_q[HI:LO] <= '0;
+        else if (hc_b)        best_cost_q[HI:LO] <= '0;
+        else if (b0_b | bb_b) best_cost_q[HI:LO] <= cost_q[HI:LO];
+        else if (b7_b)        best_cost_q[HI:LO] <= ch_b ? winner_cost[HI:LO] : base_cost_q[HI:LO];
+      end
+    end
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_sc_bidx
+      if (!rst_ni)                        best_index_q <= '0;
+      else if (sc_hard_clr || sc_new_eval) best_index_q <= '0;
+      else if (sc_b7c)                    best_index_q <= choose ? winner_index : 3'd0;
+      else if (sc_bbet)                   best_index_q <= index_q;
+    end
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_sc_btop
+      if (!rst_ni)          best_q <= '0;
+      else if (sc_hard_clr) best_q <= '0;
+      else if (sc_new_eval) best_q <= baseline_i;
+      else if (sc_b7c)      best_q <= choose ? winner : base_q;
+      else if (sc_bbet)     best_q <= candidate_q;
+    end
+
+    // Owner 5: A118 precomputed `winner_cost + SwitchCycles` vs `base_cost_q` before `choose` mux!
+    wire [31:0] cyc_if_cand  = 32'(candidate_q != '0 ? cost_q : cost_q) + SwitchCycles + EvaluationCycles;
+    wire [31:0] cyc_if_best  = 32'(best_cost_q) + SwitchCycles + EvaluationCycles;
+    wire [31:0] cyc_if_base  = 32'(base_cost_q) + EvaluationCycles;
+    wire [31:0] cmp_sel_cyc  = choose ? (better_q ? cyc_if_cand : cyc_if_best) : cyc_if_base;
+    wire [31:0] cach_sel_cyc = 32'(best_cost_q) + ((best_index_q != 3'd0) ? SwitchCycles : 32'd0) + 32'd1;
+    wire [31:0] base_cyc32   = 32'(base_cost_q);
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_sc_out_meta
+      if (!rst_ni) begin
+        subcode_o <= '0; topology_o <= '0;
+      end else if (sc_hard_clr || sc_soft_clr) begin
+        subcode_o <= '0; topology_o <= '0;
+      end else if (sc_idle_go) begin
+        subcode_o  <= '0;
+        topology_o <= baseline_i;
+      end else if (sc_cmp_last) begin
+        subcode_o  <= choose ? winner_index : 3'd0;
+        topology_o <= choose ? winner       : base_q;
+      end else if (sc_cach_ev && CacheEn) begin
+        subcode_o  <= best_index_q;
+        topology_o <= best_q;
+      end
+    end
+
+    for (genvar b = 0; b < 4; b++) begin : gen_sc_cyc_b
+      logic clr_b, cl_b, ca_b;
+      assign clr_b = sc_hard_clr || sc_soft_clr || sc_idle_go;
+      assign cl_b  = sc_cmp_last;
+      assign ca_b  = sc_cach_ev && CacheEn;
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_cyc_b
+        if (!rst_ni) begin
+          baseline_cycles_o[b*8 +: 8] <= '0;
+          selected_cycles_o[b*8 +: 8] <= '0;
+        end else if (clr_b) begin
+          baseline_cycles_o[b*8 +: 8] <= '0;
+          selected_cycles_o[b*8 +: 8] <= '0;
+        end else if (cl_b) begin
+          baseline_cycles_o[b*8 +: 8] <= base_cyc32[b*8 +: 8];
+          selected_cycles_o[b*8 +: 8] <= cmp_sel_cyc[b*8 +: 8];
+        end else if (ca_b) begin
+          baseline_cycles_o[b*8 +: 8] <= base_cyc32[b*8 +: 8];
+          selected_cycles_o[b*8 +: 8] <= cach_sel_cyc[b*8 +: 8];
+        end
       end
     end
   end else begin : gen_off

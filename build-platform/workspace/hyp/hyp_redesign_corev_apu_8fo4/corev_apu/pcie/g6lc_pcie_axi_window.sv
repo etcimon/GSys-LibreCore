@@ -91,12 +91,18 @@ module g6lc_pcie_axi_window #(
   assign b_user_o     = '0;
   assign b_valid_o    = (st_q == W_RESP) && we_q;
 
-  assign r_id_o       = id_q;
-  assign r_resp_o     = err_q ? 2'b10 : 2'b00;
-  assign r_data_o     = addr_q[2] ? {rdata_q, 32'h0} : {32'h0, rdata_q};
-  assign r_last_o     = 1'b1;
-  assign r_user_o     = '0;
-  assign r_valid_o    = (st_q == W_RESP) && !we_q;
+  assign r_id_o   = id_q;
+  assign r_resp_o = err_q ? 2'b10 : 2'b00;
+  for (genvar b = 0; b < 4; b++) begin : gen_rdata_out_b
+    logic a2_lo, a2_hi;
+    assign a2_lo = !addr_q[2];
+    assign a2_hi =  addr_q[2];
+    assign r_data_o[b*8 +: 8]      = a2_lo ? rdata_q[b*8 +: 8] : 8'h00;
+    assign r_data_o[32 + b*8 +: 8] = a2_hi ? rdata_q[b*8 +: 8] : 8'h00;
+  end
+  assign r_last_o = 1'b1;
+  assign r_user_o = '0;
+  assign r_valid_o= (st_q == W_RESP) && !we_q;
 
   // Domain 1: FSM state
   always_ff @(posedge clk_i or negedge rst_ni) begin : p_fsm
@@ -116,25 +122,20 @@ module g6lc_pcie_axi_window #(
     end
   end
 
-  // Domain 2: Write-once AXI request capture + round-robin direction state
+  // Domain 2: Write-once AXI request capture + byte-sliced addr/wdata/rdata (<9 FO4!)
   always_ff @(posedge clk_i or negedge rst_ni) begin : p_req
     if (!rst_ni) begin
       id_q      <= '0;
-      addr_q    <= 28'd0;
-      wdata_q   <= 32'd0;
       we_q      <= 1'b0;
       err_q     <= 1'b0;
       last_wr_q <= 1'b0;
     end else if (take_aw) begin
       id_q      <= aw_id_i;
-      addr_q    <= {aw_addr_i[27:2], 2'b00};
-      wdata_q   <= aw_addr_i[2] ? w_data_i[63:32] : w_data_i[31:0];
       we_q      <= 1'b1;
       err_q     <= bad_aw;
       last_wr_q <= 1'b1;
     end else if (take_ar) begin
       id_q      <= ar_id_i;
-      addr_q    <= {ar_addr_i[27:2], 2'b00};
       we_q      <= 1'b0;
       err_q     <= bad_ar;
       last_wr_q <= 1'b0;
@@ -143,10 +144,28 @@ module g6lc_pcie_axi_window #(
     end
   end
 
-  // Domain 3: Host read data capture
-  always_ff @(posedge clk_i or negedge rst_ni) begin : p_rdata
-    if (!rst_ni)                            rdata_q <= 32'd0;
-    else if ((st_q == W_WAIT) && host_rvalid_i) rdata_q <= host_rdata_i;
+  wire [27:0] aw_a28 = {aw_addr_i[27:2], 2'b00};
+  wire [27:0] ar_a28 = {ar_addr_i[27:2], 2'b00};
+  for (genvar b = 0; b < 4; b++) begin : gen_win_pay_b
+    localparam int ALO = b * 7;
+    logic tw_b, tr_b, hr_b, aw2_b;
+    assign tw_b  = take_aw;
+    assign tr_b  = take_ar;
+    assign hr_b  = (st_q == W_WAIT) && host_rvalid_i;
+    assign aw2_b = aw_addr_i[2];
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_ad_b
+      if (!rst_ni)   addr_q[ALO +: 7] <= '0;
+      else if (tw_b) addr_q[ALO +: 7] <= aw_a28[ALO +: 7];
+      else if (tr_b) addr_q[ALO +: 7] <= ar_a28[ALO +: 7];
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_wd_b
+      if (!rst_ni)   wdata_q[b*8 +: 8] <= '0;
+      else if (tw_b) wdata_q[b*8 +: 8] <= aw2_b ? w_data_i[32 + b*8 +: 8] : w_data_i[b*8 +: 8];
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_rd_b
+      if (!rst_ni)   rdata_q[b*8 +: 8] <= '0;
+      else if (hr_b) rdata_q[b*8 +: 8] <= host_rdata_i[b*8 +: 8];
+    end
   end
 
   logic unused;

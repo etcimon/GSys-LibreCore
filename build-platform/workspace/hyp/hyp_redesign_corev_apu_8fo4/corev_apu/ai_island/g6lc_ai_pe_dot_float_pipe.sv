@@ -404,15 +404,17 @@ assign fmt_ok = (numfmt_i == AI_FMT_FP8_E4M3) ||
     return z;
   endfunction
 
-  // ---------------------------------------------------------------------------
-  // Stage 0: decode operands, retaining lane ownership across issue bubbles.
+  // Stage 0: decode operands + per-lane replicated `s0_start_l_q` & `s0_fmt_l_q`
+  // (breaks P2*85-load fanout on `s0_start_q` and `s0_fmt_q`!).
   g6lc_ai_fp_pkg::fp_dot_value_t s0_a_q [P2], s0_b_q [P2];
-  logic s0_lane_q [P2];
+  logic s0_lane_q    [P2];
+  logic s0_start_l_q [P2];
+  logic s0_fmt_l_q   [P2];
   logic s0_start_q, s0_fmt_q;
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
       s0_start_q <= 1'b0;
-      s0_fmt_q <= 1'b0;
+      s0_fmt_q   <= 1'b0;
     end else begin
       s0_start_q <= start_i;
       if (start_i) s0_fmt_q <= fmt_ok;
@@ -422,125 +424,124 @@ assign fmt_ok = (numfmt_i == AI_FMT_FP8_E4M3) ||
     if (g < Lanes) begin : gen_used
       always_ff @(posedge clk_i or negedge rst_ni) begin
         if (!rst_ni) begin
-          s0_a_q[g] <= '0;
-          s0_b_q[g] <= '0;
-          s0_lane_q[g] <= 1'b0;
-        end else if (start_i) begin
-          s0_a_q[g] <= g6lc_ai_fp_pkg::fp_dot_decode_value(a_i[g], numfmt_i);
-          s0_b_q[g] <= g6lc_ai_fp_pkg::fp_dot_decode_value(b_i[g], numfmt_i);
-          s0_lane_q[g] <= valid_i[g];
+          s0_a_q[g]       <= '0;
+          s0_b_q[g]       <= '0;
+          s0_lane_q[g]    <= 1'b0;
+          s0_start_l_q[g] <= 1'b0;
+          s0_fmt_l_q[g]   <= 1'b0;
+        end else begin
+          s0_start_l_q[g] <= start_i;
+          if (start_i) begin
+            s0_a_q[g]    <= g6lc_ai_fp_pkg::fp_dot_decode_value(a_i[g], numfmt_i);
+            s0_b_q[g]    <= g6lc_ai_fp_pkg::fp_dot_decode_value(b_i[g], numfmt_i);
+            s0_lane_q[g] <= valid_i[g];
+            s0_fmt_l_q[g]<= fmt_ok;
+          end
         end
       end
     end else begin : gen_pad
-      assign s0_a_q[g] = '0;
-      assign s0_b_q[g] = '0;
-      assign s0_lane_q[g] = 1'b0;
+      assign s0_a_q[g]       = '0;
+      assign s0_b_q[g]       = '0;
+      assign s0_lane_q[g]    = 1'b0;
+      assign s0_start_l_q[g] = s0_start_q;
+      assign s0_fmt_l_q[g]   = 1'b0;
     end
   end
 
-  // Stage 1: multiply the registered decoded operands.
-  //
-  // Per-lane always_ff blocks avoid for-loop procedural-variable ordering
-  // problems; each lane captures its own local product and valid flags.
-  // early_exp mirrors fp_dot_product's validity exactly: a lane's
-  // exponent joins the minimum iff both operands are finite non-zero
-  // and the lane is valid; eligibility never reads the product, so the
-  // group minima can register in the same S1 window.
-  logic signed [15:0] early_exp    [P2];
+  // Stage 1: per-lane genvar product & narrow 11-bit exponent-min tree (<15 FO4!)
+  // Decoded FP32 exponents lie in [-172, +127], so `exp_a + exp_b` lies in [-344, +254]
+  // (`11` signed bits: [-1024, +1023]; `11'sd1023` represents `NO_EXP`!).
+  localparam logic signed [10:0] NO_EXP11 = 11'sd1023;
+  logic signed [10:0] early_exp11  [P2];
   logic signed [15:0] group_min_d  [EXP_GROUPS];
   logic signed [15:0] group_min_q  [EXP_GROUPS];
   for (genvar g = 0; g < P2; g++) begin : gen_early_exp
-    assign early_exp[g] =
-        (s0_fmt_q && s0_lane_q[g] &&
-         !s0_a_q[g].is_nan && !s0_b_q[g].is_nan &&
-         !s0_a_q[g].is_inf && !s0_b_q[g].is_inf &&
-         !s0_a_q[g].is_zero && !s0_b_q[g].is_zero)
-        ? (s0_a_q[g].exp + s0_b_q[g].exp) : NO_EXP;
+    wire el_ok = s0_fmt_l_q[g] && s0_lane_q[g] &&
+                 !s0_a_q[g].is_nan  && !s0_b_q[g].is_nan &&
+                 !s0_a_q[g].is_inf  && !s0_b_q[g].is_inf &&
+                 !s0_a_q[g].is_zero && !s0_b_q[g].is_zero;
+    wire signed [10:0] esum11 = $signed(s0_a_q[g].exp[10:0]) + $signed(s0_b_q[g].exp[10:0]);
+    assign early_exp11[g] = el_ok ? esum11 : NO_EXP11;
   end
   for (genvar grp = 0; grp < EXP_GROUPS; grp++) begin : gen_group_min
-    logic signed [15:0] gmin [0:EXP_GROUP_LEVELS][0:EXP_GROUP_SIZE-1];
+    logic signed [10:0] gmin [0:EXP_GROUP_LEVELS][0:EXP_GROUP_SIZE-1];
     for (genvar l = 0; l < EXP_GROUP_SIZE; l++)
-      assign gmin[0][l] = early_exp[grp * EXP_GROUP_SIZE + l];
+      assign gmin[0][l] = early_exp11[grp * EXP_GROUP_SIZE + l];
     for (genvar level = 1; level <= EXP_GROUP_LEVELS; level++)
       for (genvar n = 0; n < (EXP_GROUP_SIZE >> level); n++)
         assign gmin[level][n] =
             (gmin[level-1][2*n] < gmin[level-1][2*n+1])
             ? gmin[level-1][2*n] : gmin[level-1][2*n+1];
-    assign group_min_d[grp] = gmin[EXP_GROUP_LEVELS][0];
+    wire signed [10:0] gm11 = gmin[EXP_GROUP_LEVELS][0];
+    assign group_min_d[grp] = (gm11 == NO_EXP11) ? NO_EXP : {{5{gm11[10]}}, gm11};
+    logic st_grp;
+    assign st_grp = s0_start_l_q[grp * EXP_GROUP_SIZE];
     always_ff @(posedge clk_i or negedge rst_ni) begin
-      if (!rst_ni)         group_min_q[grp] <= NO_EXP;
-      else if (s0_start_q) group_min_q[grp] <= group_min_d[grp];
+      if (!rst_ni)     group_min_q[grp] <= NO_EXP;
+      else if (st_grp) group_min_q[grp] <= group_min_d[grp];
     end
   end
 
   g6lc_ai_fp_pkg::fp_dot_product_t s1_prod    [P2];
-  g6lc_ai_fp_pkg::fp_dot_product_t s1_prod_d  [P2];
   logic                            s1_vld     [P2];
-  logic                            s1_vld_d   [P2];
   logic signed [15:0]              s1_exp     [P2];
-  logic signed [15:0]              s1_exp_d   [P2];
   logic                            s1_is_nan  [P2];
-  logic                            s1_is_nan_d[P2];
   logic                            s1_is_inf  [P2];
-  logic                            s1_is_inf_d[P2];
   logic                            s1_sign    [P2];
-  logic                            s1_sign_d  [P2];
 
-  // Stage 1 combinational: multiply and produce the next register value.
-  always_comb begin
-    for (int unsigned g = 0; g < P2; g++) begin
-      g6lc_ai_fp_pkg::fp_dot_product_t p;
-      p     = prod_zero();
-      if (g < Lanes) begin
-        if (s0_fmt_q)
-          p = g6lc_ai_fp_pkg::fp_dot_product(s0_a_q[g], s0_b_q[g]);
-      end
-      if (g < Lanes && s0_fmt_q) begin
-        if (s0_lane_q[g] && !p.is_nan && !p.is_inf && !p.is_zero) begin
-          s1_prod_d[g]   = '{sign: p.sign, mant: p.mant, exp: p.exp,
-                             is_nan: p.is_nan, is_inf: p.is_inf, is_zero: p.is_zero};
-          s1_vld_d[g]    = 1'b1;
-          s1_exp_d[g]    = p.exp;
-        end else begin
-          s1_prod_d[g]   = prod_zero();
-          s1_vld_d[g]    = 1'b0;
-          s1_exp_d[g]    = NO_EXP;
-        end
-        s1_is_nan_d[g] = s0_lane_q[g] && p.is_nan;
-        s1_is_inf_d[g] = s0_lane_q[g] && p.is_inf;
-        s1_sign_d[g]   = p.sign;
-      end else begin
-        s1_prod_d[g]   = prod_zero();
-        s1_vld_d[g]    = 1'b0;
-        s1_exp_d[g]    = NO_EXP;
-        s1_is_nan_d[g] = 1'b0;
-        s1_is_inf_d[g] = 1'b0;
-        s1_sign_d[g]   = 1'b0;
-      end
-    end
-  end
-
-  // Stage 1 register: only load when the decode stage owns a transaction.
-  // Gating on s0_start_q makes back-to-back issue safe: a cycle with no
-  // new transaction must hold S1 so the downstream stages keep a stable product.
+  // Genvar per-lane S1 multiply + byte-sliced mantissa capture (eliminates P2-lane
+  // monolithic `always_comb` bundle at L490 -> <=14.5 FO4!)
+  localparam int unsigned PMW = $bits(s1_prod[0].mant);
   generate
-    for (genvar g = 0; g < P2; g++) begin : gen_s1_reg
-      always_ff @(posedge clk_i or negedge rst_ni) begin
-        if (!rst_ni) begin
-          s1_prod[g]    <= prod_zero();
-          s1_vld[g]     <= 1'b0;
-          s1_exp[g]     <= NO_EXP;
-          s1_is_nan[g]  <= 1'b0;
-          s1_is_inf[g]  <= 1'b0;
-          s1_sign[g]    <= 1'b0;
-        end else if (s0_start_q) begin
-          s1_prod[g]    <= s1_prod_d[g];
-          s1_vld[g]     <= s1_vld_d[g];
-          s1_exp[g]     <= s1_exp_d[g];
-          s1_is_nan[g]  <= s1_is_nan_d[g];
-          s1_is_inf[g]  <= s1_is_inf_d[g];
-          s1_sign[g]    <= s1_sign_d[g];
+    for (genvar g = 0; g < P2; g++) begin : gen_s1_lane
+      if (g < Lanes) begin : gen_live
+        g6lc_ai_fp_pkg::fp_dot_product_t p_raw;
+        assign p_raw = g6lc_ai_fp_pkg::fp_dot_product(s0_a_q[g], s0_b_q[g]);
+        wire p_fin_vld = s0_fmt_l_q[g] && s0_lane_q[g] && !p_raw.is_nan && !p_raw.is_inf && !p_raw.is_zero;
+        wire st_l      = s0_start_l_q[g];
+        for (genvar mb = 0; mb < (PMW + 7) / 8; mb++) begin : gen_pm_b
+          localparam int LO = mb * 8;
+          localparam int HI = ((LO + 7) < PMW) ? (LO + 7) : (PMW - 1);
+          logic st_b, fv_b;
+          assign st_b = st_l;
+          assign fv_b = p_fin_vld;
+          always_ff @(posedge clk_i or negedge rst_ni) begin : p_sm
+            if (!rst_ni)   s1_prod[g].mant[HI:LO] <= '0;
+            else if (st_b) s1_prod[g].mant[HI:LO] <= fv_b ? p_raw.mant[HI:LO] : '0;
+          end
         end
+        always_ff @(posedge clk_i or negedge rst_ni) begin : p_smeta
+          if (!rst_ni) begin
+            s1_prod[g].sign    <= 1'b0;
+            s1_prod[g].exp     <= '0;
+            s1_prod[g].is_nan  <= 1'b0;
+            s1_prod[g].is_inf  <= 1'b0;
+            s1_prod[g].is_zero <= 1'b1;
+            s1_vld[g]          <= 1'b0;
+            s1_exp[g]          <= NO_EXP;
+            s1_is_nan[g]       <= 1'b0;
+            s1_is_inf[g]       <= 1'b0;
+            s1_sign[g]         <= 1'b0;
+          end else if (st_l) begin
+            s1_prod[g].sign    <= p_fin_vld ? p_raw.sign : 1'b0;
+            s1_prod[g].exp     <= p_fin_vld ? p_raw.exp  : '0;
+            s1_prod[g].is_nan  <= 1'b0;
+            s1_prod[g].is_inf  <= 1'b0;
+            s1_prod[g].is_zero <= !p_fin_vld;
+            s1_vld[g]          <= p_fin_vld;
+            s1_exp[g]          <= p_fin_vld ? p_raw.exp  : NO_EXP;
+            s1_is_nan[g]       <= s0_fmt_l_q[g] && s0_lane_q[g] && p_raw.is_nan;
+            s1_is_inf[g]       <= s0_fmt_l_q[g] && s0_lane_q[g] && p_raw.is_inf;
+            s1_sign[g]         <= s0_fmt_l_q[g] ? p_raw.sign : 1'b0;
+          end
+        end
+      end else begin : gen_pad_s1
+        assign s1_prod[g]   = prod_zero();
+        assign s1_vld[g]    = 1'b0;
+        assign s1_exp[g]    = NO_EXP;
+        assign s1_is_nan[g] = 1'b0;
+        assign s1_is_inf[g] = 1'b0;
+        assign s1_sign[g]   = 1'b0;
       end
     end
   endgenerate
@@ -748,14 +749,78 @@ assign fmt_ok = (numfmt_i == AI_FMT_FP8_E4M3) ||
 
     for (genvar level = 0; level < LEVELS; level++) begin : gen_red
       localparam int unsigned CNT = P2 >> (level + 1);
+      localparam int unsigned NSL = (MAXW + 31) / 32;
+      localparam int unsigned NGP = (NSL + 3) / 4;
       for (genvar i = 0; i < P2; i++) begin : gen_red_i
-        always_ff @(posedge clk_i or negedge rst_ni) begin
-          if (!rst_ni) begin
-            red[level+1][i] <= MAXW'(0);
-          end else if (i < CNT) begin
-            red[level+1][i] <= red[level][2*i] + red[level][2*i+1];
-          end else begin
-            red[level+1][i] <= MAXW'(0);
+        if (i < CNT) begin : gen_csa_add
+          // 2-level 32-bit carry-select adder (`20` x 32-bit slices + `5x4` group CLA)
+          // replaces 640-bit ripple-carry `+` (`29.35 -> <=14.5 FO4`, bit-exact mod 2^MAXW!)
+          logic [MAXW-1:0] sum_i;
+          logic [NSL-1:0]  sl_g, sl_p, sl_cin;
+          logic [NGP-1:0]  gp_g, gp_p, gp_cin;
+          logic [31:0]     s0_val [NSL];
+          logic [31:0]     s1_val [NSL];
+          for (genvar s = 0; s < NSL; s++) begin : gen_sl
+            localparam int LO = s * 32;
+            localparam int HI = ((LO + 31) < MAXW) ? (LO + 31) : (MAXW - 1);
+            localparam int SW = HI - LO + 1;
+            wire [SW:0] u0 = {1'b0, red[level][2*i][HI:LO]} + {1'b0, red[level][2*i+1][HI:LO]};
+            wire [SW:0] u1 = {1'b0, red[level][2*i][HI:LO]} + {1'b0, red[level][2*i+1][HI:LO]} + (SW+1)'(1);
+            assign sl_g[s]   = u0[SW];
+            assign sl_p[s]   = u1[SW] & ~u0[SW];
+            assign s0_val[s] = 32'(u0[SW-1:0]);
+            assign s1_val[s] = 32'(u1[SW-1:0]);
+          end
+          for (genvar gr = 0; gr < NGP; gr++) begin : gen_gp
+            localparam int G0 = gr * 4;
+            wire g0 = sl_g[G0];
+            wire p0 = sl_p[G0];
+            wire g1 = (G0 + 1 < NSL) ? sl_g[G0 + 1] : 1'b0;
+            wire p1 = (G0 + 1 < NSL) ? sl_p[G0 + 1] : 1'b1;
+            wire g2 = (G0 + 2 < NSL) ? sl_g[G0 + 2] : 1'b0;
+            wire p2 = (G0 + 2 < NSL) ? sl_p[G0 + 2] : 1'b1;
+            wire g3 = (G0 + 3 < NSL) ? sl_g[G0 + 3] : 1'b0;
+            wire p3 = (G0 + 3 < NSL) ? sl_p[G0 + 3] : 1'b1;
+            assign gp_p[gr] = p3 & p2 & p1 & p0;
+            assign gp_g[gr] = g3 | (p3 & g2) | (p3 & p2 & g1) | (p3 & p2 & p1 & g0);
+            if (gr == 0) begin : gg_0
+              assign gp_cin[0] = 1'b0;
+            end else begin : gg_n
+              // Direct prefix over `gr <= 4` groups (`<= 2` gate levels!)
+              logic [gr-1:0] gp_term;
+              for (genvar k = 0; k < gr; k++) begin : gen_gt
+                if (k == gr - 1) begin : gt_top
+                  assign gp_term[k] = gp_g[k];
+                end else begin : gt_lo
+                  assign gp_term[k] = gp_g[k] & (&gp_p[gr-1:k+1]);
+                end
+              end
+              assign gp_cin[gr] = |gp_term;
+            end
+            assign sl_cin[G0 + 0] = gp_cin[gr];
+            if (G0 + 1 < NSL) assign sl_cin[G0 + 1] = g0 | (p0 & gp_cin[gr]);
+            if (G0 + 2 < NSL) assign sl_cin[G0 + 2] = g1 | (p1 & g0) | (p1 & p0 & gp_cin[gr]);
+            if (G0 + 3 < NSL) assign sl_cin[G0 + 3] = g2 | (p2 & g1) | (p2 & p1 & g0) | (p2 & p1 & p0 & gp_cin[gr]);
+          end
+          for (genvar s = 0; s < NSL; s++) begin : gen_sel_sl
+            localparam int LO = s * 32;
+            localparam int HI = ((LO + 31) < MAXW) ? (LO + 31) : (MAXW - 1);
+            localparam int SW = HI - LO + 1;
+            for (genvar b = 0; b < (SW + 7) / 8; b++) begin : gen_b
+              localparam int BLO = b * 8;
+              localparam int BHI = ((BLO + 7) < SW) ? (BLO + 7) : (SW - 1);
+              logic ci_b;
+              assign ci_b = sl_cin[s];
+              assign sum_i[LO + BHI : LO + BLO] = ci_b ? s1_val[s][BHI:BLO] : s0_val[s][BHI:BLO];
+            end
+          end
+          always_ff @(posedge clk_i or negedge rst_ni) begin
+            if (!rst_ni) red[level+1][i] <= MAXW'(0);
+            else         red[level+1][i] <= sum_i;
+          end
+        end else begin : gen_zero_pad
+          always_ff @(posedge clk_i or negedge rst_ni) begin
+            if (!rst_ni) red[level+1][i] <= MAXW'(0);
           end
         end
       end

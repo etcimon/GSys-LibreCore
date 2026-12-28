@@ -119,8 +119,34 @@ module g6lc_storamic_axi_req_check #(
   assign first_byte_o = {1'b0, first_addr};
   assign last_byte_o  = {last_ovf, last_addr};
 
+  // Tree 5 §Address arithmetic + H-PT3: when RegionBytes is a power of two and
+  // BaseAddr is naturally aligned to RegionBytes, [first_addr..last_addr] lies in
+  // [BaseAddr..BaseAddr+RegionBytes) iff the upper prefix bits match BaseAddr —
+  // eliminating both 65-bit magnitude comparators. Retain exact fallback otherwise.
+  localparam bit Pow2AlignedWin = (RegionBytes != 64'd0) &&
+                                  ((RegionBytes & (RegionBytes - 64'd1)) == 64'd0) &&
+                                  ((BaseAddr & (RegionBytes - 64'd1)) == 64'd0);
+  localparam int unsigned WinShift = (RegionBytes > 64'd1) ? $clog2(RegionBytes) : 0;
+
   if (MapEn) begin : gen_mapped
     assign win_ok = 1'b1;
+  end else if (Pow2AlignedWin && (WinShift >= 12) && (WinShift < 64)) begin : gen_pow2_page
+    // Since page_ok guarantees first_addr[63:12] == last_addr[63:12] == addr_i[63:12],
+    // only addr_i[63:WinShift] == BaseAddr[63:WinShift] needs checking!
+    localparam int unsigned REM_W  = 64 - WinShift;
+    localparam int unsigned N_CHK  = (REM_W + 15) / 16;
+    wire [N_CHK-1:0] eq_chk;
+    for (genvar gc = 0; gc < N_CHK; gc++) begin : gen_win_eq
+      localparam int unsigned LO = WinShift + gc * 16;
+      localparam int unsigned HI = ((LO + 15) < 64) ? (LO + 15) : 63;
+      assign eq_chk[gc] = (addr_i[HI:LO] == BaseAddr[HI:LO]);
+    end
+    assign win_ok = &eq_chk;
+  end else if (Pow2AlignedWin && (WinShift < 12)) begin : gen_pow2_subpage
+    wire hi_eq = (addr_i[63:12] == BaseAddr[63:12]);
+    wire lo_eq = ((first_lo12[11:WinShift] == BaseAddr[11:WinShift]) &&
+                  (last_lo12[11:WinShift]  == BaseAddr[11:WinShift]));
+    assign win_ok = hi_eq && lo_eq;
   end else begin : gen_flat
     assign win_ok = ({1'b0, first_addr} >= {1'b0, BaseAddr}) &&
                     ({1'b0, last_addr}  <  RegionEnd);

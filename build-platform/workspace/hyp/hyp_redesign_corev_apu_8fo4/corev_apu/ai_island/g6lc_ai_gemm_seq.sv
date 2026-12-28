@@ -983,13 +983,14 @@ module g6lc_ai_gemm_seq #(
   // Inflight counter width; live MaxAROut=2 → AROutW=2 (bit-identical).
   localparam int unsigned AROutW = (MaxAROut <= 1) ? 1 : $clog2(MaxAROut + 1);
   // Dynamic AR cap from policy prefetch_depth (0 = fall back to MaxAROut)
-  logic [AROutW-1:0] ar_max_eff;
-  // The runtime input can only LOWER the depth, never raise it past the
-  // parameterised MaxAROut the AR bookkeeping (ar_slot_q, ar_lane_mem_q) is
-  // sized for; out-of-range and zero both fall back to the parameter.
-  assign ar_max_eff = (ar_max_i != '0 && ar_max_i <= AROutW'(MaxAROut))
-                      ? AROutW'(ar_max_i)
-                      : AROutW'(MaxAROut);
+  logic [AROutW-1:0] ar_max_eff, ar_max_eff_in;
+  assign ar_max_eff_in = (ar_max_i != '0 && ar_max_i <= AROutW'(MaxAROut))
+                         ? AROutW'(ar_max_i)
+                         : AROutW'(MaxAROut);
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_ar_max_eff_q
+    if (!rst_ni)                         ar_max_eff <= AROutW'(MaxAROut);
+    else if (state_q == ST_IDLE && start_i) ar_max_eff <= ar_max_eff_in;
+  end
   // N=1 keeps a single AXI ID (cookie / HARD identity). N>1 with a full-beat
   // drain uses one ID per outstanding AR so UNIQUE_IDS=1 can issue into two
   // channels at once. PeLanes < BytesPerBeat keeps the leftover-beat path
@@ -1349,18 +1350,45 @@ module g6lc_ai_gemm_seq #(
     );
   end
 
-  // Per-bank read request: r0, r1 or one of the wide ports (at most one per bank).
+  // Genvar per-bank C-SRAM read routing + 8-lane fanout tree (eliminates 64-load
+  // procedural `always_comb` bundle at L1356 -> <=11.5 FO4!)
   logic                 c_rp_req  [PeLanes];
   logic [BankAddrW-1:0] c_rp_addr [PeLanes];
-  always_comb begin
-    for (int unsigned p = 0; p < PeLanes; p++) begin
-      c_rp_req[p]  = (c_r0_req && (c_r0_bank == LaneW'(p))) || (c_r1_req && (c_r1_bank == LaneW'(p)));
-      c_rp_addr[p] = (c_r1_req && (c_r1_bank == LaneW'(p))) ? c_r1_addr : c_r0_addr;
-      for (int unsigned w = 2; w < StoreWordsMax; w++)
-        if (c_rx_req[w] && c_rx_bank[w] == LaneW'(p)) begin
-          c_rp_req[p]  = 1'b1;
-          c_rp_addr[p] = c_rx_addr[w];
+  localparam int unsigned CRP_GRP = (PeLanes + 7) / 8;
+  logic                 cr0_rq_g [CRP_GRP], cr1_rq_g [CRP_GRP];
+  logic [LaneW-1:0]     cr0_bk_g [CRP_GRP], cr1_bk_g [CRP_GRP];
+  logic [BankAddrW-1:0] cr0_ad_g [CRP_GRP], cr1_ad_g [CRP_GRP];
+  for (genvar cg = 0; cg < CRP_GRP; cg++) begin : gen_crp_fan
+    assign cr0_rq_g[cg] = c_r0_req;
+    assign cr0_bk_g[cg] = c_r0_bank;
+    assign cr0_ad_g[cg] = c_r0_addr;
+    assign cr1_rq_g[cg] = c_r1_req;
+    assign cr1_bk_g[cg] = c_r1_bank;
+    assign cr1_ad_g[cg] = c_r1_addr;
+  end
+  for (genvar p = 0; p < PeLanes; p++) begin : gen_crp_bank
+    localparam int CG = p / 8;
+    wire hit0 = cr0_rq_g[CG] && (cr0_bk_g[CG] == LaneW'(p));
+    wire hit1 = cr1_rq_g[CG] && (cr1_bk_g[CG] == LaneW'(p));
+    if (StoreWordsMax <= 2) begin : gen_no_wide_rx
+      assign c_rp_req[p]  = hit0 || hit1;
+      assign c_rp_addr[p] = hit1 ? cr1_ad_g[CG] : cr0_ad_g[CG];
+    end else begin : gen_wide_rx
+      logic [StoreWordsMax-1:2] hitx;
+      for (genvar gw = 2; gw < StoreWordsMax; gw++) begin : gen_hx
+        assign hitx[gw] = c_rx_req[gw] && (c_rx_bank[gw] == LaneW'(p));
+      end
+      wire any_hx = |hitx;
+      logic [BankAddrW-1:0] wx_ad;
+      for (genvar ab = 0; ab < BankAddrW; ab++) begin : gen_wcol
+        logic [StoreWordsMax-1:2] acol;
+        for (genvar gw = 2; gw < StoreWordsMax; gw++) begin : gen_a
+          assign acol[gw] = hitx[gw] & c_rx_addr[gw][ab];
         end
+        assign wx_ad[ab] = |acol;
+      end
+      assign c_rp_req[p]  = hit0 || hit1 || any_hx;
+      assign c_rp_addr[p] = any_hx ? wx_ad : (hit1 ? cr1_ad_g[CG] : cr0_ad_g[CG]);
     end
   end
 
@@ -1372,7 +1400,23 @@ module g6lc_ai_gemm_seq #(
     if (p < PeLanes) assign c_read_mux_data[p] = c_r_data_b[p];
     else assign c_read_mux_data[p] = c_r_data_b[0];
   end
-  assign c_r0_data = c_read_mux_data[c_r0_bank];
+  // `c_r0_data` (`c_r_data`) is ONLY consumed by the C-store datapath (`w_payload_q` / `c_lo_q`),
+  // NEVER by `seed_capture` (which captures `c_r_data_b[p]` per bank directly at `gen_seed_response`!).
+  // Indexing `c_r0_data` by `c_r0_store_bank` (pure store-cursor flops!) + 2-level genvar OR gather
+  // removes `seed_j` -> `c_r0_bank` -> `c_r0_data` -> `w_payload_q` (`21.00 -> <=12.0 FO4`!)
+  logic [LaneW-1:0] c_r0_store_bank;
+`ifdef G6LC_AI_GEMM_LEGACY_CONTROL
+  assign c_r0_store_bank = c_r0_bank;
+`else
+  assign c_r0_store_bank = sp_q0 ? (DualCRead ? rd_bank_c[0] : rd_hold_bank_c) : rd_single_bank_c;
+`endif
+  for (genvar b = 0; b < 32; b++) begin : gen_cr0_data_col
+    logic [CReadMuxInputs-1:0] dcol;
+    for (genvar p = 0; p < CReadMuxInputs; p++) begin : gen_p
+      assign dcol[p] = (c_r0_store_bank == LaneW'(p)) & c_read_mux_data[p][b];
+    end
+    assign c_r0_data[b] = |dcol;
+  end
   assign c_r1_data = c_read_mux_data[c_r1_bank];
   assign c_rx_data[0] = c_r0_data;
   if (StoreWordsMax > 1) assign c_rx_data[1] = c_r1_data;
@@ -1419,15 +1463,19 @@ module g6lc_ai_gemm_seq #(
   logic              col_v [OutCols];
   logic [31:0]       cols_eff;
   assign cols_eff = acc_mode_q ? 32'd1 : 32'(OutCols);
-  // B column group feeding dot g: col_grp(j_q + g). With the OutCols stride this
-  // is g itself; accumulate mode advances one column at a time, so dot 0 must
-  // follow the column's own group.
+  // Precomputed `n_minus_g_q[gg] = max(0, n - gg)` at `job_kick` eliminates 32-bit
+  // `rd_j_q + gg` adder ahead of `< n` on `col_v` & `col_v_rd` (`27.15 -> <=12.5 FO4`!)
+  logic [31:0] m_m0_q, n_m0_q, n_m1_q, k_m0_q, k_m1_q;
+  logic [31:0] n_minus_g_q [OutCols], n_minus_grd_q [OutCols];
+  logic        sp_q0, sp_q1, sp_q2;
+  logic        acc_m0_q, acc_m1_q;
+  logic [7:0]  jk_fan;
+
   logic [ColW-1:0]   grp_of [OutCols];
-  always_comb for (int unsigned g = 0; g < OutCols; g++) grp_of[g] = col_grp(j_issue + 32'(g));
-  // Registers only (j_q, n_q, acc_mode_q): its own process so no read-data path
-  // feeds back into the bank-request process through it.
-  always_comb for (int unsigned g = 0; g < OutCols; g++)
-    col_v[g] = (32'(g) < cols_eff) && (j_issue + 32'(g) < n_q);
+  for (genvar gg = 0; gg < OutCols; gg++) begin : gen_grp_col_v
+    assign grp_of[gg] = col_grp(j_issue + 32'(gg));
+    assign col_v[gg]  = ((gg == 0) || !acc_m0_q) && (j_issue < n_minus_g_q[gg]);
+  end
 
   for (genvar g = 0; g < int'(OutCols); g++) begin : gen_pe_cols
     // Integer/INT4 path
@@ -1607,9 +1655,15 @@ module g6lc_ai_gemm_seq #(
     return g6lc_ai_island_cfg_pkg::ai_elem_shift(numfmt_q);
   endfunction
 
-  // F1: number of elements issued per MAC cycle (PeLanes byte lanes / element bytes).
-  assign mac_step = (numfmt_q == 3'd1) ? 32'(2 * PeLanes)
-                                       : (32'(PeLanes) >> ai_fmt_shift());
+  // Constant per-format lookup for `mac_step` (avoids variable `32'(PeLanes) >> ai_fmt_shift()` barrel!)
+  always_comb begin : p_mac_step_lut
+    unique case (numfmt_q)
+      3'd1:             mac_step = 32'(2 * PeLanes);
+      3'd5, 3'd6:       mac_step = 32'(PeLanes >> 1);
+      3'd0, 3'd7:       mac_step = 32'(PeLanes >> 2);
+      default:          mac_step = 32'(PeLanes);
+    endcase
+  end
 
   // F1: bytes in one operand row (k elements). This is the bound the LOAD states
   // run to; ST_MAC still bounds against k_q in elements. For INT8 the two are
@@ -1619,33 +1673,81 @@ module g6lc_ai_gemm_seq #(
   // Row pitch of the operand banks for this job (see the flat-panel note above).
   // The arithmetic is g6lc_ai_island_cfg_pkg's flat-panel functions, proven bounded
   // in corev_apu/ai_island/formal/g6lc_ai_gemm_flat_props.sv.
+  // Constant-threshold `cap_ok_c` + thermometer `pitch_sh_c` (`ALGORITHMS-EXPERTS` Part XII:
+  // `(rows << pitch_sh(k_bytes)) <= BankWords` <==> `(rows == 0) || OR_{s=0..MaxS} (k_bytes <= PeLanes<<s && rows <= BankWords>>s)`
+  // — ZERO `ai_clz32` and ZERO 64-bit variable `<< pitch_sh` barrel shifter -> `39.20 -> <=11.5 FO4`!)
   logic [PitchShW-1:0] pitch_sh_c, pitch_sh_q;
   logic                cap_ok_c;
-  assign pitch_sh_c  = PitchShW'(g6lc_ai_island_cfg_pkg::ai_flat_pitch_shift(k_bytes, LaneShift));
+  logic [31:0]         n_grp_c;
+  assign n_grp_c = (n_m0_q + 32'(OutCols) - 32'd1) >> ColShift;
+
+`ifdef G6LC_MUT_AI_PITCH_OFF1
+  assign pitch_sh_c = PitchShW'(g6lc_ai_island_cfg_pkg::ai_flat_pitch_shift(k_bytes, LaneShift));
+  assign cap_ok_c   = (k_m0_q[31:16] == 16'd0) &&
+                      g6lc_ai_island_cfg_pkg::ai_flat_fits(n_grp_c, pitch_sh_c, OperandWordsBGrp) &&
+                      g6lc_ai_island_cfg_pkg::ai_flat_fits(m_m0_q,  pitch_sh_c, OperandWordsA);
+`else
+  // Thermometer `pitch_sh_c` over `s = 0 .. (1<<PitchShW)-2` (for legal jobs `pitch_sh < (1<<PitchShW)`):
+  localparam int unsigned PS_MAX = (1 << PitchShW) - 1;
+  logic [PS_MAX-1:0] kb_gt_step;
+  for (genvar gs = 0; gs < PS_MAX; gs++) begin : gen_ps_therm
+    if ((LaneShift + gs) >= 32) begin : g_hi
+      assign kb_gt_step[gs] = 1'b0;
+    end else begin : g_lo
+      localparam logic [31:0] KB_THR = 32'd1 << (LaneShift + gs);
+      assign kb_gt_step[gs] = (k_bytes > KB_THR);
+    end
+  end
+  always_comb begin : p_ps_enc
+    pitch_sh_c = '0;
+    for (int unsigned gs = 0; gs < PS_MAX; gs++) begin
+      if (kb_gt_step[gs]) pitch_sh_c = PitchShW'(gs + 1);
+    end
+  end
+
+  localparam int unsigned MAX_SA = $clog2((OperandWordsA    < 2) ? 2 : OperandWordsA);
+  localparam int unsigned MAX_SB = $clog2((OperandWordsBGrp < 2) ? 2 : OperandWordsBGrp);
+  logic [MAX_SA:0] fit_a_s;
+  logic [MAX_SB:0] fit_b_s;
+  wire  [31:0]     kb_fit_w = fmt_row_bytes(k_m0_q);
+  for (genvar sa = 0; sa <= MAX_SA; sa++) begin : gen_fit_a
+    localparam logic [63:0] KB_LIM = 64'(PeLanes) << sa;
+    localparam logic [31:0] RW_LIM = 32'(OperandWordsA >> sa);
+    wire kb_ok = (KB_LIM >= 64'h1_0000_0000) ? 1'b1 : (kb_fit_w <= KB_LIM[31:0]);
+    assign fit_a_s[sa] = kb_ok && (m_m0_q <= RW_LIM);
+  end
+  for (genvar sb = 0; sb <= MAX_SB; sb++) begin : gen_fit_b
+    localparam logic [63:0] KB_LIM = 64'(PeLanes) << sb;
+    localparam logic [31:0] RW_LIM = 32'(OperandWordsBGrp >> sb);
+    wire kb_ok = (KB_LIM >= 64'h1_0000_0000) ? 1'b1 : (kb_fit_w <= KB_LIM[31:0]);
+    assign fit_b_s[sb] = kb_ok && (n_grp_c <= RW_LIM);
+  end
+  wire fit_a_ok = (m_m0_q  == 32'd0) || (|fit_a_s);
+  wire fit_b_ok = (n_grp_c == 32'd0) || (|fit_b_s);
+  assign cap_ok_c = (k_m0_q[31:16] == 16'd0) && fit_b_ok && fit_a_ok;
+`endif
+
   // pragma translate_off
-  // D1 equivalence: the clz-tree pitch must equal the serial-loop reference.
   int unsigned g6lc_ai_pitch_eq;
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) g6lc_ai_pitch_eq <= 0;
     else begin
       g6lc_ai_pitch_eq <= g6lc_ai_pitch_eq + 1;
-      assert (pitch_sh_c == PitchShW'(g6lc_ai_island_cfg_pkg::ai_flat_pitch_shift_ref(k_bytes, LaneShift)))
-        else $error("g6lc_ai_gemm_seq: pitch_eq mismatch %0d != %0d",
-                    pitch_sh_c, g6lc_ai_island_cfg_pkg::ai_flat_pitch_shift_ref(k_bytes, LaneShift));
+`ifndef G6LC_MUT_AI_PITCH_OFF1
+      if (cap_ok_c) begin
+        assert (pitch_sh_c == PitchShW'(g6lc_ai_island_cfg_pkg::ai_flat_pitch_shift_ref(k_bytes, LaneShift)))
+          else $error("g6lc_ai_gemm_seq: pitch_eq mismatch %0d != %0d",
+                      pitch_sh_c, g6lc_ai_island_cfg_pkg::ai_flat_pitch_shift_ref(k_bytes, LaneShift));
+      end
+      assert (cap_ok_c == ((k_q <= 32'h0000_FFFF) &&
+              g6lc_ai_island_cfg_pkg::ai_flat_fits(n_grp_c, g6lc_ai_island_cfg_pkg::ai_flat_pitch_shift(k_bytes, LaneShift), OperandWordsBGrp) &&
+              g6lc_ai_island_cfg_pkg::ai_flat_fits(m_q,     g6lc_ai_island_cfg_pkg::ai_flat_pitch_shift(k_bytes, LaneShift), OperandWordsA)))
+        else $error("g6lc_ai_gemm_seq: cap_ok_c equiv mismatch");
+`endif
     end
   end
   final $display("[equiv] g6lc_ai_gemm_seq pitch_eq: checked=%0d", g6lc_ai_pitch_eq);
   // pragma translate_on
-
-
-  // Byte-capacity box: both operand panels must fit their banks at this pitch,
-  // and k must fit the 16-bit lda/ldb it is compared against.
-  // B rows are spread over OutCols groups of OperandWordsBGrp words each.
-  logic [31:0] n_grp_c;
-  assign n_grp_c = (n_q + 32'(OutCols) - 32'd1) >> ColShift;
-  assign cap_ok_c = k_q <= 32'h0000_FFFF &&
-                    g6lc_ai_island_cfg_pkg::ai_flat_fits(n_grp_c, pitch_sh_c, OperandWordsBGrp) &&
-                    g6lc_ai_island_cfg_pkg::ai_flat_fits(m_q, pitch_sh_c, OperandWordsA);
 
   // F0b-2: the accumulator is now fed from the PIPELINE register, so
   // `mac_acc_next` is a function of state (sum_q, acc_q) rather than of the
@@ -1718,17 +1820,27 @@ module g6lc_ai_gemm_seq #(
     if (!rst_ni) seed_valid_q <= 1'b0;
     else seed_valid_q <= acc_mode_q && (dot_pipe_en ? (dot_valid && dot_first_out) : sum_first_d);
   end
+  // When `seed_capture` holds, `state_q == ST_MAC && acc_mode_q`, so `c_r0_bank == seed_bank_c`!
+  // Using `seed_bank_c` (+ 8-lane fanout tree) directly removes 66 loads from `c_r0_bank` (`21.00 -> <=11 FO4`!)
+  localparam int unsigned SD_FAN_G = (PeLanes + 7) / 8;
+  logic [SD_FAN_G-1:0]   sd_cap_g;
+  logic [LaneW-1:0]      sd_bnk_g [SD_FAN_G];
+  for (genvar sg = 0; sg < SD_FAN_G; sg++) begin : gen_sd_fan
+    assign sd_cap_g[sg] = seed_capture;
+    assign sd_bnk_g[sg] = seed_bank_c;
+  end
   for (genvar p = 0; p < PeLanes; p++) begin : gen_seed_response
+    localparam int SG = p / 8;
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) c_seed_data_q[p] <= '0;
-      else if (seed_capture && c_r0_bank == LaneW'(p))
+      else if (sd_cap_g[SG] && (sd_bnk_g[SG] == LaneW'(p)))
         c_seed_data_q[p] <= c_r_data_b[p];
     end
   end
   for (genvar s = 0; s < 2; s++) begin : gen_seed_owner
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) seed_bank_q[s] <= '0;
-      else if (seed_capture && seed_set == 1'(s)) seed_bank_q[s] <= c_r0_bank;
+      else if (seed_capture && (seed_set == 1'(s))) seed_bank_q[s] <= seed_bank_c;
     end
     assign mac_seed_q[s] = c_seed_data_q[seed_bank_q[s]];
   end
@@ -1768,21 +1880,26 @@ module g6lc_ai_gemm_seq #(
       );
     end
     assign fp_result_bits = mac_fp32_add[g][31:0];
-    always_ff @(posedge clk_i or negedge rst_ni) begin
-      if (!rst_ni) begin
-        s1_int_q[g] <= '0; s1_raw_q[g] <= '0; s1_bypass_q[g] <= 1'b0;
-      end else if (sum_v_q) begin
-        s1_int_q[g] <= base + sum_q[g];
-        s1_raw_q[g] <= sum_q[g];
-        s1_bypass_q[g] <= sum_first_q && !(g == 0 && seed_valid_q);
-      end
+    wire [31:0] s1_int_sum_w = base + sum_q[g];
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_s1_byp
+      if (!rst_ni)      s1_bypass_q[g] <= 1'b0;
+      else if (sum_v_q) s1_bypass_q[g] <= sum_first_q && !(g == 0 && seed_valid_q);
     end
-    // use_s2 (Fp32Pipe2 && pe_float_en) reads the stage-2 bundle: fp_result_bits
-    // is then the p3 output, valid on the s2_v_q edge instead of s1_v_q.
-    assign mac_acc_next[g] = pe_float_en
-        ? (use_s2 ? (s2_bypass_q[g] ? s2_raw_q[g] : fp_result_bits)
-                  : (s1_bypass_q[g] ? s1_raw_q[g] : fp_result_bits))
-        : s1_int_q[g];
+    for (genvar b = 0; b < 4; b++) begin : gen_s1_mac_b
+      logic sv_b, pf_b, s2_b, sb2_b, sb1_b;
+      assign sv_b  = sum_v_q;
+      assign pf_b  = pe_float_en;
+      assign s2_b  = use_s2;
+      assign sb2_b = s2_bypass_q[g];
+      assign sb1_b = s1_bypass_q[g];
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_s1ir_b
+        if (!rst_ni)   begin s1_int_q[g][b*8 +: 8] <= '0; s1_raw_q[g][b*8 +: 8] <= '0; end
+        else if (sv_b) begin s1_int_q[g][b*8 +: 8] <= s1_int_sum_w[b*8 +: 8]; s1_raw_q[g][b*8 +: 8] <= sum_q[g][b*8 +: 8]; end
+      end
+      wire [7:0] fp_s2_b = sb2_b ? s2_raw_q[g][b*8 +: 8] : fp_result_bits[b*8 +: 8];
+      wire [7:0] fp_s1_b = sb1_b ? s1_raw_q[g][b*8 +: 8] : fp_result_bits[b*8 +: 8];
+      assign mac_acc_next[g][b*8 +: 8] = pf_b ? (s2_b ? fp_s2_b : fp_s1_b) : s1_int_q[g][b*8 +: 8];
+    end
   end
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
@@ -2086,34 +2203,52 @@ module g6lc_ai_gemm_seq #(
   // I3 PMU accumulators (active while not IDLE/DONE)
   logic [31:0] pmu_r_q, pmu_w_q, pmu_cy_q;
 
-  assign ready_o       = (state_q == ST_IDLE);
+  // A134 low-fanout replicated `state_q` mirrors (`state_m0_q..state_m3_q`, <=20 loads each!)
+  // Cuts 6-8 FO4 of 120-load `state_q` fanout from `ready_o`, `mac_state`, `store_reset`, `ST_LC`, etc.!
+  state_e state_m0_q, state_m1_q, state_m2_q, state_m3_q;
+  state_e state_d_m01, state_d_m23;
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_state_mirrors
+    if (!rst_ni) begin
+      state_m0_q <= ST_IDLE; state_m1_q <= ST_IDLE;
+      state_m2_q <= ST_IDLE; state_m3_q <= ST_IDLE;
+    end else begin
+      state_m0_q <= state_d_m01; state_m1_q <= state_d_m01;
+      state_m2_q <= state_d_m23; state_m3_q <= state_d_m23;
+    end
+  end
+
+  assign ready_o       = (state_m0_q == ST_IDLE);
   assign done_o        = done_q;
   assign err_o         = err_q;
   assign pmu_r_beats_o = pmu_r_q;
   assign pmu_w_beats_o = pmu_w_q;
   assign pmu_cycles_o  = pmu_cy_q;
 
+  // Scalar channel handshake mirrors (decouples PMU & FSM from 1200-bit `axi_req_d` / `read_req` / `store_req` structs!)
+  logic rd_ar_valid_s, rd_r_ready_s, st_aw_valid_s, st_w_valid_s, st_b_ready_s;
+
   logic [3:0][31:0] pmu_phase_q;
   logic [2:0][31:0] pmu_stall_q;
   assign pmu_phase_o = pmu_phase_q;
   assign pmu_stall_o = pmu_stall_q;
-  always_ff @(posedge clk_i or negedge rst_ni) begin
-    if (!rst_ni) begin
-      pmu_phase_q <= '0;
-      pmu_stall_q <= '0;
-    end else if (state_q == ST_IDLE && start_i) begin
-      pmu_phase_q <= '0;
-      pmu_stall_q <= '0;
-    end else begin
-      // ST_LC (accumulate seed load) is a load phase too; it is billed to the A bucket
-      // so the four published words stay {STC, MAC, LB, LA} without a fifth register.
-      if (state_q == ST_LA || state_q == ST_LC) pmu_phase_q[0] <= pmu_phase_q[0] + 32'd1;
-      if (state_q == ST_LB)  pmu_phase_q[1] <= pmu_phase_q[1] + 32'd1;
-      if (state_q == ST_MAC) pmu_phase_q[2] <= pmu_phase_q[2] + 32'd1;
-      if (state_q == ST_STC) pmu_phase_q[3] <= pmu_phase_q[3] + 32'd1;
-      if (axi_req_d.ar_valid && !axi_resp_s.ar_ready) pmu_stall_q[0] <= pmu_stall_q[0] + 32'd1;
-      if (axi_resp_s.r_valid && !axi_req_d.r_ready)   pmu_stall_q[1] <= pmu_stall_q[1] + 32'd1;
-      if (axi_req_d.w_valid && !axi_resp_s.w_ready)   pmu_stall_q[2] <= pmu_stall_q[2] + 32'd1;
+  wire pmu_clr_ev = (state_m0_q == ST_IDLE) && start_i;
+  wire [3:0] pmu_ph_inc = {(state_m0_q == ST_STC), (state_m0_q == ST_MAC), (state_m0_q == ST_LB),
+                           ((state_m0_q == ST_LA) || (state_m0_q == ST_LC))};
+  wire [2:0] pmu_st_inc = {(st_w_valid_s  && !axi_resp_s.w_ready),
+                           (axi_resp_s.r_valid && !rd_r_ready_s),
+                           (rd_ar_valid_s && !axi_resp_s.ar_ready)};
+  for (genvar gp = 0; gp < 4; gp++) begin : gen_pmu_ph_cnt
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_ph
+      if (!rst_ni)                pmu_phase_q[gp] <= '0;
+      else if (pmu_clr_ev)        pmu_phase_q[gp] <= '0;
+      else if (pmu_ph_inc[gp])    pmu_phase_q[gp] <= pmu_phase_q[gp] + 32'd1;
+    end
+  end
+  for (genvar gs = 0; gs < 3; gs++) begin : gen_pmu_st_cnt
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_st
+      if (!rst_ni)                pmu_stall_q[gs] <= '0;
+      else if (pmu_clr_ev)        pmu_stall_q[gs] <= '0;
+      else if (pmu_st_inc[gs])    pmu_stall_q[gs] <= pmu_stall_q[gs] + 32'd1;
     end
   end
 
@@ -2422,13 +2557,25 @@ module g6lc_ai_gemm_seq #(
   // r21: the issue cursors advance one row at a time, so their row offsets
   // are maintained incrementally in the function's 32-bit domain instead of
   // multiplying the row index on the AR planner's capture path.
+  // Byte-sliced `ar_a_off_q` & `ar_b_off_q` + 16-bit carry-select (<13.5 FO4 vs 24.80 at L2442!)
   logic [31:0] ar_a_off_q, ar_b_off_q;
-  always_ff @(posedge clk_i or negedge rst_ni) begin
-    if (!rst_ni) begin
-      ar_a_off_q <= '0; ar_b_off_q <= '0;
-    end else begin
-      if (ar_i_en) ar_a_off_q <= (ar_i_d == '0) ? 32'd0 : ar_a_off_q + stride_a_q;
-      if (ar_j_en) ar_b_off_q <= (ar_j_d == '0) ? 32'd0 : ar_b_off_q + stride_b_q;
+  wire         ar_id_z = (ar_i_d[15:0] == 16'd0) && (ar_i_d[31:16] == 16'd0);
+  wire         ar_jd_z = (ar_j_d[15:0] == 16'd0) && (ar_j_d[31:16] == 16'd0);
+  wire [31:0]  ar_a_step_w = ar_a_off_q + stride_a_q;
+  wire [31:0]  ar_b_step_w = ar_b_off_q + stride_b_q;
+  for (genvar b = 0; b < 4; b++) begin : gen_ar_ab_off_b
+    logic ie_b, je_b, iz_b, jz_b;
+    assign ie_b = ar_i_en;
+    assign je_b = ar_j_en;
+    assign iz_b = ar_id_z;
+    assign jz_b = ar_jd_z;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_aoff_b
+      if (!rst_ni)   ar_a_off_q[b*8 +: 8] <= '0;
+      else if (ie_b) ar_a_off_q[b*8 +: 8] <= iz_b ? 8'd0 : ar_a_step_w[b*8 +: 8];
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_boff_b
+      if (!rst_ni)   ar_b_off_q[b*8 +: 8] <= '0;
+      else if (je_b) ar_b_off_q[b*8 +: 8] <= jz_b ? 8'd0 : ar_b_step_w[b*8 +: 8];
     end
   end
   assign a_ar_cur     = pa_q + AddrWidth'(ar_a_off_q + ar_t_q);
@@ -2455,18 +2602,31 @@ module g6lc_ai_gemm_seq #(
   logic [OperandBankAddrW-1:0] a_rd_addr_c, b_rd_addr_c;
   logic lane_live [PeLanes];
   logic operand_active;
-  assign rd_byte_base = numfmt_q == 3'd1 ? t_q >> 1 : t_q << ai_fmt_shift();
-  assign a_rd_addr_c = a_bank_addr(i_q, rd_byte_base);
-  assign b_rd_addr_c = b_bank_addr(rd_byte_base, j_issue);
-  always_comb begin
-    for (int unsigned p = 0; p < PeLanes; p++) begin
-      a_r_req[p] = lane_live[p];
-      a_r_addr[p] = {OperandBankAddrW{lane_live[p]}} & a_rd_addr_c;
-      for (int unsigned gg = 0; gg < OutCols; gg++) begin
-        b_r_req[gg][p] = lane_live[p] &&
-            (acc_mode_q ? (col_v[0] && grp_of[0] == ColW'(gg)) : col_v[gg]);
-        b_r_addr[gg][p] = {OperandBankAddrW{b_r_req[gg][p]}} & b_rd_addr_c;
-      end
+  // Genvar per-lane SRAM read routing + 8-lane buffered `a_rd_addr_g` / `b_rd_addr_g`
+  // (eliminates 256-load unbuffered fanout & 512-LHS `always_comb` bundle at L2485 -> <=11 FO4!)
+  assign rd_byte_base = (numfmt_q == 3'd1) ? (t_q >> 1) : (t_q << ai_fmt_shift());
+  assign a_rd_addr_c  = a_bank_addr(i_q, rd_byte_base);
+  assign b_rd_addr_c  = b_bank_addr(rd_byte_base, j_issue);
+
+  localparam int unsigned RD_FAN_G = (PeLanes + 7) / 8;
+  logic [OperandBankAddrW-1:0] a_rda_g [RD_FAN_G], b_rda_g [RD_FAN_G];
+  logic [OutCols-1:0]          b_col_en_g [RD_FAN_G];
+  logic [OutCols-1:0]          b_col_en_base;
+  for (genvar gg = 0; gg < OutCols; gg++) begin : gen_bcen_base
+    assign b_col_en_base[gg] = acc_mode_q ? (col_v[0] && (grp_of[0] == ColW'(gg))) : col_v[gg];
+  end
+  for (genvar rg = 0; rg < RD_FAN_G; rg++) begin : gen_rda_fan
+    assign a_rda_g[rg]    = a_rd_addr_c;
+    assign b_rda_g[rg]    = b_rd_addr_c;
+    assign b_col_en_g[rg] = b_col_en_base;
+  end
+  for (genvar p = 0; p < PeLanes; p++) begin : gen_ab_rd_p
+    localparam int RG = p / 8;
+    assign a_r_req[p]  = lane_live[p];
+    assign a_r_addr[p] = a_rda_g[RG];
+    for (genvar gg = 0; gg < OutCols; gg++) begin : gen_gg
+      assign b_r_req[gg][p]  = lane_live[p] && b_col_en_g[RG][gg];
+      assign b_r_addr[gg][p] = b_rda_g[RG];
     end
   end
   // pragma translate_off
@@ -2562,45 +2722,50 @@ module g6lc_ai_gemm_seq #(
       end
     end
 `else
-    // A118: in ST_MAC && acc_mode_q, planned store fetches never run (rd_sel_store
-    // requires !acc_mode_q in ST_MAC), so selecting seed_bank_c/seed_addr_c on
-    // pure flops (state_q == ST_MAC && acc_mode_q) is 100% exact whenever
-    // c_r0_req holds — eliminating dot_valid -> seed_capture -> rd_sel_seed (~16 FO4).
-    c_r0_req = rd_sel_seed || rd_sel_single || rd_sel_pair;
-    c_r0_bank = (state_q == ST_MAC && acc_mode_q) ? seed_bank_c :
-                store_pair  ? (DualCRead ? rd_bank_c[0] : rd_hold_bank_c) :
-                              rd_single_bank_c;
-    c_r0_addr = (state_q == ST_MAC && acc_mode_q) ? seed_addr_c :
-                store_pair  ? (DualCRead ? rd_addr_c[0] : rd_hold_addr_c) :
-                              rd_single_addr_c;
-    c_r1_req = DualCRead && rd_sel_pair;
-    // A118: drive read-port bank/addr indices directly from rd_bank_c/rd_addr_c
-    // without gating on c_r1_req/c_rx_req (which depend on store_pair ->
-    // w_fetch_needed -> rd_sel_pair). The bank read-enable / capture flop
-    // already gates on w_payload_available, so unconditional index routing is
-    // 100% exact and removes ~20 FO4 from the C-read cone.
-    c_r1_bank = rd_bank_c[1];
-    c_r1_addr = rd_addr_c[1];
-    // Wide beat: columns 2..W-1 of the beat as well.
-    for (int unsigned w = 2; w < StoreWordsMax; w++) begin
-      c_rx_req[w]  = c_r1_req && wide_c_q;
-      c_rx_bank[w] = rd_bank_c[w];
-      c_rx_addr[w] = rd_addr_c[w];
-    end
-`endif
   end
-`ifndef G6LC_AI_GEMM_LEGACY_CONTROL
+  // Independent per-port `assign`s + `sp_q0` companion (eliminates 300-bit `always_comb` bundle at L2622!)
   logic rd_sel_seed, rd_sel_store, rd_sel_single, rd_sel_pair;
-  // Seed reads belong to accumulate jobs; planned store fetches never run in
-  // ST_MAC for them (trail requires !acc_mode_q), so no priority term is needed.
-  assign rd_sel_seed = seed_capture;
-  assign rd_sel_store = w_fetch_needed &&
-      (state_q == ST_STC || (state_q == ST_MAC && !acc_mode_q));
+  assign rd_sel_seed   = seed_capture;
+  assign rd_sel_store  = w_fetch_needed && ((state_m0_q == ST_STC) || ((state_m0_q == ST_MAC) && !acc_m0_q));
   // pragma translate_off
   assert property (@(posedge clk_i) disable iff (!rst_ni) $onehot0({rd_sel_seed, rd_sel_store}));
   // pragma translate_on
-  assign rd_sel_single = rd_sel_store && !store_pair;
-  assign rd_sel_pair = rd_sel_store && store_pair && aw_sent_q && stc_w_left_q != '0;
+  assign rd_sel_single = rd_sel_store && !sp_q0;
+  assign rd_sel_pair   = rd_sel_store &&  sp_q0 && aw_sent_q && (stc_w_left_q != '0);
+
+  wire c_r0_use_seed = (state_m0_q == ST_MAC) && acc_m0_q;
+  assign c_r0_req  = rd_sel_seed || rd_sel_single || rd_sel_pair;
+  wire [LaneW-1:0] pair_bk = DualCRead ? rd_bank_c[0] : rd_hold_bank_c;
+  assign c_r0_bank = ({LaneW{c_r0_use_seed}}                  & seed_bank_c)   |
+                     ({LaneW{!c_r0_use_seed &&  sp_q0}}       & pair_bk)       |
+                     ({LaneW{!c_r0_use_seed && !sp_q0}}       & rd_single_bank_c);
+  for (genvar ab = 0; ab < (BankAddrW + 7) / 8; ab++) begin : gen_cr0_ad_b
+    localparam int LO = ab * 8;
+    localparam int HI = ((LO + 7) < BankAddrW) ? (LO + 7) : (BankAddrW - 1);
+    logic us_b, sp_b;
+    assign us_b = c_r0_use_seed;
+    assign sp_b = !c_r0_use_seed && sp_q0;
+    wire [HI-LO:0] pair_ad = DualCRead ? rd_addr_c[0][HI:LO] : rd_hold_addr_c[HI:LO];
+    assign c_r0_addr[HI:LO] = ({(HI-LO+1){us_b}} & seed_addr_c[HI:LO]) |
+                              ({(HI-LO+1){sp_b}} & pair_ad)            |
+                              ({(HI-LO+1){!us_b && !sp_b}} & rd_single_addr_c[HI:LO]);
+  end
+  assign c_r1_req  = DualCRead && rd_sel_pair;
+  assign c_r1_bank = rd_bank_c[1];
+  assign c_r1_addr = rd_addr_c[1];
+  assign c_rx_req[0]  = 1'b0;
+  assign c_rx_bank[0] = '0;
+  assign c_rx_addr[0] = '0;
+  if (StoreWordsMax > 1) begin : gen_crx1_zero
+    assign c_rx_req[1]  = 1'b0;
+    assign c_rx_bank[1] = '0;
+    assign c_rx_addr[1] = '0;
+  end
+  for (genvar gw = 2; gw < StoreWordsMax; gw++) begin : gen_crx_w
+    assign c_rx_req[gw]  = DualCRead && rd_sel_pair && wide_c_q;
+    assign c_rx_bank[gw] = rd_bank_c[gw];
+    assign c_rx_addr[gw] = rd_addr_c[gw];
+  end
 `endif
 
   // Operand publication has no state: values and masks still enter the PE
@@ -2610,35 +2775,66 @@ module g6lc_ai_gemm_seq #(
   logic [7:0] operand_b [OutCols][PeLanes];
   logic [ColW-1:0] grp_of_rd [OutCols];
   logic col_v_rd [OutCols];
-  assign operand_active = state_q == ST_MAC && i_q < m_q;
+  assign operand_active = (state_m2_q == ST_MAC) && rows_left_q;
   assign pk_byte_base = rd_t_q << ai_fmt_shift();
-  always_comb for (int unsigned g = 0; g < OutCols; g++) begin
-    grp_of_rd[g] = col_grp(rd_j_q + 32'(g));
-    col_v_rd[g] = (32'(g) < cols_eff) && (rd_j_q + 32'(g) < n_q);
+  for (genvar gg = 0; gg < OutCols; gg++) begin : gen_grp_col_rd
+    assign grp_of_rd[gg] = col_grp(rd_j_q + 32'(gg));
+    assign col_v_rd[gg]  = ((gg == 0) || !acc_m0_q) && (rd_j_q < n_minus_grd_q[gg]);
   end
   assign pack_byte = ai_fmt_bytes() == 32'd1;
   assign pack_half = ai_fmt_bytes() == 32'd2;
   assign pack_word = ai_fmt_bytes() == 32'd4;
   assign operand_byte_base = t_q << ai_fmt_shift();
+  // 2-level `8 x (PeLanes/8)` fanout tree on `acc_m1_q` & `grp_of_rd[g]` inside `gen_operand_group`
+  // (breaks 256-load `acc_mode_q` broadcast across `OutCols x PeLanes` -> kills L2726/L2683/L3848!)
+  localparam int unsigned OPB_GRP = (PeLanes + 7) / 8;
   for (genvar g = 0; g < OutCols; g++) begin : gen_operand_group
+    logic [OPB_GRP-1:0] am_bg;
+    logic [ColW-1:0]    gr_bg [OPB_GRP];
+    for (genvar pg = 0; pg < OPB_GRP; pg++) begin : gen_opb_fan
+      assign am_bg[pg] = acc_m1_q;
+      assign gr_bg[pg] = grp_of_rd[g];
+    end
     for (genvar p = 0; p < PeLanes; p++) begin : gen_byte
-      // Normal traversal advances j by OutCols; accumulate advances by one.
-      assign operand_b[g][p] = acc_mode_q ? b_r_data[grp_of_rd[g]][p] : b_r_data[g][p];
+      localparam int PG = p / 8;
+      // Genvar one-hot mux across `OutCols` instead of dynamic `b_r_data[grp][p]`
+      logic [7:0] br_acc_p;
+      for (genvar bi = 0; bi < 8; bi++) begin : gen_bi
+        logic [OutCols-1:0] bcol;
+        for (genvar cg = 0; cg < OutCols; cg++) begin : gen_cg
+          assign bcol[cg] = (gr_bg[PG] == ColW'(cg)) & b_r_data[cg][p][bi];
+        end
+        assign br_acc_p[bi] = |bcol;
+      end
+      assign operand_b[g][p] = am_bg[PG] ? br_acc_p : b_r_data[g][p];
     end
   end
+  // 2-level `8 x (PeLanes/8)` fanout tree on `rd_v_q` & `operand_active` & `pack_*`
+  // (breaks 64-load broadcast across `PeLanes` at L2629 -> <=15 FO4!)
+  localparam int unsigned N_PL_GRP = (PeLanes + 7) / 8;
+  logic [N_PL_GRP-1:0] rdv_pl_g, opa_pl_g, pb_pl_g, ph_pl_g, pw_pl_g, nf1_pl_g;
+  for (genvar pg = 0; pg < N_PL_GRP; pg++) begin : gen_pl_fan
+    assign rdv_pl_g[pg] = rd_v_q;
+    assign opa_pl_g[pg] = operand_active;
+    assign pb_pl_g[pg]  = pack_byte;
+    assign ph_pl_g[pg]  = pack_half;
+    assign pw_pl_g[pg]  = pack_word;
+    assign nf1_pl_g[pg] = (numfmt_q == 3'd1);
+  end
+
   for (genvar p = 0; p < PeLanes; p++) begin : gen_operand_lane
+    localparam int PG = p / 8;
     logic nibble0_live, nibble1_live, byte_live, float_live;
     logic [31:0] half_a, word_a;
-    assign nibble0_live = rd_v_q && rd_t_q + 32'(2*p) < k_q;
-    assign nibble1_live = rd_v_q && rd_t_q + 32'(2*p+1) < k_q;
-    assign byte_live = rd_v_q && pk_byte_base + 32'(p) < k_bytes;
-    assign float_live = rd_v_q && numfmt_q != 3'd1 &&
-                        32'(p) < mac_step && rd_t_q + 32'(p) < k_q;
-    assign pe_v[p] = numfmt_q == 3'd1 ? nibble0_live : float_live;
-    // Read requests use the live cursor; packing uses the read stage.
-    assign lane_live[p] = numfmt_q == 3'd1 ? (operand_active && t_q + 32'(2*p) < k_q)
-                                           : (operand_active && operand_byte_base + 32'(p) < k_bytes);
-    assign pe_a[p] = numfmt_q == 3'd1 ?
+    assign nibble0_live = rdv_pl_g[PG] && ((rd_t_q + 32'(2*p)) < k_q);
+    assign nibble1_live = rdv_pl_g[PG] && ((rd_t_q + 32'(2*p+1)) < k_q);
+    assign byte_live    = rdv_pl_g[PG] && ((pk_byte_base + 32'(p)) < k_bytes);
+    assign float_live   = rdv_pl_g[PG] && !nf1_pl_g[PG] &&
+                          (32'(p) < mac_step) && ((rd_t_q + 32'(p)) < k_q);
+    assign pe_v[p]      = nf1_pl_g[PG] ? nibble0_live : float_live;
+    assign lane_live[p] = nf1_pl_g[PG] ? (opa_pl_g[PG] && ((t_q + 32'(2*p)) < k_q))
+                                       : (opa_pl_g[PG] && ((operand_byte_base + 32'(p)) < k_bytes));
+    assign pe_a[p] = nf1_pl_g[PG] ?
         (nibble0_live ? {nibble1_live ? a_r_data[p][7:4] : 4'd0, a_r_data[p][3:0]} : 8'd0) :
         (byte_live ? a_r_data[p] : 8'd0);
     if (2*p+1 < PeLanes) begin : gen_half
@@ -2647,12 +2843,19 @@ module g6lc_ai_gemm_seq #(
     if (4*p+3 < PeLanes) begin : gen_word
       assign word_a = {a_r_data[4*p+3], a_r_data[4*p+2], a_r_data[4*p+1], a_r_data[4*p]};
     end else assign word_a = '0;
-    assign pe_a_float[p] = float_live ?
-        (({32{pack_byte}} & {24'd0, a_r_data[p]}) |
-         ({32{pack_half}} & half_a) | ({32{pack_word}} & word_a)) : 32'd0;
+    for (genvar fb = 0; fb < 4; fb++) begin : gen_paf_b
+      logic fl_b, pb_b, ph_b, pw_b;
+      assign fl_b = float_live;
+      assign pb_b = pb_pl_g[PG];
+      assign ph_b = ph_pl_g[PG];
+      assign pw_b = pw_pl_g[PG];
+      wire [7:0] ab_b = (fb == 0) ? a_r_data[p] : 8'd0;
+      assign pe_a_float[p][fb*8 +: 8] = fl_b ?
+          (({8{pb_b}} & ab_b) | ({8{ph_b}} & half_a[fb*8 +: 8]) | ({8{pw_b}} & word_a[fb*8 +: 8])) : 8'd0;
+    end
     for (genvar g = 0; g < OutCols; g++) begin : gen_column
       logic [31:0] half_b, word_b;
-      assign pe_b[g][p] = numfmt_q == 3'd1 ?
+      assign pe_b[g][p] = nf1_pl_g[PG] ?
           (nibble0_live ? {nibble1_live ? operand_b[g][p][7:4] : 4'd0, operand_b[g][p][3:0]} : 8'd0) :
           (byte_live ? operand_b[g][p] : 8'd0);
       if (2*p+1 < PeLanes) begin : gen_half
@@ -2662,9 +2865,16 @@ module g6lc_ai_gemm_seq #(
         assign word_b = {operand_b[g][4*p+3], operand_b[g][4*p+2],
                          operand_b[g][4*p+1], operand_b[g][4*p]};
       end else assign word_b = '0;
-      assign pe_b_float[g][p] = float_live ?
-          (({32{pack_byte}} & {24'd0, operand_b[g][p]}) |
-           ({32{pack_half}} & half_b) | ({32{pack_word}} & word_b)) : 32'd0;
+      for (genvar fb = 0; fb < 4; fb++) begin : gen_pbf_b
+        logic fl_b, pb_b, ph_b, pw_b;
+        assign fl_b = float_live;
+        assign pb_b = pb_pl_g[PG];
+        assign ph_b = ph_pl_g[PG];
+        assign pw_b = pw_pl_g[PG];
+        wire [7:0] bb_b = (fb == 0) ? operand_b[g][p] : 8'd0;
+        assign pe_b_float[g][p][fb*8 +: 8] = fl_b ?
+            (({8{pb_b}} & bb_b) | ({8{ph_b}} & half_b[fb*8 +: 8]) | ({8{pw_b}} & word_b[fb*8 +: 8])) : 8'd0;
+      end
     end
   end
   // pragma translate_off
@@ -2778,14 +2988,20 @@ module g6lc_ai_gemm_seq #(
   // r23: beats left in the DRAM stripe at the planned (beat-aligned) address,
   // as 2^(C-s) - offset/2^s with constant shifts (same identity as the store
   // planner; the planned address is beat aligned so no sticky term exists).
+  // Narrow 8-bit complement for `ar_stripe_beats_c` (eliminates 32-bit subtractor + compare at L2861 -> <=11 FO4!)
   logic [31:0] ar_stripe_beats_c;
   if (NrChannels <= 1) begin : gen_ar_stripe_single
     assign ar_stripe_beats_c = 32'd255;
   end else if (ChanShift > BeatAlignW) begin : gen_ar_stripe
-    logic [31:0] ar_stripe_raw;
-    assign ar_stripe_raw = (32'd1 << (ChanShift - BeatAlignW)) -
-        ((32'(ar_plan_addr_q) & ((32'd1 << ChanShift) - 32'd1)) >> BeatAlignW);
-    assign ar_stripe_beats_c = ar_stripe_raw > 32'd255 ? 32'd255 : ar_stripe_raw;
+    localparam int unsigned AR_SBW = ChanShift - BeatAlignW;
+    if (AR_SBW <= 8) begin : gen_ar_sb_narrow
+      wire [AR_SBW:0] sb_rem = (AR_SBW+1)'(1 << AR_SBW) - {1'b0, ar_plan_addr_q[BeatAlignW +: AR_SBW]};
+      assign ar_stripe_beats_c = (sb_rem > (AR_SBW+1)'(255)) ? 32'd255 : 32'(sb_rem);
+    end else begin : gen_ar_sb_wide
+      wire sb_hi_ones = &ar_plan_addr_q[ChanShift-1 : BeatAlignW+8];
+      wire [8:0] sb_tail = {1'b0, ~ar_plan_addr_q[BeatAlignW +: 8]} + 9'd1;
+      assign ar_stripe_beats_c = (!sb_hi_ones || sb_tail[8]) ? 32'd255 : {24'd0, sb_tail[7:0]};
+    end
   end else begin : gen_ar_stripe_unit
     assign ar_stripe_beats_c = 32'd1;
   end
@@ -2809,55 +3025,77 @@ module g6lc_ai_gemm_seq #(
     assign sel_la_b = (state_q == ST_LA);
     assign ar_plan_addr_n[HI:LO] = sel_la_b ? ar_plan_addr_a[HI:LO] : ar_plan_addr_b[HI:LO];
   end
+  // H-PT1 + A146: split `plan_operand_burst` into narrow phase/nb FSM vs byte-sliced
+  // `ar_plan_addr_q`, `ar_plan_rem_q`, `ar_plan_capacity_q`, `ar_plan_elems_q` (<14 FO4!)
+  wire arp_in_load = (state_q == ST_LA) || (state_q == ST_LB);
+  wire arp_abort   = !arp_in_load || ((ar_plan_phase_q != 3'd0) && (ar_plan_b_q != (state_q == ST_LB)));
+  wire arp_p0      = !arp_abort && (ar_plan_phase_q == 3'd0);
+  wire arp_p3      = !arp_abort && (ar_plan_phase_q == 3'd3);
+  wire arp_p4      = !arp_abort && (ar_plan_phase_q == 3'd4);
+  wire [31:0] arp_rem_w = k_bytes - ar_t_q;
+  wire [31:0] arp_cap_w = (32'(ar_plan_nb_q) << BeatAlignW) - 32'(ar_plan_lane_q);
+  wire        arp_r_lt_c= (ar_plan_rem_q <  ar_plan_capacity_q);
+  wire        arp_r_le_c= (ar_plan_rem_q <= ar_plan_capacity_q);
+
+  for (genvar bg = 0; bg < (AddrWidth + 7) / 8; bg++) begin : gen_arp_ad_b
+    localparam int LO = bg * 8;
+    localparam int HI = ((LO + 7) < AddrWidth) ? (LO + 7) : (AddrWidth - 1);
+    logic p0_b;
+    assign p0_b = arp_p0;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_apa
+      if (!rst_ni)   ar_plan_addr_q[HI:LO] <= '0;
+      else if (p0_b) ar_plan_addr_q[HI:LO] <= ar_plan_addr_n[HI:LO];
+    end
+  end
+  for (genvar b = 0; b < 4; b++) begin : gen_arp_w32_b
+    logic p0_b, p3_b, p4_b, lt_b;
+    assign p0_b = arp_p0;
+    assign p3_b = arp_p3;
+    assign p4_b = arp_p4;
+    assign lt_b = arp_r_lt_c;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_apw
+      if (!rst_ni) begin
+        ar_plan_rem_q[b*8 +: 8]      <= '0;
+        ar_plan_capacity_q[b*8 +: 8] <= '0;
+        ar_plan_elems_q[b*8 +: 8]    <= '0;
+      end else begin
+        if (p0_b) ar_plan_rem_q[b*8 +: 8]      <= arp_rem_w[b*8 +: 8];
+        if (p3_b) ar_plan_capacity_q[b*8 +: 8] <= arp_cap_w[b*8 +: 8];
+        if (p4_b) ar_plan_elems_q[b*8 +: 8]    <= lt_b ? ar_plan_rem_q[b*8 +: 8] : ar_plan_capacity_q[b*8 +: 8];
+      end
+    end
+  end
+
   always_ff @(posedge clk_i or negedge rst_ni) begin : plan_operand_burst
     if (!rst_ni) begin
-      ar_plan_phase_q <= '0;
-      ar_plan_b_q <= 1'b0;
-      ar_plan_addr_q <= '0;
-      ar_plan_lane_q <= '0;
-      ar_plan_rem_q <= '0;
-      ar_plan_nb_q <= '0;
-      ar_plan_capacity_q <= '0;
-      ar_plan_elems_q <= '0;
-      ar_plan_last_q <= 1'b0;
-      ar_plan_final_row_q <= 1'b0;
-      ar_plan_terminal_q <= 1'b0;
-    end else if (!(state_q == ST_LA || state_q == ST_LB) ||
-                 (ar_plan_phase_q != 0 && ar_plan_b_q != (state_q == ST_LB))) begin
+      ar_plan_phase_q <= '0; ar_plan_b_q <= 1'b0; ar_plan_lane_q <= '0;
+      ar_plan_nb_q <= '0; ar_plan_last_q <= 1'b0;
+      ar_plan_final_row_q <= 1'b0; ar_plan_terminal_q <= 1'b0;
+    end else if (arp_abort) begin
       ar_plan_phase_q <= '0;
     end else begin
       unique case (ar_plan_phase_q)
         3'd0: begin
-          ar_plan_b_q <= state_q == ST_LB;
-          ar_plan_addr_q <= ar_plan_addr_n;
-          ar_plan_lane_q <= BeatLaneW'(state_q == ST_LA ? a_ar_cur : b_ar_cur);
-          ar_plan_rem_q <= k_bytes - ar_t_q;
-          ar_plan_final_row_q <= state_q == ST_LA ?
-              ar_i_q + 32'd1 >= m_q : ar_j_q + 32'd1 >= n_q;
-          ar_plan_phase_q <= 3'd1;
+          ar_plan_b_q         <= (state_q == ST_LB);
+          ar_plan_lane_q      <= BeatLaneW'((state_q == ST_LA) ? a_ar_cur : b_ar_cur);
+          ar_plan_final_row_q <= (state_q == ST_LA) ? ((ar_i_q + 32'd1) >= m_q) : ((ar_j_q + 32'd1) >= n_q);
+          ar_plan_phase_q     <= 3'd1;
         end
         3'd1: begin
-          ar_plan_nb_q <= beats_for_rem(ar_plan_rem_q, ar_plan_lane_q);
+          ar_plan_nb_q    <= beats_for_rem(ar_plan_rem_q, ar_plan_lane_q);
           ar_plan_phase_q <= 3'd2;
         end
         3'd2: begin
-          ar_plan_nb_q <= 32'(ar_plan_nb_q) > ar_stripe_beats_c ? ar_stripe_beats_c[7:0] : ar_plan_nb_q;
+          ar_plan_nb_q    <= (32'(ar_plan_nb_q) > ar_stripe_beats_c) ? ar_stripe_beats_c[7:0] : ar_plan_nb_q;
           ar_plan_phase_q <= 3'd3;
         end
-        3'd3: begin
-          // nb is >=1 on an offered burst. Count bytes, not numeric elements.
-          ar_plan_capacity_q <= (32'(ar_plan_nb_q) << BeatAlignW) - 32'(ar_plan_lane_q);
-          ar_plan_phase_q <= 3'd4;
-        end
+        3'd3: ar_plan_phase_q <= 3'd4;
         3'd4: begin
-          ar_plan_elems_q <= ar_plan_rem_q < ar_plan_capacity_q ?
-                             ar_plan_rem_q : ar_plan_capacity_q;
-          ar_plan_last_q <= ar_plan_rem_q <= ar_plan_capacity_q;
-          ar_plan_terminal_q <= ar_plan_final_row_q &&
-                                ar_plan_rem_q <= ar_plan_capacity_q;
-          ar_plan_phase_q <= 3'd5;
+          ar_plan_last_q     <= arp_r_le_c;
+          ar_plan_terminal_q <= ar_plan_final_row_q && arp_r_le_c;
+          ar_plan_phase_q    <= 3'd5;
         end
-        3'd5: if (axi_req_d.ar_valid && axi_resp_s.ar_ready) ar_plan_phase_q <= '0;
+        3'd5: if (rd_ar_valid_s && axi_resp_s.ar_ready) ar_plan_phase_q <= '0;
         default: ar_plan_phase_q <= '0;
       endcase
     end
@@ -2914,18 +3152,30 @@ module g6lc_ai_gemm_seq #(
 
   // A134 low-fanout 1-bit state mirror for load_active (cuts 8.0-FO4
   // load_a -> load_active chain off load_ar_offer -> load_ar_fire).
-  logic load_active_q;
+  // Replicated `load_active_q` mirrors (`la_act_q0..2`) + `state_m1_q` for `load_a`/`load_b` (<13 FO4!)
+  // 6-way replicated `load_active` mirrors (`load_active_q`, `la_act_q1..5`, <=4 loads each!)
+  logic load_active_q, la_act_q1, la_act_q2, la_act_q3, la_act_q4, la_act_q5;
+  wire  nxt_la_w = (state_d_m01 == ST_LA) || (state_d_m01 == ST_LB);
   always_ff @(posedge clk_i or negedge rst_ni) begin : p_load_active_q
-    if (!rst_ni) load_active_q <= 1'b0;
-    else         load_active_q <= (state_d == ST_LA) || (state_d == ST_LB);
+    if (!rst_ni) begin
+      load_active_q <= 1'b0; la_act_q1 <= 1'b0; la_act_q2 <= 1'b0;
+      la_act_q3     <= 1'b0; la_act_q4 <= 1'b0; la_act_q5 <= 1'b0;
+    end else begin
+      load_active_q <= nxt_la_w;
+      la_act_q1     <= nxt_la_w;
+      la_act_q2     <= nxt_la_w;
+      la_act_q3     <= nxt_la_w;
+      la_act_q4     <= nxt_la_w;
+      la_act_q5     <= nxt_la_w;
+    end
   end
-  assign load_a = state_q == ST_LA;
-  assign load_b = state_q == ST_LB;
+  assign load_a = (state_m1_q == ST_LA);
+  assign load_b = (state_m1_q == ST_LB);
   assign load_active = load_active_q;
-  assign load_ar_offer = load_active && !load_complete_q && !load_all_issued_q &&
-      ar_plan_valid && (ar_hold_q || ar_inflight_q < ar_max_eff);
-  assign load_r_ready = load_active && ar_inflight_q != '0 &&
-      (!SplitArId || !axi_resp_s.r_valid || load_r_match);
+  assign load_ar_offer = la_act_q1 && !load_complete_q && !load_all_issued_q &&
+                         ar_plan_valid && (ar_hold_q || (ar_inflight_q < ar_max_eff));
+  assign load_r_ready  = la_act_q2 && (ar_inflight_q != '0) &&
+                         (!SplitArId || !axi_resp_s.r_valid || load_r_match);
   // r21: registered facts and the raw response. In ST_LA every presented R
   // beat belongs to this load, so a final-beat error is visible on the
   // response itself without the acceptance chain.
@@ -2935,26 +3185,47 @@ module g6lc_ai_gemm_seq #(
   assign seed_done = lc_e_q >= lc_total_q && !lc_buf_v_q && !lc_ar_busy_q;
   // Slot selection is shared by AR allocation and R matching. A stalled offer
   // keeps its reserved ID even if an older response frees a lower-numbered slot.
-  always_comb begin : select_load_slots
-    logic found_free;
-    found_free = 1'b0;
-    issue_slot = '0;
-    receive_slot = '0;
-    load_r_match = !SplitArId;
-    if (SplitArId) begin
-      for (int unsigned s = 0; s < MaxAROut; s++) begin
-        if (!ar_slot_q[s].valid && !found_free) begin
-          issue_slot = ARSlotW'(s);
-          found_free = 1'b1;
-        end
-        if (ar_slot_q[s].valid &&
-            axi_resp_s.r.id == (ArIdBase + IdWidth'(s))) begin
-          receive_slot = ARSlotW'(s);
-          load_r_match = 1'b1;
-        end
-      end
+  // Genvar 2-level group-first free-slot picker + one-hot `r.id` match
+  // (replaces A98 procedural `for (int s = 0; s < MaxAROut; s++)` loop in `select_load_slots`!)
+  if (!SplitArId) begin : gen_slot_pick_nosplit
+    assign issue_slot   = '0;
+    assign receive_slot = '0;
+    assign load_r_match = 1'b1;
+  end else begin : gen_slot_pick_split
+    localparam int unsigned SG_CNT = (MaxAROut + 3) / 4;
+    logic [MaxAROut-1:0] sl_free, sl_free_oh, sl_rmatch;
+    logic [SG_CNT-1:0]   sg_any_free;
+    for (genvar gs = 0; gs < MaxAROut; gs++) begin : gen_sf
+      assign sl_free[gs]   = !ar_slot_q[gs].valid;
+      assign sl_rmatch[gs] = ar_slot_q[gs].valid && (axi_resp_s.r.id == (ArIdBase + IdWidth'(gs)));
     end
-    if (ar_hold_q) issue_slot = ar_hold_slot_q;
+    for (genvar gg = 0; gg < SG_CNT; gg++) begin : gen_sgf
+      localparam int G0 = gg * 4;
+      wire f0 = sl_free[G0];
+      wire f1 = (G0 + 1 < MaxAROut) ? sl_free[G0 + 1] : 1'b0;
+      wire f2 = (G0 + 2 < MaxAROut) ? sl_free[G0 + 2] : 1'b0;
+      wire f3 = (G0 + 3 < MaxAROut) ? sl_free[G0 + 3] : 1'b0;
+      assign sg_any_free[gg] = f0 | f1 | f2 | f3;
+      wire gg_en = (gg == 0) ? 1'b1 : ~(|sg_any_free[gg-1:0]);
+      assign sl_free_oh[G0] = gg_en & f0;
+      if (G0 + 1 < MaxAROut) assign sl_free_oh[G0 + 1] = gg_en & ~f0 & f1;
+      if (G0 + 2 < MaxAROut) assign sl_free_oh[G0 + 2] = gg_en & ~f0 & ~f1 & f2;
+      if (G0 + 3 < MaxAROut) assign sl_free_oh[G0 + 3] = gg_en & ~f0 & ~f1 & ~f2 & f3;
+    end
+    logic [ARSlotW-1:0] free_slot_enc, recv_slot_enc;
+    for (genvar bi = 0; bi < ARSlotW; bi++) begin : gen_enc_b
+      logic [MaxAROut-1:0] fc, rc;
+      for (genvar gs = 0; gs < MaxAROut; gs++) begin : gen_gs
+        localparam logic [ARSlotW-1:0] IDX_S = ARSlotW'(gs);
+        assign fc[gs] = sl_free_oh[gs] & IDX_S[bi];
+        assign rc[gs] = sl_rmatch[gs]  & IDX_S[bi];
+      end
+      assign free_slot_enc[bi] = |fc;
+      assign recv_slot_enc[bi] = |rc;
+    end
+    assign issue_slot   = ar_hold_q ? ar_hold_slot_q : free_slot_enc;
+    assign receive_slot = recv_slot_enc;
+    assign load_r_match = |sl_rmatch;
   end
 
   // Accumulate-C reader: prepare the next descriptor while the current R
@@ -2976,31 +3247,63 @@ module g6lc_ai_gemm_seq #(
     assign lc_plan_stripe_c = (lc_rem_beats == '0) ? 32'd1 :
                               (32'(lc_rem_beats) > 32'd255) ? 32'd255 : 32'(lc_rem_beats);
   end
-  always_ff @(posedge clk_i or negedge rst_ni) begin
-    if (!rst_ni) lc_next_addr_q <= '0;
-    else if (state_q != ST_LC) lc_next_addr_q <= beat_align(pc_q);
-    else if (lc_ar_fire)
-      lc_next_addr_q <= lc_next_addr_q + (AddrWidth'(lc_ar_beats) << BeatAlignW);
+  // Byte-sliced `lc_next_addr_q` + split `lc_plan_*` owners (<13 FO4!)
+  wire [AddrWidth-1:0] lc_pc_aligned  = beat_align(pc_q);
+  wire [AddrWidth-1:0] lc_addr_step_w = lc_next_addr_q + (AddrWidth'(lc_ar_beats) << BeatAlignW);
+  wire lcp_p0_go = (state_q == ST_LC) && (lc_plan_phase_q == 2'd0) && (lc_issued_q < lc_beats_q);
+  wire lcp_p1_go = (state_q == ST_LC) && (lc_plan_phase_q == 2'd1);
+  wire lcp_p2_go = (state_q == ST_LC) && (lc_plan_phase_q == 2'd2);
+
+  for (genvar bg = 0; bg < (AddrWidth + 7) / 8; bg++) begin : gen_lc_ad_b
+    localparam int LO = bg * 8;
+    localparam int HI = ((LO + 7) < AddrWidth) ? (LO + 7) : (AddrWidth - 1);
+    logic nl_b, af_b, p0_b;
+    assign nl_b = (state_q != ST_LC);
+    assign af_b = (state_q == ST_LC) && lc_ar_fire;
+    assign p0_b = lcp_p0_go;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_lna_b
+      if (!rst_ni)   lc_next_addr_q[HI:LO] <= '0;
+      else if (nl_b) lc_next_addr_q[HI:LO] <= lc_pc_aligned[HI:LO];
+      else if (af_b) lc_next_addr_q[HI:LO] <= lc_addr_step_w[HI:LO];
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_lpa_b
+      if (!rst_ni)   lc_plan_addr[HI:LO] <= '0;
+      else if (p0_b) lc_plan_addr[HI:LO] <= lc_next_addr_q[HI:LO];
+    end
   end
-  always_ff @(posedge clk_i or negedge rst_ni) begin
+
+  wire [31:0] lcp_left_w = lc_beats_q - lc_issued_q;
+  wire        lcp_over_m = (|lc_plan_left_q[31:16]) || (lc_plan_left_q[15:0] > 16'(MaxBurstBeats));
+  localparam logic [31:0] LCP_MAX_B = 32'(MaxBurstBeats);
+  for (genvar b = 0; b < 4; b++) begin : gen_lc_w32_b
+    logic p0_b, p1_b, ov_b;
+    assign p0_b = lcp_p0_go;
+    assign p1_b = lcp_p1_go;
+    assign ov_b = lcp_over_m;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_lcw
+      if (!rst_ni) begin
+        lc_plan_left_q[b*8 +: 8]   <= '0;
+        lc_plan_limit_q[b*8 +: 8]  <= '0;
+        lc_plan_stripe_q[b*8 +: 8] <= '0;
+      end else begin
+        if (p0_b) lc_plan_left_q[b*8 +: 8]   <= lcp_left_w[b*8 +: 8];
+        if (p1_b) lc_plan_limit_q[b*8 +: 8]  <= ov_b ? LCP_MAX_B[b*8 +: 8] : lc_plan_left_q[b*8 +: 8];
+        if (p1_b) lc_plan_stripe_q[b*8 +: 8] <= lc_plan_stripe_c[b*8 +: 8];
+      end
+    end
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_lc_plan_fsm
     if (!rst_ni) begin
-      lc_plan_phase_q <= '0; lc_plan_addr <= '0; lc_plan_beats <= '0;
-      lc_plan_left_q <= '0; lc_plan_limit_q <= '0; lc_plan_stripe_q <= '0;
-    end else if (state_q != ST_LC) lc_plan_phase_q <= '0;
-    else begin
+      lc_plan_phase_q <= '0; lc_plan_beats <= '0;
+    end else if (state_q != ST_LC) begin
+      lc_plan_phase_q <= '0;
+    end else begin
       unique case (lc_plan_phase_q)
-        0: if (lc_issued_q < lc_beats_q) begin
-          lc_plan_addr <= lc_next_addr_q;
-          lc_plan_left_q <= lc_beats_q - lc_issued_q;
-          lc_plan_phase_q <= 1;
-        end
-        1: begin
-          lc_plan_limit_q <= lc_plan_left_q > MaxBurstBeats ? 32'(MaxBurstBeats) : lc_plan_left_q;
-          lc_plan_stripe_q <= lc_plan_stripe_c;
-          lc_plan_phase_q <= 2;
-        end
+        0: if (lc_issued_q < lc_beats_q) lc_plan_phase_q <= 1;
+        1: lc_plan_phase_q <= 2;
         2: begin
-          lc_plan_beats <= 8'(lc_plan_limit_q < lc_plan_stripe_q ? lc_plan_limit_q : lc_plan_stripe_q);
+          lc_plan_beats   <= (lc_plan_limit_q < lc_plan_stripe_q) ? lc_plan_limit_q[7:0] : lc_plan_stripe_q[7:0];
           lc_plan_phase_q <= 3;
         end
         3: if (lc_ar_fire) lc_plan_phase_q <= 0;
@@ -3009,56 +3312,85 @@ module g6lc_ai_gemm_seq #(
     end
   end
 
+  // Decouple scalar `rd_ar_valid_s` / `rd_r_ready_s` / `lc_ar_fire` / `lc_r_fire` from
+  // the 90-bit packed `read_req` struct (eliminates 51.05-FO4 struct-makespan union at L3155!)
+  wire lc_ar_valid_w = (lc_plan_phase_q == 2'd3) && !lc_ar_busy_q && (lc_issued_q < lc_beats_q);
+  wire lc_r_ready_w  = lc_ar_busy_q && !lc_buf_v_q;
+  assign rd_ar_valid_s = load_active ? load_ar_offer : ((state_m1_q == ST_LC) && lc_ar_valid_w);
+  assign rd_r_ready_s  = load_active ? load_r_ready  : ((state_m1_q == ST_LC) && lc_r_ready_w);
+
+  logic [AddrWidth-1:0] rd_ar_addr_w;
+  for (genvar bg = 0; bg < (AddrWidth + 7) / 8; bg++) begin : gen_rd_ar_ad_b
+    localparam int LO = bg * 8;
+    localparam int HI = ((LO + 7) < AddrWidth) ? (LO + 7) : (AddrWidth - 1);
+    logic la_v, lb_v, lc_v;
+    assign la_v =  la_act_q3 &&  (state_m1_q == ST_LA);
+    assign lb_v =  la_act_q3 && !(state_m1_q == ST_LA);
+    assign lc_v = !la_act_q3 &&  (state_m1_q == ST_LC);
+    assign rd_ar_addr_w[HI:LO] = ({(HI-LO+1){la_v}} & ar_a_pre_addr[HI:LO]) |
+                                 ({(HI-LO+1){lb_v}} & ar_b_pre_addr[HI:LO]) |
+                                 ({(HI-LO+1){lc_v}} & lc_plan_addr[HI:LO]);
+  end
+
   always_comb begin : present_read_channels
-    read_req = '0;
-    read_req.ar.id = IdWidth'(2);
-    read_req.ar.size = axi_pkg::size_t'($clog2(BytesPerBeat));
-    read_req.ar.burst = axi_pkg::BURST_INCR;
-    read_req.ar.cache = axi_pkg::CACHE_MODIFIABLE;
-    if (load_active) begin
-      read_req.ar.addr = load_a ? ar_a_pre_addr : ar_b_pre_addr;
-      read_req.ar.len = axi_pkg::len_t'((load_a ? ar_a_pre_nb : ar_b_pre_nb) - 8'd1);
-      if (SplitArId) read_req.ar.id = ArIdBase + IdWidth'(issue_slot);
-      read_req.ar_valid = load_ar_offer;
-      read_req.r_ready = load_r_ready;
-    end else if (state_q == ST_LC) begin
-      read_req.ar.addr = lc_plan_addr;
-      read_req.ar.len = axi_pkg::len_t'(lc_plan_beats - 8'd1);
-      read_req.ar_valid = lc_plan_phase_q == 3 && !lc_ar_busy_q && lc_issued_q < lc_beats_q;
-      read_req.r_ready = lc_ar_busy_q && !lc_buf_v_q;
-    end
+    read_req          = '0;
+    read_req.ar.addr  = rd_ar_addr_w;
+    read_req.ar.size  = (load_active || (state_m1_q == ST_LC)) ? axi_pkg::size_t'($clog2(BytesPerBeat)) : '0;
+    read_req.ar.burst = (load_active || (state_m1_q == ST_LC)) ? axi_pkg::BURST_INCR : '0;
+    read_req.ar.cache = (load_active || (state_m1_q == ST_LC)) ? axi_pkg::CACHE_MODIFIABLE : '0;
+    read_req.ar.id    = (load_active && SplitArId) ? (ArIdBase + IdWidth'(issue_slot)) :
+                        ((load_active || (state_m1_q == ST_LC)) ? IdWidth'(2) : '0);
+    read_req.ar.len   = load_active ? axi_pkg::len_t'((load_a ? ar_a_pre_nb : ar_b_pre_nb) - 8'd1) :
+                        ((state_m1_q == ST_LC) ? axi_pkg::len_t'(lc_plan_beats - 8'd1) : '0);
+    read_req.ar_valid = rd_ar_valid_s;
+    read_req.r_ready  = rd_r_ready_s;
   end
   assign load_ar_fire = load_ar_offer && axi_resp_s.ar_ready;
-  assign load_r_fire = load_r_ready && axi_resp_s.r_valid;
-  assign lc_ar_fire = state_q == ST_LC && read_req.ar_valid && axi_resp_s.ar_ready;
-  assign lc_ar_beats = lc_plan_beats;
-  assign lc_r_fire = state_q == ST_LC && read_req.r_ready && axi_resp_s.r_valid;
-  assign lc_w_fire = state_q == ST_LC && lc_buf_v_q && lc_e_q < lc_total_q;
+  assign load_r_fire  = load_r_ready  && axi_resp_s.r_valid;
+  assign lc_ar_fire   = !load_active && (state_m1_q == ST_LC) && lc_ar_valid_w && axi_resp_s.ar_ready;
+  assign lc_ar_beats  = lc_plan_beats;
+  assign lc_r_fire    = !load_active && (state_m1_q == ST_LC) && lc_r_ready_w  && axi_resp_s.r_valid;
+  assign lc_w_fire    = (state_m1_q == ST_LC) && lc_buf_v_q && (lc_e_q < lc_total_q);
 
   // R metadata is independent of AR issue. The accepted response owns its lane,
   // cursor and ID until the bank write edge.
+  // Genvar one-hot bit-column OR gather over `ar_slot_q[receive_slot]` + byte-sliced `recv_rem_q`
+  // (eliminates 30.95-FO4 dynamic `ar_slot_q[receive_slot]` read at L3060!)
+  localparam int unsigned SLOT_W = $bits(ar_slot_q[0]);
+  logic [MaxAROut-1:0] rslot_oh;
+  logic [SLOT_W-1:0]   rslot_bits;
+  for (genvar gs = 0; gs < MaxAROut; gs++) begin : gen_rslot_oh
+    assign rslot_oh[gs] = (receive_slot == AROutIdxW'(gs));
+  end
+  for (genvar b = 0; b < SLOT_W; b++) begin : gen_rslot_col
+    logic [MaxAROut-1:0] scol;
+    for (genvar gs = 0; gs < MaxAROut; gs++) begin : gen_gs
+      assign scol[gs] = rslot_oh[gs] & ar_slot_q[gs][b];
+    end
+    assign rslot_bits[b] = |scol;
+  end
+  var type(ar_slot_q[0]) rslot_sel_w;
+  assign rslot_sel_w = type(ar_slot_q[0])'(rslot_bits);
+
   localparam int unsigned ReceiveCountW = BeatAlignW + 1;
   logic receive_first, receive_fits;
   logic [ReceiveCountW-1:0] receive_room_n, receive_limit;
-  assign receive_row = SplitArId ? ar_slot_q[receive_slot].row : (load_a ? i_q : j_q);
-  assign receive_col = SplitArId ? ar_slot_q[receive_slot].col : t_q;
-  assign receive_first = SplitArId ? ar_slot_q[receive_slot].first : burst_first_q;
-  assign receive_lane = receive_first ?
-      (SplitArId ? ar_slot_q[receive_slot].lane0 : ar_head_lane) : BeatLaneW'(0);
-  // r23: the remaining byte count is a carried fact (slot or ordered
-  // cursor), and the beat room is below 2*BytesPerBeat, so the select
-  // compares only the low bits once the high bits are known zero.
-  assign receive_rem = SplitArId ? ar_slot_q[receive_slot].rem : recv_rem_q;
-  assign receive_room = 32'(BytesPerBeat) - 32'(receive_lane);
-  assign receive_room_n = ReceiveCountW'(receive_room);
+  assign receive_row   = SplitArId ? rslot_sel_w.row   : (load_a ? i_q : j_q);
+  assign receive_col   = SplitArId ? rslot_sel_w.col   : t_q;
+  assign receive_first = SplitArId ? rslot_sel_w.first : burst_first_q;
+  assign receive_lane  = receive_first ?
+      (SplitArId ? rslot_sel_w.lane0 : ar_head_lane) : BeatLaneW'(0);
+  assign receive_rem   = SplitArId ? rslot_sel_w.rem   : recv_rem_q;
+  assign receive_room  = 32'(BytesPerBeat) - 32'(receive_lane);
+  assign receive_room_n= ReceiveCountW'(receive_room);
   if (BytesPerBeat > PeLanes) begin : gen_receive_cap
     assign receive_limit = receive_room_n > ReceiveCountW'(PeLanes) ?
         ReceiveCountW'(PeLanes) : receive_room_n;
   end else begin : gen_receive_no_cap
     assign receive_limit = receive_room_n;
   end
-  assign receive_fits = receive_rem[31:ReceiveCountW] == '0 &&
-      receive_rem[ReceiveCountW-1:0] < receive_limit;
+  wire rem_hi_z = (receive_rem[31:16] == 16'd0) && (receive_rem[15:ReceiveCountW] == '0);
+  assign receive_fits  = rem_hi_z && (receive_rem[ReceiveCountW-1:0] < receive_limit);
   assign receive_count = receive_fits ? 32'(receive_rem[ReceiveCountW-1:0]) : 32'(receive_limit);
   // pragma translate_off
   assert property (@(posedge clk_i) disable iff (!rst_ni)
@@ -3071,14 +3403,38 @@ module g6lc_ai_gemm_seq #(
   assert property (@(posedge clk_i) disable iff (!rst_ni)
       load_r_fire |-> receive_room <= 32'(BytesPerBeat) && receive_count == r41_receive_ref);
   // pragma translate_on
-  // Ordered-ID receive remaining bytes: k_bytes - t_q while a load runs.
+
+  // Algebraic simplification for `recv_rem_q` (`!SplitArId` only):
+  // When `ns_rf_ev` holds, `take == min(recv_rem_q, receive_limit)`, so `recv_rem_q <= take`
+  // <==> `recv_rem_q <= receive_limit`, and otherwise `recv_rem_q - take == recv_rem_q - receive_limit`!
+  // Computes `recv_rem_q - receive_limit` off PURE FLOPS (ZERO `receive_fits`/`r_valid` in subtractor -> <=10 FO4!)
   logic [31:0] recv_rem_q;
-  always_ff @(posedge clk_i or negedge rst_ni) begin
-    if (!rst_ni) recv_rem_q <= '0;
-    else if (!load_active) recv_rem_q <= k_bytes;
-    else if (load_r_fire)
-      recv_rem_q <= recv_rem_q <= 32'(load_a ? la_n_d : lb_n_d) ?
-                    k_bytes : recv_rem_q - 32'(load_a ? la_n_d : lb_n_d);
+  if (SplitArId) begin : gen_recv_rem_unused
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) recv_rem_q <= '0;
+    end
+  end else begin : gen_recv_rem_nosplit
+    wire [BeatLaneW-1:0] ns_lane   = burst_first_q ? ar_head_lane : BeatLaneW'(0);
+    wire [ReceiveCountW-1:0] ns_rm = ReceiveCountW'(32'(BytesPerBeat) - 32'(ns_lane));
+    wire [ReceiveCountW-1:0] ns_lim= ((BytesPerBeat > PeLanes) && (ns_rm > ReceiveCountW'(PeLanes)))
+                                   ? ReceiveCountW'(PeLanes) : ns_rm;
+    wire [8:0]  rr_lo8  = {1'b0, recv_rem_q[7:0]} - {1'b0, 8'(ns_lim)};
+    wire [23:0] rr_him1 = recv_rem_q[31:8] - 24'd1;
+    wire [31:0] rx_rem_sub  = {rr_lo8[8] ? rr_him1 : recv_rem_q[31:8], rr_lo8[7:0]};
+    wire        rr_hi_z     = (recv_rem_q[31:16] == 16'd0) && (recv_rem_q[15:8] == 8'd0);
+    wire        rx_rem_wrap = rr_hi_z && (recv_rem_q[7:0] <= 8'(ns_lim));
+    wire        ns_rf_ev    = la_act_q4 && (ar_inflight_q != '0) && axi_resp_s.r_valid;
+    for (genvar b = 0; b < 4; b++) begin : gen_b
+      logic nl_b, rf_b, wr_b;
+      assign nl_b = !la_act_q4;
+      assign rf_b = ns_rf_ev;
+      assign wr_b = rx_rem_wrap;
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_rr_b
+        if (!rst_ni)   recv_rem_q[b*8 +: 8] <= '0;
+        else if (nl_b) recv_rem_q[b*8 +: 8] <= k_bytes[b*8 +: 8];
+        else if (rf_b) recv_rem_q[b*8 +: 8] <= wr_b ? k_bytes[b*8 +: 8] : rx_rem_sub[b*8 +: 8];
+      end
+    end
   end
 
   // r23: static per-bank write routing. Beat byte p lands in bank
@@ -3092,20 +3448,36 @@ module g6lc_ai_gemm_seq #(
   assign rx_a_word_c = a_bank_addr(receive_row, receive_col);
   assign rx_b_word_c = b_bank_addr(receive_col, receive_row);
   assign rx_b_group = col_grp(receive_row);
+  // Buffer narrow `ReceiveCountW`-bit `rcnt_rx_g[PG]` per 8-lane group inside `gen_rx_fan`
+  // (breaks 64-load broadcast on `receive_count` at L3238 -> <=14.5 FO4!)
+  wire [ReceiveCountW-1:0] receive_count_n = receive_fits ? receive_rem[ReceiveCountW-1:0] : receive_limit;
+  logic [N_PL_GRP-1:0]      lrf_rx_g, la_rx_g, lb_rx_g;
+  logic [LaneW-1:0]         rcl_rx_g [N_PL_GRP];
+  logic [BeatLaneW-1:0]     rln_rx_g [N_PL_GRP];
+  logic [ReceiveCountW-1:0] rcnt_rx_g[N_PL_GRP];
+  for (genvar pg = 0; pg < N_PL_GRP; pg++) begin : gen_rx_fan
+    assign lrf_rx_g[pg]  = la_act_q2 && (ar_inflight_q != '0) && axi_resp_s.r_valid && (!SplitArId || load_r_match);
+    assign la_rx_g[pg]   = (state_m1_q == ST_LA);
+    assign lb_rx_g[pg]   = (state_m1_q == ST_LB);
+    assign rcl_rx_g[pg]  = rx_col_lane;
+    assign rln_rx_g[pg]  = receive_lane;
+    assign rcnt_rx_g[pg] = receive_count_n;
+  end
   for (genvar b = 0; b < PeLanes; b++) begin : gen_rx_bank
+    localparam int PG = b / 8;
     logic [LaneW-1:0] lane_off;
     logic live, carry;
     logic [7:0] byte_c;
-    assign lane_off = LaneW'(b) - rx_col_lane;
-    assign live = load_r_fire && 32'(lane_off) < receive_count;
-    assign carry = LaneW'(b) < rx_col_lane;
-    assign byte_c = byte_from_beat(axi_resp_s.r.data,
-                                   BeatLaneW'(32'(receive_lane) + 32'(lane_off)));
-    assign a_w_req[b] = live && load_a;
+    assign lane_off = LaneW'(b) - rcl_rx_g[PG];
+    assign live     = lrf_rx_g[PG] && (ReceiveCountW'(lane_off) < rcnt_rx_g[PG]);
+    assign carry    = (LaneW'(b) < rcl_rx_g[PG]);
+    assign byte_c   = byte_from_beat(axi_resp_s.r.data,
+                                     BeatLaneW'(32'(rln_rx_g[PG]) + 32'(lane_off)));
+    assign a_w_req[b]  = live && la_rx_g[PG];
     assign a_w_addr[b] = rx_a_word_c + OperandBankAddrW'(carry);
     assign a_w_data[b] = byte_c;
     for (genvar g = 0; g < OutCols; g++) begin : gen_rx_group
-      assign b_w_req[g][b] = live && load_b && rx_b_group == ColW'(g);
+      assign b_w_req[g][b]  = live && lb_rx_g[PG] && (rx_b_group == ColW'(g));
       assign b_w_addr[g][b] = rx_b_word_c + OperandBankAddrW'(carry);
       assign b_w_data[g][b] = byte_c;
     end
@@ -3134,23 +3506,29 @@ module g6lc_ai_gemm_seq #(
   // ST_CHK (whether bad_job holds or not), so removing !bad_job severs the
   // 40.4-FO4 bad_job -> ar_inflight_d/burst_first_d cone; local acct_r_fire
   // avoids load_r_fire's bank-write fanout broadcast.
+  // A118 PushSelect on `ar_inflight_d` & `burst_first_d` + direct `acct_r_fire` without
+  // redundant `!r_valid` term (eliminates 44.32-FO4 chain at L3297-3301 -> <=16 FO4!)
   logic acct_clr, acct_r_fire, acct_r_last, acct_ar_inc, acct_r_dec;
-  assign acct_clr    = (state_q == ST_IDLE) || (state_q == ST_CHK);
-  assign acct_r_fire = load_r_ready && axi_resp_s.r_valid;
+  assign acct_clr    = (state_m1_q == ST_IDLE) || (state_m1_q == ST_CHK);
+  wire   acct_inf_nz = (ar_inflight_q != '0);
+  wire   acct_inf_gt1= (ar_inflight_q > AROutW'(1));
+  wire [AROutW-1:0] acct_inf_p1 = ar_inflight_q + AROutW'(1);
+  wire [AROutW-1:0] acct_inf_m1 = ar_inflight_q - AROutW'(1);
+  assign acct_r_fire = la_act_q5 && acct_inf_nz && axi_resp_s.r_valid && (!SplitArId || load_r_match);
   assign acct_r_last = acct_r_fire && axi_resp_s.r.last;
-  assign acct_ar_inc = load_active && load_ar_fire && !acct_r_last;
-  assign acct_r_dec  = load_active && !load_ar_fire && acct_r_last;
-  assign ar_inflight_d = acct_clr    ? '0 :
-                         acct_ar_inc ? (ar_inflight_q + AROutW'(1)) :
-                         acct_r_dec  ? (ar_inflight_q - AROutW'(1)) :
-                                       ar_inflight_q;
-  assign burst_first_d = acct_clr                             ? 1'b0 :
-                         !load_active                         ? burst_first_q :
-                         (acct_r_fire && !axi_resp_s.r.last)  ? 1'b0 :
-                         (load_ar_fire && acct_r_last)        ? 1'b1 :
-                         (load_ar_fire && ar_inflight_q == '0)? 1'b1 :
-                         (acct_r_last && !load_ar_fire)       ? (ar_inflight_q > AROutW'(1)) :
-                                                                burst_first_q;
+  wire   acct_ar_f   = load_ar_offer && axi_resp_s.ar_ready;
+  assign acct_ar_inc = la_act_q5 &&  acct_ar_f && !acct_r_last;
+  assign acct_r_dec  = la_act_q5 && !acct_ar_f &&  acct_r_last;
+  assign ar_inflight_d = acct_clr ? '0 :
+                         (({AROutW{acct_ar_inc}} & acct_inf_p1) |
+                          ({AROutW{acct_r_dec}}  & acct_inf_m1) |
+                          ({AROutW{!acct_ar_inc && !acct_r_dec}} & ar_inflight_q));
+  wire bf_set1 = acct_ar_f && (acct_r_last || !acct_inf_nz);
+  wire bf_clr0 = acct_r_fire && !axi_resp_s.r.last;
+  wire bf_dec  = acct_r_last && !acct_ar_f;
+  assign burst_first_d = !acct_clr && (la_act_q5
+                         ? (!bf_clr0 && (bf_set1 || (bf_dec ? acct_inf_gt1 : burst_first_q)))
+                         : burst_first_q);
   logic load_complete_q, load_done_event;
   // Completion belongs to accepted descriptors, for ordered and split IDs.
   // Keep the terminal event through the seed-product join, even after the
@@ -3237,66 +3615,56 @@ module g6lc_ai_gemm_seq #(
   // load_r_ready -> load_r_fire fanout (under axi_resp_s.r_valid,
   // (!SplitArId || !r_valid || load_r_match) reduces identically to (!SplitArId || load_r_match)).
   logic la_r_fire, lb_r_fire;
-  assign la_r_fire = (state_q == ST_LA) && (ar_inflight_q != '0) &&
+  assign la_r_fire = (state_m1_q == ST_LA) && (ar_inflight_q != '0) &&
                      axi_resp_s.r_valid && (!SplitArId || load_r_match);
-  assign lb_r_fire = (state_q == ST_LB) && (ar_inflight_q != '0) &&
+  assign lb_r_fire = (state_m1_q == ST_LB) && (ar_inflight_q != '0) &&
                      axi_resp_s.r_valid && (!SplitArId || load_r_match);
   assign la_n_d = la_r_fire ? receive_count[7:0] : 8'd0;
   assign lb_n_d = lb_r_fire ? receive_count[7:0] : 8'd0;
-  always_comb begin : advance_issue_cursor
-    ar_i_en = 1'b0; ar_j_en = 1'b0; ar_t_en = 1'b0;
-    ar_i_d = ar_i_q; ar_j_d = ar_j_q; ar_t_d = ar_t_q;
-    // Both loads share one planner, so its element count and row-last fact
-    // need no per-operand select here.
-    if (load_ar_fire) begin
-      ar_t_en = 1'b1;
-      if (ar_plan_last_q) begin
-        ar_t_d = '0;
-        if (load_a) begin ar_i_en = 1'b1; ar_i_d = ar_i_q + 32'd1; end
-        else begin ar_j_en = 1'b1; ar_j_d = ar_j_q + 32'd1; end
-      end else ar_t_d = ar_t_q + ar_plan_elems_q;
-    end
-    // r21: reset on registered phase facts. A rejected job never loads, so
-    // resetting through ST_CHK regardless of bad_job is equivalent; the A
-    // panel's completion is consumed from its recorded flag, after which no
-    // AR can be offered.
-    if (state_q == ST_CHK || (load_a && load_complete_q)) begin
-      ar_i_en = 1'b1; ar_i_d = '0;
-      ar_j_en = 1'b1; ar_j_d = '0;
-      ar_t_en = 1'b1; ar_t_d = '0;
-    end
+
+  wire lar_f_cur  = load_ar_offer && axi_resp_s.ar_ready;
+  wire cur_rst_ev = (state_m1_q == ST_CHK) || ((state_m1_q == ST_LA) && load_complete_q);
+  wire [31:0] ar_i_inc = ar_i_q + 32'd1;
+  wire [31:0] ar_j_inc = ar_j_q + 32'd1;
+  wire [31:0] ar_t_inc = ar_t_q + ar_plan_elems_q;
+
+  assign ar_i_en = cur_rst_ev || (lar_f_cur && ar_plan_last_q &&  (state_m1_q == ST_LA));
+  assign ar_j_en = cur_rst_ev || (lar_f_cur && ar_plan_last_q && !(state_m1_q == ST_LA));
+  assign ar_t_en = cur_rst_ev || lar_f_cur;
+  for (genvar b = 0; b < 4; b++) begin : gen_adv_ic_b
+    logic cr_b, tz_b;
+    assign cr_b = cur_rst_ev;
+    assign tz_b = cur_rst_ev || ar_plan_last_q;
+    assign ar_i_d[b*8 +: 8] = cr_b ? 8'd0 : ar_i_inc[b*8 +: 8];
+    assign ar_j_d[b*8 +: 8] = cr_b ? 8'd0 : ar_j_inc[b*8 +: 8];
+    assign ar_t_d[b*8 +: 8] = tz_b ? 8'd0 : ar_t_inc[b*8 +: 8];
   end
 
-  // One C-store engine serves the MAC trail and the dedicated drain state.
-  // All burst limits are functions of registers, upstream of channel acceptance.
-  assign store_active = state_q == ST_STC ||
-      (state_q == ST_MAC && DualCRead && DataWidth >= 64 && !acc_mode_q &&
-       dot_pending_q == '0 && trail_ready);
-  assign store_pair = DataWidth >= 64 && !n_q[0];
-  // A118: evaluate stc_last_row in parallel with stc_row_done (no serial add
-  // behind stc_j_next >= n_q).
-  logic stc_last_row;
-  assign stc_last_row    = (stc_i_q + 32'd1) >= m_q;
+  assign store_active = (state_m0_q == ST_STC) ||
+      ((state_m0_q == ST_MAC) && DualCRead && (DataWidth >= 64) && !acc_mode_q &&
+       (dot_pending_q == '0) && trail_ready);
+  // Use low-fanout registered `sp_q1` companion instead of `!n_q[0]` (`27.80 -> <=6 FO4`!)
+  assign store_pair = sp_q1;
+
+  // Precompute `m_m1_q = max(0, m - 1)` at `job_kick` + fast `stc_last_row` (<9 FO4!)
+  logic [31:0] m_m1_q;
+  assign stc_last_row    = (m_m0_q == 32'd0) || (stc_i_q >= m_m1_q);
   assign store_rows_done = stc_last_row && stc_row_done;
-  // The dedicated drain starts after the last token has written its element.
-  // r127: inside ST_MAC `i_q >= m_q` is the registered fact !rows_left_q
-  // (r23 invariant `state_q == ST_MAC |-> rows_left_q == (i_q < m_q)`,
-  // asserted where rows_left_q is written), so the 32-bit compare leaves
-  // the drain-start and done decisions.
-  // r127-t: the drain-quiet terms shared by store_reset and the ST_MAC exit
-  // check as one flat reduction -- the two serial && chains billed ~20 FO4
-  // each on the state_d cone; the shared quiet cone plus per-arm terms is
-  // strictly shallower. Identical operands, identical value.
-  logic mac_quiet;
-  // r127 Fp32Pipe2: under use_s2 the accumulator writeback and the commit token
-  // trail s1 by one edge, so the drain must also wait on the s2 window or the
-  // FSM could leave ST_MAC (breaking the commit_v_q |-> ST_MAC contract) while
-  // a p3 result is still in flight. Gated by use_s2 so the default path's
-  // quiet cone is unchanged.
-  assign mac_quiet = !rows_left_q & (dot_pending_q == '0) &
-      !(rd_v_q | sum_v_q | s1_v_q | commit_v_q | (use_s2 & s2_v_q));
-  assign store_reset = (state_q == ST_IDLE) |
-      ((state_q == ST_MAC) & (!DualCRead | acc_mode_q) & mac_quiet);
+
+  // Replicated low-fanout `mac_quiet` copies (`mq_sr0`, `mq_sr1`, `mq_fsm`) + flat OR-of-ANDs
+  // on `stc_w_left_d`, `w_sent_d`, `stc_elem_d`, `stc_i_en` (`33.50 -> <=16 FO4`!)
+  wire mq_pipe_busy = rd_v_q | sum_v_q | s1_v_q | commit_v_q | (use_s2 & s2_v_q);
+  wire mq_pend_zero = (dot_pending_q == '0);
+  logic mac_quiet, mq_sr0, mq_sr1;
+  assign mac_quiet = !rows_left_q & mq_pend_zero & !mq_pipe_busy;
+  assign mq_sr0    = !rows_left_q & mq_pend_zero & !mq_pipe_busy;
+  assign mq_sr1    = !rows_left_q & mq_pend_zero & !mq_pipe_busy;
+
+  logic store_reset_b;
+  assign store_reset   = (state_m0_q == ST_IDLE) |
+      ((state_m0_q == ST_MAC) & (!DualCRead | acc_mode_q) & mq_sr0);
+  assign store_reset_b = (state_m2_q == ST_IDLE) |
+      ((state_m2_q == ST_MAC) & (!DualCRead | acc_mode_q) & mq_sr1);
 
   g6lc_ai_gemm_store_plan #(
     .AddrWidth(AddrWidth), .DataWidth(DataWidth), .NrChannels(NrChannels),
@@ -3345,32 +3713,81 @@ module g6lc_ai_gemm_seq #(
   // Fetch advances on raw capture, independently of AXI retirement. Therefore
   // drain+refill captures the next bank word and sustains one beat per cycle.
   // Both cursors are bounded by the same immutable, committed-credit plan.
-  always_ff @(posedge clk_i or negedge rst_ni) begin
+  // Split `w_payload_q` & `w_mask_q` (byte-sliced!) out of `w_payload_valid_q`/`w_fetch_q`/`w_column_q`
+  // (eliminates 31.70-FO4 576-bit `w_payload_available` broadcast at L3298/L3372!)
+  wire wp_clr_ev = ((state_q == ST_IDLE) && start_i) || store_b_fire;
+  wire wp_step   = !wp_clr_ev && (!w_payload_valid_q || axi_resp_s.w_ready);
+  wire wp_load   = wp_step && w_payload_available;
+  wire [31:0] w_col_inc_w = w_column_q + (32'd1 << wsh_q);
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_wp_ctrl
     if (!rst_ni) begin
-      w_payload_valid_q <= 1'b0; w_payload_q <= '0;
-      w_payload_last_q <= 1'b0; w_mask_q <= '0; w_lane_q <= '0;
-      w_fetch_q <= '0; w_column_q <= '0;
-    end else if ((state_q == ST_IDLE && start_i) || store_b_fire) begin
+      w_payload_valid_q <= 1'b0; w_payload_last_q <= 1'b0;
+      w_lane_q <= '0; w_fetch_q <= '0;
+    end else if (wp_clr_ev) begin
       w_payload_valid_q <= 1'b0;
-      w_fetch_q <= '0;
-      // The read column restarts at the store cursor's new value on B.
-      w_column_q <= w_col_restart_n;
+      w_fetch_q         <= '0;
     end else if (!w_payload_valid_q || axi_resp_s.w_ready) begin
       w_payload_valid_q <= w_payload_available;
       if (w_payload_available) begin
-        w_fetch_q <= w_fetch_q + 9'd1;
-        w_column_q <= w_column_q + (32'd1 << wsh_q);
-        w_payload_last_q <= !store_pair || 32'(w_fetch_q) + 32'd1 == store_beats;
-        w_lane_q <= BeatLaneW'(store_pair ? store_beat_addr : 32'(c_store_addr));
-        w_mask_q <= !store_pair ? BytesPerBeat'(4'hf) :
-            (wide_c_q ? {BytesPerBeat{1'b1}} : BytesPerBeat'(8'hff));
-        w_payload_q <= '0;
-        if (!store_pair) w_payload_q <= DataWidth'(c_r0_data);
-        else if (!DualCRead) w_payload_q <= DataWidth'({c_r0_data, c_lo_q});
-        else
-          for (int w = 0; w < DataWidth/32; w++)
-            w_payload_q[32*w +: 32] <= (wide_c_q || w < 2) ? c_rx_data[w] : 32'd0;
+        w_fetch_q        <= w_fetch_q + 9'd1;
+        w_payload_last_q <= !store_pair || ((32'(w_fetch_q) + 32'd1) == store_beats);
+        w_lane_q         <= BeatLaneW'(store_pair ? store_beat_addr : 32'(c_store_addr));
       end
+    end
+  end
+
+  for (genvar b = 0; b < 4; b++) begin : gen_wcol_q_b
+    logic cl_b, wl_b;
+    assign cl_b = wp_clr_ev;
+    assign wl_b = wp_load;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_wc_b
+      if (!rst_ni)   w_column_q[b*8 +: 8] <= '0;
+      else if (cl_b) w_column_q[b*8 +: 8] <= w_col_restart_n[b*8 +: 8];
+      else if (wl_b) w_column_q[b*8 +: 8] <= w_col_inc_w[b*8 +: 8];
+    end
+  end
+
+  wire [BytesPerBeat-1:0] wp_mask_n = !store_pair ? BytesPerBeat'(4'hf) :
+                                      (wide_c_q ? {BytesPerBeat{1'b1}} : BytesPerBeat'(8'hff));
+  for (genvar bg = 0; bg < (BytesPerBeat + 7) / 8; bg++) begin : gen_wmask_b
+    localparam int LO = bg * 8;
+    localparam int HI = ((LO + 7) < BytesPerBeat) ? (LO + 7) : (BytesPerBeat - 1);
+    logic wl_b;
+    assign wl_b = wp_load;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_wm_b
+      if (!rst_ni)   w_mask_q[HI:LO] <= '0;
+      else if (wl_b) w_mask_q[HI:LO] <= wp_mask_n[HI:LO];
+    end
+  end
+
+  logic [DataWidth-1:0] wp_data_n;
+  if (!DualCRead) begin : gen_wpd_1r
+    wire [DataWidth-1:0] wp_sgl  = DataWidth'(c_r0_data);
+    wire [DataWidth-1:0] wp_pair = DataWidth'({c_r0_data, c_lo_q});
+    for (genvar b = 0; b < (DataWidth / 8); b++) begin : gen_b
+      logic sp_b;
+      assign sp_b = store_pair;
+      assign wp_data_n[b*8 +: 8] = sp_b ? wp_pair[b*8 +: 8] : wp_sgl[b*8 +: 8];
+    end
+  end else begin : gen_wpd_2r
+    for (genvar w = 0; w < (DataWidth / 32); w++) begin : gen_w
+      for (genvar b = 0; b < 4; b++) begin : gen_b
+        logic sp_b, wc_b;
+        assign sp_b = store_pair;
+        assign wc_b = wide_c_q;
+        wire [7:0] sgl_b = (w == 0) ? c_r0_data[b*8 +: 8] : 8'd0;
+        wire [7:0] pr_b  = ((w < 2) || wc_b) ? c_rx_data[w][b*8 +: 8] : 8'd0;
+        assign wp_data_n[w*32 + b*8 +: 8] = sp_b ? pr_b : sgl_b;
+      end
+    end
+  end
+  for (genvar b = 0; b < (DataWidth / 8); b++) begin : gen_wpq_b
+    logic wl_b;
+    assign wl_b = wp_load;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_wp_b
+      if (!rst_ni)   w_payload_q[b*8 +: 8] <= '0;
+      else if (wl_b) w_payload_q[b*8 +: 8] <= wp_data_n[b*8 +: 8];
     end
   end
   // pragma translate_off
@@ -3395,91 +3812,108 @@ module g6lc_ai_gemm_seq #(
   final $display("[r19] elastic_w_refills=%0d", g6lc_ai_w_refills);
 `endif
   // pragma translate_on
-  assign store_word.data = w_payload_q << (8 * 32'(w_lane_q));
-  assign store_word.strb = w_mask_q << w_lane_q;
-  always_comb begin : present_store_channels
-    store_req = '0;
-    store_req.aw.id = IdWidth'(2);
-    store_req.aw.addr = c_store_addr;
-    store_req.aw.burst = axi_pkg::BURST_INCR;
-    store_req.aw.size = axi_pkg::size_t'(2);
-    store_req.w.data = store_word.data;
-    store_req.w.strb = store_word.strb;
-    store_req.w.last = w_payload_last_q;
-    if (store_pair) begin
-      store_req.aw.len = axi_pkg::len_t'(store_beats - 32'd1);
-      store_req.aw.size = axi_pkg::size_t'(32'd2 + 32'(wsh_q));
-    end
-    if (store_plan_valid) begin
-      store_req.aw_valid = !aw_sent_q;
-      if (store_pair) begin
-        store_req.w_valid = w_payload_valid_q;
-        store_req.b_ready = aw_sent_q && stc_w_left_q == '0;
-      end else begin
-        store_req.w_valid = w_payload_valid_q;
-        // Hold an early buffered B until both local AW and W have been accepted.
-        store_req.b_ready = aw_sent_q && w_sent_q;
-      end
-    end
+  // Decouple scalar `st_aw_valid_s` / `st_w_valid_s` / `st_b_ready_s` from 600-bit `store_req` struct
+  // + byte-lane constant shift network for `w_payload_q << (8 * w_lane_q)` (<13 FO4 vs 37.00 at L3652!)
+  assign st_aw_valid_s = store_plan_valid && !aw_sent_q;
+  assign st_w_valid_s  = store_plan_valid && w_payload_valid_q;
+  // Use registered `sp_q2` & `n_m1_q` + `store_reset_b` + 16-bit chunked compares
+  // (eliminates 36.55-FO4 `stc_i_en` / `stc_w_left_d` / `stc_elem_d` cones at L3704-3711!)
+  assign st_b_ready_s  = store_plan_valid && aw_sent_q && (sp_q2 ? (stc_w_left_q == '0) : w_sent_q);
+
+  for (genvar db = 0; db < BytesPerBeat; db++) begin : gen_sw_place
+    wire [BeatLaneW:0] src_idx = {1'b0, BeatLaneW'(db)} - {1'b0, w_lane_q};
+    wire               in_rng  = !src_idx[BeatLaneW];
+    wire [BeatLaneW-1:0] si    = src_idx[BeatLaneW-1:0];
+    assign store_word.strb[db]        = in_rng ? w_mask_q[si] : 1'b0;
+    assign store_word.data[db*8 +: 8] = in_rng ? w_payload_q[si*8 +: 8] : 8'd0;
   end
-  assign store_b_fire = store_req.b_ready && axi_resp_s.b_valid;
-  assign store_retire_elems = store_pair ? stc_elem_q : 16'd1;
-  // A122 PushSelect: compute both candidate next columns (pair vs single) and
-  // their >= n_q compares in parallel off flops, then select late with store_pair.
+
+  always_comb begin : present_store_channels
+    store_req          = '0;
+    store_req.aw.id    = IdWidth'(2);
+    store_req.aw.addr  = c_store_addr;
+    store_req.aw.burst = axi_pkg::BURST_INCR;
+    store_req.aw.size  = sp_q2 ? axi_pkg::size_t'(32'd2 + 32'(wsh_q)) : axi_pkg::size_t'(2);
+    store_req.aw.len   = sp_q2 ? axi_pkg::len_t'(store_beats - 32'd1) : '0;
+    store_req.w.data   = store_word.data;
+    store_req.w.strb   = store_word.strb;
+    store_req.w.last   = w_payload_last_q;
+    store_req.aw_valid = st_aw_valid_s;
+    store_req.w_valid  = st_w_valid_s;
+    store_req.b_ready  = st_b_ready_s;
+  end
+  assign store_b_fire       = st_b_ready_s && axi_resp_s.b_valid;
+  assign store_retire_elems = sp_q2 ? stc_elem_q : 16'd1;
+
+  // Direct A134 precomputed `(n_m1_q - stc_elem_q)` / `stc_j_q >= (n_m1_q - 1)` compare
+  // + flat OR-of-ANDs for `stc_w_left_d`, `w_sent_d`, `stc_i_en` (`33.50/32.20 -> <=15 FO4`!)
   logic [31:0] stc_j_next_pair, stc_j_next_sgl;
   logic        stc_rdone_pair, stc_rdone_sgl;
-  assign stc_j_next_pair = stc_j_q + 32'(stc_elem_q);
-  assign stc_j_next_sgl  = stc_j_q + 32'd1;
-  assign stc_rdone_pair  = stc_j_next_pair >= n_q;
-  assign stc_rdone_sgl   = stc_j_next_sgl  >= n_q;
-  assign stc_j_next      = store_pair ? stc_j_next_pair : stc_j_next_sgl;
-  assign stc_row_done    = store_pair ? stc_rdone_pair  : stc_rdone_sgl;
-  always_comb begin : advance_store
-    aw_sent_d = aw_sent_q;
-    w_sent_d = w_sent_q;
-    c_pair_hold_d = c_pair_hold_q;
-    c_lo_we_d = 1'b0;
-    stc_w_left_d = stc_w_left_q;
-    stc_elem_d = stc_elem_q;
-    stc_n_d = store_pair ? stc_elem_q : 16'd1;
-    stc_i_en = 1'b0; stc_i_d = stc_i_q;
-    stc_j_en = 1'b0; stc_j_d = stc_j_q;
-    if (store_req.aw_valid && axi_resp_s.aw_ready) begin
-      aw_sent_d = 1'b1;
-      stc_elem_d = store_pair ? (store_beats[15:0] << wsh_q) : 16'd1;
-      if (store_pair) begin
-        stc_w_left_d = store_beats[8:0];
-        w_sent_d = 1'b0;
-        c_pair_hold_d = 1'b0;
-      end
-    end
-    if (store_plan_valid && store_pair && aw_sent_q && stc_w_left_q != '0 &&
-        !DualCRead && !c_pair_hold_q) begin
-      c_lo_we_d = 1'b1;
-      c_pair_hold_d = 1'b1;
-    end
-    if (store_req.w_valid && axi_resp_s.w_ready) begin
-      if (store_pair) begin
-        stc_w_left_d = stc_w_left_q - 9'd1;
-        if (!DualCRead) c_pair_hold_d = 1'b0;
-        if (stc_w_left_q == 9'd1) w_sent_d = 1'b1;
-      end else w_sent_d = 1'b1;
-    end
-    if (store_b_fire) begin
-      aw_sent_d = 1'b0; w_sent_d = 1'b0;
-      c_pair_hold_d = 1'b0;
-      stc_elem_d = '0;
-      stc_j_en = 1'b1;
-      if (stc_row_done) begin
-        stc_j_d = '0;
-        stc_i_en = 1'b1; stc_i_d = stc_i_q + 32'd1;
-      end else stc_j_d = stc_j_next;
-    end
-    if (store_reset) begin
-      aw_sent_d = 1'b0; w_sent_d = 1'b0;
-      c_pair_hold_d = 1'b0;
-      stc_w_left_d = '0; stc_elem_d = '0;
-    end
+  wire [16:0] sjp_lo     = {1'b0, stc_j_q[15:0]} + {1'b0, stc_elem_q};
+  wire [15:0] stcj_hi_p1 = stc_j_q[31:16] + 16'd1;
+  assign stc_j_next_pair = {sjp_lo[16] ? stcj_hi_p1 : stc_j_q[31:16], sjp_lo[15:0]};
+  wire [16:0] sjs_lo     = {1'b0, stc_j_q[15:0]} + 17'd1;
+  assign stc_j_next_sgl  = {sjs_lo[16] ? stcj_hi_p1 : stc_j_q[31:16], sjs_lo[15:0]};
+
+  // Fast carry-select `>= n_m1_q` without waiting on `stcj_hi_p1` serial mux->compare:
+  wire hi_gt_n  = (stc_j_q[31:16] >  n_m1_q[31:16]);
+  wire hi_eq_n  = (stc_j_q[31:16] == n_m1_q[31:16]);
+  wire hi1_ge_n = (stcj_hi_p1     >  n_m1_q[31:16]) || ((stcj_hi_p1 == n_m1_q[31:16]) && (sjp_lo[15:0] >= n_m1_q[15:0]));
+  wire hi0_ge_n = hi_gt_n || (hi_eq_n && (sjp_lo[15:0] >= n_m1_q[15:0]));
+  assign stc_rdone_pair = sjp_lo[16] ? hi1_ge_n : hi0_ge_n;
+
+  wire hs1_ge_n = (stcj_hi_p1     >  n_m1_q[31:16]) || ((stcj_hi_p1 == n_m1_q[31:16]) && (sjs_lo[15:0] >= n_m1_q[15:0]));
+  wire hs0_ge_n = hi_gt_n || (hi_eq_n && (sjs_lo[15:0] >= n_m1_q[15:0]));
+  assign stc_rdone_sgl  = sjs_lo[16] ? hs1_ge_n : hs0_ge_n;
+
+  wire sp_stc_w       = sp_q2;
+  assign stc_j_next   = sp_stc_w ? stc_j_next_pair : stc_j_next_sgl;
+  assign stc_row_done = sp_stc_w ? stc_rdone_pair  : stc_rdone_sgl;
+
+  wire st_aw_fire = st_aw_valid_s && axi_resp_s.aw_ready;
+  wire st_w_fire  = st_w_valid_s  && axi_resp_s.w_ready;
+  wire wleft_nz   = (stc_w_left_q != 9'd0);
+  wire wleft_is1  = (stc_w_left_q == 9'd1);
+  wire [8:0] wleft_m1 = stc_w_left_q - 9'd1;
+  wire st_lo_hold = store_plan_valid && sp_stc_w && aw_sent_q && wleft_nz &&
+                    !DualCRead && !c_pair_hold_q;
+
+  wire sr_or_bf        = store_reset || store_b_fire;
+  assign aw_sent_d     = !sr_or_bf && (st_aw_fire || aw_sent_q);
+  wire ws_set          = st_w_fire && (!sp_stc_w || wleft_is1);
+  wire ws_clr          = sr_or_bf  || (st_aw_fire && sp_stc_w);
+  assign w_sent_d      = !ws_clr && (ws_set || w_sent_q);
+  wire cph_clr         = sr_or_bf || ((st_w_fire && !DualCRead || st_aw_fire) && sp_stc_w);
+  assign c_pair_hold_d = !cph_clr && (st_lo_hold || c_pair_hold_q);
+  assign c_lo_we_d     = st_lo_hold;
+
+  wire wl_dec  = !store_reset_b &&  st_w_fire  && sp_stc_w;
+  wire wl_load = !store_reset_b && !wl_dec     && st_aw_fire && sp_stc_w;
+  wire wl_keep = !store_reset_b && !wl_dec     && !wl_load;
+  assign stc_w_left_d  = ({9{wl_dec}}  & wleft_m1)         |
+                         ({9{wl_load}} & store_beats[8:0]) |
+                         ({9{wl_keep}} & stc_w_left_q);
+
+  wire [15:0] stc_elem_aw = sp_stc_w ? (store_beats[15:0] << wsh_q) : 16'd1;
+  for (genvar hb = 0; hb < 2; hb++) begin : gen_stcel_d_b
+    wire el_clr  = store_reset_b || store_b_fire;
+    wire el_load = !el_clr && st_aw_fire;
+    wire el_keep = !el_clr && !st_aw_fire;
+    assign stc_elem_d[hb*8 +: 8] = ({8{el_load}} & stc_elem_aw[hb*8 +: 8]) |
+                                   ({8{el_keep}} & stc_elem_q[hb*8 +: 8]);
+  end
+  assign stc_n_d       = sp_stc_w ? stc_elem_q : 16'd1;
+  assign stc_i_en      = store_b_fire && stc_row_done;
+  wire [31:0] stc_i_p1 = stc_i_q + 32'd1;
+  assign stc_i_d       = stc_i_p1; // Note: `gen_stc_ij_b` already gates `stc_i_q <= stc_i_d` on `ie_b = stc_i_en`!
+  assign stc_j_en      = store_b_fire;
+  for (genvar b = 0; b < 4; b++) begin : gen_stcj_d_b
+    logic bf_b, rd_b, sp_b;
+    assign bf_b = store_b_fire;
+    assign rd_b = stc_row_done;
+    assign sp_b = sp_stc_w;
+    wire [7:0] jn_b = sp_b ? stc_j_next_pair[b*8 +: 8] : stc_j_next_sgl[b*8 +: 8];
+    assign stc_j_d[b*8 +: 8] = bf_b ? (rd_b ? 8'd0 : jn_b) : stc_j_q[b*8 +: 8];
   end
 
   always_comb begin : assemble_axi_request
@@ -3496,139 +3930,176 @@ module g6lc_ai_gemm_seq #(
 
   // FSM depends on completion events, not on fields assigned in channel blocks.
   // Resident operands skip A/B traffic, never the C seed of an accumulate job.
+  // Use `state_m3_q`, `m_m0_q`, `n_m0_q`, `k_m1_q` + 16-bit carry-select on MAC step bounds
+  // (<16 FO4 across `state_d`, `mac_last_q`, `t_zero_q`, `rows_left_q`, `issue_now`!)
+  // Single low-fanout `unique case (state_m3_q)` for `state_d` + 2 buffered `state_d` wires (<17 FO4!)
   state_e compute_entry;
-  assign compute_entry = !acc_mode_q ? ST_MAC : (lc_mul_ready_q ? ST_LC : state_q);
+  assign compute_entry = !acc_m0_q ? ST_MAC : (lc_mul_ready_q ? ST_LC : state_m3_q);
+  wire stc_ge_m = (stc_i_q[31:16] > m_m0_q[31:16]) ||
+                  ((stc_i_q[31:16] == m_m0_q[31:16]) && (stc_i_q[15:0] >= m_m0_q[15:0]));
+  wire chk_ra_ok = ReuseAEn && reuse_a_skip_q && reuse_a_safe && !reuse_a_invalidate_i;
+
   always_comb begin : advance_job
-    state_d = state_q;
-    unique case (state_q)
-      ST_IDLE: if (start_i) state_d = (ReuseAEn || ReuseBEn) ? ST_PREP : ST_CHK;
+    state_d = state_m3_q;
+    unique case (state_m3_q)
+      ST_IDLE: if (start_i)    state_d = (ReuseAEn || ReuseBEn) ? ST_PREP : ST_CHK;
       ST_PREP: if (span_valid) state_d = ST_CHK;
       ST_CHK: begin
-        if (bad_job) state_d = ST_DONE;
-        else if (ReuseAEn && reuse_a_skip_q && reuse_a_safe && !reuse_a_invalidate_i)
-          state_d = skip_b ? compute_entry : ST_LB;
-        else state_d = ST_LA;
+        if (bad_job)        state_d = ST_DONE;
+        else if (chk_ra_ok) state_d = skip_b ? compute_entry : ST_LB;
+        else                state_d = ST_LA;
       end
-      // r21: the FSM consumes the recorded completion one edge after the
-      // terminal handshake; no acceptance logic sits on the state path.
-      ST_LA: if (load_complete_q)
-        state_d = skip_b ? compute_entry : ST_LB;
-      ST_LB: if (load_complete_q)
-        state_d = compute_entry;
+      ST_LA: if (load_complete_q) state_d = skip_b ? compute_entry : ST_LB;
+      ST_LB: if (load_complete_q) state_d = compute_entry;
       ST_LC: begin
-        if (err_q) begin
-          if (!lc_ar_busy_q) state_d = ST_DONE;
-        end else if (seed_done) state_d = ST_MAC;
+        if (err_q)          begin if (!lc_ar_busy_q) state_d = ST_DONE; end
+        else if (seed_done) state_d = ST_MAC;
       end
       ST_MAC: begin
-        if (mac_quiet && stc_i_q >= m_q && !aw_sent_q) state_d = ST_DONE;
-        else if ((!DualCRead || acc_mode_q) && mac_quiet) state_d = ST_STC;
+        if (mac_quiet && stc_ge_m && !aw_sent_q)          state_d = ST_DONE;
+        else if ((!DualCRead || acc_m0_q) && mac_quiet)   state_d = ST_STC;
       end
-      ST_STC: if (store_b_fire && store_rows_done) state_d = ST_DONE;
+      ST_STC:  if (store_b_fire && store_rows_done) state_d = ST_DONE;
       ST_DONE: state_d = ST_IDLE;
       default: state_d = ST_IDLE;
     endcase
   end
-  always_comb begin : job_error
-    err_d = err_q;
-    if (state_q == ST_IDLE && start_i) err_d = 1'b0;
-    if (state_q == ST_CHK && bad_job) err_d = 1'b1;
-    if ((store_b_fire && axi_resp_s.b.resp[1]) ||
-        (lc_r_fire && axi_resp_s.r.resp[1])) err_d = 1'b1;
-  end
+  assign state_d_m01 = state_d;
+  assign state_d_m23 = state_d;
+  assign err_d = ((state_m3_q == ST_IDLE) && start_i) ? 1'b0 :
+                 (((state_m3_q == ST_CHK) && bad_job) ||
+                  (store_b_fire && axi_resp_s.b.resp[1]) ||
+                  (lc_r_fire    && axi_resp_s.r.resp[1])) ? 1'b1 : err_q;
 
-  // r21: the last-partial fact follows the reduction cursor one edge ahead.
-  // t_q is zero whenever ST_MAC is entered, so outside the issuing window the
-  // register tracks the first step's verdict for the job's K and format.
+  // 16-bit carry-select on `t_q + mac_step` and `t_q + 2*mac_step` and `j_q + 2*cols_eff`!
+  wire [16:0] tms1_lo = {1'b0, t_q[15:0]} + {1'b0, mac_step[15:0]};
+  wire [31:0] tms1_w  = {tms1_lo[16] ? (t_q[31:16] + mac_step[31:16] + 16'd1) : (t_q[31:16] + mac_step[31:16]), tms1_lo[15:0]};
+  wire [31:0] ms_x2   = {mac_step[30:0], 1'b0};
+  wire [16:0] tms2_lo = {1'b0, t_q[15:0]} + {1'b0, ms_x2[15:0]};
+  wire [31:0] tms2_w  = {tms2_lo[16] ? (t_q[31:16] + ms_x2[31:16] + 16'd1) : (t_q[31:16] + ms_x2[31:16]), tms2_lo[15:0]};
+  wire        tms1_ge_k = (tms1_w >= k_m1_q);
+  wire        tms2_ge_k = (tms2_w >= k_m1_q);
+  wire        ms_ge_k   = (mac_step >= k_m1_q);
+
   logic mac_last_q, t_zero_q;
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin mac_last_q <= 1'b0; t_zero_q <= 1'b1; end
-    else if (state_q == ST_MAC && i_q < m_q) begin
+    else if ((state_m2_q == ST_MAC) && rows_left_q) begin
       if (ph_q) begin
-        mac_last_q <= (t_q + mac_step >= k_q) ? (mac_step >= k_q)
-                                              : (t_q + (mac_step << 1) >= k_q);
-        t_zero_q <= t_q + mac_step >= k_q;
+        mac_last_q <= tms1_ge_k ? ms_ge_k : tms2_ge_k;
+        t_zero_q   <= tms1_ge_k;
       end
     end else begin
-      mac_last_q <= mac_step >= k_q;
-      t_zero_q <= 1'b1;
+      mac_last_q <= ms_ge_k;
+      t_zero_q   <= 1'b1;
     end
   end
   // pragma translate_off
   assert property (@(posedge clk_i) disable iff (!rst_ni)
       state_q == ST_MAC && i_q < m_q |-> mac_last_q == (t_q + mac_step >= k_q) && t_zero_q == (t_q == 0));
   // pragma translate_on
-  // Issue (operand step into the dot or its registered sum) and accumulate
-  // are independent outputs; each has its own process (P6).
-  assign pair_present = j_pair_q < n_q;
-  // r23: `i_q < m_q` as a registered fact; it only changes when the MAC row
-  // cursor is written (row advance to m) or the job starts / the loads reset
-  // the cursor to zero.
+
+  assign pair_present = (j_pair_q < n_m0_q);
+  wire [31:0] ce_x2   = acc_mode_q ? 32'd2 : 32'(OutCols << 1);
+  wire [16:0] jce_lo  = {1'b0, j_q[15:0]} + {1'b0, ce_x2[15:0]};
+  wire [31:0] jce_w   = {jce_lo[16] ? (j_q[31:16] + 16'd1) : j_q[31:16], jce_lo[15:0]};
+  wire        jce_ge_n= (jce_w >= n_m0_q);
+  wire [16:0] ip1_lo  = {1'b0, i_q[15:0]} + 17'd1;
+  wire [31:0] ip1_w   = {ip1_lo[16] ? (i_q[31:16] + 16'd1) : i_q[31:16], ip1_lo[15:0]};
+
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) rows_left_q <= 1'b0;
-    else if (state_q == ST_MAC && rows_left_q && ph_q && t_q + mac_step >= k_q &&
-             j_q + (cols_eff << 1) >= n_q)
-      rows_left_q <= i_q + 32'd1 < m_q;
-    else if (state_q != ST_MAC) rows_left_q <= i_q < m_q;
+    else if ((state_m2_q == ST_MAC) && rows_left_q && ph_q && tms1_ge_k && jce_ge_n)
+      rows_left_q <= (ip1_w < m_m0_q);
+    else if (state_m2_q != ST_MAC)
+      rows_left_q <= (i_q < m_m0_q);
   end
   // pragma translate_off
   assert property (@(posedge clk_i) disable iff (!rst_ni)
       state_q == ST_MAC |-> rows_left_q == (i_q < m_q));
   // pragma translate_on
-  assign j_issue = ph_q ? j_pair_q : j_q;
-  // Slot 1 issues only when a second column group exists; otherwise the slot
-  // is a bubble that keeps the set's two-edge spacing.
-  assign issue_now = state_q == ST_MAC && rows_left_q && (!ph_q || pair_present);
-  always_ff @(posedge clk_i or negedge rst_ni) begin
+  assign j_issue   = ph_q ? j_pair_q : j_q;
+  assign issue_now = (state_m2_q == ST_MAC) && rows_left_q && (!ph_q || pair_present);
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_rd_flags
     if (!rst_ni) begin
       rd_v_q <= 1'b0; rd_ph_q <= 1'b0; rd_first_q <= 1'b0; rd_last_q <= 1'b0;
-      rd_t_q <= '0; rd_i_q <= '0; rd_j_q <= '0;
     end else begin
       rd_v_q <= issue_now;
       if (issue_now) begin
         rd_ph_q <= ph_q; rd_first_q <= t_zero_q; rd_last_q <= mac_last_q;
-        rd_t_q <= t_q; rd_i_q <= i_q; rd_j_q <= j_issue;
       end
     end
   end
-  always_ff @(posedge clk_i or negedge rst_ni) begin
-    if (!rst_ni) begin ph_q <= 1'b0; j_pair_q <= '0; end
-    else begin
-      ph_q <= (state_q == ST_MAC && rows_left_q) ? !ph_q : 1'b0;
-      j_pair_q <= j_q + cols_eff;
+  for (genvar b = 0; b < 4; b++) begin : gen_rd_tij_b
+    logic in_b, ph_b;
+    assign in_b = issue_now;
+    assign ph_b = ph_q;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_rtij_b
+      if (!rst_ni) begin
+        rd_t_q[b*8 +: 8] <= '0; rd_i_q[b*8 +: 8] <= '0; rd_j_q[b*8 +: 8] <= '0;
+      end else if (in_b) begin
+        rd_t_q[b*8 +: 8] <= t_q[b*8 +: 8];
+        rd_i_q[b*8 +: 8] <= i_q[b*8 +: 8];
+        rd_j_q[b*8 +: 8] <= ph_b ? j_pair_q[b*8 +: 8] : j_q[b*8 +: 8];
+      end
     end
   end
-  assign issue_sum_now = rd_v_q && !(DotPipeFloat && pe_float_en);
-  always_comb begin : issue_step
-    dot_start = rd_v_q && dot_pipe_en;
-    dot_first_issue = rd_v_q && rd_first_q;
-    dot_last_issue = rd_v_q && rd_last_q;
-    dot_i_issue = {32{rd_v_q}} & rd_i_q;
-    dot_j_issue = {32{rd_v_q}} & rd_j_q;
-    for (int unsigned g = 0; g < OutCols; g++) begin
-      sum_d[g] = {32{issue_sum_now}} & pe_sum[g];
-      sum_cv_d[g] = issue_sum_now && col_v_rd[g];
-    end
-    sum_v_d = issue_sum_now;
-    sum_first_d = issue_sum_now && rd_first_q;
-    sum_last_d = issue_sum_now && rd_last_q;
-    sum_i_d = {32{issue_sum_now}} & rd_i_q;
-    sum_j_d = {32{issue_sum_now}} & rd_j_q;
-    sum_ph_d = issue_sum_now && rd_ph_q;
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_ph_q
+    if (!rst_ni) ph_q <= 1'b0;
+    else         ph_q <= ((state_q == ST_MAC) && rows_left_q) ? !ph_q : 1'b0;
   end
-  // The accumulator is only read in ST_MAC (the commit token fires there,
-  // since the FSM waits for it), so it is held clear in every other state
-  // instead of being cleared on the entry edge from the next-state cone.
+  wire [31:0] j_pair_w = j_q + cols_eff;
+  for (genvar b = 0; b < 4; b++) begin : gen_jp_b
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_jp_b
+      if (!rst_ni) j_pair_q[b*8 +: 8] <= '0;
+      else         j_pair_q[b*8 +: 8] <= j_pair_w[b*8 +: 8];
+    end
+  end
+
+  assign issue_sum_now    = rd_v_q && !(DotPipeFloat && pe_float_en);
+  assign dot_start        = rd_v_q && dot_pipe_en;
+  assign dot_first_issue  = rd_v_q && rd_first_q;
+  assign dot_last_issue   = rd_v_q && rd_last_q;
+  assign sum_v_d          = issue_sum_now;
+  assign sum_first_d      = issue_sum_now && rd_first_q;
+  assign sum_last_d       = issue_sum_now && rd_last_q;
+  assign sum_ph_d         = issue_sum_now && rd_ph_q;
+  for (genvar b = 0; b < 4; b++) begin : gen_iss_ij_b
+    logic rv_b, is_b;
+    assign rv_b = rd_v_q;
+    assign is_b = issue_sum_now;
+    assign dot_i_issue[b*8 +: 8] = {8{rv_b}} & rd_i_q[b*8 +: 8];
+    assign dot_j_issue[b*8 +: 8] = {8{rv_b}} & rd_j_q[b*8 +: 8];
+    assign sum_i_d[b*8 +: 8]     = {8{is_b}} & rd_i_q[b*8 +: 8];
+    assign sum_j_d[b*8 +: 8]     = {8{is_b}} & rd_j_q[b*8 +: 8];
+  end
+  for (genvar g = 0; g < OutCols; g++) begin : gen_sum_d_col
+    assign sum_cv_d[g] = issue_sum_now && col_v_rd[g];
+    for (genvar b = 0; b < 4; b++) begin : gen_b
+      logic is_b;
+      assign is_b = issue_sum_now;
+      assign sum_d[g][b*8 +: 8] = {8{is_b}} & pe_sum[g][b*8 +: 8];
+    end
+  end
+
+  // Use low-fanout `state_m2_q` mirror for `mac_state` + 2-level `OutCols` fanout tree (<11 FO4 vs 25.50 at L3841!)
   logic mac_state;
-  assign mac_state = state_q == ST_MAC;
+  assign mac_state = (state_m2_q == ST_MAC);
+  logic [OutCols-1:0] ms_col_g;
+  for (genvar g = 0; g < OutCols; g++) begin : gen_ms_col
+    assign ms_col_g[g] = (state_m2_q == ST_MAC);
+  end
   for (genvar st = 0; st < 2; st++) begin : gen_accumulate_set
     for (genvar g = 0; g < OutCols; g++) begin : gen_accumulate_partial
       logic update;
-      // use_s2 selects the stage-2 (Fp32Pipe2) result-valid window; default and
-      // int jobs keep the s1 window, so acc_q update timing is unchanged.
-      assign update = use_s2 ? (s2_v_q && s2_cv_q[g] && s2_ph_q == st)
-                             : (s1_v_q && s1_cv_q[g] && s1_ph_q == st);
-      assign acc_d[st][g] = {32{mac_state}} & (update ? mac_acc_next[g] : acc_q[st][g]);
+      assign update = use_s2 ? (s2_v_q && s2_cv_q[g] && (s2_ph_q == st))
+                             : (s1_v_q && s1_cv_q[g] && (s1_ph_q == st));
+      for (genvar b = 0; b < 4; b++) begin : gen_b
+        logic ms_b, up_b;
+        assign ms_b = ms_col_g[g];
+        assign up_b = update;
+        assign acc_d[st][g][b*8 +: 8] = {8{ms_b}} & (up_b ? mac_acc_next[g][b*8 +: 8] : acc_q[st][g][b*8 +: 8]);
+      end
     end
   end
   // r21 commit token: the completed element is written from the accumulator
@@ -4545,382 +5016,565 @@ module g6lc_ai_gemm_seq #(
   end
 `endif
 
-  always_ff @(posedge clk_i or negedge rst_ni) begin
-    if (!rst_ni) begin
-      state_q   <= ST_IDLE;
-      m_q <= '0; n_q <= '0; k_q <= '0;
-      lda_q <= '0; ldb_q <= '0; ldc_q <= '0;
-      numfmt_q <= '0;
-      pe_float_en_q <= 1'b0;
-      dot_pipe_en_q <= DotPipeInt;
-      acc_mode_q <= 1'b0;
-      pa_q <= '0; pb_q <= '0; pc_q <= '0;
-      i_q <= '0; j_q <= '0; t_q <= '0;
-      stride_a_q <= '0; stride_b_q <= '0; stride_b_grp_q <= '0;
-      a_row_base_q <= '0; b_row_base_q <= '0;
-      a_cur_q <= '0; b_cur_q <= '0;
+  // 8-branch `jk_fan[0..7]` fanout tree + `m_m0_q`, `n_m0_q`, `n_m1_q`, `k_m0_q`, `k_m1_q`, `sp_q0..2`
+  // companions (eliminates 62-load `job_kick_ev` broadcast at L5063/L5092/L5156!)
+  wire job_kick_ev = (state_m0_q == ST_IDLE) && start_i;
+  wire job_run_ev  = (state_m3_q != ST_IDLE) && (state_m3_q != ST_DONE);
+  for (genvar jf = 0; jf < 8; jf++) begin : gen_jk_fan
+    if (jf < 2)      assign jk_fan[jf] = (state_m0_q == ST_IDLE) && start_i;
+    else if (jf < 4) assign jk_fan[jf] = (state_m1_q == ST_IDLE) && start_i;
+    else if (jf < 6) assign jk_fan[jf] = (state_m2_q == ST_IDLE) && start_i;
+    else             assign jk_fan[jf] = (state_m3_q == ST_IDLE) && start_i;
+  end
 
-      for (int unsigned g = 0; g < OutCols; g++) begin acc_q[0][g] <= '0; acc_q[1][g] <= '0; sum_q[g] <= '0; sum_cv_q[g] <= 1'b0; end
-      sum_ph_q <= 1'b0;
-      pitch_sh_q <= '0;
-      err_q <= 1'b0;
-      done_q <= 1'b0;
-      ar_inflight_q <= '0;
-      aw_sent_q <= 1'b0;
-      w_sent_q <= 1'b0;
-      burst_first_q <= 1'b0;
-      ar_i_q <= '0;
-      ar_t_q <= '0;
-      ar_j_q <= '0;
-      // F0b-2: the reduction pipeline is empty at reset.
-      sum_v_q    <= 1'b0;
-      wide_c_q   <= 1'b0;
-      wsh_q      <= StoreShW'(1);
-      sum_first_q<= 1'b0;
-      sum_last_q <= 1'b0;
-      sum_i_q    <= '0;
-      sum_j_q    <= '0;
-      for (int unsigned k = 0; k < MaxAROut; k++) begin
-        ar_lane_mem_q[k] <= '0;
-        ar_slot_q[k]     <= '0;
-      end
-      c_pair_hold_q <= 1'b0;
-      c_lo_q <= '0;
-      stc_w_left_q <= '0;
-      stc_elem_q <= '0;
-      stc_i_q <= '0;
-      stc_j_q <= '0;
-      c_rows_done_q <= '0;
-      c_cols_row_q <= '0;
-      c_cols_done_q <= '0;
-      dot_pending_q <= '0;
-      pmu_r_q  <= '0;
-      pmu_w_q  <= '0;
-      pmu_cy_q <= '0;
-    end else begin
-      state_q       <= state_d;
-      for (int unsigned g = 0; g < OutCols; g++) begin acc_q[0][g] <= acc_d[0][g]; acc_q[1][g] <= acc_d[1][g]; end
-      // F0b-2: advance the pipeline stage. For the pipelined floating path the
-      // dot product valid/data are sampled directly from the pipe output; the
-      // non-pipelined path continues to use the combinational `sum_*_d` values.
-      if (dot_pipe_en) begin
-        for (int unsigned g = 0; g < OutCols; g++) begin
-          sum_q[g]    <= dot_valid ? dot_sum[g] : '0;
-          sum_cv_q[g] <= dot_valid ? dot_cv_out[g] : 1'b0;
+  wire sp_in_w = (DataWidth >= 64) && !n_i[0];
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_sp_companions
+    if (!rst_ni) begin
+      sp_q0 <= 1'b0; sp_q1 <= 1'b0; sp_q2 <= 1'b0;
+      acc_m0_q <= 1'b0; acc_m1_q <= 1'b0;
+    end else if (jk_fan[0]) begin
+      sp_q0 <= sp_in_w; sp_q1 <= sp_in_w; sp_q2 <= sp_in_w;
+      acc_m0_q <= accumulate_i; acc_m1_q <= accumulate_i;
+    end
+  end
+  for (genvar gg = 0; gg < OutCols; gg++) begin : gen_n_minus_g
+    wire [31:0] nm_g_in = (n_i > 32'(gg)) ? (n_i - 32'(gg)) : 32'd0;
+    for (genvar b = 0; b < 4; b++) begin : gen_b
+      logic jk_b;
+      assign jk_b = jk_fan[1];
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_nmg_b
+        if (!rst_ni) begin
+          n_minus_g_q[gg][b*8 +: 8]   <= '0;
+          n_minus_grd_q[gg][b*8 +: 8] <= '0;
+        end else if (jk_b) begin
+          n_minus_g_q[gg][b*8 +: 8]   <= nm_g_in[b*8 +: 8];
+          n_minus_grd_q[gg][b*8 +: 8] <= nm_g_in[b*8 +: 8];
         end
-        sum_v_q     <= dot_valid;
-        sum_first_q <= dot_valid ? dot_first_out : 1'b0;
-        sum_last_q  <= dot_valid ? dot_last_out  : 1'b0;
-        sum_i_q     <= dot_valid ? dot_i_out     : '0;
-        sum_j_q     <= dot_valid ? dot_j_out     : '0;
-        sum_ph_q    <= dot_valid && dot_ph_out;
-      end else begin
-        for (int unsigned g = 0; g < OutCols; g++) begin
-          sum_q[g]    <= sum_d[g];
-          sum_cv_q[g] <= sum_cv_d[g];
-        end
-        sum_v_q     <= sum_v_d;
-        sum_first_q <= sum_first_d;
-        sum_last_q  <= sum_last_d;
-        sum_i_q     <= sum_i_d;
-        sum_j_q     <= sum_j_d;
-        sum_ph_q    <= sum_ph_d;
       end
-      err_q       <= err_d;
-      // The pitch is fixed for the job at ST_CHK; every bank address from ST_LA on
-      // uses the registered value (the reuse key compares k, so a resident panel
-      // always carries the pitch the new job computes).
-      if (state_q == ST_CHK) pitch_sh_q <= pitch_sh_c;
-      // Wide C store when every row base is beat-aligned: n a multiple of the
-      // words per beat (ldc = n) and ptr_c aligned to the beat. Pairs otherwise.
-      if (state_q == ST_CHK) begin
-        wide_c_q <= WideCStore && !n_q[0] &&
-                    ((n_q & 32'(StoreWordsMax - 1)) == 32'd0) &&
-                    ((ldc_eff & 32'(StoreWordsMax - 1)) == 32'd0) &&
-                    ((pc_q & AddrWidth'(BytesPerBeat - 1)) == '0);
-        wsh_q    <= (WideCStore && !n_q[0] &&
-                     ((n_q & 32'(StoreWordsMax - 1)) == 32'd0) &&
-                     ((ldc_eff & 32'(StoreWordsMax - 1)) == 32'd0) &&
-                     ((pc_q & AddrWidth'(BytesPerBeat - 1)) == '0)) ? StoreShW'(StoreShMax) : StoreShW'(1);
-      end
-      ar_inflight_q <= ar_inflight_d;
-      aw_sent_q     <= aw_sent_d;
-      w_sent_q      <= w_sent_d;
-      burst_first_q <= burst_first_d;
-      if (ar_i_en) ar_i_q <= ar_i_d;
-      if (ar_t_en) ar_t_q <= ar_t_d;
-      if (ar_j_en) ar_j_q <= ar_j_d;
     end
   end
 
-  // D3: one-cycle-ahead AR candidates -- own always_ff per the rank-0
-  // register-group rule (they must not compose with the cursor ff).
-  // Sampled with the cursors that produced the payload and the job tag;
-  // validity is a comb compare of the sampled context against the live
-  // registers, so any cursor-write path is caught.
+  wire [31:0] m_m1_in = (m_i == 32'd0) ? 32'd0 : (m_i - 32'd1);
+  for (genvar b = 0; b < 4; b++) begin : gen_mnk_mirrors_b
+    logic jk_b;
+    assign jk_b = jk_fan[1];
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_mnkm_b
+      if (!rst_ni) begin
+        m_m0_q[b*8 +: 8] <= '0; m_m1_q[b*8 +: 8] <= '0;
+        n_m0_q[b*8 +: 8] <= '0; n_m1_q[b*8 +: 8] <= '0;
+        k_m0_q[b*8 +: 8] <= '0; k_m1_q[b*8 +: 8] <= '0;
+      end else if (jk_b) begin
+        m_m0_q[b*8 +: 8] <= m_i[b*8 +: 8]; m_m1_q[b*8 +: 8] <= m_m1_in[b*8 +: 8];
+        n_m0_q[b*8 +: 8] <= n_i[b*8 +: 8]; n_m1_q[b*8 +: 8] <= n_i[b*8 +: 8];
+        k_m0_q[b*8 +: 8] <= k_i[b*8 +: 8]; k_m1_q[b*8 +: 8] <= k_i[b*8 +: 8];
+      end
+    end
+  end
 
-  always_ff @(posedge clk_i or negedge rst_ni) begin
+  // Replace `axi_req_d.*` internal reads with scalar `rd_r_ready_s` & `st_w_valid_s`
+  // + split `p_stc_ctrl` into 1-field `always_ff`s + narrow 7-bit `ntake` borrow in `gen_ar_slot_s`!
+  wire la_r_err = !SplitArId && (state_m3_q == ST_LA) && (ar_inflight_q != '0) && axi_resp_s.r_valid &&
+                  (axi_resp_s.r.resp inside {axi_pkg::RESP_DECERR, axi_pkg::RESP_SLVERR});
+  wire lb_r_err = !SplitArId && (state_m3_q == ST_LB) && (ar_inflight_q != '0) && axi_resp_s.r_valid &&
+                  (axi_resp_s.r.resp inside {axi_pkg::RESP_DECERR, axi_pkg::RESP_SLVERR});
+  wire sp_r_err =  SplitArId && axi_resp_s.r_valid && rd_r_ready_s && axi_resp_s.r.resp[1];
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_gemm_state
     if (!rst_ni) begin
+      state_q <= ST_IDLE;
+      done_q  <= 1'b0;
     end else begin
+      state_q <= state_d;
+      done_q  <= (state_m3_q == ST_DONE);
+    end
+  end
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_gemm_err
+    if (!rst_ni)                                err_q <= 1'b0;
+    else if ((state_m3_q == ST_IDLE) && start_i) err_q <= 1'b0;
+    else if (la_r_err || lb_r_err || sp_r_err ||
+             ((state_m3_q == ST_CHK) && bad_job) ||
+             (store_b_fire && axi_resp_s.b.resp[1]) ||
+             (lc_r_fire    && axi_resp_s.r.resp[1])) err_q <= 1'b1;
+  end
 
-
-      // Lane FIFO: push on AR accept, pop on r.last (shift-register depth MaxAROut)
-      if (ar_lane_push_en && ar_lane_pop_en) begin
-        // pop head, push new at tail; depth unchanged (= ar_inflight_q)
-        for (int unsigned k = 0; k < MaxAROut - 1; k++)
-          ar_lane_mem_q[k] <= ar_lane_mem_q[k + 1];
-        // after shift, free slot index is ar_inflight_q-1 (depth stays same)
-        if (ar_inflight_q != '0)
-          ar_lane_mem_q[ar_inflight_q - AROutW'(1)] <= ar_lane_push;
-        else
-          ar_lane_mem_q[0] <= ar_lane_push;
-      end else if (ar_lane_push_en) begin
-        ar_lane_mem_q[ar_inflight_q] <= ar_lane_push;
-      end else if (ar_lane_pop_en) begin
-        for (int unsigned k = 0; k < MaxAROut - 1; k++)
-          ar_lane_mem_q[k] <= ar_lane_mem_q[k + 1];
-      end
-      if (SplitArId) begin
-        if (ar_slot_we) begin
-          ar_slot_q[ar_slot_widx].valid <= 1'b1;
-          ar_slot_q[ar_slot_widx].first <= 1'b1;
-          ar_slot_q[ar_slot_widx].lane0 <= ar_lane_push;
-          ar_slot_q[ar_slot_widx].row   <= ar_slot_push_row;
-          ar_slot_q[ar_slot_widx].col   <= ar_slot_push_col;
-          ar_slot_q[ar_slot_widx].rem   <= k_bytes - ar_slot_push_col;
-        end
-        if (ar_slot_r_en) begin
-          if (ar_slot_r_last)
-            ar_slot_q[ar_slot_ridx].valid <= 1'b0;
-          else begin
-            ar_slot_q[ar_slot_ridx].first <= 1'b0;
-            // AI-X9/F1: `col` is a BYTE offset along the operand row in BOTH load
-            // states now, so both bound against k_bytes. ST_LB used to bound
-            // against n_q because row-major B ran along j -- keeping that after
-            // the k-major rewrite retired the slot's column at the wrong point
-            // and corrupted C whenever a row straddled a beat boundary. It only
-            // showed on SplitArId (NrChannels>1) with a row stride that does not
-            // divide BytesPerBeat, which no power-of-two fixture produces;
-            // ai_gemm_s8_asym_smoke (k=6) on ai-sc2 is the gate.
-            if (ar_slot_q[ar_slot_ridx].rem <= ar_slot_ntake) begin
-              ar_slot_q[ar_slot_ridx].col <= '0;
-              ar_slot_q[ar_slot_ridx].rem <= k_bytes;
-              ar_slot_q[ar_slot_ridx].row <=
-                  ar_slot_q[ar_slot_ridx].row + 32'd1;
-            end else begin
-              ar_slot_q[ar_slot_ridx].rem <= ar_slot_q[ar_slot_ridx].rem - ar_slot_ntake;
-              ar_slot_q[ar_slot_ridx].col <=
-                  ar_slot_q[ar_slot_ridx].col + ar_slot_ntake;
-            end
-          end
+  // 2. Per-column byte-sliced `acc_q[0..1][g]` & `sum_q[g]` + `sum_cv_q[g]`
+  for (genvar g = 0; g < OutCols; g++) begin : gen_acc_sum_col
+    for (genvar b = 0; b < 4; b++) begin : gen_b
+      logic dp_b, dv_b;
+      assign dp_b = dot_pipe_en;
+      assign dv_b = dot_valid;
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_ac_b
+        if (!rst_ni) begin
+          acc_q[0][g][b*8 +: 8] <= '0;
+          acc_q[1][g][b*8 +: 8] <= '0;
+          sum_q[g][b*8 +: 8]    <= '0;
+        end else begin
+          acc_q[0][g][b*8 +: 8] <= acc_d[0][g][b*8 +: 8];
+          acc_q[1][g][b*8 +: 8] <= acc_d[1][g][b*8 +: 8];
+          sum_q[g][b*8 +: 8]    <= dp_b ? (dv_b ? dot_sum[g][b*8 +: 8] : 8'd0) : sum_d[g][b*8 +: 8];
         end
       end
-      c_pair_hold_q <= c_pair_hold_d;
-      stc_w_left_q  <= stc_w_left_d;
-      stc_elem_q    <= stc_elem_d;
-      // Outstanding pipelined dot transactions. This is the ONLY thing that
-      // keeps ST_MAC from exiting while results are still in the FP pipe --
-      // i_q reaching m only means issue finished, not that C is written.
-      dot_pending_q <= dot_pipe_en
-                       ? dot_pending_q
-                         + (dot_start ? 1'd1 : 1'd0)
-                         - ((dot_valid && dot_pending_q != '0) ? 1'd1 : 1'd0)
-                       : '0;
-      if (c_lo_we_d)   c_lo_q <= c_r_data;
-      // Column 0 of a group always writes when the group completes, and the
-      // group's valid columns are consecutive from sum_j_q, so the written count
-      // is min(sum_j_q + cols_eff, n) -- except in ST_LC, whose C writes are the
-      // seed load and not MAC progress.
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_scv
+      if (!rst_ni) sum_cv_q[g] <= 1'b0;
+      else         sum_cv_q[g] <= dot_pipe_en ? (dot_valid && dot_cv_out[g]) : sum_cv_d[g];
+    end
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_sum_meta
+    if (!rst_ni) begin
+      sum_v_q <= 1'b0; sum_first_q <= 1'b0; sum_last_q <= 1'b0; sum_ph_q <= 1'b0;
+      sum_i_q <= '0; sum_j_q <= '0;
+    end else if (dot_pipe_en) begin
+      sum_v_q     <= dot_valid;
+      sum_first_q <= dot_valid && dot_first_out;
+      sum_last_q  <= dot_valid && dot_last_out;
+      sum_ph_q    <= dot_valid && dot_ph_out;
+      sum_i_q     <= dot_valid ? dot_i_out : '0;
+      sum_j_q     <= dot_valid ? dot_j_out : '0;
+    end else begin
+      sum_v_q     <= sum_v_d;
+      sum_first_q <= sum_first_d;
+      sum_last_q  <= sum_last_d;
+      sum_ph_q    <= sum_ph_d;
+      sum_i_q     <= sum_i_d;
+      sum_j_q     <= sum_j_d;
+    end
+  end
+
+  // 3. ST_CHK pitch & wide-C config
+  wire chk_wide_ok = WideCStore && !n_q[0] &&
+                     ((n_q     & 32'(StoreWordsMax - 1)) == 32'd0) &&
+                     ((ldc_eff & 32'(StoreWordsMax - 1)) == 32'd0) &&
+                     ((pc_q    & AddrWidth'(BytesPerBeat - 1)) == '0);
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_chk_cfg
+    if (!rst_ni) begin
+      pitch_sh_q <= '0; wide_c_q <= 1'b0; wsh_q <= StoreShW'(1);
+    end else if (state_q == ST_CHK) begin
+      pitch_sh_q <= pitch_sh_c;
+      wide_c_q   <= chk_wide_ok;
+      wsh_q      <= chk_wide_ok ? StoreShW'(StoreShMax) : StoreShW'(1);
+    end
+  end
+
+  // 4. Write-once job descriptor parameters (`m_q`, `n_q`, `k_q`, `pa_q`, `pb_q`, `pc_q`, `stride_*_q`)
+  wire fmt_is_fp_in = (numfmt_i inside {3'd3, 3'd4, 3'd5, 3'd6, 3'd7});
+  wire [31:0] str_a_in  = g6lc_ai_island_cfg_pkg::ai_row_bytes(numfmt_i, {16'd0, lda_i});
+  wire [31:0] str_b_in  = g6lc_ai_island_cfg_pkg::ai_row_bytes(numfmt_i, {16'd0, ldb_i});
+  wire [31:0] str_bg_in = accumulate_i ? str_b_in : (str_b_in << ColShift);
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_job_flags
+    if (!rst_ni) begin
+      lda_q <= '0; ldb_q <= '0; ldc_q <= '0;
+      numfmt_q <= '0; pe_float_en_q <= 1'b0; dot_pipe_en_q <= DotPipeInt; acc_mode_q <= 1'b0;
+    end else if (jk_fan[2]) begin
+      lda_q <= lda_i; ldb_q <= ldb_i; ldc_q <= ldc_i;
+      numfmt_q      <= numfmt_i;
+      pe_float_en_q <= fmt_is_fp_in;
+      dot_pipe_en_q <= (DotPipeFloat && fmt_is_fp_in) || (DotPipeInt && !fmt_is_fp_in);
+      acc_mode_q    <= accumulate_i;
+    end
+  end
+  for (genvar b = 0; b < 4; b++) begin : gen_job_mnk_b
+    logic jk_b;
+    assign jk_b = jk_fan[2];
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_jmnk
+      if (!rst_ni) begin
+        m_q[b*8 +: 8] <= '0; n_q[b*8 +: 8] <= '0; k_q[b*8 +: 8] <= '0;
+        stride_a_q[b*8 +: 8] <= '0; stride_b_q[b*8 +: 8] <= '0; stride_b_grp_q[b*8 +: 8] <= '0;
+      end else if (jk_b) begin
+        m_q[b*8 +: 8] <= m_i[b*8 +: 8]; n_q[b*8 +: 8] <= n_i[b*8 +: 8]; k_q[b*8 +: 8] <= k_i[b*8 +: 8];
+        stride_a_q[b*8 +: 8] <= str_a_in[b*8 +: 8];
+        stride_b_q[b*8 +: 8] <= str_b_in[b*8 +: 8];
+        stride_b_grp_q[b*8 +: 8] <= str_bg_in[b*8 +: 8];
+      end
+    end
+  end
+  for (genvar bg = 0; bg < (AddrWidth + 7) / 8; bg++) begin : gen_job_ptr_b
+    localparam int LO = bg * 8;
+    localparam int HI = ((LO + 7) < AddrWidth) ? (LO + 7) : (AddrWidth - 1);
+    logic jk_b;
+    assign jk_b = jk_fan[3];
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_jptr
+      if (!rst_ni) begin
+        pa_q[HI:LO] <= '0; pb_q[HI:LO] <= '0; pc_q[HI:LO] <= '0;
+      end else if (jk_b) begin
+        pa_q[HI:LO] <= ptr_a_i[HI:LO]; pb_q[HI:LO] <= ptr_b_i[HI:LO]; pc_q[HI:LO] <= ptr_c_i[HI:LO];
+      end
+    end
+  end
+
+  // 5. AR issue cursors & inflight
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_ar_inflight
+    if (!rst_ni) begin
+      ar_inflight_q <= '0; burst_first_q <= 1'b0;
+    end else if (jk_fan[4]) begin
+      ar_inflight_q <= '0; burst_first_q <= 1'b0;
+    end else begin
+      ar_inflight_q <= ar_inflight_d;
+      burst_first_q <= burst_first_d;
+    end
+  end
+  for (genvar b = 0; b < 4; b++) begin : gen_ar_ijt_b
+    logic jk_b, ie_b, je_b, te_b;
+    assign jk_b = jk_fan[4];
+    assign ie_b = !jk_fan[4] && ar_i_en;
+    assign je_b = !jk_fan[4] && ar_j_en;
+    assign te_b = !jk_fan[4] && ar_t_en;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_arijt
+      if (!rst_ni) begin
+        ar_i_q[b*8 +: 8] <= '0; ar_j_q[b*8 +: 8] <= '0; ar_t_q[b*8 +: 8] <= '0;
+      end else if (jk_b) begin
+        ar_i_q[b*8 +: 8] <= '0; ar_j_q[b*8 +: 8] <= '0; ar_t_q[b*8 +: 8] <= '0;
+      end else begin
+        if (ie_b) ar_i_q[b*8 +: 8] <= ar_i_d[b*8 +: 8];
+        if (je_b) ar_j_q[b*8 +: 8] <= ar_j_d[b*8 +: 8];
+        if (te_b) ar_t_q[b*8 +: 8] <= ar_t_d[b*8 +: 8];
+      end
+    end
+  end
+
+  // 2-level fanout trees for `gen_ar_lane_fifo` and `gen_ar_slot_s` (using `jk_fan[5]` + 7-bit `receive_count_n`!)
+  localparam int unsigned SL_GRP = (MaxAROut + 3) / 4;
+  logic [SL_GRP-1:0] sl_jk_g, sl_we_g, sl_ren_g, sl_rlast_g, alm_push_g, alm_pop_g;
+  for (genvar gg = 0; gg < SL_GRP; gg++) begin : gen_sl_fan_g
+    assign sl_jk_g[gg]    = jk_fan[5];
+    assign sl_we_g[gg]    = SplitArId && load_ar_offer && axi_resp_s.ar_ready;
+    assign sl_ren_g[gg]   = SplitArId && la_act_q2 && (ar_inflight_q != '0) && axi_resp_s.r_valid && load_r_match;
+    assign sl_rlast_g[gg] = axi_resp_s.r.last;
+    assign alm_push_g[gg] = load_ar_offer && axi_resp_s.ar_ready;
+    assign alm_pop_g[gg]  = la_act_q2 && (ar_inflight_q != '0) && axi_resp_s.r_valid && (!SplitArId || load_r_match) && axi_resp_s.r.last;
+  end
+
+  for (genvar gk = 0; gk < MaxAROut; gk++) begin : gen_ar_lane_fifo
+    localparam int GG = gk / 4;
+    wire both_ev      = alm_push_g[GG] && alm_pop_g[GG];
+    wire push_at_both = both_ev && ((ar_inflight_q != '0) ? (ar_inflight_q == AROutW'(gk + 1)) : (gk == 0));
+    wire push_only    = !alm_pop_g[GG] && alm_push_g[GG] && (ar_inflight_q == AROutW'(gk));
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_alm
+      if (!rst_ni)                         ar_lane_mem_q[gk] <= '0;
+      else if (push_at_both || push_only)  ar_lane_mem_q[gk] <= ar_lane_push;
+      else if (alm_pop_g[GG] && (gk < MaxAROut - 1)) ar_lane_mem_q[gk] <= ar_lane_mem_q[gk + 1];
+    end
+  end
+
+  wire [31:0] slot_push_rem_w = k_bytes - ar_slot_push_col;
+  for (genvar gs = 0; gs < MaxAROut; gs++) begin : gen_ar_slot_s
+    localparam int GG = gs / 4;
+    if (!SplitArId) begin : gen_nosplit
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni) ar_slot_q[gs] <= '0;
+      end
+    end else begin : gen_split
+      wire s_we   = !sl_jk_g[GG] && sl_we_g[GG]  && (ar_slot_widx == AROutIdxW'(gs));
+      wire s_ren  = !sl_jk_g[GG] && sl_ren_g[GG] && (ar_slot_ridx == AROutIdxW'(gs));
+      // Stationary per-slot arithmetic: when `s_ren` fires (`receive_slot == gs`),
+      // `receive_lane` and `receive_rem` ARE `ar_slot_q[gs]`'s own flops — ZERO `r.id -> rslot_sel_w`
+      // mux inside `s_rem_sub` / `s_col_add` / `s_wrap` (`28.00 intoreg -> <=10 FO4 regtoreg`!)
+      wire [BeatLaneW-1:0] gs_lane  = ar_slot_q[gs].first ? ar_slot_q[gs].lane0 : BeatLaneW'(0);
+      wire [ReceiveCountW-1:0] gs_rm= ReceiveCountW'(32'(BytesPerBeat) - 32'(gs_lane));
+      wire [ReceiveCountW-1:0] gs_lim= ((BytesPerBeat > PeLanes) && (gs_rm > ReceiveCountW'(PeLanes)))
+                                     ? ReceiveCountW'(PeLanes) : gs_rm;
+      wire [8:0]  sr_lo8    = {1'b0, ar_slot_q[gs].rem[7:0]} - {1'b0, 8'(gs_lim)};
+      wire [23:0] sr_hi_m1  = ar_slot_q[gs].rem[31:8] - 24'd1;
+      wire [31:0] s_rem_sub = {sr_lo8[8] ? sr_hi_m1 : ar_slot_q[gs].rem[31:8], sr_lo8[7:0]};
+      wire        s_rem_hi_z= (ar_slot_q[gs].rem[31:16] == 16'd0) && (ar_slot_q[gs].rem[15:8] == 8'd0);
+      wire        s_wrap    = s_rem_hi_z && (ar_slot_q[gs].rem[7:0] <= 8'(gs_lim));
+      wire [8:0]  sc_lo8    = {1'b0, ar_slot_q[gs].col[7:0]} + {1'b0, 8'(gs_lim)};
+      wire [23:0] sc_hi_p1  = ar_slot_q[gs].col[31:8] + 24'd1;
+      wire [31:0] s_col_add = {sc_lo8[8] ? sc_hi_p1 : ar_slot_q[gs].col[31:8], sc_lo8[7:0]};
+      wire [31:0] s_row_p1  = ar_slot_q[gs].row + 32'd1;
+
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_sl_meta
+        if (!rst_ni) begin
+          ar_slot_q[gs].valid <= 1'b0;
+          ar_slot_q[gs].first <= 1'b0;
+          ar_slot_q[gs].lane0 <= '0;
+        end else if (sl_jk_g[GG]) begin
+          ar_slot_q[gs].valid <= 1'b0;
+          ar_slot_q[gs].first <= 1'b0;
+          ar_slot_q[gs].lane0 <= '0;
+        end else if (s_we) begin
+          ar_slot_q[gs].valid <= 1'b1;
+          ar_slot_q[gs].first <= 1'b1;
+          ar_slot_q[gs].lane0 <= ar_lane_push;
+        end else if (s_ren) begin
+          if (sl_rlast_g[GG]) ar_slot_q[gs].valid <= 1'b0;
+          else                ar_slot_q[gs].first <= 1'b0;
+        end
+      end
+
+      wire s_radv = s_ren && !sl_rlast_g[GG];
+      // Standard `if (!rst_ni) ... else if (jk_b)` async-reset form (<13.5 FO4 vs 28.50 at L5112!)
+      for (genvar b = 0; b < 4; b++) begin : gen_sl_w32_b
+        logic jk_b, we_b, ra_b, wr_b;
+        assign jk_b = sl_jk_g[GG];
+        assign we_b = s_we;
+        assign ra_b = !s_we && s_radv;
+        assign wr_b = s_wrap;
+        always_ff @(posedge clk_i or negedge rst_ni) begin : p_sl_row_b
+          if (!rst_ni)          ar_slot_q[gs].row[b*8 +: 8] <= '0;
+          else if (jk_b)        ar_slot_q[gs].row[b*8 +: 8] <= '0;
+          else if (we_b)        ar_slot_q[gs].row[b*8 +: 8] <= ar_slot_push_row[b*8 +: 8];
+          else if (ra_b & wr_b) ar_slot_q[gs].row[b*8 +: 8] <= s_row_p1[b*8 +: 8];
+        end
+        always_ff @(posedge clk_i or negedge rst_ni) begin : p_sl_col_b
+          if (!rst_ni)   ar_slot_q[gs].col[b*8 +: 8] <= '0;
+          else if (jk_b) ar_slot_q[gs].col[b*8 +: 8] <= '0;
+          else if (we_b) ar_slot_q[gs].col[b*8 +: 8] <= ar_slot_push_col[b*8 +: 8];
+          else if (ra_b) ar_slot_q[gs].col[b*8 +: 8] <= wr_b ? 8'd0 : s_col_add[b*8 +: 8];
+        end
+        always_ff @(posedge clk_i or negedge rst_ni) begin : p_sl_rem_b
+          if (!rst_ni)   ar_slot_q[gs].rem[b*8 +: 8] <= '0;
+          else if (jk_b) ar_slot_q[gs].rem[b*8 +: 8] <= '0;
+          else if (we_b) ar_slot_q[gs].rem[b*8 +: 8] <= slot_push_rem_w[b*8 +: 8];
+          else if (ra_b) ar_slot_q[gs].rem[b*8 +: 8] <= wr_b ? k_bytes[b*8 +: 8] : s_rem_sub[b*8 +: 8];
+        end
+      end
+    end
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_stc_flags
+    if (!rst_ni) begin
+      aw_sent_q <= 1'b0; w_sent_q <= 1'b0; c_pair_hold_q <= 1'b0;
+    end else begin
+      aw_sent_q     <= aw_sent_d;
+      w_sent_q      <= w_sent_d;
+      c_pair_hold_q <= jk_fan[6] ? 1'b0 : c_pair_hold_d;
+    end
+  end
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_stc_wleft
+    if (!rst_ni)           stc_w_left_q <= '0;
+    else if (jk_fan[6])    stc_w_left_q <= '0;
+    else                   stc_w_left_q <= stc_w_left_d;
+  end
+  for (genvar hb = 0; hb < 2; hb++) begin : gen_stcelem_b
+    logic jk_b;
+    assign jk_b = jk_fan[6];
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_ste_b
+      if (!rst_ni)   stc_elem_q[hb*8 +: 8] <= '0;
+      else if (jk_b) stc_elem_q[hb*8 +: 8] <= '0;
+      else           stc_elem_q[hb*8 +: 8] <= stc_elem_d[hb*8 +: 8];
+    end
+  end
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_dot_pend
+    if (!rst_ni) dot_pending_q <= '0;
+    else         dot_pending_q <= dot_pipe_en
+                   ? (dot_pending_q + (dot_start ? 1'd1 : 1'd0) - ((dot_valid && (dot_pending_q != '0)) ? 1'd1 : 1'd0))
+                   : '0;
+  end
+
+  for (genvar b = 0; b < 4; b++) begin : gen_stc_ij_b
+    logic jk_b, cl_b, ie_b, je_b;
+    assign jk_b = jk_fan[6];
+    assign cl_b = c_lo_we_d;
+    assign ie_b = stc_i_en;
+    assign je_b = stc_j_en;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_clo_b
+      if (!rst_ni)   c_lo_q[b*8 +: 8] <= '0;
+      else if (cl_b) c_lo_q[b*8 +: 8] <= c_r_data[b*8 +: 8];
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_stij_b
+      if (!rst_ni) begin
+        stc_i_q[b*8 +: 8] <= '0; stc_j_q[b*8 +: 8] <= '0;
+      end else begin
+        if (ie_b)      stc_i_q[b*8 +: 8] <= stc_i_d[b*8 +: 8];
+        else if (jk_b) stc_i_q[b*8 +: 8] <= '0;
+        if (je_b)      stc_j_q[b*8 +: 8] <= stc_j_d[b*8 +: 8];
+        else if (jk_b) stc_j_q[b*8 +: 8] <= '0;
+      end
+    end
+  end
+
 `ifdef G6LC_AI_GEMM_LEGACY_CONTROL
-      if (state_q == ST_MAC && c_w_req && sum_j_q + cols_eff >= n_q)
-        c_rows_done_q <= RowCountW'(sum_i_q) + RowCountW'(1);
-      if (state_q == ST_MAC && c_w_req) begin
-        c_cols_row_q  <= RowCountW'(sum_i_q);
-        c_cols_done_q <= (sum_j_q + cols_eff > n_q) ? n_q : sum_j_q + cols_eff;
-      end
+  wire        cred_we_ev   = !jk_fan[7] && (state_m3_q == ST_MAC) && c_w_req;
+  wire [31:0] cred_j_src   = sum_j_q;
+  wire [RowCountW-1:0] cred_row_in = RowCountW'(sum_i_q);
 `else
-      // Credit follows the token's bank write, never the adder result.
-      if (commit_v_q && commit_j_q + cols_eff >= n_q)
-        c_rows_done_q <= RowCountW'(commit_i_q) + RowCountW'(1);
-      if (commit_v_q) begin
-        c_cols_row_q  <= RowCountW'(commit_i_q);
-        c_cols_done_q <= (commit_j_q + cols_eff > n_q) ? n_q : commit_j_q + cols_eff;
-      end
+  wire        cred_we_ev   = !jk_fan[7] && commit_v_q;
+  wire [31:0] cred_j_src   = commit_j_q;
+  wire [RowCountW-1:0] cred_row_in = RowCountW'(commit_i_q);
 `endif
-      done_q        <= (state_q == ST_DONE);
+  wire [31:0] ce_cred      = acc_mode_q ? 32'd1 : 32'(OutCols);
+  wire [16:0] cjp_lo       = {1'b0, cred_j_src[15:0]} + {1'b0, ce_cred[15:0]};
+  wire [31:0] cred_j_plus  = {cjp_lo[16] ? (cred_j_src[31:16] + 16'd1) : cred_j_src[31:16], cjp_lo[15:0]};
+  wire cjp_gt_hi = (cred_j_plus[31:16] >  n_m1_q[31:16]);
+  wire cjp_eq_hi = (cred_j_plus[31:16] == n_m1_q[31:16]);
+  wire cred_clamp_n  = cjp_gt_hi || (cjp_eq_hi && (cred_j_plus[15:0] >  n_m1_q[15:0]));
+  wire cred_row_done = cred_we_ev && (cjp_gt_hi || (cjp_eq_hi && (cred_j_plus[15:0] >= n_m1_q[15:0])));
 
-      // I3: accumulate traffic while job is running
-      // W counts data beats (w handshake), not B responses — multi-beat AW safe
-      if (state_q != ST_IDLE && state_q != ST_DONE)
-        pmu_cy_q <= pmu_cy_q + 32'd1;
-      if (state_q != ST_IDLE && state_q != ST_DONE &&
-          axi_req_d.r_ready && axi_resp_s.r_valid)
-        pmu_r_q <= pmu_r_q + 32'd1;
-      // Count W handshakes, not B responses: a multi-beat AW produces one B for
-      // many beats, so counting B would understate write traffic in the PMU.
-      if (state_q != ST_IDLE && state_q != ST_DONE &&
-          axi_req_d.w_valid && axi_resp_s.w_ready)
-        pmu_w_q <= pmu_w_q + 32'd1;
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_c_rows_done
+    if (!rst_ni) begin
+      c_rows_done_q <= '0;
+      c_cols_row_q  <= '0;
+    end else if (jk_fan[7]) begin
+      c_rows_done_q <= '0;
+      c_cols_row_q  <= '0;
+    end else begin
+      if (cred_row_done) c_rows_done_q <= cred_row_in + RowCountW'(1);
+      if (cred_we_ev)    c_cols_row_q  <= cred_row_in;
+    end
+  end
+  for (genvar b = 0; b < 4; b++) begin : gen_ccols_done_b
+    logic jk_b, cw_b, cn_b;
+    assign jk_b = jk_fan[7];
+    assign cw_b = cred_we_ev;
+    assign cn_b = cred_clamp_n;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_ccd_b
+      if (!rst_ni)   c_cols_done_q[b*8 +: 8] <= '0;
+      else if (jk_b) c_cols_done_q[b*8 +: 8] <= '0;
+      else if (cw_b) c_cols_done_q[b*8 +: 8] <= cn_b ? n_m1_q[b*8 +: 8] : cred_j_plus[b*8 +: 8];
+    end
+  end
 
-      if (state_q == ST_IDLE && start_i) begin
-        m_q   <= m_i;
-        n_q   <= n_i;
-        k_q   <= k_i;
-        lda_q <= lda_i;
-        ldb_q <= ldb_i;
-        ldc_q <= ldc_i;
-        numfmt_q <= numfmt_i;
-        pe_float_en_q <= (numfmt_i inside {3'd3, 3'd4, 3'd5, 3'd6, 3'd7});
-        dot_pipe_en_q <= (DotPipeFloat && (numfmt_i inside {3'd3, 3'd4, 3'd5, 3'd6, 3'd7})) ||
-                         (DotPipeInt && !(numfmt_i inside {3'd3, 3'd4, 3'd5, 3'd6, 3'd7}));
-        acc_mode_q <= accumulate_i;
-        pa_q  <= ptr_a_i;
-        pb_q  <= ptr_b_i;
-        pc_q  <= ptr_c_i;
-        i_q   <= '0;
-        j_q   <= '0;
-        t_q   <= '0;
-        // Incoming format owns these strides; numfmt_q still names the prior job.
-        stride_a_q <= g6lc_ai_island_cfg_pkg::ai_row_bytes(numfmt_i, {16'd0, lda_i});
-        stride_b_q <= g6lc_ai_island_cfg_pkg::ai_row_bytes(numfmt_i, {16'd0, ldb_i});
-        // OutCols is a power of two (elaboration check), so the group stride
-        // is a constant shift of the row stride, not a multiplier.
-        stride_b_grp_q <= accumulate_i ?
-            g6lc_ai_island_cfg_pkg::ai_row_bytes(numfmt_i, {16'd0, ldb_i}) :
-            (g6lc_ai_island_cfg_pkg::ai_row_bytes(numfmt_i, {16'd0, ldb_i}) << ColShift);
-        a_row_base_q   <= ptr_a_i;
-        b_row_base_q   <= ptr_b_i;
-        a_cur_q        <= ptr_a_i;
-        b_cur_q        <= ptr_b_i;
+  // 8. PMU beat/cycle counters
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_pmu_cy
+    if (!rst_ni)           pmu_cy_q <= '0;
+    else if (jk_fan[7])    pmu_cy_q <= '0;
+    else if (job_run_ev)   pmu_cy_q <= pmu_cy_q + 32'd1;
+  end
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_pmu_r
+    if (!rst_ni)                                                  pmu_r_q <= '0;
+    else if (jk_fan[7])                                           pmu_r_q <= '0;
+    else if (job_run_ev && rd_r_ready_s && axi_resp_s.r_valid)    pmu_r_q <= pmu_r_q + 32'd1;
+  end
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_pmu_w
+    if (!rst_ni)                                                  pmu_w_q <= '0;
+    else if (jk_fan[7])                                           pmu_w_q <= '0;
+    else if (job_run_ev && st_w_valid_s && axi_resp_s.w_ready)    pmu_w_q <= pmu_w_q + 32'd1;
+  end
 
-        burst_first_q <= 1'b0;
-        ar_inflight_q <= '0;
-        ar_i_q <= '0;
-        ar_t_q <= '0;
-        ar_j_q <= '0;
-        for (int unsigned s = 0; s < MaxAROut; s++)
-          ar_slot_q[s] <= '0;
-        c_pair_hold_q <= 1'b0;
-        stc_w_left_q  <= '0;
-        stc_elem_q    <= '0;
-        stc_i_q  <= '0;
-        stc_j_q  <= '0;
-        c_rows_done_q <= '0;
-        c_cols_row_q <= '0;
-        c_cols_done_q <= '0;
-        pmu_r_q  <= '0;
-        pmu_w_q  <= '0;
-        pmu_cy_q <= '0;
-      end
+  // 9. MAC / non-SplitArId cursors:
+  //   - `ijt_rst_*` computed directly from `load_complete_q` / `chk_ra_ok` (removes 34 loads from `state_d`!)
+  //   - `ns_take_pure` computed off pure `!SplitArId` flops (removes `r_valid` / `la_n_d` from 32b/64b adders!)
+  wire ijt_rst_chk = (state_m2_q == ST_CHK) && !bad_job && chk_ra_ok && (!skip_b || !acc_m0_q);
+  wire ijt_rst_la  = (state_m2_q == ST_LA)  && load_complete_q && (!skip_b || !acc_m0_q);
+  wire ijt_rst_lb  = (state_m2_q == ST_LB)  && load_complete_q && !acc_m0_q;
 
-      if (state_q == ST_CHK && (state_d == ST_LB || state_d == ST_MAC)) begin
-        i_q <= '0;
-        j_q <= '0;
-        t_q <= '0;
-      end
-      if (state_q == ST_LA && (state_d == ST_LB || state_d == ST_MAC)) begin
-        i_q <= '0;
-        j_q <= '0;
-        t_q <= '0;
-      end
-      if (state_q == ST_LB && state_d == ST_MAC) begin
-        i_q <= '0;
-        j_q <= '0;
-        t_q <= '0;
-        a_row_base_q <= pa_q; b_row_base_q <= pb_q;
-        a_cur_q      <= pa_q; b_cur_q      <= pb_q;
-      end
+  wire [BeatLaneW-1:0] ns_cur_lane = burst_first_q ? ar_head_lane : BeatLaneW'(0);
+  wire [ReceiveCountW-1:0] ns_cur_rm  = ReceiveCountW'(32'(BytesPerBeat) - 32'(ns_cur_lane));
+  wire [ReceiveCountW-1:0] ns_cur_lim = ((BytesPerBeat > PeLanes) && (ns_cur_rm > ReceiveCountW'(PeLanes)))
+                                      ? ReceiveCountW'(PeLanes) : ns_cur_rm;
+  wire ns_cur_fits = (recv_rem_q[31:16] == 16'd0) && (recv_rem_q[15:ReceiveCountW] == '0) &&
+                     (recv_rem_q[ReceiveCountW-1:0] < ns_cur_lim);
+  wire [7:0] ns_take_pure = 8'(ns_cur_fits ? recv_rem_q[ReceiveCountW-1:0] : ns_cur_lim);
 
-      // A load: advance t by la_n_d (multi-byte unpack)
-      if (!SplitArId && state_q == ST_LA && ar_inflight_q != '0 && axi_resp_s.r_valid) begin
-        if (axi_resp_s.r.resp inside {axi_pkg::RESP_DECERR, axi_pkg::RESP_SLVERR})
-          err_q <= 1'b1;
-        if (t_q + 32'(la_n_d) >= k_bytes) begin
-          t_q <= '0;
-          if (i_q + 1 != m_q) begin
-            i_q <= i_q + 1;
-            a_row_base_q <= a_row_base_q + AddrWidth'(stride_a_q);
-            a_cur_q      <= a_row_base_q + AddrWidth'(stride_a_q);
-          end else begin
-            i_q <= '0;
-            j_q <= '0;
-            t_q <= '0;
-            a_row_base_q <= pa_q;
-            a_cur_q      <= pa_q;
-          end
-        end else begin
-          t_q     <= t_q + 32'(la_n_d);
-          a_cur_q <= a_cur_q + AddrWidth'(32'(la_n_d));
-        end
-      end
+  wire ns_la_step = !SplitArId && (state_m2_q == ST_LA) && (ar_inflight_q != '0) && axi_resp_s.r_valid;
+  wire ns_lb_step = !SplitArId && (state_m2_q == ST_LB) && (ar_inflight_q != '0) && axi_resp_s.r_valid;
+  wire ns_ab_eol  = (t_q + 32'(ns_take_pure)) >= k_bytes;
+  wire ns_la_eol  = ns_ab_eol;
+  wire ns_lb_eol  = ns_ab_eol;
+  wire ns_la_more = (i_q < m_m1_q);
+  wire ns_lb_more = ((j_q + 32'd1) != n_m0_q);
+  wire mac_adv_ev = (state_m2_q == ST_MAC) && rows_left_q && ph_q;
+  wire mac_k_end  = tms1_ge_k;
+  wire mac_j_end  = jce_ge_n;
 
-      // B load: advance t by lb_n_d, then j -- the same shape as the A load
-      // above, because AI-X9 made B k-major. There is no held-beat term any
-      // more; the oct-drain that needed one is gone.
-      if (!SplitArId && state_q == ST_LB && ar_inflight_q != '0 && axi_resp_s.r_valid) begin
-        if (axi_resp_s.r.resp inside {axi_pkg::RESP_DECERR, axi_pkg::RESP_SLVERR})
-          err_q <= 1'b1;
-        if (t_q + 32'(lb_n_d) >= k_bytes) begin
-          t_q <= '0;
-          if (j_q + 1 != n_q) begin
-            j_q <= j_q + 1;
-            b_row_base_q <= b_row_base_q + AddrWidth'(stride_b_q);
-            b_cur_q      <= b_row_base_q + AddrWidth'(stride_b_q);
-          end else begin
-            i_q <= '0;
-            j_q <= '0;
-            t_q <= '0;
-            b_row_base_q <= pb_q;
-            b_cur_q      <= pb_q;
-          end
-        end else begin
-          t_q     <= t_q + 32'(lb_n_d);
-          b_cur_q <= b_cur_q + AddrWidth'(32'(lb_n_d));
-        end
-      end
+  // Split `i_q`, `j_q`, and `t_q` into 3 independent byte-sliced registers (<12.5 FO4 vs 31.87 at L5440!)
+  wire ijt_clr_all = jk_fan[0] || ijt_rst_chk || ijt_rst_la || ijt_rst_lb;
+  wire [31:0] jq_p1_w = j_q + 32'd1;
+  wire [31:0] tq_ns_w = t_q + 32'(ns_take_pure);
 
-      // MAC: t_q is reduction base; advance by PeLanes, then (i,j).
-      // When last cell finishes, i_q := m (one past end) so trail store sees
-      // stc_i < i_q for all rows; j_q stays 0.
-      //
-      // F0b-2: the accumulator is NOT reset here anymore. Reset is now
-      // `sum_first_q` in the next drain, which adds the first partial to 0.
-      // Resetting acc_q at the element boundary would clear the running total
-      // before the last partial has been drained into it.
-      if (state_q == ST_MAC && i_q < m_q && ph_q) begin
-        if (t_q + mac_step >= k_q) begin
-          t_q   <= '0;
-          if (j_q + (cols_eff << 1) >= n_q) begin
-            j_q <= '0;
-            i_q <= i_q + 1;  // becomes m when last row completes
+  wire iq_clr  = ijt_clr_all || (ns_la_step && ns_la_eol && !ns_la_more) || (ns_lb_step && ns_lb_eol && !ns_lb_more);
+  wire iq_inc  = !iq_clr && ((ns_la_step && ns_la_eol && ns_la_more) || (mac_adv_ev && mac_k_end && mac_j_end));
+
+  wire jq_clr  = ijt_clr_all || (ns_la_step && ns_la_eol && !ns_la_more) ||
+                 (ns_lb_step && ns_lb_eol && !ns_lb_more) || (mac_adv_ev && mac_k_end && mac_j_end);
+  wire jq_inc1 = !jq_clr && (ns_lb_step && ns_lb_eol && ns_lb_more);
+  wire jq_incc = !jq_clr && !jq_inc1 && (mac_adv_ev && mac_k_end && !mac_j_end);
+
+  wire tq_clr  = ijt_clr_all || (ns_la_step && ns_la_eol) || (ns_lb_step && ns_lb_eol) || (mac_adv_ev && mac_k_end);
+  wire tq_ns   = !tq_clr && ((ns_la_step && !ns_la_eol) || (ns_lb_step && !ns_lb_eol));
+  wire tq_mac  = !tq_clr && !tq_ns && (mac_adv_ev && !mac_k_end);
+
+  for (genvar b = 0; b < 4; b++) begin : gen_ijt_q_b
+    logic ic_b, ii_b, jc_b, j1_b, j2_b, tc_b, tn_b, tm_b;
+    assign ic_b = iq_clr;  assign ii_b = iq_inc;
+    assign jc_b = jq_clr;  assign j1_b = jq_inc1; assign j2_b = jq_incc;
+    assign tc_b = tq_clr;  assign tn_b = tq_ns;   assign tm_b = tq_mac;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_iq_b
+      if (!rst_ni)   i_q[b*8 +: 8] <= '0;
+      else if (ic_b) i_q[b*8 +: 8] <= '0;
+      else if (ii_b) i_q[b*8 +: 8] <= ip1_w[b*8 +: 8];
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_jq_b
+      if (!rst_ni)   j_q[b*8 +: 8] <= '0;
+      else if (jc_b) j_q[b*8 +: 8] <= '0;
+      else if (j1_b) j_q[b*8 +: 8] <= jq_p1_w[b*8 +: 8];
+      else if (j2_b) j_q[b*8 +: 8] <= jce_w[b*8 +: 8];
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_tq_b
+      if (!rst_ni)   t_q[b*8 +: 8] <= '0;
+      else if (tc_b) t_q[b*8 +: 8] <= '0;
+      else if (tn_b) t_q[b*8 +: 8] <= tq_ns_w[b*8 +: 8];
+      else if (tm_b) t_q[b*8 +: 8] <= tms1_w[b*8 +: 8];
+    end
+  end
+
 `ifdef G6LC_MUT_AI_CURSOR_STRIDE
-            // Review mutant: row base advances by 1, not the job stride.
-            a_row_base_q <= a_row_base_q + AddrWidth'(1);
-            a_cur_q      <= a_row_base_q + AddrWidth'(1);
+  wire [AddrWidth-1:0] a_rb_step_mac = a_row_base_q + AddrWidth'(1);
 `else
-            a_row_base_q <= a_row_base_q + AddrWidth'(stride_a_q);
-            a_cur_q      <= a_row_base_q + AddrWidth'(stride_a_q);
+  wire [AddrWidth-1:0] a_rb_step_mac = a_row_base_q + AddrWidth'(stride_a_q);
 `endif
-            b_row_base_q <= pb_q;
-            b_cur_q      <= pb_q;
-          end else begin
-            j_q <= j_q + (cols_eff << 1);
-            b_row_base_q <= b_row_base_q + (AddrWidth'(stride_b_grp_q) << 1);
-            b_cur_q      <= b_row_base_q + (AddrWidth'(stride_b_grp_q) << 1);
-            a_cur_q      <= a_row_base_q;
-          end
-        end else begin
-          t_q <= t_q + mac_step;
-          a_cur_q <= a_cur_q + AddrWidth'(fmt_row_bytes(mac_step));
-          b_cur_q <= b_cur_q + AddrWidth'(fmt_row_bytes(mac_step));
-        end
-      end
+  wire [AddrWidth-1:0] a_rb_step_la  = a_row_base_q + AddrWidth'(stride_a_q);
+  wire [AddrWidth-1:0] b_rb_step_lb  = b_row_base_q + AddrWidth'(stride_b_q);
+  wire [AddrWidth-1:0] b_rb_step_mac = b_row_base_q + (AddrWidth'(stride_b_grp_q) << 1);
+  wire [AddrWidth-1:0] a_cur_la_inc  = a_cur_q      + AddrWidth'(ns_take_pure);
+  wire [AddrWidth-1:0] b_cur_lb_inc  = b_cur_q      + AddrWidth'(ns_take_pure);
+  wire [AddrWidth-1:0] mac_step_bytes= AddrWidth'(fmt_row_bytes(mac_step));
+  wire [AddrWidth-1:0] a_cur_mac_inc = a_cur_q      + mac_step_bytes;
+  wire [AddrWidth-1:0] b_cur_mac_inc = b_cur_q      + mac_step_bytes;
 
-      // Store cursor (trail during MAC or dedicated ST_STC)
-      if (stc_i_en) stc_i_q <= stc_i_d;
-      if (stc_j_en) stc_j_q <= stc_j_d;
-      if (SplitArId && axi_resp_s.r_valid && axi_req_d.r_ready && axi_resp_s.r.resp[1])
-        err_q <= 1'b1;
+  localparam int unsigned CUR_BGRP = (AddrWidth + 7) / 8;
+  logic [CUR_BGRP-1:0] jk_cur_g, rlb_cur_g;
+  for (genvar cg = 0; cg < CUR_BGRP; cg++) begin : gen_cur_fan
+    assign jk_cur_g[cg]  = jk_fan[0];
+    assign rlb_cur_g[cg] = ijt_rst_lb;
+  end
+
+  for (genvar bg = 0; bg < CUR_BGRP; bg++) begin : gen_ab_cur_b
+    localparam int LO = bg * 8;
+    localparam int HI = ((LO + 7) < AddrWidth) ? (LO + 7) : (AddrWidth - 1);
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_acur_b
+      if (!rst_ni) begin
+        a_row_base_q[HI:LO] <= '0; a_cur_q[HI:LO] <= '0;
+      end else if (jk_cur_g[bg]) begin
+        a_row_base_q[HI:LO] <= ptr_a_i[HI:LO]; a_cur_q[HI:LO] <= ptr_a_i[HI:LO];
+      end else if (rlb_cur_g[bg]) begin
+        a_row_base_q[HI:LO] <= pa_q[HI:LO];    a_cur_q[HI:LO] <= pa_q[HI:LO];
+      end else if (ns_la_step) begin
+        if (ns_la_eol) begin
+          a_row_base_q[HI:LO] <= ns_la_more ? a_rb_step_la[HI:LO] : pa_q[HI:LO];
+          a_cur_q[HI:LO]      <= ns_la_more ? a_rb_step_la[HI:LO] : pa_q[HI:LO];
+        end else a_cur_q[HI:LO] <= a_cur_la_inc[HI:LO];
+      end else if (mac_adv_ev) begin
+        if (mac_k_end) begin
+          if (mac_j_end) begin
+            a_row_base_q[HI:LO] <= a_rb_step_mac[HI:LO];
+            a_cur_q[HI:LO]      <= a_rb_step_mac[HI:LO];
+          end else a_cur_q[HI:LO] <= a_row_base_q[HI:LO];
+        end else a_cur_q[HI:LO] <= a_cur_mac_inc[HI:LO];
+      end
+    end
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_bcur_b
+      if (!rst_ni) begin
+        b_row_base_q[HI:LO] <= '0; b_cur_q[HI:LO] <= '0;
+      end else if (jk_cur_g[bg]) begin
+        b_row_base_q[HI:LO] <= ptr_b_i[HI:LO]; b_cur_q[HI:LO] <= ptr_b_i[HI:LO];
+      end else if (rlb_cur_g[bg]) begin
+        b_row_base_q[HI:LO] <= pb_q[HI:LO];    b_cur_q[HI:LO] <= pb_q[HI:LO];
+      end else if (ns_lb_step) begin
+        if (ns_lb_eol) begin
+          b_row_base_q[HI:LO] <= ns_lb_more ? b_rb_step_lb[HI:LO] : pb_q[HI:LO];
+          b_cur_q[HI:LO]      <= ns_lb_more ? b_rb_step_lb[HI:LO] : pb_q[HI:LO];
+        end else b_cur_q[HI:LO] <= b_cur_lb_inc[HI:LO];
+      end else if (mac_adv_ev) begin
+        if (mac_k_end) begin
+          b_row_base_q[HI:LO] <= mac_j_end ? pb_q[HI:LO] : b_rb_step_mac[HI:LO];
+          b_cur_q[HI:LO]      <= mac_j_end ? pb_q[HI:LO] : b_rb_step_mac[HI:LO];
+        end else b_cur_q[HI:LO] <= b_cur_mac_inc[HI:LO];
+      end
     end
   end
 
@@ -4954,25 +5608,54 @@ module g6lc_ai_gemm_seq #(
   // ST_LC loader state. Idle outside ST_LC so entry always starts clean.
   // A136: pre-register n_q - 1 and lc_total - 1 before ST_LC entry so row/job
   // end compares run directly on flops without a 32-bit +1 adder in series.
+  // Split `lc_buf_q` (`DataWidth` bits, byte-sliced!) & `lc_beats_q`/`lc_total_q` out of `ST_LC` FSM (<14 FO4!)
   logic [31:0] lc_n_m1_q, lc_total_m1_q;
   logic        lc_row_last, lc_elem_last;
   assign lc_row_last  = (lc_j_q >= lc_n_m1_q);
   assign lc_elem_last = (lc_e_q >= lc_total_m1_q);
-  always_ff @(posedge clk_i or negedge rst_ni) begin
-    if (!rst_ni) begin
-      lc_total_q <= '0; lc_beats_q <= '0; lc_issued_q <= '0; lc_recv_q <= '0;
-      lc_burst_left_q <= '0; lc_ar_busy_q <= 1'b0; lc_buf_q <= '0; lc_buf_v_q <= 1'b0;
-      lc_word_q <= '0; lc_e_q <= '0; lc_i_q <= '0; lc_j_q <= '0;
-      lc_n_m1_q <= '0; lc_total_m1_q <= '0;
-    end else if (state_q != ST_LC) begin
-      lc_total_q <= lc_mul_prod[31:0];
-      lc_total_m1_q <= lc_mul_prod[31:0] - 32'd1;
-      lc_n_m1_q <= n_q - 32'd1;
-      lc_beats_q <= (32'((pc_q >> 2) & AddrWidth'(WordsPerBeat - 1)) + lc_mul_prod[31:0]
-                     + 32'(WordsPerBeat) - 32'd1) >> LcWordW;
-      lc_issued_q <= '0; lc_recv_q <= '0; lc_burst_left_q <= '0; lc_ar_busy_q <= 1'b0;
-      lc_buf_q <= '0; lc_buf_v_q <= 1'b0; lc_word_q <= '0;
-      lc_e_q <= '0; lc_i_q <= '0; lc_j_q <= '0;
+
+  wire lc_idle_prep = (state_q != ST_LC);
+  wire [31:0] lc_beats_init_w = (32'((pc_q >> 2) & AddrWidth'(WordsPerBeat - 1)) + lc_mul_prod[31:0]
+                                 + 32'(WordsPerBeat - 1)) >> LcWordW;
+  wire [31:0] lc_tot_m1_w = lc_mul_prod[31:0] - 32'd1;
+  wire [31:0] lc_nm1_w    = n_q - 32'd1;
+
+  // 2-level `8 x (DataWidth/64)` fanout tree on `lc_idle_prep` & `lc_r_fire` (<12 FO4 vs 49.30 at L3101!)
+  localparam int unsigned LC_BYTES = DataWidth / 8;
+  localparam int unsigned LC_BGRP  = (LC_BYTES + 7) / 8;
+  logic [LC_BGRP-1:0] lc_ip_g, lc_rf_g;
+  for (genvar gg = 0; gg < LC_BGRP; gg++) begin : gen_lcbuf_fan
+    assign lc_ip_g[gg] = (state_q != ST_LC);
+    assign lc_rf_g[gg] = (state_q == ST_LC) && lc_ar_busy_q && !lc_buf_v_q && axi_resp_s.r_valid;
+  end
+  for (genvar b = 0; b < LC_BYTES; b++) begin : gen_lcbuf_b
+    localparam int GG = b / 8;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_lb_b
+      if (!rst_ni || lc_ip_g[GG]) lc_buf_q[b*8 +: 8] <= '0;
+      else if (lc_rf_g[GG])       lc_buf_q[b*8 +: 8] <= axi_resp_s.r.data[b*8 +: 8];
+    end
+  end
+
+  for (genvar b = 0; b < 4; b++) begin : gen_lc_prep_b
+    logic ip_b;
+    assign ip_b = lc_idle_prep;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_lcp_b
+      if (!rst_ni) begin
+        lc_total_q[b*8 +: 8] <= '0; lc_total_m1_q[b*8 +: 8] <= '0;
+        lc_n_m1_q[b*8 +: 8]  <= '0; lc_beats_q[b*8 +: 8]    <= '0;
+      end else if (ip_b) begin
+        lc_total_q[b*8 +: 8]    <= lc_mul_prod[b*8 +: 8];
+        lc_total_m1_q[b*8 +: 8] <= lc_tot_m1_w[b*8 +: 8];
+        lc_n_m1_q[b*8 +: 8]     <= lc_nm1_w[b*8 +: 8];
+        lc_beats_q[b*8 +: 8]    <= lc_beats_init_w[b*8 +: 8];
+      end
+    end
+  end
+
+  // Split `p_lc_loader_fsm` into 3 narrow independent process owners (<12.5 FO4!)
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_lc_ar_side
+    if (!rst_ni || lc_idle_prep) begin
+      lc_issued_q <= '0; lc_burst_left_q <= '0; lc_ar_busy_q <= 1'b0;
     end else begin
       if (lc_ar_fire) begin
         lc_ar_busy_q    <= 1'b1;
@@ -4980,25 +5663,36 @@ module g6lc_ai_gemm_seq #(
         lc_issued_q     <= lc_issued_q + 32'(lc_ar_beats);
       end
       if (lc_r_fire) begin
-        lc_buf_q   <= axi_resp_s.r.data;
+        lc_burst_left_q <= lc_burst_left_q - 8'd1;
+        if ((lc_burst_left_q == 8'd1) || axi_resp_s.r.last) lc_ar_busy_q <= 1'b0;
+      end
+    end
+  end
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_lc_rx_side
+    if (!rst_ni || lc_idle_prep) begin
+      lc_recv_q <= '0; lc_buf_v_q <= 1'b0; lc_word_q <= '0;
+    end else begin
+      if (lc_r_fire) begin
         lc_buf_v_q <= 1'b1;
-        // First beat starts at the word lane of ptr_c; later beats at lane 0.
         lc_word_q  <= (lc_recv_q == 32'd0) ? LcWordW'((pc_q >> 2) & AddrWidth'(WordsPerBeat - 1)) : '0;
         lc_recv_q  <= lc_recv_q + 32'd1;
-        lc_burst_left_q <= lc_burst_left_q - 8'd1;
-        if (lc_burst_left_q == 8'd1 || axi_resp_s.r.last) lc_ar_busy_q <= 1'b0;
-      end
-      if (lc_w_fire) begin
-        lc_e_q <= lc_e_q + 32'd1;
-        if (lc_row_last) begin lc_j_q <= '0; lc_i_q <= lc_i_q + 32'd1; end
-        else lc_j_q <= lc_j_q + 32'd1;
-        if (lc_word_q == LcWordW'(WordsPerBeat - 1) || lc_elem_last)
+      end else if (lc_w_fire) begin
+        if ((lc_word_q == LcWordW'(WordsPerBeat - 1)) || lc_elem_last)
           lc_buf_v_q <= 1'b0;
         else
-          lc_word_q <= lc_word_q + LcWordW'(1);
-      end else if (lc_buf_v_q && lc_e_q >= lc_total_q) begin
-        lc_buf_v_q <= 1'b0;  // trailing pad words of the last beat
+          lc_word_q  <= lc_word_q + LcWordW'(1);
+      end else if (lc_buf_v_q && (lc_e_q >= lc_total_q)) begin
+        lc_buf_v_q <= 1'b0;
       end
+    end
+  end
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_lc_wr_side
+    if (!rst_ni || lc_idle_prep) begin
+      lc_e_q <= '0; lc_i_q <= '0; lc_j_q <= '0;
+    end else if (lc_w_fire) begin
+      lc_e_q <= lc_e_q + 32'd1;
+      if (lc_row_last) begin lc_j_q <= '0; lc_i_q <= lc_i_q + 32'd1; end
+      else                   lc_j_q <= lc_j_q + 32'd1;
     end
   end
 

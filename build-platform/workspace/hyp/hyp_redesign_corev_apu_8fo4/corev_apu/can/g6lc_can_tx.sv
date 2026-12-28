@@ -171,25 +171,25 @@ module g6lc_can_tx (
     end
   end
 
-  // Domain 4: CRC15 accumulator & CRC shift register
-  always_ff @(posedge clk_i or negedge rst_ni) begin : p_crc
-    if (!rst_ni) begin
-      crcval   <= 15'd0;
-      crc_sh_q <= 15'd0;
-    end else if (launch_now) begin
-      crcval   <= 15'd0;
-      crc_sh_q <= 15'd0;
-    end else begin
-      if (normal_step) crcval <= crc_next_w;
-      if (insert_stf && eq_crc_m1) begin
-        crc_sh_q <= crc_next_w;
-      end else if (adv_content) begin
-        if (eq_crc_m1)
-          crc_sh_q <= stuffslot ? {crc_sh_q[13:0], 1'b0} : {crc_next_w[13:0], 1'b0};
-        else if (!lt_crc_m1 && lt_crc_end)
-          crc_sh_q <= {crc_sh_q[13:0], 1'b0};
-      end
-    end
+  // Domain 4a/4b: split `crcval` vs `crc_sh_q` with flat 1-bit strobes (<10.5 FO4!)
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_crc_val
+    if (!rst_ni)          crcval <= 15'd0;
+    else if (launch_now)  crcval <= 15'd0;
+    else if (normal_step) crcval <= crc_next_w;
+  end
+
+  wire csh_load_stf = !launch_now && insert_stf && eq_crc_m1;
+  wire csh_load_sh1 = !launch_now && !csh_load_stf && adv_content && eq_crc_m1 && !stuffslot;
+  wire csh_step_sh1 = !launch_now && !csh_load_stf && adv_content &&
+                      ((eq_crc_m1 && stuffslot) || (!lt_crc_m1 && lt_crc_end));
+  wire csh_any_we   = launch_now || csh_load_stf || csh_load_sh1 || csh_step_sh1;
+  wire [14:0] csh_nxt = ({15{csh_load_stf}} & crc_next_w) |
+                        ({15{csh_load_sh1}} & {crc_next_w[13:0], 1'b0}) |
+                        ({15{csh_step_sh1}} & {crc_sh_q[13:0],   1'b0});
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_crc_sh
+    if (!rst_ni)         crc_sh_q <= 15'd0;
+    else if (csh_any_we) crc_sh_q <= csh_nxt;
   end
 
   // Domain 5: Stuffing run-length tracker

@@ -68,11 +68,17 @@ module g6lc_net_virtio_switch #(
   assign rvalid_o = req_i;
   assign error_o = req_i && (!slot_valid || (|port_error));
 
-  always_comb begin
-    rdata_o = 32'h0;
-    for (int p = 0; p < NumPorts; p++) begin
-      if (slot_valid && slot == p[2:0]) rdata_o = port_rdata[p*32 +: 32];
+  // Genvar per-bit column OR gather (replaces A98 loop-carried `rdata_o` -> <=7.5 FO4!)
+  logic [NumPorts-1:0] slot_hit_oh;
+  for (genvar p = 0; p < NumPorts; p++) begin : gen_sh_oh
+    assign slot_hit_oh[p] = slot_valid && (slot == 3'(p));
+  end
+  for (genvar b = 0; b < 32; b++) begin : gen_sw_rd_col
+    logic [NumPorts-1:0] col;
+    for (genvar p = 0; p < NumPorts; p++) begin : gen_p
+      assign col[p] = slot_hit_oh[p] & port_rdata[p*32 + b];
     end
+    assign rdata_o[b] = |col;
   end
 
   for (genvar p = 0; p < NumPorts; p++) begin : gen_port

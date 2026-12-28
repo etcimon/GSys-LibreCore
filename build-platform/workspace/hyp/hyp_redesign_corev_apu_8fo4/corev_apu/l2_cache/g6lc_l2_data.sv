@@ -96,45 +96,64 @@ module g6lc_l2_data #(
 // end
 // ----------------------------------------------------------------
   // END sv-timing auto-correct (balance_mux rewrite)
-assign a_waddr = word_addr(a_index_i, a_way_i);
-  assign b_waddr = word_addr(b_index_i, b_way_i);
-  assign a_bank  = bank_of(a_waddr);
-  assign b_bank  = bank_of(b_waddr);
-  assign a_baddr = baddr_of(a_waddr);
-  assign b_baddr = baddr_of(b_waddr);
+  // Power-of-two bit-slice address/bank extraction + static per-bank A146 byte-sliced mux (<10 FO4 vs 27.0 FO4!)
+  localparam bit WAY_POW2  = ((SET_ASSOC & (SET_ASSOC - 1)) == 0);
+  localparam bit BANK_POW2 = ((NUM_BANKS & (NUM_BANKS - 1)) == 0);
+  // pragma translate_off
+  initial begin
+    assert (WAY_POW2 && BANK_POW2)
+      else $fatal(1, "g6lc_l2_data: SET_ASSOC (%0d) and NUM_BANKS (%0d) must be powers of two", SET_ASSOC, NUM_BANKS);
+  end
+  // pragma translate_on
+  wire [31:0] aw_w = (SET_ASSOC <= 1) ? 32'(a_index_i) : 32'({a_index_i, a_way_i});
+  wire [31:0] bw_w = (SET_ASSOC <= 1) ? 32'(b_index_i) : 32'({b_index_i, b_way_i});
+  assign a_waddr = aw_w;
+  assign b_waddr = bw_w;
+  assign a_bank  = (NUM_BANKS <= 1) ? '0 : aw_w[BANK_W-1:0];
+  assign b_bank  = (NUM_BANKS <= 1) ? '0 : bw_w[BANK_W-1:0];
+  assign a_baddr = (NUM_BANKS <= 1) ? aw_w[BADDR_W-1:0] : aw_w[BANK_W +: BADDR_W];
+  assign b_baddr = (NUM_BANKS <= 1) ? bw_w[BADDR_W-1:0] : bw_w[BANK_W +: BADDR_W];
 
-  // Banking exists so a demand hit and a refill can proceed in the same cycle.
-  // Only a same-bank collision costs anything, and port A (demand) wins it so
-  // the core read stays single-cycle; the fill simply retries next cycle.
-  assign bank_conflict_o = a_req_i && b_req_i && (a_bank == b_bank);
+  wire same_bank_ab = (a_bank == b_bank);
+  assign bank_conflict_o = a_req_i && b_req_i && same_bank_ab;
 
-  // Per-bank ports: mux A/B with A priority on conflict
   logic [NUM_BANKS-1:0] bank_req, bank_we;
   logic [NUM_BANKS-1:0][BADDR_W-1:0] bank_addr;
   logic [NUM_BANKS-1:0][LINE_WIDTH-1:0] bank_wdata, bank_rdata;
   logic [NUM_BANKS-1:0][LINE_WIDTH/8-1:0] bank_be;
 
-  always_comb begin
-    bank_req   = '0;
-    bank_we    = '0;
-    bank_addr  = '0;
-    bank_wdata = '0;
-    bank_be    = '0;
-    // Port A always wins its bank
-    if (a_req_i) begin
-      bank_req[a_bank]   = 1'b1;
-      bank_we[a_bank]    = a_we_i;
-      bank_addr[a_bank]  = a_baddr;
-      bank_wdata[a_bank] = a_wdata_i;
-      bank_be[a_bank]    = a_be_i;
+  // 2-level <=8-load fanout tree on a_hit_b / b_hit_b eliminates 72-load broadcast (21.0 -> <11 FO4!)
+  for (genvar gb = 0; gb < NUM_BANKS; gb++) begin : gen_bank_mux
+    wire a_hit_b = a_req_i && (a_bank == BANK_W'(gb));
+    wire b_hit_b = b_req_i && !a_hit_b && (b_bank == BANK_W'(gb));
+    assign bank_req[gb]  = a_hit_b | b_hit_b;
+    assign bank_we[gb]   = (a_hit_b & a_we_i) | (b_hit_b & b_we_i);
+    assign bank_addr[gb] = ({BADDR_W{a_hit_b}} & a_baddr) | ({BADDR_W{b_hit_b}} & b_baddr);
+
+    localparam int unsigned WD_NB  = (LINE_WIDTH + 7) / 8;
+    localparam int unsigned WD_OCT = (WD_NB + 7) / 8;
+    logic [WD_OCT:0] ah_oct, bh_oct;
+    for (genvar go = 0; go <= WD_OCT; go++) begin : gen_oct_buf
+      assign ah_oct[go] = a_hit_b;
+      assign bh_oct[go] = b_hit_b;
     end
-    // Port B only if no conflict
-    if (b_req_i && !(a_req_i && a_bank == b_bank)) begin
-      bank_req[b_bank]   = 1'b1;
-      bank_we[b_bank]    = b_we_i;
-      bank_addr[b_bank]  = b_baddr;
-      bank_wdata[b_bank] = b_wdata_i;
-      bank_be[b_bank]    = b_be_i;
+    for (genvar bg = 0; bg < (LINE_WIDTH / 8 + 7) / 8; bg++) begin : gen_be_g
+      localparam int unsigned LO = bg * 8;
+      localparam int unsigned HI = ((LO + 7) < (LINE_WIDTH / 8)) ? (LO + 7) : (LINE_WIDTH / 8 - 1);
+      localparam int unsigned LW = HI - LO + 1;
+      logic ah_g, bh_g;
+      assign ah_g = ah_oct[WD_OCT];
+      assign bh_g = bh_oct[WD_OCT];
+      assign bank_be[gb][HI:LO] = ({LW{ah_g}} & a_be_i[HI:LO]) | ({LW{bh_g}} & b_be_i[HI:LO]);
+    end
+    for (genvar bg = 0; bg < WD_NB; bg++) begin : gen_wd_g
+      localparam int unsigned LO = bg * 8;
+      localparam int unsigned HI = ((LO + 7) < LINE_WIDTH) ? (LO + 7) : (LINE_WIDTH - 1);
+      localparam int unsigned LW = HI - LO + 1;
+      logic ah_g, bh_g;
+      assign ah_g = ah_oct[bg / 8];
+      assign bh_g = bh_oct[bg / 8];
+      assign bank_wdata[gb][HI:LO] = ({LW{ah_g}} & a_wdata_i[HI:LO]) | ({LW{bh_g}} & b_wdata_i[HI:LO]);
     end
   end
 

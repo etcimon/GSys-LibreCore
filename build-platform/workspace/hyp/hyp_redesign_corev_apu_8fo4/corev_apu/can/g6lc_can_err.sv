@@ -84,34 +84,35 @@ module g6lc_can_err (
     end
   end
 
-  // Domain 3: Error-flag & delimiter signaling sequencer
-  always_ff @(posedge clk_i or negedge rst_ni) begin : p_sig
+  // Domain 3a/3b: split `sigact`/`psv` vs `flagn`/`delcnt` (<10.0 FO4!)
+  wire sig_step    = enable_i && sigact && slot_valid_i;
+  wire flag_phase  = (flagn < 4'd6);
+  wire del_done    = !flag_phase && slot_bit_i && (delcnt >= 4'd7);
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_sig_state
     if (!rst_ni) begin
       sigact <= 1'b0;
-      flagn  <= 4'd0;
-      delcnt <= 4'd0;
       psv    <= 1'b0;
-    end else if (!enable_i) begin
+    end else if (!enable_i || (sig_step && del_done)) begin
       sigact <= 1'b0;
-    end else if (sigact && slot_valid_i) begin
-      if (flagn < 4'd6) begin
-        flagn <= flagn + 4'd1;
-      end else if (slot_bit_i) begin
-        if (delcnt >= 4'd7) begin
-          sigact <= 1'b0;
-          flagn  <= 4'd0;
-          delcnt <= 4'd0;
-        end else begin
-          delcnt <= delcnt + 4'd1;
-        end
-      end else begin
-        delcnt <= 4'd0;
-      end
-    end else if (err_start) begin
+    end else if (!sigact && err_start) begin
       sigact <= 1'b1;
+      psv    <= passive_o;
+    end
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_sig_cnts
+    if (!rst_ni) begin
       flagn  <= 4'd0;
       delcnt <= 4'd0;
-      psv    <= passive_o;
+    end else if (sig_step) begin
+      if (flag_phase)      flagn  <= flagn + 4'd1;
+      else if (del_done)   begin flagn <= 4'd0; delcnt <= 4'd0; end
+      else if (slot_bit_i) delcnt <= delcnt + 4'd1;
+      else                 delcnt <= 4'd0;
+    end else if (enable_i && !sigact && err_start) begin
+      flagn  <= 4'd0;
+      delcnt <= 4'd0;
     end
   end
 

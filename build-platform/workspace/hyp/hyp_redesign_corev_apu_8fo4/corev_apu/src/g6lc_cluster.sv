@@ -336,15 +336,15 @@ module g6lc_cluster
       // (the testharness pulses core reset during its ELF preload while the uncore keeps
       // running) is an orphan the reset core drops; it must not wrap the count to 255
       // and pin the core awake. Saturating at 255 keeps a pathological count "busy".
+      // Single saturating inc/dec adder replaces 4-deep serial +1/+1/-1/-1 chain (<10 FO4 vs 25.15 FO4!)
       logic [7:0] inflight_d;
-      always_comb begin
-        inflight_d = inflight_q;
-        if (aw_hs) inflight_d = inflight_d + 8'd1;
-        if (ar_hs) inflight_d = inflight_d + 8'd1;
-        if (b_hs  && inflight_d != 8'd0) inflight_d = inflight_d - 8'd1;
-        if (rl_hs && inflight_d != 8'd0) inflight_d = inflight_d - 8'd1;
-        if (inflight_q == 8'hff && (aw_hs || ar_hs)) inflight_d = 8'hff;
-      end
+      wire  [1:0] inc_2b   = {1'b0, aw_hs} + {1'b0, ar_hs};
+      wire  [1:0] dec_2b   = {1'b0, b_hs}  + {1'b0, rl_hs};
+      wire  [8:0] sum_inc9 = {1'b0, inflight_q} + {7'd0, inc_2b};
+      wire  [8:0] diff_9   = sum_inc9 - {7'd0, dec_2b};
+      wire        sat_hi   = (inflight_q == 8'hff) & (aw_hs | ar_hs);
+      wire        gt_dec   = (sum_inc9 > {7'd0, dec_2b});
+      assign inflight_d    = sat_hi ? 8'hff : (gt_dec ? diff_9[7:0] : 8'd0);
       always_ff @(posedge clk_i or negedge rst_ni) begin
         if (!rst_ni) begin
           inflight_q <= '0;

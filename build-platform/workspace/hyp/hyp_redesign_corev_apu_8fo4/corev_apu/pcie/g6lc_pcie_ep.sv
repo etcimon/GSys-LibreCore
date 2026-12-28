@@ -49,11 +49,25 @@ module g6lc_pcie_ep #(
   wire is_cfg   = (fmttype_q[4:0] == 5'b00100);
   wire is_write = fmttype_q[6];
 
-  // Zero-modulo address decode at E_DW2 (power-of-2 bit-slice)
-  wire [29:0] dw2_rel_dw  = rx_data_i[31:2] - BAR0_DW;
+  // H-PT2 stationary per-word `mem_q` and `cfg_q` + per-bit one-hot read gathers
+  // (eliminates 2048-bit dynamic-index write & read muxes -> <=10 FO4!)
+  wire [29:0]      dw2_rel_dw  = rx_data_i[31:2] - BAR0_DW;
   wire [MEM_W-1:0] dw2_mem_idx = dw2_rel_dw[MEM_W-1:0];
   wire [CFG_W-1:0] dw2_cfg_idx = rx_data_i[CFG_W+1:2];
-  wire [31:0] dw2_rd_data = is_cfg ? cfg_q[dw2_cfg_idx] : mem_q[dw2_mem_idx];
+
+  logic [31:0] dw2_cfg_val, dw2_mem_val;
+  for (genvar b = 0; b < 32; b++) begin : gen_ep_rd_col
+    logic [CFG_WORDS-1:0] cc;
+    logic [MEM_WORDS-1:0] mc;
+    for (genvar w = 0; w < CFG_WORDS; w++) begin : gen_cw
+      assign cc[w] = (dw2_cfg_idx == CFG_W'(w)) & cfg_q[w][b];
+    end
+    for (genvar w = 0; w < MEM_WORDS; w++) begin : gen_mw
+      assign mc[w] = (dw2_mem_idx == MEM_W'(w)) & mem_q[w][b];
+    end
+    assign dw2_cfg_val[b] = |cc;
+    assign dw2_mem_val[b] = |mc;
+  end
 
   wire [CFG_W-1:0] wr_cfg_idx = addr_q[CFG_W+1:2];
   wire             wr_in_mem  = (wr_dw_q[29:MEM_W] == '0);
@@ -117,32 +131,42 @@ module g6lc_pcie_ep #(
     end
   end
 
-  // Domain 3: Read data capture
-  always_ff @(posedge clk_i or negedge rst_ni) begin : p_rd
-    if (!rst_ni)                  rd_data_q <= 32'd0;
-    else if (ev_dw2 && !is_write) rd_data_q <= dw2_rd_data;
-  end
-
-  // Domain 4: Endpoint BAR0 memory array
-  integer mi;
-  always_ff @(posedge clk_i or negedge rst_ni) begin : p_mem
-    if (!rst_ni) begin
-      for (mi = 0; mi < MEM_WORDS; mi++) mem_q[mi] <= 32'd0;
-    end else if (ev_pay && !is_cfg && wr_in_mem) begin
-      mem_q[wr_mem_idx] <= rx_data_i;
+  // Domain 3: Byte-sliced read data capture
+  for (genvar b = 0; b < 4; b++) begin : gen_ep_rd_b
+    logic rd_en_b, ic_b;
+    assign rd_en_b = ev_dw2 && !is_write;
+    assign ic_b    = is_cfg;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_rd_b
+      if (!rst_ni)      rd_data_q[b*8 +: 8] <= 8'd0;
+      else if (rd_en_b) rd_data_q[b*8 +: 8] <= ic_b ? dw2_cfg_val[b*8 +: 8] : dw2_mem_val[b*8 +: 8];
     end
   end
 
-  // Domain 5: Type-0 configuration space array
-  integer ci;
-  always_ff @(posedge clk_i or negedge rst_ni) begin : p_cfg
-    if (!rst_ni) begin
-      cfg_q[0] <= 32'h6016_1E57;
-      cfg_q[1] <= 32'h0000_0006;
-      cfg_q[2] <= 32'h0000_0000;
-      for (ci = 3; ci < CFG_WORDS; ci++) cfg_q[ci] <= 32'd0;
-    end else if (ev_pay && is_cfg && (wr_cfg_idx != '0)) begin
-      cfg_q[wr_cfg_idx] <= rx_data_i;
+  // Domain 4: Stationary per-word BAR0 memory array
+  wire mem_wr_base = ev_pay && !is_cfg && wr_in_mem;
+  for (genvar mw = 0; mw < MEM_WORDS; mw++) begin : gen_mem_row
+    wire row_we = mem_wr_base && (wr_mem_idx == MEM_W'(mw));
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_m_w
+      if (!rst_ni)     mem_q[mw] <= 32'd0;
+      else if (row_we) mem_q[mw] <= rx_data_i;
+    end
+  end
+
+  // Domain 5: Stationary per-word Type-0 configuration space array
+  wire cfg_wr_base = ev_pay && is_cfg;
+  for (genvar cw = 0; cw < CFG_WORDS; cw++) begin : gen_cfg_row
+    localparam logic [31:0] RST_VAL = (cw == 0) ? 32'h6016_1E57 :
+                                      (cw == 1) ? 32'h0000_0006 : 32'd0;
+    if (cw == 0) begin : gen_ro0
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_c_ro0
+        if (!rst_ni) cfg_q[0] <= RST_VAL;
+      end
+    end else begin : gen_rw
+      wire row_we = cfg_wr_base && (wr_cfg_idx == CFG_W'(cw));
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_c_w
+        if (!rst_ni)     cfg_q[cw] <= RST_VAL;
+        else if (row_we) cfg_q[cw] <= rx_data_i;
+      end
     end
   end
 

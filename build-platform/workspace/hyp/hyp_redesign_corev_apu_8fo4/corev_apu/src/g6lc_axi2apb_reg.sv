@@ -100,10 +100,28 @@ module g6lc_axi2apb_reg #(
   // always precede APB_ACCESS / RD_SEND by >=1 cycle while ax_addr_q/cnt_q/
   // upper_wrap_q are stable!), eliminating the 64-bit step_addr() adder + wrap
   // comparator off the pready_i / r_ready critical capture edges.
+  // Pre-register `step_addr_q` one cycle ahead using inline chunked equality + A146 byte-sliced wrap mux (<13 FO4 vs 23.5 FO4!)
   logic [AXI_ADDR_WIDTH-1:0] step_addr_c, step_addr_q;
   logic [7:0]                cnt_p1_c;
-  assign cnt_p1_c    = cnt_q + 8'd1;
-  assign step_addr_c = step_addr();
+  assign cnt_p1_c = cnt_q + 8'd1;
+  wire [AXI_ADDR_WIDTH-1:0] nxt_linear_w = aligned_q + (AXI_ADDR_WIDTH'(cnt_p1_c) << LOG_NR_BYTES);
+  wire [AXI_ADDR_WIDTH-1:0] wrap_base_w  = {upper_wrap_q[AXI_ADDR_WIDTH-1:LOG_NR_BYTES], {LOG_NR_BYTES{1'b0}}} -
+                                           (AXI_ADDR_WIDTH'(ax_len_q + 8'd1) << LOG_NR_BYTES);
+  localparam int unsigned APB_ACHK = (AXI_ADDR_WIDTH + 15) / 16;
+  wire [APB_ACHK-1:0] w_eq_c;
+  for (genvar gc = 0; gc < APB_ACHK; gc++) begin : gen_apb_weq
+    localparam int unsigned LO = gc * 16;
+    localparam int unsigned HI = ((LO + 15) < AXI_ADDR_WIDTH) ? (LO + 15) : (AXI_ADDR_WIDTH - 1);
+    assign w_eq_c[gc] = (nxt_linear_w[HI:LO] == upper_wrap_q[HI:LO]);
+  end
+  wire do_wrap_step = (ax_burst_q == axi_pkg::BURST_WRAP) & (&w_eq_c);
+  for (genvar bg = 0; bg < (AXI_ADDR_WIDTH + 7) / 8; bg++) begin : gen_apb_step_b
+    localparam int unsigned LO = bg * 8;
+    localparam int unsigned HI = ((LO + 7) < AXI_ADDR_WIDTH) ? (LO + 7) : (AXI_ADDR_WIDTH - 1);
+    logic dw_b;
+    assign dw_b = do_wrap_step;
+    assign step_addr_c[HI:LO] = dw_b ? wrap_base_w[HI:LO] : nxt_linear_w[HI:LO];
+  end
   always_ff @(posedge clk_i or negedge rst_ni) begin : p_step_addr_pre
     if (!rst_ni) step_addr_q <= '0;
     else         step_addr_q <= step_addr_c;

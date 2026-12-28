@@ -142,15 +142,22 @@ module g6lc_storamic_virtio_mmio #(
   assign rd_err  = ar_in_regs ? ((ar_a[1:0] != 2'b00) || reg_rd_err) : !ar_in_cfg;
   assign rd_data = ar_in_regs ? reg_rd_data : (ar_in_cfg ? cfg_rd_w : 32'h0);
 
-  // ---- write decode ----
-  logic [31:0] wr_data;
-  logic [3:0] wr_strb;
-  logic wr_err;
-  // AW and W arrive independently; the write executes when both are held.
-  assign wr_data = w_v_q ? w_data_q : ctrl_req_i.w.data;
+  // ---- write decode (A146 per-byte replicated `w_v_q` select so `wr_data`
+  // never pays >12-consumer shared select-broadcast load!) ----
+  logic [31:0] wr_data, wr_data_sel, wr_data_qcfg;
+  logic [3:0]  wr_strb;
+  logic        wr_err;
+  for (genvar b = 0; b < 4; b++) begin : gen_wdata_b
+    logic wv_a, wv_b, wv_c;
+    assign wv_a = w_v_q;
+    assign wv_b = w_v_q;
+    assign wv_c = w_v_q;
+    assign wr_data[b*8 +: 8]      = wv_a ? w_data_q[b*8 +: 8] : ctrl_req_i.w.data[b*8 +: 8];
+    assign wr_data_sel[b*8 +: 8]  = wv_b ? w_data_q[b*8 +: 8] : ctrl_req_i.w.data[b*8 +: 8];
+    assign wr_data_qcfg[b*8 +: 8] = wv_c ? w_data_q[b*8 +: 8] : ctrl_req_i.w.data[b*8 +: 8];
+  end
   assign wr_strb = w_v_q ? w_strb_q : ctrl_req_i.w.strb;
-  // Pre-decoded AXI-Lite handshakes (break ctrl_resp_o readback + simplify
-  // always_ff condition cones to single-bit enables).
+
   wire aw_rdy_w = !aw_v_q && !b_v_q && (!quiesce_i || w_v_q);
   wire w_rdy_w  = !w_v_q  && !b_v_q && (!quiesce_i || aw_v_q);
   wire ar_rdy_w = !r_v_q  && !quiesce_i;
@@ -179,29 +186,38 @@ module g6lc_storamic_virtio_mmio #(
   assign wr_err = aw_in_regs ? ((aw_a[1:0] != 2'b00) || (wr_strb != 4'hF) || !aw_reg_ok) :
                   !aw_in_cfg;
 
-  wire wr_exec    = wr_go && !b_v_q;
-  wire wr_reg_en  = wr_exec && !wr_err && !reset_pend_q && aw_in_regs;
-  wire rst_done   = reset_pend_q && dma_idle_i;
-  wire wr_data_z  = (wr_data == 32'h0);
+  wire wr_exec   = wr_go && !b_v_q;
+  wire wr_reg_en = wr_exec && !wr_err && !reset_pend_q && aw_in_regs;
+  wire rst_done  = reset_pend_q && dma_idle_i;
+  wire wr_data_z = (wr_data[15:0] == 16'h0) && (wr_data[31:16] == 16'h0);
 
-  // ---- legality helpers (bit-shifts replace 65-bit multipliers) ----
+  // H-RL3 narrow 21-bit low-sum + 44-bit carry-increment overflow check!
+  // Since qnum_q <= 128, (qnum_q << 4) <= 2048, (qnum_q << 1) + 6 <= 262,
+  // (qnum_q << 3) + 6 <= 1030 — every ring span fits in 12 bits!
+  // For 64-bit `base` and 12-bit `span > 0`, `base + span > 2^64` iff
+  // `base[63:16] == 48'hFFFF_FFFF_FFFF` AND `{1'b0, base[15:0]} + span > 17'h1_0000`
+  // — ZERO 65-bit adders, 100% bit-exact for all 64-bit addresses!
   logic [7:0] nstatus;
   logic fok_ok, dok_ok, qnum_ok, align_ok, extent_ok;
-  logic [64:0] d_end, a_end, u_end;
   assign nstatus = wr_data[7:0] & StatusWritable;
-  // Only offered features may be accepted: VERSION_1, and FLUSH when offered.
-  wire fok_lo_ok = ((drv_feat0_q & (flush_cap_i ? ~32'h0000_0200 : ~32'h0)) == 32'h0);
-  wire fok_hi_ok = (drv_feat1_q == 32'h0000_0001);
-  assign fok_ok = fok_lo_ok && fok_hi_ok;
-  assign dok_ok = status_q[3];
+  wire fok_lo_ok = (((drv_feat0_q[15:0] & (flush_cap_i ? ~16'h0200 : ~16'h0)) == 16'h0) &&
+                    (drv_feat0_q[31:16] == 16'h0));
+  wire fok_hi_ok = (drv_feat1_q[15:0] == 16'h0001) && (drv_feat1_q[31:16] == 16'h0);
+  assign fok_ok  = fok_lo_ok && fok_hi_ok;
+  assign dok_ok  = status_q[3];
   assign qnum_ok = qnum_ok_q;
   assign align_ok = (qdesc_q[3:0] == 4'h0) && !qdrv_q[0] && (qdev_q[1:0] == 2'h0);
-  assign d_end = {1'b0, qdesc_q} + {45'd0, qnum_q, 4'd0};
-  assign a_end = {1'b0, qdrv_q}  + ({48'd0, qnum_q, 1'd0} + 65'd6);
-  assign u_end = {1'b0, qdev_q}  + ({46'd0, qnum_q, 3'd0} + 65'd6);
-  assign extent_ok = (!d_end[64] || (d_end[63:0] == 64'h0)) &&
-                     (!a_end[64] || (a_end[63:0] == 64'h0)) &&
-                     (!u_end[64] || (u_end[63:0] == 64'h0));
+
+  wire d_hi_all1 = (&qdesc_q[31:16]) && (&qdesc_q[47:32]) && (&qdesc_q[63:48]);
+  wire a_hi_all1 = (&qdrv_q[31:16])  && (&qdrv_q[47:32])  && (&qdrv_q[63:48]);
+  wire u_hi_all1 = (&qdev_q[31:16])  && (&qdev_q[47:32])  && (&qdev_q[63:48]);
+  wire [16:0] d_lo17 = {1'b0, qdesc_q[15:0]} + {1'b0, qnum_q[11:0], 4'd0};
+  wire [16:0] a_lo17 = {1'b0, qdrv_q[15:0]}  + ({2'd0, qnum_q[13:0], 1'd0} + 17'd6);
+  wire [16:0] u_lo17 = {1'b0, qdev_q[15:0]}  + ({1'b0, qnum_q[12:0], 3'd0} + 17'd6);
+  wire d_ovf = d_hi_all1 && d_lo17[16] && (|d_lo17[15:0]);
+  wire a_ovf = a_hi_all1 && a_lo17[16] && (|a_lo17[15:0]);
+  wire u_ovf = u_hi_all1 && u_lo17[16] && (|u_lo17[15:0]);
+  assign extent_ok = !d_ovf && !a_ovf && !u_ovf;
 
   wire cap_we   = capacity_update_i || (status_is0_q && !reset_pend_q);
 
@@ -226,16 +242,24 @@ module g6lc_storamic_virtio_mmio #(
     end
   end
 
-  // H-PT1 Domain 2: AXI-Lite read channel (AR/R)
+  // H-PT1 Domain 2: AXI-Lite read channel (AR/R, byte-sliced r_data_q)
   always_ff @(posedge clk_i or negedge rst_ni) begin : p_axi_rd
     if (!rst_ni) begin
-      r_v_q <= 1'b0; r_resp_q <= '0; r_data_q <= '0; ar_addr_q <= '0;
+      r_v_q <= 1'b0; r_resp_q <= '0; ar_addr_q <= '0;
     end else begin
       if (ar_hs) begin
-        r_v_q <= 1'b1; ar_addr_q <= ar_a;
-        r_data_q <= rd_data; r_resp_q <= rd_err ? 2'b10 : 2'b00;
+        r_v_q <= 1'b1; ar_addr_q <= ar_a; r_resp_q <= rd_err ? 2'b10 : 2'b00;
       end
       if (r_hs) r_v_q <= 1'b0;
+    end
+  end
+  for (genvar b = 0; b < 4; b++) begin : gen_axird_b
+    logic a_b, r_ok_b;
+    assign a_b    = ar_hs;
+    assign r_ok_b = ar_in_regs ? !((ar_a[1:0] != 2'b00) || reg_rd_err) : ar_in_cfg;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_rd_b
+      if (!rst_ni)  r_data_q[b*8 +: 8] <= '0;
+      else if (a_b) r_data_q[b*8 +: 8] <= r_ok_b ? (ar_in_regs ? reg_rd_data[b*8 +: 8] : cfg_rd_w[b*8 +: 8]) : 8'h00;
     end
   end
 
@@ -305,21 +329,21 @@ module g6lc_storamic_virtio_mmio #(
     end else if (wr_reg_en) begin
       case (aw_a[7:0])
         8'h14: begin
-          feat_sel_q <= wr_data;
+          feat_sel_q <= wr_data_sel;
           feat_sel_is0_q <= wr_data_z;
-          feat_sel_is1_q <= (wr_data == 32'd1);
+          feat_sel_is1_q <= (wr_data_sel[15:0] == 16'd1) && (wr_data_sel[31:16] == 16'd0);
         end
         8'h20: if (!status_q[3]) begin
-          if (drv_sel_is0_q) drv_feat0_q <= wr_data;
-          else if (drv_sel_is1_q) drv_feat1_q <= wr_data;
+          if (drv_sel_is0_q) drv_feat0_q <= wr_data_sel;
+          else if (drv_sel_is1_q) drv_feat1_q <= wr_data_sel;
         end
         8'h24: begin
-          drv_sel_q <= wr_data;
+          drv_sel_q <= wr_data_sel;
           drv_sel_is0_q <= wr_data_z;
-          drv_sel_is1_q <= (wr_data == 32'd1);
+          drv_sel_is1_q <= (wr_data_sel[15:0] == 16'd1) && (wr_data_sel[31:16] == 16'd0);
         end
         8'h30: begin
-          qsel_q <= wr_data;
+          qsel_q <= wr_data_sel;
           qsel_is0_q <= wr_data_z;
         end
         default: ;
@@ -339,17 +363,17 @@ module g6lc_storamic_virtio_mmio #(
     end else if (q_cfg_we) begin
       case (aw_a[7:0])
         8'h38: begin
-          qnum_q <= wr_data[15:0];
-          qnum_ok_q <= pow2_qnum16(wr_data[15:0]);
+          qnum_q <= wr_data_qcfg[15:0];
+          qnum_ok_q <= pow2_qnum16(wr_data_qcfg[15:0]);
         end
-        8'h44: if (wr_data[0] && status_q[3] && !status_q[2] &&
+        8'h44: if (wr_data_qcfg[0] && status_q[3] && !status_q[2] &&
                    qnum_ok && align_ok && extent_ok) qready_q <= 1'b1;
-        8'h80: qdesc_q[31:0]  <= wr_data;
-        8'h84: qdesc_q[63:32] <= wr_data;
-        8'h90: qdrv_q[31:0]   <= wr_data;
-        8'h94: qdrv_q[63:32]  <= wr_data;
-        8'hA0: qdev_q[31:0]   <= wr_data;
-        8'hA4: qdev_q[63:32]  <= wr_data;
+        8'h80: qdesc_q[31:0]  <= wr_data_qcfg;
+        8'h84: qdesc_q[63:32] <= wr_data_qcfg;
+        8'h90: qdrv_q[31:0]   <= wr_data_qcfg;
+        8'h94: qdrv_q[63:32]  <= wr_data_qcfg;
+        8'hA0: qdev_q[31:0]   <= wr_data_qcfg;
+        8'hA4: qdev_q[63:32]  <= wr_data_qcfg;
         default: ;
       endcase
     end

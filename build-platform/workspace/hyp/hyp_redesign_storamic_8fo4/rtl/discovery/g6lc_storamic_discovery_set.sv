@@ -82,27 +82,42 @@ module g6lc_storamic_discovery_set #(
     assign pub[s] = desc[s].present;
   end
 
-  // Registered duplicate-identity detection over published descriptors.
-  always_ff @(posedge clk_i or negedge rst_ni) begin
-    if (!rst_ni) dup_o <= '0;
-    else begin
-      for (int i = 0; i < Slots; i++) begin
-        dup_o[i] <= 1'b0;
-        for (int j = 0; j < Slots; j++)
-          if (j != i && pub[i] && pub[j] &&
-              desc[i].identity == desc[j].identity)
-            dup_o[i] <= 1'b1;
+  // H-PT2 + H-PT3: row-local genvar duplicate-identity check with 16-bit chunked equality.
+  for (genvar si = 0; si < Slots; si++) begin : gen_dup_row
+    logic [Slots-1:0] pair_eq;
+    for (genvar sj = 0; sj < Slots; sj++) begin : gen_dup_col
+      if (si == sj) begin : gen_self
+        assign pair_eq[sj] = 1'b0;
+      end else begin : gen_other
+        wire eq_lo = (desc[si].identity[15:0]  == desc[sj].identity[15:0]);
+        wire eq_hi = (desc[si].identity[31:16] == desc[sj].identity[31:16]);
+        assign pair_eq[sj] = pub[si] & pub[sj] & eq_lo & eq_hi;
       end
+    end
+    wire dup_si = |pair_eq;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_dup_s
+      if (!rst_ni) dup_o[si] <= 1'b0;
+      else         dup_o[si] <= dup_si;
     end
   end
 
-  always_comb begin
-    slot_map_o = '{default: '0};
-    for (int i = 0; i < Slots; i++) begin
-      slot_map_o[i].present = pub[i] && !dup_o[i];
-      slot_map_o[i].identity = pub[i] ? desc[i].identity : '0;
-      slot_map_o[i].ram_bytes = pub[i] ? desc[i].ram_bytes : '0;
-      slot_map_o[i].reserved_bytes = pub[i] ? desc[i].reserved_bytes : '0;
+  localparam int unsigned MAX_S = g6lc_storamic_cfg_pkg::MaxSupportedSticks;
+  for (genvar ms = 0; ms < MAX_S; ms++) begin : gen_smap_out
+    if (ms < Slots) begin : gen_live_slot
+      assign slot_map_o[ms].present = pub[ms] & ~dup_o[ms];
+      for (genvar b = 0; b < 4; b++) begin : gen_id_b
+        logic p_b;
+        assign p_b = pub[ms];
+        assign slot_map_o[ms].identity[b*8 +: 8] = p_b ? desc[ms].identity[b*8 +: 8] : 8'h00;
+      end
+      for (genvar b = 0; b < 8; b++) begin : gen_cap_b
+        logic p_b;
+        assign p_b = pub[ms];
+        assign slot_map_o[ms].ram_bytes[b*8 +: 8]      = p_b ? desc[ms].ram_bytes[b*8 +: 8]      : 8'h00;
+        assign slot_map_o[ms].reserved_bytes[b*8 +: 8] = p_b ? desc[ms].reserved_bytes[b*8 +: 8] : 8'h00;
+      end
+    end else begin : gen_empty_slot
+      assign slot_map_o[ms] = '0;
     end
   end
 endmodule

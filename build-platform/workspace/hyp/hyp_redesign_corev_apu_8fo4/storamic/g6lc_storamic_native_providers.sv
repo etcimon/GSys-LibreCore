@@ -152,60 +152,80 @@ module g6lc_storamic_native_providers #(
     .fault_event_o(fault_event), .ready_event_o(ready_event)
   );
 
-  // ---- provider facts ----
-  // persist_ready is the model's persistence-capability qualification: the
-  // descriptor advertises persistence (flags[2]) and discovery reached READY.
-  // discovery.persist_ready_o is hardwired 0 on this model (no qualified media
-  // yet); the model qualifies protection as capability && power-good instead.
+  // ---- provider facts (H-PT3 16-bit chunked compares + A134 companion flag) ----
   logic persist_ready;
   logic protection;
   logic binding;
   logic resume;
-  assign persist_ready = persist_cap;             // READY && flags[2]
-  assign protection = persist_ready && pg_sync;   // persist_ready && power good
-  assign binding = slot_desc.present &&
-                  (slot_desc.ram_bytes == ModelBytes) &&
-                  (flash_bytes >= RawFlashBytes);
-  assign resume = ResyncCapable && !pause_error_i;
-
-  // Mapping generation: one per entry to Ready (a re-inserted or swapped stick
-  // is a new mapping). Starts at 0 = "never mapped"; the first Ready is 1.
-  logic [31:0] mapping_generation_q;
-  always_ff @(posedge clk_i or negedge rst_ni) begin
-    if (!rst_ni) mapping_generation_q <= '0;
-    else if (ready_event && mapping_generation_q != '1)
-      mapping_generation_q <= mapping_generation_q + 32'd1;
+  wire ram_eq_w = (slot_desc.ram_bytes[15:0]  == ModelBytes[15:0])  &&
+                  (slot_desc.ram_bytes[31:16] == ModelBytes[31:16]) &&
+                  (slot_desc.ram_bytes[47:32] == ModelBytes[47:32]) &&
+                  (slot_desc.ram_bytes[63:48] == ModelBytes[63:48]);
+  localparam bit FlashPow2 = (RawFlashBytes != 64'd0) &&
+                             ((RawFlashBytes & (RawFlashBytes - 64'd1)) == 64'd0);
+  localparam int unsigned FlashSh = (RawFlashBytes > 64'd1) ? $clog2(RawFlashBytes) : 0;
+  logic flash_ge_w;
+  if (FlashPow2 && (FlashSh < 64)) begin : gen_fl_pow2
+    assign flash_ge_w = |flash_bytes[63:FlashSh];
+  end else begin : gen_fl_gen
+    assign flash_ge_w = (flash_bytes >= RawFlashBytes);
   end
 
-  // Live platform views (present = stick detected; identity/protection gate on
-  // the captured READY descriptor and live power-good).
+  assign persist_ready = persist_cap;
+  assign protection = persist_ready && pg_sync;
+  assign binding = slot_desc.present && ram_eq_w && flash_ge_w;
+  assign resume = ResyncCapable && !pause_error_i;
+
+  // Mapping generation: 16-bit carry-segmented incrementer + A134 `mgen_unsent_q`
+  // companion flag (eliminates 32-bit `mapping_generation_q != sent_gen_q` compare!).
+  logic [31:0] mapping_generation_q;
+  logic        mgen_unsent_q;
+  wire [16:0]  mgen_lo_inc = {1'b0, mapping_generation_q[15:0]} + 17'd1;
+  wire [15:0]  mgen_hi_inc = mapping_generation_q[31:16] + 16'(mgen_lo_inc[16]);
+  wire         mgen_all1   = (&mapping_generation_q[15:0]) && (&mapping_generation_q[31:16]);
+  wire         mgen_adv    = ready_event && !mgen_all1;
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_mgen
+    if (!rst_ni) begin
+      mapping_generation_q <= '0;
+    end else if (mgen_adv) begin
+      mapping_generation_q <= {mgen_hi_inc, mgen_lo_inc[15:0]};
+    end
+  end
+
   assign present_o = (state != Absent) && (state != Fault);
-  assign identity_valid_o = slot_desc.present && (slot_desc.identity != '0);
+  wire id_nz_w = (|slot_desc.identity[15:0]) || (|slot_desc.identity[31:16]);
+  assign identity_valid_o = slot_desc.present && id_nz_w;
   assign protection_ok_o = protection;
-  // Persistent module identity is the captured descriptor, never a parameter.
   assign module_id_o = {slot_desc.identity, slot_desc.ram_bytes, flash_bytes};
   assign mapping_generation_o = mapping_generation_q;
   assign reset_generation_o = reset_generation_i;
 
-  // providers_ready[4:0]: 0 transaction policy, 1 persistent identity,
-  // 2 qualified protection, 3 descriptor binding, 4 resume synchronization.
   assign providers_ready_o = {
     resume,
     binding,
     protection,
-    slot_desc.present && (slot_desc.identity != '0),
+    slot_desc.present && id_nz_w,
     slot_desc.present && txn_policy_ok_i
   };
 
   // ---- policy update: once per mapping generation, held until accepted ----
   logic [31:0] sent_gen_q;
   logic providers_all;
-  assign providers_all = &providers_ready_o;
-  assign update_valid_o = providers_all && (mapping_generation_q != sent_gen_q);
+  assign providers_all  = &providers_ready_o;
+  assign update_valid_o = providers_all && mgen_unsent_q;
   assign update_policy_o = mapping_generation_q;
-  always_ff @(posedge clk_i or negedge rst_ni) begin
-    if (!rst_ni) sent_gen_q <= '0;
-    else if (update_valid_o && update_ready_i) sent_gen_q <= mapping_generation_q;
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_sent_gen
+    if (!rst_ni) begin
+      sent_gen_q    <= '0;
+      mgen_unsent_q <= 1'b0;
+    end else begin
+      if (mgen_adv)                      mgen_unsent_q <= 1'b1;
+      else if (update_valid_o && update_ready_i) begin
+        sent_gen_q    <= mapping_generation_q;
+        mgen_unsent_q <= 1'b0;
+      end
+    end
   end
 
   // pragma translate_off

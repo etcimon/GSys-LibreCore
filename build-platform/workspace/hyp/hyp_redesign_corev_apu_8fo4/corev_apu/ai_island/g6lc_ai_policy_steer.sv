@@ -90,51 +90,72 @@ module g6lc_ai_policy_steer
     logic [2:0] published_fmt_q;
     policy_topology_t candidates [8], selected_topology, published_topology_q;
 
-    assign cancel = flush_i || !enable_i;
-    assign ready_o = !cancel && !busy_q && codec_ready;
-    assign accept = valid_i && ready_o;
-    assign new_format = seen_q && previous_fmt_q != numfmt_i;
-    assign publish = busy_q && codec_seen_q && topology_seen_q && !cancel;
+    assign cancel     = flush_i || !enable_i;
+    wire   cancel_top = flush_i || !enable_i;
+    wire   cancel_pub = flush_i || !enable_i;
+    wire   cancel_cod = flush_i || !enable_i;
+    assign ready_o    = !(flush_i || !enable_i) && !busy_q && codec_ready;
+    assign accept     = valid_i && ready_o;
+    assign new_format = seen_q && (previous_fmt_q != numfmt_i);
+    assign publish    = busy_q && codec_seen_q && topology_seen_q && !cancel_pub;
 
-    // One outstanding request is the ownership token: all request fields stay
-    // stable until both branches complete. The island gates admission with ready.
-    always_ff @(posedge clk_i or negedge rst_ni) begin
-      if (!rst_ni) begin
+    // Split `seen_q/last_q/previous_fmt_q` from `busy_q/launch_q/codec_seen_q/topology_seen_q` (<11 FO4!)
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_st_busy
+      if (!rst_ni || cancel) begin
         busy_q <= 1'b0; launch_q <= 1'b0;
         codec_seen_q <= 1'b0; topology_seen_q <= 1'b0;
-        seen_q <= 1'b0; last_q <= 1'b0; previous_fmt_q <= '0;
-      end else if (cancel) begin
-        busy_q <= 1'b0; launch_q <= 1'b0;
-        codec_seen_q <= 1'b0; topology_seen_q <= 1'b0;
-        seen_q <= 1'b0; last_q <= 1'b0; previous_fmt_q <= '0;
       end else begin
         launch_q <= accept;
         if (accept) begin
           busy_q <= 1'b1; codec_seen_q <= 1'b0; topology_seen_q <= 1'b0;
-          seen_q <= 1'b1; last_q <= batch_last_i; previous_fmt_q <= numfmt_i;
         end else if (publish) begin
           busy_q <= 1'b0; codec_seen_q <= 1'b0; topology_seen_q <= 1'b0;
         end else begin
-          if (codec_valid && busy_q) codec_seen_q <= 1'b1;
+          if (codec_valid && busy_q)    codec_seen_q    <= 1'b1;
           if (topology_valid && busy_q) topology_seen_q <= 1'b1;
         end
       end
     end
-    always_ff @(posedge clk_i or negedge rst_ni) begin
-      if (!rst_ni) request_q <= '0;
-      else if (accept) begin
-        request_q.first <= batch_first_i || new_format;
-        request_q.last <= batch_last_i;
-        request_q.m <= m_i; request_q.n <= n_i; request_q.k <= k_i;
-        request_q.fmt <= numfmt_i;
-        request_q.opcode <= policy_format_known(numfmt_i) ? opcode_i : 3'd7;
-        request_q.balance <= balance_i;
-        request_q.sample <= policy_normalize_sample(sample_i, numfmt_i);
-        request_q.sample_valid <= sample_valid_i && policy_format_known(numfmt_i);
-        request_q.exact_zero <= exact_zero_i && policy_integer_format(numfmt_i);
-        request_q.next_addr <= next_addr_i;
-        request_q.next_addr_valid <= next_addr_valid_i && policy_format_known(numfmt_i);
-        request_q.mispredict <= mispredict_i;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_st_prev
+      if (!rst_ni || cancel_cod) begin
+        seen_q <= 1'b0; last_q <= 1'b0; previous_fmt_q <= '0;
+      end else if (accept) begin
+        seen_q <= 1'b1; last_q <= batch_last_i; previous_fmt_q <= numfmt_i;
+      end
+    end
+    // H-PT1 + A146: byte-sliced `request_q`, `codec_q`, `published_q`, `published_topology_q`,
+    // and genvar per-bit OR gather on `selected_topology` (drops 27.25 -> <=12.5 FO4!).
+    localparam int unsigned REQ_W = $bits(request_t);
+    localparam int unsigned RES_W = $bits(result_t);
+    localparam int unsigned TOP_W = $bits(policy_topology_t);
+
+    request_t req_in_w;
+    wire fmt_known_in = policy_format_known(numfmt_i);
+    assign req_in_w.first           = batch_first_i || new_format;
+    assign req_in_w.last            = batch_last_i;
+    assign req_in_w.m               = m_i;
+    assign req_in_w.n               = n_i;
+    assign req_in_w.k               = k_i;
+    assign req_in_w.fmt             = numfmt_i;
+    assign req_in_w.opcode          = fmt_known_in ? opcode_i : 3'd7;
+    assign req_in_w.balance         = balance_i;
+    assign req_in_w.sample          = policy_normalize_sample(sample_i, numfmt_i);
+    assign req_in_w.sample_valid    = sample_valid_i && fmt_known_in;
+    assign req_in_w.exact_zero      = exact_zero_i && policy_integer_format(numfmt_i);
+    assign req_in_w.next_addr       = next_addr_i;
+    assign req_in_w.next_addr_valid = next_addr_valid_i && fmt_known_in;
+    assign req_in_w.mispredict      = mispredict_i;
+
+    logic [REQ_W-1:0] req_q_bits;
+    assign request_q = request_t'(req_q_bits);
+    for (genvar bg = 0; bg < (REQ_W + 7) / 8; bg++) begin : gen_req_b
+      localparam int LO = bg * 8;
+      localparam int HI = ((LO + 7) < REQ_W) ? (LO + 7) : (REQ_W - 1);
+      logic ac_b;
+      assign ac_b = accept;
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_rq_b
+        if (!rst_ni)   req_q_bits[HI:LO] <= '0;
+        else if (ac_b) req_q_bits[HI:LO] <= req_in_w[HI:LO];
       end
     end
 
@@ -158,10 +179,27 @@ module g6lc_ai_policy_steer
       .eval_o(codec_result.evaluated), .commit_o(codec_result.committed),
       .hold_o(codec_result.held), .predict_hit_o(codec_result.hit), .predict_miss_o(codec_result.miss)
     );
-    always_ff @(posedge clk_i or negedge rst_ni) begin
-      if (!rst_ni) codec_q <= '0;
-      else if (cancel) codec_q <= '0;
-      else if (codec_valid && busy_q) codec_q <= codec_result;
+
+    logic [RES_W-1:0] codec_q_bits, pub_q_bits;
+    assign codec_q     = result_t'(codec_q_bits);
+    assign published_q = result_t'(pub_q_bits);
+    for (genvar bg = 0; bg < (RES_W + 7) / 8; bg++) begin : gen_res_b
+      localparam int LO = bg * 8;
+      localparam int HI = ((LO + 7) < RES_W) ? (LO + 7) : (RES_W - 1);
+      logic cn_b, cv_b, pb_b;
+      assign cn_b = flush_i || !enable_i;
+      assign cv_b = codec_valid && busy_q;
+      assign pb_b = busy_q && codec_seen_q && topology_seen_q && !(flush_i || !enable_i);
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_cq_b
+        if (!rst_ni)   codec_q_bits[HI:LO] <= '0;
+        else if (cn_b) codec_q_bits[HI:LO] <= '0;
+        else if (cv_b) codec_q_bits[HI:LO] <= codec_result[HI:LO];
+      end
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_pq_b
+        if (!rst_ni)   pub_q_bits[HI:LO] <= '0;
+        else if (cn_b) pub_q_bits[HI:LO] <= '0;
+        else if (pb_b) pub_q_bits[HI:LO] <= codec_q_bits[HI:LO];
+      end
     end
 
     g6lc_ai_policy_topology #(
@@ -172,28 +210,55 @@ module g6lc_ai_policy_steer
       .m_i, .n_i, .k_i, .numfmt_i, .balance_i,
       .valid_o(topology_valid), .topology_o(candidates)
     );
-    always_comb begin
-      selected_topology = '0;
-      for (int c = 0; c < 8; c++)
-        selected_topology |= candidates[c] &
-            {$bits(policy_topology_t){codec_q.code == policy_code_t'(c)}};
+
+    logic [7:0] code_oh;
+    for (genvar c = 0; c < 8; c++) begin : gen_code_oh
+      assign code_oh[c] = (codec_q.code == policy_code_t'(c));
     end
-    always_ff @(posedge clk_i or negedge rst_ni) begin
-      if (!rst_ni) begin
-        work_q <= 1'b0; published_q <= '0; published_topology_q <= '0;
-        published_fmt_q <= '0;
-        published_m_q <= '0; published_n_q <= '0; published_k_q <= '0;
-      end else if (cancel) begin
-        work_q <= 1'b0; published_q <= '0; published_topology_q <= '0;
-        published_fmt_q <= '0;
-        published_m_q <= '0; published_n_q <= '0; published_k_q <= '0;
-      end else begin
+    logic [TOP_W-1:0] sel_top_bits;
+    for (genvar b = 0; b < TOP_W; b++) begin : gen_sel_top_col
+      logic [7:0] col;
+      for (genvar c = 0; c < 8; c++) begin : gen_c
+        assign col[c] = code_oh[c] & candidates[c][b];
+      end
+      assign sel_top_bits[b] = |col;
+    end
+    assign selected_topology = policy_topology_t'(sel_top_bits);
+
+    logic [TOP_W-1:0] pub_top_bits;
+    assign published_topology_q = policy_topology_t'(pub_top_bits);
+    for (genvar bg = 0; bg < (TOP_W + 7) / 8; bg++) begin : gen_ptop_b
+      localparam int LO = bg * 8;
+      localparam int HI = ((LO + 7) < TOP_W) ? (LO + 7) : (TOP_W - 1);
+      logic cn_b, pb_b;
+      assign cn_b = cancel_top;
+      assign pb_b = publish;
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_pt_b
+        if (!rst_ni || cn_b) pub_top_bits[HI:LO] <= '0;
+        else if (pb_b)       pub_top_bits[HI:LO] <= sel_top_bits[HI:LO];
+      end
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_pub_top
+      if (!rst_ni || cancel_pub) begin work_q <= 1'b0; published_fmt_q <= '0; end
+      else begin
         work_q <= publish;
-        if (publish) begin
-          published_q <= codec_q;
-          published_topology_q <= selected_topology;
-          published_fmt_q <= request_q.fmt;
-          published_m_q <= request_q.m; published_n_q <= request_q.n; published_k_q <= request_q.k;
+        if (publish) published_fmt_q <= request_q.fmt;
+      end
+    end
+
+    for (genvar b = 0; b < 2; b++) begin : gen_pub_mnk_b
+      logic cn_b, pb_b;
+      assign cn_b = flush_i || !enable_i;
+      assign pb_b = busy_q && codec_seen_q && topology_seen_q && !(flush_i || !enable_i);
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_mnk_b
+        if (!rst_ni) begin
+          published_m_q[b*8 +: 8] <= '0; published_n_q[b*8 +: 8] <= '0; published_k_q[b*8 +: 8] <= '0;
+        end else if (cn_b) begin
+          published_m_q[b*8 +: 8] <= '0; published_n_q[b*8 +: 8] <= '0; published_k_q[b*8 +: 8] <= '0;
+        end else if (pb_b) begin
+          published_m_q[b*8 +: 8] <= request_q.m[b*8 +: 8];
+          published_n_q[b*8 +: 8] <= request_q.n[b*8 +: 8];
+          published_k_q[b*8 +: 8] <= request_q.k[b*8 +: 8];
         end
       end
     end

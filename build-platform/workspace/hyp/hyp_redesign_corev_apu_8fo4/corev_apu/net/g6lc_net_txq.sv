@@ -160,6 +160,15 @@ module g6lc_net_txq #(
   assign frame8_len_o = emit_rem_ge8 ? 4'd8 : {1'b0, emit_rem_q[2:0]};
   assign frame_last_o = WideOutput ? emit_rem_le8 : (emit_rem_q == 17'd1);
 
+  logic [4:0]  csum_skip;
+  logic [4:0]  csum_len5;
+  logic [3:0]  csum_rsp_len;
+  logic [63:0] csum_rsp_data;
+  logic        csum_rsp_valid;
+  logic [15:0] csum_sum, csum_checksum;
+  logic        csum_done_unused;
+  logic [16:0] csum_before_start;
+
   for (genvar gl = 0; gl < 8; gl++) begin : gen_tx_lane
     wire lane_valid = emit_rem_ge8 || (gl < int'(emit_rem_q[2:0]));
     wire hit_hi     = csum_hi_word_hit && (csum_ins_pos_q[2:0]  == 3'(gl));
@@ -210,14 +219,6 @@ module g6lc_net_txq #(
   // captured into store-and-forward packet RAM. Responses are contiguous and
   // in order. If a response starts before csum_start, strip that prefix by
   // shifting the right-packed memory data down into lane zero.
-  logic [4:0]  csum_skip;
-  logic [4:0]  csum_len5;
-  logic [3:0]  csum_rsp_len;
-  logic [63:0] csum_rsp_data;
-  logic        csum_rsp_valid;
-  logic [15:0] csum_sum, csum_checksum;
-  logic        csum_done_unused;
-  logic [16:0] csum_before_start;
   wire [31:0] csum_insert_pos32 = {15'h0, csum_ins_pos_q};
 
   always_comb begin
@@ -381,6 +382,64 @@ module g6lc_net_txq #(
     end
   end
 
+  // H-PT1 + A146: isolate 224-bit descriptor/payload address & length registers
+  // (`used_elem_q`, `desc_addr_q`, `payload_addr_q`, `payload_left_q`) out of the
+  // 36-LHS main FSM (<15.5 FO4!).
+  wire ue_cap_ev    = enable_i && (state_q == S_AVAIL_WAIT) && mem_rsp_valid_i && avail_has_new_q;
+  wire da_cap_ev    = enable_i && mem_rsp_valid_i &&
+                      ((state_q == S_DADDR_WAIT) || (state_q == S_DMETA_REQ));
+  wire dm_wait_ev   = enable_i && (state_q == S_DMETA_WAIT) && mem_rsp_valid_i;
+  wire dm_first_ev  = dm_wait_ev && (chain_count_q == 4'h0);
+  wire dm_short_ev  = dm_first_ev && (mem_rdata_i[31:0] < 32'd12);
+  wire dm_hdr_ev    = dm_first_ev && !(mem_rdata_i[31:0] < 32'd12);
+  wire dm_cont_ev   = dm_wait_ev && (chain_count_q != 4'h0);
+  wire pl_step_ev   = enable_i && (state_q == S_PAYLOAD_RUN) && payload_read_fire;
+
+  wire [63:0] ue_addr_c      = used_elem_addr(used_pos_q);
+  wire [63:0] daddr_p12_c    = desc_addr_q + 64'd12;
+  wire [63:0] pl_addr_step_c = payload_addr_q + 64'(eff_len(mem_len_o));
+  wire [31:0] dlen_m12_c     = mem_rdata_i[31:0] - 32'd12;
+  wire [31:0] pl_left_step_c = payload_left_q - 32'(eff_len(mem_len_o));
+
+  for (genvar b = 0; b < 8; b++) begin : gen_txq_ad64_b
+    logic en_clr, ue_b, da_b, dh_b, dc_b, ps_b;
+    assign en_clr = !enable_i;
+    assign ue_b   = ue_cap_ev;
+    assign da_b   = da_cap_ev;
+    assign dh_b   = dm_hdr_ev;
+    assign dc_b   = dm_cont_ev;
+    assign ps_b   = pl_step_ev;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_ue_b
+      if (!rst_ni)     used_elem_q[b*8 +: 8] <= '0;
+      else if (en_clr) used_elem_q[b*8 +: 8] <= '0;
+      else if (ue_b)   used_elem_q[b*8 +: 8] <= ue_addr_c[b*8 +: 8];
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_da_b
+      if (!rst_ni)   desc_addr_q[b*8 +: 8] <= '0;
+      else if (da_b) desc_addr_q[b*8 +: 8] <= mem_rdata_i[b*8 +: 8];
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_pa_b
+      if (!rst_ni)   payload_addr_q[b*8 +: 8] <= '0;
+      else if (dh_b) payload_addr_q[b*8 +: 8] <= daddr_p12_c[b*8 +: 8];
+      else if (dc_b) payload_addr_q[b*8 +: 8] <= desc_addr_q[b*8 +: 8];
+      else if (ps_b) payload_addr_q[b*8 +: 8] <= pl_addr_step_c[b*8 +: 8];
+    end
+  end
+  for (genvar b = 0; b < 4; b++) begin : gen_txq_pl32_b
+    logic ds_b, dh_b, dc_b, ps_b;
+    assign ds_b = dm_short_ev;
+    assign dh_b = dm_hdr_ev;
+    assign dc_b = dm_cont_ev;
+    assign ps_b = pl_step_ev;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_pl_b
+      if (!rst_ni)   payload_left_q[b*8 +: 8] <= '0;
+      else if (ds_b) payload_left_q[b*8 +: 8] <= '0;
+      else if (dh_b) payload_left_q[b*8 +: 8] <= dlen_m12_c[b*8 +: 8];
+      else if (dc_b) payload_left_q[b*8 +: 8] <= mem_rdata_i[b*8 +: 8];
+      else if (ps_b) payload_left_q[b*8 +: 8] <= pl_left_step_c[b*8 +: 8];
+    end
+  end
+
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
       state_q <= S_IDLE;
@@ -388,15 +447,11 @@ module g6lc_net_txq #(
       ring_pos_q <= 16'h0;
       used_idx_q <= 16'h0;
       used_pos_q <= 16'h0;
-      used_elem_q <= 64'h0;
       avail_idx_q <= 16'h0;
       head_q <= 16'h0;
       first_head_q <= 16'h0;
       desc_idx_q <= 16'h0;
-      desc_addr_q <= 64'h0;
-      payload_addr_q <= 64'h0;
       desc_len_q <= 32'h0;
-      payload_left_q <= 32'h0;
       desc_flags_q <= 16'h0;
       desc_next_q <= 16'h0;
       chain_count_q <= 4'h0;
@@ -443,7 +498,6 @@ module g6lc_net_txq #(
         ring_pos_q <= 16'h0;
         used_idx_q <= 16'h0;
         used_pos_q <= 16'h0;
-        used_elem_q <= 64'h0;
         chain_count_q <= 4'h0;
         desc_first_captured_q <= 1'b0;
         avail_first_captured_q <= 1'b0;
@@ -502,7 +556,6 @@ module g6lc_net_txq #(
           end else begin
             head_q <= mem_rdata_i[15:0];
             first_head_q <= mem_rdata_i[15:0];
-            used_elem_q <= used_elem_addr(used_pos_q);
             desc_idx_q <= mem_rdata_i[15:0];
             chain_count_q <= 4'h0;
             if (mem_rdata_i[15:0] >= queue_num_i) begin
@@ -520,16 +573,11 @@ module g6lc_net_txq #(
           state_q <= S_DMETA_REQ;
         end
         S_DADDR_WAIT: if (mem_rsp_valid_i) begin
-          desc_addr_q <= mem_rdata_i;
           state_q <= S_DMETA_WAIT;
         end
 
         S_DMETA_REQ: begin
-          // The first descriptor-half response may return while the second
-          // half is still being requested. Capture it rather than assuming a
-          // minimum read latency in the leaf memory protocol.
           if (mem_rsp_valid_i) begin
-            desc_addr_q <= mem_rdata_i;
             desc_first_captured_q <= 1'b1;
           end
           if (desc_fire) begin
@@ -546,7 +594,6 @@ module g6lc_net_txq #(
             drop_q <= 1'b1;
           end
           if (mem_rdata_i[34]) begin
-            // INDIRECT is deliberately not used by this network datapath.
             fault_q <= 1'b1;
             drop_q <= 1'b1;
           end
@@ -555,16 +602,11 @@ module g6lc_net_txq #(
             if (mem_rdata_i[31:0] < 32'd12) begin
               fault_q <= 1'b1;
               drop_q <= 1'b1;
-              payload_left_q <= 32'h0;
               state_q <= S_CHAIN;
             end else begin
-              payload_addr_q <= desc_addr_q + 64'd12;
-              payload_left_q <= mem_rdata_i[31:0] - 32'd12;
               state_q <= S_HDR0_REQ;
             end
           end else begin
-            payload_addr_q <= desc_addr_q;
-            payload_left_q <= mem_rdata_i[31:0];
             state_q <= S_CHAIN;
           end
         end
@@ -585,13 +627,6 @@ module g6lc_net_txq #(
         end
 
         S_PAYLOAD_RUN: begin
-          // Issue independent payload chunks back to back. Response lengths
-          // are tracked in request order, so returned bytes are written
-          // contiguously without waiting for each preceding response first.
-          if (payload_read_fire) begin
-            payload_addr_q <= payload_addr_q + 64'(eff_len(mem_len_o));
-            payload_left_q <= payload_left_q - 32'(eff_len(mem_len_o));
-          end
           if (payload_read_rsp) begin
             if (payload_rsp_end > 17'(MaxPacketBytes)) begin
               fault_q <= 1'b1;

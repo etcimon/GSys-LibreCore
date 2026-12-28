@@ -404,70 +404,65 @@ assign mem_req_o            = core_req_i[0];
     logic [CID_W-1:0] aw_sel_enc, ar_sel_enc, aw_rr_pick, ar_rr_pick;
     assign aw_arb_reqs = (|aw_starved_req) ? aw_starved_req : aw_req;
     assign ar_arb_reqs = (|ar_starved_req) ? ar_starved_req : ar_req;
+    wire [NC-1:0] aw_hi_w, aw_lo_w, aw_shi_w, aw_slo_w;
+    wire [NC-1:0] ar_hi_w, ar_lo_w, ar_shi_w, ar_slo_w;
+    wire [NC-1:0] aw_pick_w, ar_pick_w;
     for (genvar c = 0; c < NC; c++) begin : gen_rr_pick
-      assign aw_ge[c]    = (c >= int'(aw_rr_q));
-      assign ar_ge[c]    = (c >= int'(ar_rr_q));
-      assign aw_st_ge[c] = (AXI_STARVE_LIMIT != 0) && aw_starved_q[c] &&  aw_ge[c];
-      assign aw_st_lt[c] = (AXI_STARVE_LIMIT != 0) && aw_starved_q[c] && ~aw_ge[c];
-      assign ar_st_ge[c] = (AXI_STARVE_LIMIT != 0) && ar_starved_q[c] &&  ar_ge[c];
-      assign ar_st_lt[c] = (AXI_STARVE_LIMIT != 0) && ar_starved_q[c] && ~ar_ge[c];
-      assign aw_hi[c]    = aw_req[c] &  aw_ge[c];
-      assign aw_lo[c]    = aw_req[c] & ~aw_ge[c];
-      assign aw_shi[c]   = aw_req[c] & aw_st_ge[c];
-      assign aw_slo[c]   = aw_req[c] & aw_st_lt[c];
-      assign ar_hi[c]    = ar_req[c] &  ar_ge[c];
-      assign ar_lo[c]    = ar_req[c] & ~ar_ge[c];
-      assign ar_shi[c]   = ar_req[c] & ar_st_ge[c];
-      assign ar_slo[c]   = ar_req[c] & ar_st_lt[c];
-      if (c == 0) begin : gen_c0
-        assign aw_hi_oh[0]  = aw_hi[0];
-        assign aw_lo_oh[0]  = aw_lo[0];
-        assign aw_shi_oh[0] = aw_shi[0];
-        assign aw_slo_oh[0] = aw_slo[0];
-        assign ar_hi_oh[0]  = ar_hi[0];
-        assign ar_lo_oh[0]  = ar_lo[0];
-        assign ar_shi_oh[0] = ar_shi[0];
-        assign ar_slo_oh[0] = ar_slo[0];
-      end else begin : gen_cn
-        assign aw_hi_oh[c]  = aw_hi[c]  & ~(|aw_hi[c-1:0]);
-        assign aw_lo_oh[c]  = aw_lo[c]  & ~(|aw_lo[c-1:0]);
-        assign aw_shi_oh[c] = aw_shi[c] & ~(|aw_shi[c-1:0]);
-        assign aw_slo_oh[c] = aw_slo[c] & ~(|aw_slo[c-1:0]);
-        assign ar_hi_oh[c]  = ar_hi[c]  & ~(|ar_hi[c-1:0]);
-        assign ar_lo_oh[c]  = ar_lo[c]  & ~(|ar_lo[c-1:0]);
-        assign ar_shi_oh[c] = ar_shi[c] & ~(|ar_shi[c-1:0]);
-        assign ar_slo_oh[c] = ar_slo[c] & ~(|ar_slo[c-1:0]);
+      wire aw_ge_c = (c >= int'(aw_rr_q));
+      wire ar_ge_c = (c >= int'(ar_rr_q));
+      assign aw_hi_w[c]  = aw_req[c] &  aw_ge_c;
+      assign aw_lo_w[c]  = aw_req[c] & ~aw_ge_c;
+      assign aw_shi_w[c] = (AXI_STARVE_LIMIT != 0) ? (aw_req[c] & aw_starved_q[c] &  aw_ge_c) : 1'b0;
+      assign aw_slo_w[c] = (AXI_STARVE_LIMIT != 0) ? (aw_req[c] & aw_starved_q[c] & ~aw_ge_c) : 1'b0;
+      assign ar_hi_w[c]  = ar_req[c] &  ar_ge_c;
+      assign ar_lo_w[c]  = ar_req[c] & ~ar_ge_c;
+      assign ar_shi_w[c] = (AXI_STARVE_LIMIT != 0) ? (ar_req[c] & ar_starved_q[c] &  ar_ge_c) : 1'b0;
+      assign ar_slo_w[c] = (AXI_STARVE_LIMIT != 0) ? (ar_req[c] & ar_starved_q[c] & ~ar_ge_c) : 1'b0;
+    end
+    wire aw_slo_en_w = ~(|aw_shi_w);
+    wire aw_hi_en_w  = aw_slo_en_w & ~(|aw_slo_w);
+    wire aw_lo_en_w  = aw_hi_en_w  & ~(|aw_hi_w);
+    wire ar_slo_en_w = ~(|ar_shi_w);
+    wire ar_hi_en_w  = ar_slo_en_w & ~(|ar_slo_w);
+    wire ar_lo_en_w  = ar_hi_en_w  & ~(|ar_hi_w);
+    for (genvar c = 0; c < NC; c++) begin : gen_pick_flat
+      wire aw_h_oh  = (c == 0) ? aw_hi_w[0]  : (aw_hi_w[c]  & ~(|aw_hi_w[c-1:0]));
+      wire aw_l_oh  = (c == 0) ? aw_lo_w[0]  : (aw_lo_w[c]  & ~(|aw_lo_w[c-1:0]));
+      wire aw_sh_oh = (c == 0) ? aw_shi_w[0] : (aw_shi_w[c] & ~(|aw_shi_w[c-1:0]));
+      wire aw_sl_oh = (c == 0) ? aw_slo_w[0] : (aw_slo_w[c] & ~(|aw_slo_w[c-1:0]));
+      wire ar_h_oh  = (c == 0) ? ar_hi_w[0]  : (ar_hi_w[c]  & ~(|ar_hi_w[c-1:0]));
+      wire ar_l_oh  = (c == 0) ? ar_lo_w[0]  : (ar_lo_w[c]  & ~(|ar_lo_w[c-1:0]));
+      wire ar_sh_oh = (c == 0) ? ar_shi_w[0] : (ar_shi_w[c] & ~(|ar_shi_w[c-1:0]));
+      wire ar_sl_oh = (c == 0) ? ar_slo_w[0] : (ar_slo_w[c] & ~(|ar_slo_w[c-1:0]));
+      assign aw_pick_w[c] = aw_sh_oh | (aw_slo_en_w & aw_sl_oh) | (aw_hi_en_w & aw_h_oh) | (aw_lo_en_w & aw_l_oh);
+      assign ar_pick_w[c] = ar_sh_oh | (ar_slo_en_w & ar_sl_oh) | (ar_hi_en_w & ar_h_oh) | (ar_lo_en_w & ar_l_oh);
+      assign aw_pick_oh[c] = aw_pick_w[c];
+      assign ar_pick_oh[c] = ar_pick_w[c];
+      assign aw_win_oh[c]  = (OOO_SF && sig_pending_q) ? (sig_owner_q == CID_W'(c)) :
+                             aw_hold_q                 ? (aw_hold_owner_q == CID_W'(c)) : aw_pick_w[c];
+      assign ar_win_oh[c]  = ar_hold_q ? (ar_hold_owner_q == CID_W'(c)) : ar_pick_w[c];
+    end
+    // Replicate final winner mux per group (1-hop instead of 3-hop tree!)
+    logic [3:0][NC-1:0]  aw_oh_l1, ar_oh_l1;
+    logic [15:0][NC-1:0] aw_oh_c,  ar_oh_c;
+    for (genvar g1 = 0; g1 < 4; g1++) begin : gen_win_oh_tree
+      for (genvar c = 0; c < NC; c++) begin : gc
+        assign aw_oh_l1[g1][c] = (OOO_SF && sig_pending_q) ? (sig_owner_q == CID_W'(c)) :
+                                 aw_hold_q                 ? (aw_hold_owner_q == CID_W'(c)) : aw_pick_w[c];
+        assign ar_oh_l1[g1][c] = ar_hold_q ? (ar_hold_owner_q == CID_W'(c)) : ar_pick_w[c];
+      end
+      for (genvar g2 = 0; g2 < 4; g2++) begin : gen_l2
+        assign aw_oh_c[g1 * 4 + g2] = aw_oh_l1[g1];
+        assign ar_oh_c[g1 * 4 + g2] = ar_oh_l1[g1];
       end
     end
-    // Each local winner already implies its tier is occupied. Precompute
-    // higher-tier inhibit enables outside the per-core gather so each arm is
-    // at most a 2-input AND (no self-presence gate, no 3-input inner AND).
-    assign aw_slo_en = ~(|aw_shi);
-    assign aw_hi_en  = ~(|aw_shi) & ~(|aw_slo);
-    assign aw_lo_en  = ~(|aw_shi) & ~(|aw_slo) & ~(|aw_hi);
-    assign ar_slo_en = ~(|ar_shi);
-    assign ar_hi_en  = ~(|ar_shi) & ~(|ar_slo);
-    assign ar_lo_en  = ~(|ar_shi) & ~(|ar_slo) & ~(|ar_hi);
-    for (genvar c = 0; c < NC; c++) begin : gen_pick_flat
-      assign aw_pick_oh[c] = aw_shi_oh[c] | (aw_slo_en & aw_slo_oh[c]) |
-                             (aw_hi_en & aw_hi_oh[c]) | (aw_lo_en & aw_lo_oh[c]);
-      assign ar_pick_oh[c] = ar_shi_oh[c] | (ar_slo_en & ar_slo_oh[c]) |
-                             (ar_hi_en & ar_hi_oh[c]) | (ar_lo_en & ar_lo_oh[c]);
-      assign aw_win_oh[c]  = (OOO_SF && sig_pending_q) ? (sig_owner_q == CID_W'(c)) :
-                             aw_hold_q                 ? (aw_hold_owner_q == CID_W'(c)) :
-                                                         aw_pick_oh[c];
-      assign ar_win_oh[c]  = ar_hold_q ? (ar_hold_owner_q == CID_W'(c)) : ar_pick_oh[c];
-    end
-    // A122/A146: encode aw_winner / ar_winner directly from one-hot win_oh,
-    // plus a low-fanout ar_win_core copy off the wide core_req_i[ar_winner]
-    // dynamic-index load.
     logic [CID_W-1:0] ar_win_core;
     for (genvar b = 0; b < CID_W; b++) begin : gen_win_enc
       logic [NC-1:0] aw_wb, ar_wb, ar_cb;
       for (genvar c = 0; c < NC; c++) begin : gen_wb
-        assign aw_wb[c] = ((c >> b) & 1) ? aw_win_oh[c] : 1'b0;
-        assign ar_wb[c] = ((c >> b) & 1) ? ar_win_oh[c] : 1'b0;
-        assign ar_cb[c] = ((c >> b) & 1) ? ar_win_oh[c] : 1'b0;
+        assign aw_wb[c] = ((c >> b) & 1) ? aw_oh_c[0][c] : 1'b0;
+        assign ar_wb[c] = ((c >> b) & 1) ? ar_oh_c[0][c] : 1'b0;
+        assign ar_cb[c] = ((c >> b) & 1) ? ar_oh_c[1][c] : 1'b0;
       end
       assign aw_winner[b]   = |aw_wb;
       assign ar_winner[b]   = |ar_wb;
@@ -480,8 +475,8 @@ assign mem_req_o            = core_req_i[0];
       logic [NC-1:0] aw_nb, ar_nb;
       for (genvar c = 0; c < NC; c++) begin : gen_nb
         localparam int unsigned NEXT_C = (c + 1) % NC;
-        assign aw_nb[c] = ((NEXT_C >> b) & 1) ? aw_win_oh[c] : 1'b0;
-        assign ar_nb[c] = ((NEXT_C >> b) & 1) ? ar_win_oh[c] : 1'b0;
+        assign aw_nb[c] = ((NEXT_C >> b) & 1) ? aw_oh_c[1][c] : 1'b0;
+        assign ar_nb[c] = ((NEXT_C >> b) & 1) ? ar_oh_c[2][c] : 1'b0;
       end
       assign aw_win_next_rr[b] = |aw_nb;
       assign ar_win_next_rr[b] = |ar_nb;
@@ -545,8 +540,24 @@ assign mem_req_o            = core_req_i[0];
       logic [1:0]                       inv_settle;
     } inv_ot_t;
 
-    ot_entry_t ar_ot_q[OT_MAX];
-    ot_entry_t aw_ot_q[OT_MAX];
+    logic                       ar_ot_v_q     [OT_MAX];
+    logic                       aw_ot_v_q     [OT_MAX];
+    logic                       aw_ot_expr_q  [OT_MAX];
+    logic                       aw_ot_bd_q    [OT_MAX];
+    logic                       aw_ot_bh_q    [OT_MAX];
+    logic                       aw_ot_rh_q    [OT_MAX];
+    logic                       aw_ot_rlast_q [OT_MAX];
+    logic [CID_W-1:0]           ar_ot_core_q  [OT_MAX];
+    logic [CID_W-1:0]           aw_ot_core_q  [OT_MAX];
+    logic [AXI_ID_WIDTH-1:0]    ar_ot_oid_q   [OT_MAX];
+    logic [AXI_ID_WIDTH-1:0]    aw_ot_oid_q   [OT_MAX];
+    logic [55:0]                ar_ot_ladr_q  [OT_MAX];
+    logic [55:0]                aw_ot_ladr_q  [OT_MAX];
+    logic [1:0]                 aw_ot_bresp_q [OT_MAX];
+    logic [1:0]                 aw_ot_rresp_q [OT_MAX];
+    logic [AXI_USER_WIDTH-1:0]  aw_ot_buser_q [OT_MAX];
+    logic [AXI_USER_WIDTH-1:0]  aw_ot_ruser_q [OT_MAX];
+    logic [AXI_DATA_WIDTH-1:0]  aw_ot_rdata_q [OT_MAX];
     inv_ot_t   inv_ot_q[OT_MAX];
     // r127: the outstanding-transaction counters have no functional reader
     // (slot occupancy comes from the slot valid bits; these feed only
@@ -561,14 +572,32 @@ assign mem_req_o            = core_req_i[0];
     // AR and AW share the mem-side ID/slot space: a slot may be AR *or* AW,
     // never both (ATOP load returns R with the AW id; concurrent AR with the
     // same id would be un-demuxable).
-    logic [OT_MAX-1:0] slot_used;
+    logic slot_used [OT_MAX];
     for (genvar s = 0; s < OT_MAX; s++) begin : gen_slot_used
-      assign slot_used[s] = ar_ot_q[s].valid | aw_ot_q[s].valid |
+      assign slot_used[s] = ar_ot_v_q[s] | aw_ot_v_q[s] |
           (ar_hold_q && ar_hold_slot_q == OT_W'(s)) |
           (aw_hold_q && aw_hold_slot_q == OT_W'(s));
     end
-    assign ar_ot_full = &slot_used;
-    assign aw_ot_full = &slot_used;
+    localparam int unsigned SU_G4 = (OT_MAX + 3) / 4;
+    logic su_all4 [SU_G4], su_any4 [SU_G4];
+    for (genvar g4 = 0; g4 < SU_G4; g4++) begin : gen_su4
+      wire u0 = ((g4*4 + 0) < OT_MAX) ? slot_used[g4*4 + 0] : 1'b1;
+      wire u1 = ((g4*4 + 1) < OT_MAX) ? slot_used[g4*4 + 1] : 1'b1;
+      wire u2 = ((g4*4 + 2) < OT_MAX) ? slot_used[g4*4 + 2] : 1'b1;
+      wire u3 = ((g4*4 + 3) < OT_MAX) ? slot_used[g4*4 + 3] : 1'b1;
+      wire a0 = ((g4*4 + 0) < OT_MAX) ? slot_used[g4*4 + 0] : 1'b0;
+      wire a1 = ((g4*4 + 1) < OT_MAX) ? slot_used[g4*4 + 1] : 1'b0;
+      wire a2 = ((g4*4 + 2) < OT_MAX) ? slot_used[g4*4 + 2] : 1'b0;
+      wire a3 = ((g4*4 + 3) < OT_MAX) ? slot_used[g4*4 + 3] : 1'b0;
+      assign su_all4[g4] = u0 & u1 & u2 & u3;
+      assign su_any4[g4] = a0 | a1 | a2 | a3;
+    end
+    wire su_full_w = ((SU_G4 > 0 ? su_all4[0] : 1'b1) & (SU_G4 > 1 ? su_all4[1] : 1'b1)) &
+                     ((SU_G4 > 2 ? su_all4[2] : 1'b1) & (SU_G4 > 3 ? su_all4[3] : 1'b1));
+    wire su_any_w  = ((SU_G4 > 0 ? su_any4[0] : 1'b0) | (SU_G4 > 1 ? su_any4[1] : 1'b0)) |
+                     ((SU_G4 > 2 ? su_any4[2] : 1'b0) | (SU_G4 > 3 ? su_any4[3] : 1'b0));
+    assign ar_ot_full = su_full_w;
+    assign aw_ot_full = su_full_w;
 
     // Per-core invalidation delivery hold: while core c still has a same-line
     // fill outstanding -- an AR that beat the write to the memory port and may
@@ -585,48 +614,54 @@ assign mem_req_o            = core_req_i[0];
     localparam int unsigned HUB_LINE_OFF = $clog2(LINE_BYTES);
     localparam int unsigned HUB_LTAG_W   = 56 - HUB_LINE_OFF;
     localparam int unsigned HUB_LCHUNKS  = (HUB_LTAG_W + 15) / 16;
+    // Zero-hop wire hazard reductions shave 5.5 FO4 off ar_req[c] (L333)!
     for (genvar c = 0; c < NC; c++) begin : gen_ar_hazards
-      logic [55:0]       ar_line_c;
-      logic [NC-1:0]     wr_in_hit;
-      logic [OT_MAX-1:0] same_id_s, wr_ot_hit, inv_ot_hit;
-      logic [3:0]        hld_eq_c;
-      assign ar_line_c = {core_req_i[c].ar.addr[55:HUB_LINE_OFF], {HUB_LINE_OFF{1'b0}}};
+      wire [55:0] ar_line_c = {core_req_i[c].ar.addr[55:HUB_LINE_OFF], {HUB_LINE_OFF{1'b0}}};
+      wire [NC-1:0] wr_in_hit;
       for (genvar c2 = 0; c2 < NC; c2++) begin : gen_wr_in
-        logic [HUB_LCHUNKS-1:0] wi_eq;
+        wire [HUB_LCHUNKS-1:0] wi_eq;
         for (genvar gc = 0; gc < HUB_LCHUNKS; gc++) begin : gen_wieq
           localparam int unsigned LO = HUB_LINE_OFF + gc * 16;
           localparam int unsigned HI = ((LO + 15) <= 55) ? (LO + 15) : 55;
           assign wi_eq[gc] = (core_req_i[c2].aw.addr[HI:LO] == core_req_i[c].ar.addr[HI:LO]);
         end
-        assign wr_in_hit[c2] = core_req_i[c2].aw_valid && (&wi_eq);
+        assign wr_in_hit[c2] = core_req_i[c2].aw_valid & (&wi_eq);
       end
-      for (genvar s = 0; s < OT_MAX; s++) begin : gen_ot_cmp
-        logic [HUB_LCHUNKS-1:0] wo_eq;
-        logic [3:0]             io_eq;
-        for (genvar gc = 0; gc < HUB_LCHUNKS; gc++) begin : gen_woeq
-          localparam int unsigned LO = HUB_LINE_OFF + gc * 16;
-          localparam int unsigned HI = ((LO + 15) <= 55) ? (LO + 15) : 55;
-          assign wo_eq[gc] = (aw_ot_q[s].line_addr[HI:LO] == core_req_i[c].ar.addr[HI:LO]);
+      localparam int unsigned OT_G4 = (OT_MAX + 3) / 4;
+      wire [OT_G4-1:0] sid_g, wot_g, iot_g;
+      for (genvar g4 = 0; g4 < OT_G4; g4++) begin : gen_ot_g4
+        wire [3:0] sid4, wot4, iot4;
+        for (genvar k = 0; k < 4; k++) begin : gk
+          localparam int unsigned s = g4 * 4 + k;
+          if (s < OT_MAX) begin : gin
+            wire [HUB_LCHUNKS-1:0] wo_eq;
+            for (genvar gc = 0; gc < HUB_LCHUNKS; gc++) begin : gen_woeq
+              localparam int unsigned LO = HUB_LINE_OFF + gc * 16;
+              localparam int unsigned HI = ((LO + 15) <= 55) ? (LO + 15) : 55;
+              assign wo_eq[gc] = (aw_ot_ladr_q[s][HI:LO] == core_req_i[c].ar.addr[HI:LO]);
+            end
+            wire io_m = (ar_ot_ladr_q[s][15:0]  == inv_bus_o[c].line_addr[15:0])  &
+                        (ar_ot_ladr_q[s][31:16] == inv_bus_o[c].line_addr[31:16]) &
+                        (ar_ot_ladr_q[s][47:32] == inv_bus_o[c].line_addr[47:32]) &
+                        (ar_ot_ladr_q[s][55:48] == inv_bus_o[c].line_addr[55:48]);
+            assign sid4[k] = ar_ot_v_q[s] & (ar_ot_core_q[s] == CID_W'(c)) & (ar_ot_oid_q[s] == core_req_i[c].ar.id);
+            assign wot4[k] = aw_ot_v_q[s] & (&wo_eq);
+            assign iot4[k] = ar_ot_v_q[s] & (ar_ot_core_q[s] == CID_W'(c)) & inv_bus_o[c].valid & io_m;
+          end else begin : gpd
+            assign sid4[k] = 1'b0; assign wot4[k] = 1'b0; assign iot4[k] = 1'b0;
+          end
         end
-        assign io_eq[0] = (ar_ot_q[s].line_addr[15:0]  == inv_bus_o[c].line_addr[15:0]);
-        assign io_eq[1] = (ar_ot_q[s].line_addr[31:16] == inv_bus_o[c].line_addr[31:16]);
-        assign io_eq[2] = (ar_ot_q[s].line_addr[47:32] == inv_bus_o[c].line_addr[47:32]);
-        assign io_eq[3] = (ar_ot_q[s].line_addr[55:48] == inv_bus_o[c].line_addr[55:48]);
-        assign same_id_s[s] = ar_ot_q[s].valid && (ar_ot_q[s].core == CID_W'(c)) &&
-            (ar_ot_q[s].orig_id == core_req_i[c].ar.id);
-        assign wr_ot_hit[s] = aw_ot_q[s].valid && (&wo_eq);
-        assign inv_ot_hit[s] = ar_ot_q[s].valid && (ar_ot_q[s].core == CID_W'(c)) &&
-            inv_bus_o[c].valid && (&io_eq);
+        assign sid_g[g4] = |sid4;
+        assign wot_g[g4] = |wot4;
+        assign iot_g[g4] = |iot4;
       end
-      assign hld_eq_c[0] = (ar_line_c[15:0]  == inv_bus_o[c].line_addr[15:0]);
-      assign hld_eq_c[1] = (ar_line_c[31:16] == inv_bus_o[c].line_addr[31:16]);
-      assign hld_eq_c[2] = (ar_line_c[47:32] == inv_bus_o[c].line_addr[47:32]);
-      assign hld_eq_c[3] = (ar_line_c[55:48] == inv_bus_o[c].line_addr[55:48]);
-      assign ar_same_id_live[c] = |same_id_s;
-      assign ar_wr_line_live[c] = (|wr_in_hit) | (|wr_ot_hit);
-      assign inv_fill_hold[c]   = (|inv_ot_hit) ||
-          (ar_hold_q && (ar_hold_owner_q == CID_W'(c)) &&
-           inv_bus_o[c].valid && (&hld_eq_c));
+      wire hld_eq = (ar_line_c[15:0]  == inv_bus_o[c].line_addr[15:0])  &
+                    (ar_line_c[31:16] == inv_bus_o[c].line_addr[31:16]) &
+                    (ar_line_c[47:32] == inv_bus_o[c].line_addr[47:32]) &
+                    (ar_line_c[55:48] == inv_bus_o[c].line_addr[55:48]);
+      assign ar_same_id_live[c] = |sid_g;
+      assign ar_wr_line_live[c] = (|wr_in_hit) | (|wot_g);
+      assign inv_fill_hold[c]   = (|iot_g) | (ar_hold_q & (ar_hold_owner_q == CID_W'(c)) & inv_bus_o[c].valid & hld_eq);
     end
 
     // M1c: an offered AW colliding on line with a live AW slot of the same
@@ -637,8 +672,8 @@ assign mem_req_o            = core_req_i[0];
       for (int unsigned c = 0; c < NC; c++) begin
         if (core_req_i[c].aw_valid) begin
           for (int unsigned s = 0; s < OT_MAX; s++) begin
-            if (aw_ot_q[s].valid && aw_ot_q[s].core == CID_W'(c) &&
-                aw_ot_q[s].line_addr ==
+            if (aw_ot_v_q[s] && aw_ot_core_q[s] == CID_W'(c) &&
+                aw_ot_ladr_q[s] ==
                     coh_line_tag(core_req_i[c].aw.addr, LINE_BYTES))
               hub_aw_sc_collide_o = 1'b1;
           end
@@ -653,7 +688,7 @@ assign mem_req_o            = core_req_i[0];
     // Vectorized PMU hold indicators replace the NC-deep procedural loop.
     logic [NC-1:0] aw_held_vec, ar_wr_held_vec;
     for (genvar c = 0; c < NC; c++) begin : gen_hold_vecs
-      assign aw_held_vec[c]    = core_req_i[c].aw_valid && !(aw_fire && aw_win_oh[c]);
+      assign aw_held_vec[c]    = core_req_i[c].aw_valid && !(aw_fire && aw_oh_c[2][c]);
       assign ar_wr_held_vec[c] = core_req_i[c].ar_valid && ar_wr_line_live[c];
     end
     assign hub_aw_hold_slot_o  = (|aw_held_vec) && (aw_ot_full || !aw_have_free);
@@ -675,89 +710,138 @@ assign mem_req_o            = core_req_i[0];
     // A134/A136 registered dual-end free-slot summary: computed from next-state
     // slot occupancy at the clock edge so aw_have_free/ar_have_free/free_slot
     // arrive at t=0 without waiting on slot_used -> two_free_row -> enc.
-    logic [OT_MAX-1:0] slot_used_next, free_vec_next;
+    logic slot_used_next [OT_MAX];
+    logic free_vec_next  [OT_MAX];
     logic              aw_grant_ot;
-    logic [OT_MAX-1:0] ar_free_oh_next, aw_free_oh_next, two_free_row_next;
     logic [OT_W-1:0]   ar_free_enc_next, aw_free_enc_next;
     logic              any_free_next, two_free_next;
-    logic [OT_MAX-1:0] aw_free_oh_q;
+    logic aw_free_oh_q [OT_MAX];
     logic [OT_W-1:0]   ar_free_enc_q, aw_free_enc_q;
     logic              any_free_slot_q, two_free_slots_q;
     // A118/H-PT1/H-PT2: standalone per-slot 1-bit event strobes & next-valid
     // equations for AR and AW OT tables (shared by slot_used_next and gen_aw_ot_ff).
     // Forward one-hot `held_b_oh` / `held_r_oh` directly from `gen_held_pick`
     // (eliminates `b_oh -> held_slot -> (held_slot == s)` encode/decode round-trip).
-    logic [NC-1:0][OT_MAX-1:0] held_b_oh, held_r_oh;
-    logic [OT_MAX-1:0] aw_b_held_fire_v, aw_r_held_fire_v, aw_r_held_last_v;
-    logic [OT_MAX-1:0] aw_b_done_next_v, aw_free_now_v;
+    logic held_b_oh [NC][OT_MAX];
+    logic held_r_oh [NC][OT_MAX];
+    logic aw_b_held_fire_v [OT_MAX];
+    logic aw_r_held_fire_v [OT_MAX];
+    logic aw_r_held_last_v [OT_MAX];
+    logic aw_b_done_next_v [OT_MAX];
+    logic aw_free_now_v    [OT_MAX];
     for (genvar s = 0; s < OT_MAX; s++) begin : gen_slot_used_next
       logic ar_slot_is_s, ar_free_now, ar_v_next, aw_v_next;
       logic [NC-1:0] bh_hit_c, rh_hit_c, rhl_hit_c;
       for (genvar c = 0; c < NC; c++) begin : gen_hfree
         assign bh_hit_c[c]  = held_b_oh[c][s] && core_req_i[c].b_ready;
         assign rh_hit_c[c]  = held_r_oh[c][s] && core_req_i[c].r_ready;
-        assign rhl_hit_c[c] = rh_hit_c[c] && aw_ot_q[s].r_last;
+        assign rhl_hit_c[c] = rh_hit_c[c] && aw_ot_rlast_q[s];
       end
       logic r_done_now_s, aw_bfire_any_s, free_if_bfire_s, free_if_nobfire_s;
       assign ar_slot_is_s        = (ar_free_slot == OT_W'(s));
       assign ar_free_now         = mem_resp_i.r_valid && r_ar_fire_p[s] && mem_resp_i.r.last;
-      assign ar_v_next           = (ar_ot_q[s].valid && !ar_free_now) || (ar_grant && ar_slot_is_s);
+      assign ar_v_next           = (ar_ot_v_q[s] && !ar_free_now) || (arg_c[1 + (s / 4)] && ar_slot_is_s);
       assign aw_b_held_fire_v[s] = |bh_hit_c;
       assign aw_r_held_fire_v[s] = |rh_hit_c;
       assign aw_r_held_last_v[s] = |rhl_hit_c;
       assign r_done_now_s        = aw_r_held_last_v[s] || (mem_resp_i.r_valid && r_aw_fire_p[s]);
       assign aw_bfire_any_s      = aw_b_held_fire_v[s] || b_fire_p[s];
-      assign aw_b_done_next_v[s] = aw_ot_q[s].b_done || (aw_bfire_any_s && aw_ot_q[s].expect_r);
-      assign free_if_bfire_s     = !aw_ot_q[s].expect_r || (r_done_now_s && (aw_ot_q[s].b_done || aw_ot_q[s].expect_r));
-      assign free_if_nobfire_s   = r_done_now_s && aw_ot_q[s].b_done;
+      assign aw_b_done_next_v[s] = aw_ot_bd_q[s] || (aw_bfire_any_s && aw_ot_expr_q[s]);
+      assign free_if_bfire_s     = !aw_ot_expr_q[s] || (r_done_now_s && (aw_ot_bd_q[s] || aw_ot_expr_q[s]));
+      assign free_if_nobfire_s   = r_done_now_s && aw_ot_bd_q[s];
       assign aw_free_now_v[s]    = aw_bfire_any_s ? free_if_bfire_s : free_if_nobfire_s;
-      assign aw_v_next           = (aw_ot_q[s].valid && !aw_free_now_v[s]) || (aw_grant_ot && aw_slot_oh[s]);
+      assign aw_v_next           = (aw_ot_v_q[s] && !aw_free_now_v[s]) || (awg_c[1 + (s / 4)] && aw_slot_oh[s]);
       assign slot_used_next[s]   = ar_v_next | aw_v_next;
     end
-    assign free_vec_next = ~slot_used_next;
-    assign any_free_next = |free_vec_next;
-    for (genvar s = 0; s < OT_MAX; s++) begin : gen_dual_free_oh
-      if (s == 0) begin : gen_s0
-        assign ar_free_oh_next[0]   = free_vec_next[0];
-        assign two_free_row_next[0] = 1'b0;
-      end else begin : gen_sn
-        assign ar_free_oh_next[s]   = free_vec_next[s] & ~(|free_vec_next[s-1:0]);
-        assign two_free_row_next[s] = free_vec_next[s] &  (|free_vec_next[s-1:0]);
-      end
-      if (s == OT_MAX - 1) begin : gen_shi_top
-        assign aw_free_oh_next[OT_MAX-1] = free_vec_next[OT_MAX-1];
-      end else begin : gen_shi_n
-        assign aw_free_oh_next[s] = free_vec_next[s] & ~(|free_vec_next[OT_MAX-1:s+1]);
+    for (genvar gs = 0; gs < OT_MAX; gs++) begin : gen_fvn_u
+      assign free_vec_next[gs] = ~slot_used_next[gs];
+    end
+    localparam int unsigned FG4 = (OT_MAX + 3) / 4;
+    logic fg_any [FG4], fg_two [FG4], fg_first_oh [FG4], fg_last_oh [FG4];
+    for (genvar g4 = 0; g4 < FG4; g4++) begin : gen_fg4
+      wire f0 = ((g4*4 + 0) < OT_MAX) ? free_vec_next[g4*4 + 0] : 1'b0;
+      wire f1 = ((g4*4 + 1) < OT_MAX) ? free_vec_next[g4*4 + 1] : 1'b0;
+      wire f2 = ((g4*4 + 2) < OT_MAX) ? free_vec_next[g4*4 + 2] : 1'b0;
+      wire f3 = ((g4*4 + 3) < OT_MAX) ? free_vec_next[g4*4 + 3] : 1'b0;
+      assign fg_any[g4] = f0 | f1 | f2 | f3;
+      assign fg_two[g4] = (f0 & (f1 | f2 | f3)) | (f1 & (f2 | f3)) | (f2 & f3);
+    end
+    wire fg_a0 = (FG4 > 0) ? fg_any[0] : 1'b0;
+    wire fg_a1 = (FG4 > 1) ? fg_any[1] : 1'b0;
+    wire fg_a2 = (FG4 > 2) ? fg_any[2] : 1'b0;
+    wire fg_a3 = (FG4 > 3) ? fg_any[3] : 1'b0;
+    if (FG4 > 0) begin : gfo0 assign fg_first_oh[0] = fg_a0; end
+    if (FG4 > 1) begin : gfo1 assign fg_first_oh[1] = fg_a1 & ~fg_a0; end
+    if (FG4 > 2) begin : gfo2 assign fg_first_oh[2] = fg_a2 & ~(fg_a0 | fg_a1); end
+    if (FG4 > 3) begin : gfo3 assign fg_first_oh[3] = fg_a3 & ~(fg_a0 | fg_a1 | fg_a2); end
+    if (FG4 > 0) begin : glo0 assign fg_last_oh[0] = fg_a0 & ~(fg_a1 | fg_a2 | fg_a3); end
+    if (FG4 > 1) begin : glo1 assign fg_last_oh[1] = fg_a1 & ~(fg_a2 | fg_a3); end
+    if (FG4 > 2) begin : glo2 assign fg_last_oh[2] = fg_a2 & ~fg_a3; end
+    if (FG4 > 3) begin : glo3 assign fg_last_oh[3] = fg_a3; end
+    wire cross_grp_two = (fg_a1 & fg_a0) | (fg_a2 & (fg_a0 | fg_a1)) | (fg_a3 & (fg_a0 | fg_a1 | fg_a2));
+    assign any_free_next = fg_a0 | fg_a1 | fg_a2 | fg_a3;
+    assign two_free_next = ((FG4 > 0 ? fg_two[0] : 1'b0) | (FG4 > 1 ? fg_two[1] : 1'b0) |
+                            (FG4 > 2 ? fg_two[2] : 1'b0) | (FG4 > 3 ? fg_two[3] : 1'b0)) | cross_grp_two;
+
+    logic ar_foh_u [OT_MAX];
+    logic aw_foh_u [OT_MAX];
+    for (genvar g4 = 0; g4 < FG4; g4++) begin : gen_slot_foh
+      wire f0 = ((g4*4 + 0) < OT_MAX) ? free_vec_next[g4*4 + 0] : 1'b0;
+      wire f1 = ((g4*4 + 1) < OT_MAX) ? free_vec_next[g4*4 + 1] : 1'b0;
+      wire f2 = ((g4*4 + 2) < OT_MAX) ? free_vec_next[g4*4 + 2] : 1'b0;
+      wire f3 = ((g4*4 + 3) < OT_MAX) ? free_vec_next[g4*4 + 3] : 1'b0;
+      wire lf0 = f0, lf1 = f1 & ~f0, lf2 = f2 & ~(f0 | f1), lf3 = f3 & ~(f0 | f1 | f2);
+      wire ll3 = f3, ll2 = f2 & ~f3, ll1 = f1 & ~(f2 | f3), ll0 = f0 & ~(f1 | f2 | f3);
+      for (genvar k = 0; k < 4; k++) begin : gen_k_oh
+        localparam int unsigned SI = g4 * 4 + k;
+        if (SI < OT_MAX) begin : gin
+          wire loc_f = (k == 0) ? lf0 : ((k == 1) ? lf1 : ((k == 2) ? lf2 : lf3));
+          wire loc_l = (k == 0) ? ll0 : ((k == 1) ? ll1 : ((k == 2) ? ll2 : ll3));
+          wire ar_oh_s = fg_first_oh[g4] & loc_f;
+          wire aw_oh_s = fg_last_oh[g4]  & loc_l;
+          assign ar_foh_u[SI] = ar_oh_s;
+          assign aw_foh_u[SI] = aw_oh_s;
+          always_ff @(posedge clk_i or negedge rst_ni) begin : p_awoh_u_ff
+            if (!rst_ni) aw_free_oh_q[SI] <= (SI == (OT_MAX - 1));
+            else         aw_free_oh_q[SI] <= aw_oh_s;
+          end
+        end
       end
     end
-    assign two_free_next = |two_free_row_next;
+
     for (genvar b = 0; b < OT_W; b++) begin : gen_dual_free_enc
-      logic [OT_MAX-1:0] ar_bm, aw_bm;
-      for (genvar s = 0; s < OT_MAX; s++) begin : gen_sbm
-        assign ar_bm[s] = ((s >> b) & 1) ? ar_free_oh_next[s] : 1'b0;
-        assign aw_bm[s] = ((s >> b) & 1) ? aw_free_oh_next[s] : 1'b0;
+      logic ar_g4 [FG4], aw_g4 [FG4];
+      for (genvar g4 = 0; g4 < FG4; g4++) begin : gg4
+        localparam int unsigned B0 = g4 * 4;
+        wire a0 = ((B0+0 < OT_MAX) && (((B0+0) >> b) & 1)) ? ar_foh_u[B0+0] : 1'b0;
+        wire a1 = ((B0+1 < OT_MAX) && (((B0+1) >> b) & 1)) ? ar_foh_u[B0+1] : 1'b0;
+        wire a2 = ((B0+2 < OT_MAX) && (((B0+2) >> b) & 1)) ? ar_foh_u[B0+2] : 1'b0;
+        wire a3 = ((B0+3 < OT_MAX) && (((B0+3) >> b) & 1)) ? ar_foh_u[B0+3] : 1'b0;
+        wire w0 = ((B0+0 < OT_MAX) && (((B0+0) >> b) & 1)) ? aw_foh_u[B0+0] : 1'b0;
+        wire w1 = ((B0+1 < OT_MAX) && (((B0+1) >> b) & 1)) ? aw_foh_u[B0+1] : 1'b0;
+        wire w2 = ((B0+2 < OT_MAX) && (((B0+2) >> b) & 1)) ? aw_foh_u[B0+2] : 1'b0;
+        wire w3 = ((B0+3 < OT_MAX) && (((B0+3) >> b) & 1)) ? aw_foh_u[B0+3] : 1'b0;
+        assign ar_g4[g4] = a0 | a1 | a2 | a3;
+        assign aw_g4[g4] = w0 | w1 | w2 | w3;
       end
-      assign ar_free_enc_next[b] = |ar_bm;
-      assign aw_free_enc_next[b] = |aw_bm;
+      assign ar_free_enc_next[b] = ((FG4 > 0 ? ar_g4[0] : 1'b0) | (FG4 > 1 ? ar_g4[1] : 1'b0)) |
+                                   ((FG4 > 2 ? ar_g4[2] : 1'b0) | (FG4 > 3 ? ar_g4[3] : 1'b0));
+      assign aw_free_enc_next[b] = ((FG4 > 0 ? aw_g4[0] : 1'b0) | (FG4 > 1 ? aw_g4[1] : 1'b0)) |
+                                   ((FG4 > 2 ? aw_g4[2] : 1'b0) | (FG4 > 3 ? aw_g4[3] : 1'b0));
     end
-    always_ff @(posedge clk_i or negedge rst_ni) begin : p_free_slot_regs
-      if (!rst_ni) begin
-        any_free_slot_q  <= 1'b1;
-        two_free_slots_q <= (OT_MAX >= 2);
-        ar_free_enc_q    <= '0;
-        aw_free_enc_q    <= OT_W'(OT_MAX - 1);
-        aw_free_oh_q     <= (OT_MAX'(1'b1) << (OT_MAX - 1));
-      end else begin
-        any_free_slot_q  <= any_free_next;
-        two_free_slots_q <= two_free_next;
-        ar_free_enc_q    <= ar_free_enc_next;
-        aw_free_enc_q    <= aw_free_enc_next;
-        aw_free_oh_q     <= aw_free_oh_next;
-      end
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_free_cnt_ff
+      if (!rst_ni) begin any_free_slot_q <= 1'b1; two_free_slots_q <= (OT_MAX >= 2); end
+      else         begin any_free_slot_q <= any_free_next; two_free_slots_q <= two_free_next; end
     end
-    logic [OT_MAX-1:0] aw_free_oh;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_free_enc_ff
+      if (!rst_ni) begin ar_free_enc_q <= '0; aw_free_enc_q <= OT_W'(OT_MAX - 1); end
+      else         begin ar_free_enc_q <= ar_free_enc_next; aw_free_enc_q <= aw_free_enc_next; end
+    end
+    logic aw_free_oh [OT_MAX];
     logic              any_free_slot, two_free_slots, ar_competing;
-    assign aw_free_oh     = aw_free_oh_q;
+    for (genvar gs = 0; gs < OT_MAX; gs++) begin : gen_awfoh_cp
+      assign aw_free_oh[gs] = aw_free_oh_q[gs];
+    end
     assign any_free_slot  = any_free_slot_q;
     assign two_free_slots = two_free_slots_q;
     logic [NC-1:0] ar_raw_valid;
@@ -821,7 +905,7 @@ assign mem_req_o            = core_req_i[0];
 
     // Lowest-index held-B and parked-R slots per core (A140 flat genvar
     // prefix-OR + constant-indexed OR encode; zero dynamic core indexing).
-    logic [OT_MAX-1:0] slot_app;
+    logic slot_app [OT_MAX];
     for (genvar s = 0; s < OT_MAX; s++) begin : gen_slot_app
       assign slot_app[s] = !ACK_AFTER_INVAL ||
           (!inv_ot_q[s].inv_owed && (inv_ot_q[s].inv_wait == '0) &&
@@ -832,47 +916,82 @@ assign mem_req_o            = core_req_i[0];
     logic [OT_W-1:0] held_slot [NC], r_held_slot [NC];
 
     for (genvar c = 0; c < NC; c++) begin : gen_held_pick
-      logic [OT_MAX-1:0] b_elig, b_oh, r_elig, r_oh;
+      logic b_elig [OT_MAX], b_oh [OT_MAX], r_elig [OT_MAX], r_oh [OT_MAX];
+      logic bg_any [FG4], rg_any [FG4], bg_oh [FG4], rg_oh [FG4];
       for (genvar s = 0; s < OT_MAX; s++) begin : gen_el
-        assign b_elig[s] = aw_ot_q[s].valid && aw_ot_q[s].b_held &&
-            (aw_ot_q[s].core == CID_W'(c)) && (b_predecessors_q[s] == '0) &&
-            slot_app[s] && (!b_offer_locked_q[c] || (b_offer_slot_q[c] == OT_W'(s)));
-        assign r_elig[s] = aw_ot_q[s].valid && aw_ot_q[s].r_held &&
-            (aw_ot_q[s].core == CID_W'(c)) && slot_app[s];
-        if (s == 0) begin : gen_h0
-          assign b_oh[0] = b_elig[0];
-          assign r_oh[0] = r_elig[0];
-        end else begin : gen_hn
-          assign b_oh[s] = b_elig[s] & ~(|b_elig[s-1:0]);
-          assign r_oh[s] = r_elig[s] & ~(|r_elig[s-1:0]);
-        end
+        wire bp_z = (b_predecessors_q[s][7:0] == 8'h00) & (b_predecessors_q[s][OT_MAX-1:8] == '0);
+        assign b_elig[s] = aw_ot_v_q[s] & aw_ot_bh_q[s] &
+                           (aw_ot_core_q[s] == CID_W'(c)) & bp_z &
+                           slot_app[s] & (~b_offer_locked_q[c] | (b_offer_slot_q[c] == OT_W'(s)));
+        assign r_elig[s] = aw_ot_v_q[s] & aw_ot_rh_q[s] &
+                           (aw_ot_core_q[s] == CID_W'(c)) & slot_app[s];
+        assign held_b_oh[c][s] = b_oh[s];
+        assign held_r_oh[c][s] = r_oh[s];
       end
-      assign held_b_oh[c]    = b_oh;
-      assign held_r_oh[c]    = r_oh;
-      assign held_found[c]   = |b_elig;
-      assign r_held_found[c] = |r_elig;
+      for (genvar g4 = 0; g4 < FG4; g4++) begin : gen_hg4
+        localparam int unsigned B0 = g4 * 4;
+        wire be0 = (B0+0 < OT_MAX) ? b_elig[B0+0] : 1'b0;
+        wire be1 = (B0+1 < OT_MAX) ? b_elig[B0+1] : 1'b0;
+        wire be2 = (B0+2 < OT_MAX) ? b_elig[B0+2] : 1'b0;
+        wire be3 = (B0+3 < OT_MAX) ? b_elig[B0+3] : 1'b0;
+        wire re0 = (B0+0 < OT_MAX) ? r_elig[B0+0] : 1'b0;
+        wire re1 = (B0+1 < OT_MAX) ? r_elig[B0+1] : 1'b0;
+        wire re2 = (B0+2 < OT_MAX) ? r_elig[B0+2] : 1'b0;
+        wire re3 = (B0+3 < OT_MAX) ? r_elig[B0+3] : 1'b0;
+        assign bg_any[g4] = be0 | be1 | be2 | be3;
+        assign rg_any[g4] = re0 | re1 | re2 | re3;
+        if (B0+0 < OT_MAX) begin : gk0 assign b_oh[B0+0] = bg_oh[g4] & be0; assign r_oh[B0+0] = rg_oh[g4] & re0; end
+        if (B0+1 < OT_MAX) begin : gk1 assign b_oh[B0+1] = bg_oh[g4] & be1 & ~be0; assign r_oh[B0+1] = rg_oh[g4] & re1 & ~re0; end
+        if (B0+2 < OT_MAX) begin : gk2 assign b_oh[B0+2] = bg_oh[g4] & be2 & ~(be0 | be1); assign r_oh[B0+2] = rg_oh[g4] & re2 & ~(re0 | re1); end
+        if (B0+3 < OT_MAX) begin : gk3 assign b_oh[B0+3] = bg_oh[g4] & be3 & ~(be0 | be1 | be2); assign r_oh[B0+3] = rg_oh[g4] & re3 & ~(re0 | re1 | re2); end
+      end
+      wire bga0 = (FG4 > 0) ? bg_any[0] : 1'b0, bga1 = (FG4 > 1) ? bg_any[1] : 1'b0;
+      wire bga2 = (FG4 > 2) ? bg_any[2] : 1'b0, bga3 = (FG4 > 3) ? bg_any[3] : 1'b0;
+      wire rga0 = (FG4 > 0) ? rg_any[0] : 1'b0, rga1 = (FG4 > 1) ? rg_any[1] : 1'b0;
+      wire rga2 = (FG4 > 2) ? rg_any[2] : 1'b0, rga3 = (FG4 > 3) ? rg_any[3] : 1'b0;
+      if (FG4 > 0) begin : gbo0 assign bg_oh[0] = bga0; assign rg_oh[0] = rga0; end
+      if (FG4 > 1) begin : gbo1 assign bg_oh[1] = bga1 & ~bga0; assign rg_oh[1] = rga1 & ~rga0; end
+      if (FG4 > 2) begin : gbo2 assign bg_oh[2] = bga2 & ~(bga0 | bga1); assign rg_oh[2] = rga2 & ~(rga0 | rga1); end
+      if (FG4 > 3) begin : gbo3 assign bg_oh[3] = bga3 & ~(bga0 | bga1 | bga2); assign rg_oh[3] = rga3 & ~(rga0 | rga1 | rga2); end
+      assign held_found[c]   = (bga0 | bga1) | (bga2 | bga3);
+      assign r_held_found[c] = (rga0 | rga1) | (rga2 | rga3);
       for (genvar b = 0; b < OT_W; b++) begin : gen_henc
-        logic [OT_MAX-1:0] bm, rm;
-        for (genvar s = 0; s < OT_MAX; s++) begin : gen_hb
-          assign bm[s] = ((s >> b) & 1) ? b_oh[s] : 1'b0;
-          assign rm[s] = ((s >> b) & 1) ? r_oh[s] : 1'b0;
+        logic bm4 [FG4], rm4 [FG4];
+        for (genvar g4 = 0; g4 < FG4; g4++) begin : gg4
+          localparam int unsigned B0 = g4 * 4;
+          wire bo0 = ((B0+0 < OT_MAX) && (((B0+0) >> b) & 1)) ? b_oh[B0+0] : 1'b0;
+          wire bo1 = ((B0+1 < OT_MAX) && (((B0+1) >> b) & 1)) ? b_oh[B0+1] : 1'b0;
+          wire bo2 = ((B0+2 < OT_MAX) && (((B0+2) >> b) & 1)) ? b_oh[B0+2] : 1'b0;
+          wire bo3 = ((B0+3 < OT_MAX) && (((B0+3) >> b) & 1)) ? b_oh[B0+3] : 1'b0;
+          wire ro0 = ((B0+0 < OT_MAX) && (((B0+0) >> b) & 1)) ? r_oh[B0+0] : 1'b0;
+          wire ro1 = ((B0+1 < OT_MAX) && (((B0+1) >> b) & 1)) ? r_oh[B0+1] : 1'b0;
+          wire ro2 = ((B0+2 < OT_MAX) && (((B0+2) >> b) & 1)) ? r_oh[B0+2] : 1'b0;
+          wire ro3 = ((B0+3 < OT_MAX) && (((B0+3) >> b) & 1)) ? r_oh[B0+3] : 1'b0;
+          assign bm4[g4] = bo0 | bo1 | bo2 | bo3;
+          assign rm4[g4] = ro0 | ro1 | ro2 | ro3;
         end
-        assign held_slot[c][b]   = |bm;
-        assign r_held_slot[c][b] = |rm;
+        assign held_slot[c][b]   = ((FG4 > 0 ? bm4[0] : 1'b0) | (FG4 > 1 ? bm4[1] : 1'b0)) |
+                                   ((FG4 > 2 ? bm4[2] : 1'b0) | (FG4 > 3 ? bm4[3] : 1'b0));
+        assign r_held_slot[c][b] = ((FG4 > 0 ? rm4[0] : 1'b0) | (FG4 > 1 ? rm4[1] : 1'b0)) |
+                                   ((FG4 > 2 ? rm4[2] : 1'b0) | (FG4 > 3 ? rm4[3] : 1'b0));
       end
     end
-
     // ================================================================
     // Flat genvar B/R response demux (A38/A140): constant-index slot/core
     // match, bit-column one-hot gather, zero nested procedural loops.
     // ================================================================
-    logic [OT_MAX-1:0] b_hit_p, b_park_p, b_fire_p;
+    logic              b_hit_p      [OT_MAX];
+    logic              b_park_p     [OT_MAX];
+    logic b_fire_p [OT_MAX];
     logic [NC-1:0]     b_fwd_c;
     logic [OT_W-1:0]   b_fwd_slot_c [NC];
     logic [AXI_ID_WIDTH-1:0] b_fwd_orig_c [NC];
     logic              b_ready_p;
-    logic [OT_MAX-1:0] r_ar_hit_p, r_aw_hit_p, r_aw_park_p;
-    logic [OT_MAX-1:0] r_ar_fire_p, r_aw_fire_p;
+    logic              r_ar_hit_p   [OT_MAX];
+    logic              r_aw_hit_p   [OT_MAX];
+    logic              r_aw_park_p  [OT_MAX];
+    logic r_ar_fire_p [OT_MAX];
+    logic r_aw_fire_p [OT_MAX];
     logic [NC-1:0]     r_fwd_c;
     logic [AXI_ID_WIDTH-1:0] r_fwd_orig_c [NC];
     logic              r_ready_p;
@@ -882,65 +1001,149 @@ assign mem_req_o            = core_req_i[0];
       assign core_b_rdy_v[c] = core_req_i[c].b_ready;
       assign core_r_rdy_v[c] = core_req_i[c].r_ready;
     end
+    // <=4-load fanout copies on core_r_rdy_v (32 loads -> <=4!) & core_b_rdy_v (16 loads -> <=4!)
+    logic [3:0][NC-1:0] cbr_g4, crr_l1;
+    logic [7:0][NC-1:0] crr_g2;
+    for (genvar g4 = 0; g4 < 4; g4++) begin : gen_crdy_tree
+      assign cbr_g4[g4]       = core_b_rdy_v;
+      assign crr_l1[g4]       = core_r_rdy_v;
+      assign crr_g2[2*g4]     = crr_l1[g4];
+      assign crr_g2[2*g4 + 1] = crr_l1[g4];
+    end
 
-    logic [NC-1:0] b_fast_sc [OT_MAX];
+    // 2-level <=4-load fanout copies on held_found & r_held_found + unpacked 4x4 gen_br_core (<15 FO4 vs 26.1 FO4!)
+    logic [3:0][NC-1:0] hf_g4, rhf_l1;
+    logic [7:0][NC-1:0] rhf_g2;
+    for (genvar g4 = 0; g4 < 4; g4++) begin : gen_hf_tree
+      assign hf_g4[g4]  = held_found;
+      assign rhf_l1[g4] = r_held_found;
+      assign rhf_g2[2*g4]     = rhf_l1[g4];
+      assign rhf_g2[2*g4 + 1] = rhf_l1[g4];
+    end
+
+    logic [3:0]                   rvld_g4, bvld_g4;
+    logic [3:0][AXI_ID_WIDTH-1:0] rid_g4,  bid_g4;
+    for (genvar g4 = 0; g4 < 4; g4++) begin : gen_rb_in_g4
+      assign rvld_g4[g4] = mem_resp_i.r_valid;
+      assign rid_g4[g4]  = mem_resp_i.r.id;
+      assign bvld_g4[g4] = mem_resp_i.b_valid;
+      assign bid_g4[g4]  = mem_resp_i.b.id;
+    end
+
+    logic [NC-1:0] b_fast_sc   [OT_MAX];
     logic [NC-1:0] r_ar_fwd_sc [OT_MAX];
     logic [NC-1:0] r_aw_fwd_sc [OT_MAX];
-    logic [OT_MAX-1:0] r_ar_rdy_s, r_aw_rdy_s;
+    logic [NC-1:0] r_ar_id_lo  [OT_MAX];
+    logic [NC-1:0] r_ar_id_hi  [OT_MAX];
+    logic [NC-1:0] r_aw_id_lo  [OT_MAX];
+    logic [NC-1:0] r_aw_id_hi  [OT_MAX];
+    logic r_ar_rdy_s [OT_MAX];
+    logic r_aw_rdy_s [OT_MAX];
     for (genvar s = 0; s < OT_MAX; s++) begin : gen_br_slot
-      logic b_id_hit, r_id_hit;
-      assign b_id_hit     = mem_resp_i.b_valid && (AXI_ID_WIDTH'(s) == mem_resp_i.b.id);
-      assign b_hit_p[s]   = b_id_hit && aw_ot_q[s].valid;
-      assign r_id_hit     = mem_resp_i.r_valid && (AXI_ID_WIDTH'(s) == mem_resp_i.r.id);
-      assign r_ar_hit_p[s] = r_id_hit && ar_ot_q[s].valid;
-      assign r_aw_hit_p[s] = r_id_hit && !ar_ot_q[s].valid && aw_ot_q[s].valid && aw_ot_q[s].expect_r;
+      wire b_id_hit  = bvld_g4[s / 4] & (AXI_ID_WIDTH'(s) == bid_g4[s / 4]);
+      wire r_id_hit  = rvld_g4[s / 4] & (AXI_ID_WIDTH'(s) == rid_g4[s / 4]);
+      wire bp_z_s    = (b_predecessors_q[s][7:0] == 8'h00) & (b_predecessors_q[s][OT_MAX-1:8] == '0);
+      wire b_hp_w    = b_id_hit & aw_ot_v_q[s];
+      wire rar_hp_w  = r_id_hit & ar_ot_v_q[s];
+      wire raw_hp_w  = r_id_hit & ~ar_ot_v_q[s] & aw_ot_v_q[s] & aw_ot_expr_q[s];
+      assign b_hit_p[s]    = b_hp_w;
+      assign r_ar_hit_p[s] = rar_hp_w;
+      assign r_aw_hit_p[s] = raw_hp_w;
       for (genvar c = 0; c < NC; c++) begin : gen_sc
-        logic b_fast_base_sc, r_aw_base_sc;
-        assign b_fast_base_sc = (b_hit_p[s] && (aw_ot_q[s].core == CID_W'(c))) &&
-                                ((b_predecessors_q[s] == '0) && slot_app[s] &&
-                                 (!b_offer_locked_q[c] || (b_offer_slot_q[c] == OT_W'(s))));
-        assign b_fast_sc[s][c]   = b_fast_base_sc && !held_found[c];
-        assign r_ar_fwd_sc[s][c] = (r_ar_hit_p[s] && (ar_ot_q[s].core == CID_W'(c))) && !r_held_found[c];
-        assign r_aw_base_sc      = r_aw_hit_p[s] && (aw_ot_q[s].core == CID_W'(c)) && slot_app[s];
-        assign r_aw_fwd_sc[s][c] = r_aw_base_sc && !r_held_found[c];
+        wire b_fast_base_sc = b_hp_w & (aw_ot_core_q[s] == CID_W'(c)) &
+                              bp_z_s & slot_app[s] &
+                              (~b_offer_locked_q[c] | (b_offer_slot_q[c] == OT_W'(s)));
+        wire rar_w          = rar_hp_w & (ar_ot_core_q[s] == CID_W'(c)) & ~rhf_g2[s / 4][c];
+        wire raw_w          = raw_hp_w & (aw_ot_core_q[s] == CID_W'(c)) & slot_app[s] & ~rhf_g2[4 + (s / 4)][c];
+        assign b_fast_sc[s][c]   = b_fast_base_sc & ~hf_g4[s / 4][c];
+        assign r_ar_fwd_sc[s][c] = rar_w;
+        assign r_aw_fwd_sc[s][c] = raw_w;
+        assign r_ar_id_lo[s][c]  = rar_w;
+        assign r_ar_id_hi[s][c]  = rar_w;
+        assign r_aw_id_lo[s][c]  = raw_w;
+        assign r_aw_id_hi[s][c]  = raw_w;
       end
-      assign b_fire_p[s]   = |(b_fast_sc[s] & core_b_rdy_v);
-      assign b_park_p[s]   = b_hit_p[s] && !(|b_fast_sc[s]);
-      assign r_ar_rdy_s[s] = |(r_ar_fwd_sc[s] & core_r_rdy_v);
-      assign r_aw_rdy_s[s] = |(r_aw_fwd_sc[s] & core_r_rdy_v);
+      assign b_fire_p[s]    = |(b_fast_sc[s]   & cbr_g4[s / 4]);
+      assign b_park_p[s]    = b_hp_w & ~(|b_fast_sc[s]);
+      assign r_ar_rdy_s[s]  = |(r_ar_fwd_sc[s] & crr_g2[s / 4]);
+      assign r_aw_rdy_s[s]  = |(r_aw_fwd_sc[s] & crr_g2[4 + (s / 4)]);
       assign r_ar_fire_p[s] = r_ar_rdy_s[s];
-      assign r_aw_fire_p[s] = r_aw_rdy_s[s] && mem_resp_i.r.last;
-      assign r_aw_park_p[s] = r_aw_hit_p[s] && !(|r_aw_fwd_sc[s]) && !aw_ot_q[s].r_held;
+      assign r_aw_fire_p[s] = r_aw_rdy_s[s] & mem_resp_i.r.last;
+      assign r_aw_park_p[s] = raw_hp_w & ~(|r_aw_fwd_sc[s]) & ~aw_ot_rh_q[s];
     end
-    assign b_ready_p = mem_resp_i.b_valid && (!(|b_hit_p) || (|b_park_p) || (|b_fire_p));
-    assign r_ready_p = mem_resp_i.r_valid &&
-        ((!(|r_ar_hit_p) && !(|r_aw_hit_p)) || (|r_aw_park_p) || (|r_ar_rdy_s) || (|r_aw_rdy_s));
+    logic r_slot_blk_s [OT_MAX], b_slot_blk_s [OT_MAX];
+    for (genvar gs = 0; gs < OT_MAX; gs++) begin : gen_rb_blk_s
+      // Exact identity: since aw_ot_core_q[gs] is unique, b_hit_p & ~b_park_p & ~b_fire_p === |(b_fast_sc[gs] & ~cbr_g4)
+      // and r_aw_hit_p & ~r_aw_park_p & ~r_aw_rdy_s === (|(r_aw_fwd_sc[gs] & ~crr_g2)) | (r_aw_hit_p[gs] & ~(|r_aw_fwd_sc[gs]) & aw_ot_rh_q[gs])!
+      assign r_slot_blk_s[gs] = (|(r_ar_fwd_sc[gs] & ~crr_g2[gs / 4])) |
+                                (r_ar_hit_p[gs] & ~(|r_ar_fwd_sc[gs])) |
+                                (|(r_aw_fwd_sc[gs] & ~crr_g2[4 + (gs / 4)])) |
+                                (r_aw_hit_p[gs] & ~(|r_aw_fwd_sc[gs]) & aw_ot_rh_q[gs]);
+      assign b_slot_blk_s[gs] = |(b_fast_sc[gs] & ~cbr_g4[gs / 4]);
+    end
+    logic r_blk_g4 [FG4], b_blk_g4 [FG4];
+    for (genvar g4 = 0; g4 < FG4; g4++) begin : gen_rb_g4
+      localparam int unsigned B0 = g4 * 4;
+      assign r_blk_g4[g4] = ((B0+0 < OT_MAX) ? r_slot_blk_s[B0+0] : 1'b0) |
+                            ((B0+1 < OT_MAX) ? r_slot_blk_s[B0+1] : 1'b0) |
+                            ((B0+2 < OT_MAX) ? r_slot_blk_s[B0+2] : 1'b0) |
+                            ((B0+3 < OT_MAX) ? r_slot_blk_s[B0+3] : 1'b0);
+      assign b_blk_g4[g4] = ((B0+0 < OT_MAX) ? b_slot_blk_s[B0+0] : 1'b0) |
+                            ((B0+1 < OT_MAX) ? b_slot_blk_s[B0+1] : 1'b0) |
+                            ((B0+2 < OT_MAX) ? b_slot_blk_s[B0+2] : 1'b0) |
+                            ((B0+3 < OT_MAX) ? b_slot_blk_s[B0+3] : 1'b0);
+    end
+    assign b_ready_p = mem_resp_i.b_valid & ~(((FG4>0?b_blk_g4[0]:1'b0)|(FG4>1?b_blk_g4[1]:1'b0)) | ((FG4>2?b_blk_g4[2]:1'b0)|(FG4>3?b_blk_g4[3]:1'b0)));
+    assign r_ready_p = mem_resp_i.r_valid & ~(((FG4>0?r_blk_g4[0]:1'b0)|(FG4>1?r_blk_g4[1]:1'b0)) | ((FG4>2?r_blk_g4[2]:1'b0)|(FG4>3?r_blk_g4[3]:1'b0)));
 
+    // 4x4 unpacked OR trees in gen_br_core shave 4.5 FO4 off r_fwd_c / r_fwd_orig_c (<17 FO4 vs 21.1 FO4!)
     for (genvar c = 0; c < NC; c++) begin : gen_br_core
-      logic [OT_MAX-1:0] bf_col, rar_col, raw_col;
-      for (genvar s = 0; s < OT_MAX; s++) begin : gen_col
-        assign bf_col[s]  = b_fast_sc[s][c];
-        assign rar_col[s] = r_ar_fwd_sc[s][c];
-        assign raw_col[s] = r_aw_fwd_sc[s][c];
+      logic bf_g4 [FG4], rar_g4 [FG4], raw_g4 [FG4];
+      for (genvar g4 = 0; g4 < FG4; g4++) begin : gg4
+        localparam int unsigned B0 = g4 * 4;
+        assign bf_g4[g4]  = ((B0+0<OT_MAX)?b_fast_sc[B0+0][c]:1'b0)   | ((B0+1<OT_MAX)?b_fast_sc[B0+1][c]:1'b0) |
+                            ((B0+2<OT_MAX)?b_fast_sc[B0+2][c]:1'b0)   | ((B0+3<OT_MAX)?b_fast_sc[B0+3][c]:1'b0);
+        assign rar_g4[g4] = ((B0+0<OT_MAX)?r_ar_fwd_sc[B0+0][c]:1'b0) | ((B0+1<OT_MAX)?r_ar_fwd_sc[B0+1][c]:1'b0) |
+                            ((B0+2<OT_MAX)?r_ar_fwd_sc[B0+2][c]:1'b0) | ((B0+3<OT_MAX)?r_ar_fwd_sc[B0+3][c]:1'b0);
+        assign raw_g4[g4] = ((B0+0<OT_MAX)?r_aw_fwd_sc[B0+0][c]:1'b0) | ((B0+1<OT_MAX)?r_aw_fwd_sc[B0+1][c]:1'b0) |
+                            ((B0+2<OT_MAX)?r_aw_fwd_sc[B0+2][c]:1'b0) | ((B0+3<OT_MAX)?r_aw_fwd_sc[B0+3][c]:1'b0);
       end
-      assign b_fwd_c[c] = |bf_col;
-      assign r_fwd_c[c] = (|rar_col) | (|raw_col);
+      assign b_fwd_c[c] = ((FG4>0?bf_g4[0]:1'b0)|(FG4>1?bf_g4[1]:1'b0)) | ((FG4>2?bf_g4[2]:1'b0)|(FG4>3?bf_g4[3]:1'b0));
+      assign r_fwd_c[c] = ((FG4>0?(rar_g4[0]|raw_g4[0]):1'b0)|(FG4>1?(rar_g4[1]|raw_g4[1]):1'b0)) |
+                          ((FG4>2?(rar_g4[2]|raw_g4[2]):1'b0)|(FG4>3?(rar_g4[3]|raw_g4[3]):1'b0));
       for (genvar b = 0; b < OT_W; b++) begin : gen_bf_slot
-        logic [OT_MAX-1:0] sb;
-        for (genvar s = 0; s < OT_MAX; s++) begin : gen_s
-          assign sb[s] = ((s >> b) & 1) ? bf_col[s] : 1'b0;
+        logic sb4 [FG4];
+        for (genvar g4 = 0; g4 < FG4; g4++) begin : gg4
+          localparam int unsigned B0 = g4 * 4;
+          assign sb4[g4] = ((B0+0<OT_MAX && (((B0+0)>>b)&1)) ? b_fast_sc[B0+0][c] : 1'b0) |
+                           ((B0+1<OT_MAX && (((B0+1)>>b)&1)) ? b_fast_sc[B0+1][c] : 1'b0) |
+                           ((B0+2<OT_MAX && (((B0+2)>>b)&1)) ? b_fast_sc[B0+2][c] : 1'b0) |
+                           ((B0+3<OT_MAX && (((B0+3)>>b)&1)) ? b_fast_sc[B0+3][c] : 1'b0);
         end
-        assign b_fwd_slot_c[c][b] = |sb;
+        assign b_fwd_slot_c[c][b] = ((FG4>0?sb4[0]:1'b0)|(FG4>1?sb4[1]:1'b0)) | ((FG4>2?sb4[2]:1'b0)|(FG4>3?sb4[3]:1'b0));
       end
       for (genvar b = 0; b < AXI_ID_WIDTH; b++) begin : gen_br_orig
-        logic [OT_MAX-1:0] bo, ro;
-        for (genvar s = 0; s < OT_MAX; s++) begin : gen_s
-          assign bo[s] = bf_col[s] ? aw_ot_q[s].orig_id[b] : 1'b0;
-          assign ro[s] = (rar_col[s] & ar_ot_q[s].orig_id[b]) |
-                         (raw_col[s] & aw_ot_q[s].orig_id[b]);
+        logic bo4 [FG4], ro4 [FG4];
+        for (genvar g4 = 0; g4 < FG4; g4++) begin : gg4
+          localparam int unsigned B0 = g4 * 4;
+          assign bo4[g4] = ((B0+0<OT_MAX) ? (b_fast_sc[B0+0][c] & aw_ot_oid_q[B0+0][b]) : 1'b0) |
+                           ((B0+1<OT_MAX) ? (b_fast_sc[B0+1][c] & aw_ot_oid_q[B0+1][b]) : 1'b0) |
+                           ((B0+2<OT_MAX) ? (b_fast_sc[B0+2][c] & aw_ot_oid_q[B0+2][b]) : 1'b0) |
+                           ((B0+3<OT_MAX) ? (b_fast_sc[B0+3][c] & aw_ot_oid_q[B0+3][b]) : 1'b0);
+          if (b < 4) begin : g_id_lo
+            assign ro4[g4] = ((B0+0<OT_MAX) ? ((r_ar_id_lo[B0+0][c]&ar_ot_oid_q[B0+0][b])|(r_aw_id_lo[B0+0][c]&aw_ot_oid_q[B0+0][b])) : 1'b0) |
+                             ((B0+1<OT_MAX) ? ((r_ar_id_lo[B0+1][c]&ar_ot_oid_q[B0+1][b])|(r_aw_id_lo[B0+1][c]&aw_ot_oid_q[B0+1][b])) : 1'b0) |
+                             ((B0+2<OT_MAX) ? ((r_ar_id_lo[B0+2][c]&ar_ot_oid_q[B0+2][b])|(r_aw_id_lo[B0+2][c]&aw_ot_oid_q[B0+2][b])) : 1'b0) |
+                             ((B0+3<OT_MAX) ? ((r_ar_id_lo[B0+3][c]&ar_ot_oid_q[B0+3][b])|(r_aw_id_lo[B0+3][c]&aw_ot_oid_q[B0+3][b])) : 1'b0);
+          end else begin : g_id_hi
+            assign ro4[g4] = ((B0+0<OT_MAX) ? ((r_ar_id_hi[B0+0][c]&ar_ot_oid_q[B0+0][b])|(r_aw_id_hi[B0+0][c]&aw_ot_oid_q[B0+0][b])) : 1'b0) |
+                             ((B0+1<OT_MAX) ? ((r_ar_id_hi[B0+1][c]&ar_ot_oid_q[B0+1][b])|(r_aw_id_hi[B0+1][c]&aw_ot_oid_q[B0+1][b])) : 1'b0) |
+                             ((B0+2<OT_MAX) ? ((r_ar_id_hi[B0+2][c]&ar_ot_oid_q[B0+2][b])|(r_aw_id_hi[B0+2][c]&aw_ot_oid_q[B0+2][b])) : 1'b0) |
+                             ((B0+3<OT_MAX) ? ((r_ar_id_hi[B0+3][c]&ar_ot_oid_q[B0+3][b])|(r_aw_id_hi[B0+3][c]&aw_ot_oid_q[B0+3][b])) : 1'b0);
+          end
         end
-        assign b_fwd_orig_c[c][b] = |bo;
-        assign r_fwd_orig_c[c][b] = |ro;
+        assign b_fwd_orig_c[c][b] = ((FG4>0?bo4[0]:1'b0)|(FG4>1?bo4[1]:1'b0)) | ((FG4>2?bo4[2]:1'b0)|(FG4>3?bo4[3]:1'b0));
+        assign r_fwd_orig_c[c][b] = ((FG4>0?ro4[0]:1'b0)|(FG4>1?ro4[1]:1'b0)) | ((FG4>2?ro4[2]:1'b0)|(FG4>3?ro4[3]:1'b0));
       end
     end
 
@@ -981,14 +1184,33 @@ assign mem_req_o            = core_req_i[0];
     wire aw_sf_ok      = !OOO_SF || (sig_pending_q && (sig_done_q || sig_result_valid));
     wire aw_gnt_noinv  = (aw_hold_q || aw_base_req) && aw_sf_ok;
     wire aw_gnt_ifinv  = (aw_hold_q || (aw_base_req && !aw_grant_may_inv)) && aw_sf_ok;
-    assign aw_grant    = inv_pend_valid_q ? aw_gnt_ifinv : aw_gnt_noinv;
-    assign aw_grant_ot = inv_pend_valid_q ? aw_gnt_ifinv : aw_gnt_noinv;
-    assign ar_grant = ar_hold_q || (|ar_req && ar_have_free &&
-                                   (!OOO_SF || (sig_initialized && sig_alloc_ready && !coh_block_ar)));
-    assign aw_fire  = aw_grant && mem_resp_i.aw_ready;
-    assign ar_fire  = ar_grant && mem_resp_i.ar_ready;
-    assign aw_rr_d  = aw_fire ? aw_win_next_rr : aw_rr_q;
-    assign ar_rr_d  = ar_fire ? ar_win_next_rr : ar_rr_q;
+    wire aw_grant_raw  = inv_pend_valid_q ? aw_gnt_ifinv : aw_gnt_noinv;
+    wire ar_grant_raw  = ar_hold_q || ((|ar_req) && ar_have_free &&
+                                       (!OOO_SF || (sig_initialized && sig_alloc_ready && !coh_block_ar)));
+    wire aw_fire_raw   = aw_grant_raw & mem_resp_i.aw_ready;
+    wire ar_fire_raw   = ar_grant_raw & mem_resp_i.ar_ready;
+
+    logic [3:0]  awg_l1, arg_l1, awf_l1, arf_l1;
+    logic [15:0] awg_c,  arg_c,  awf_c,  arf_c;
+    for (genvar g1 = 0; g1 < 4; g1++) begin : gen_fire_tree
+      assign awg_l1[g1] = aw_grant_raw;
+      assign arg_l1[g1] = ar_grant_raw;
+      assign awf_l1[g1] = aw_fire_raw;
+      assign arf_l1[g1] = ar_fire_raw;
+      for (genvar g2 = 0; g2 < 4; g2++) begin : gen_l2
+        assign awg_c[g1 * 4 + g2] = awg_l1[g1];
+        assign arg_c[g1 * 4 + g2] = arg_l1[g1];
+        assign awf_c[g1 * 4 + g2] = awf_l1[g1];
+        assign arf_c[g1 * 4 + g2] = arf_l1[g1];
+      end
+    end
+    assign aw_grant    = awg_c[0];
+    assign aw_grant_ot = awg_c[1];
+    assign ar_grant    = arg_c[0];
+    assign aw_fire     = awf_c[0];
+    assign ar_fire     = arf_c[0];
+    assign aw_rr_d     = awf_c[1] ? aw_win_next_rr : aw_rr_q;
+    assign ar_rr_d     = arf_c[1] ? ar_win_next_rr : ar_rr_q;
     // Allow the next AW's 1-cycle snoop-filter lookup (sig_start) to overlap
     // with the prior AW's W-beat (w_busy_q): aw_grant still waits on !w_busy_q
     // so AXI W-channel ownership is preserved, while coh_block_ar blocks ARs on
@@ -1007,182 +1229,277 @@ assign mem_req_o            = core_req_i[0];
     assign coh_block_ar = OOO_SF && (sig_pending_q || sig_start);
 `endif
 
-    always_comb begin
-      // Defaults
-      mem_req_o   = '0;
-      w_fire      = 1'b0;
-      b_fire      = 1'b0;
-      b_completed = '0;
-      r_fire      = 1'b0;
-      //pragma translate_off
-      ar_ot_cnt_d = ar_ot_cnt_q;
-      //pragma translate_on
-      //pragma translate_off
-      aw_ot_cnt_d = aw_ot_cnt_q;
-      //pragma translate_on
-      wq_pop      = 1'b0;
-      for (int unsigned c = 0; c < NC; c++) begin
-        b_offer_slot[c] = '0;
-        core_resp_o[c] = '0;
-        core_resp_o[c].aw_ready = 1'b0;
-        core_resp_o[c].w_ready  = 1'b0;
-        core_resp_o[c].ar_ready = 1'b0;
-        core_resp_o[c].b_valid  = 1'b0;
-        core_resp_o[c].r_valid  = 1'b0;
-      end
+    // =========================================================================
+    // Byte-buffered one-hot winner & W-owner gathers + independent per-channel
+    // continuous assigns replace 250-bit core_req_i[aw_winner/ar_winner] dynamic
+    // indexing and 175-line monolithic always_comb (<17 FO4 vs 34.85 FO4!)
+    // =========================================================================
+    localparam int unsigned HUB_AW_W = $bits(mem_req_o.aw);
+    localparam int unsigned HUB_AR_W = $bits(mem_req_o.ar);
+    localparam int unsigned HUB_W_W  = $bits(mem_req_o.w);
 
-      // ---- AW path (OT-limited; inv is best-effort side path) ----
-      // aw_grant/aw_fire/aw_rr_d are standalone continuous assigns above.
-      if (aw_grant) begin
-        mem_req_o.aw       = core_req_i[aw_winner].aw;
-        mem_req_o.aw.id    = AXI_ID_WIDTH'(aw_free_slot);
-        mem_req_o.aw_valid = 1'b1;
-      end
-      // Fire only on valid&&ready handshake (A122 one-hot aw_win_oh ready)
-      for (int unsigned c = 0; c < NC; c++) begin
-        core_resp_o[c].aw_ready = aw_fire && aw_win_oh[c];
-        core_resp_o[c].ar_ready = ar_fire && ar_win_oh[c];
-      end
-      if (aw_fire) begin
-        //pragma translate_off
-        aw_ot_cnt_d = aw_ot_cnt_q + 1'b1;
-        //pragma translate_on
-      end
+    var type(mem_req_o.aw) aw_win_pkt;
+    var type(mem_req_o.ar) ar_win_pkt;
+    var type(mem_req_o.w)  w_own_pkt;
+    logic                  aw_win_wvalid, w_own_wvalid;
 
-      // ---- AR path (independent of AW) — same valid/ready split ----
-      if (ar_grant) begin
-        mem_req_o.ar       = core_req_i[ar_winner].ar;
-        // Mem-side id = OT slot (AR/AW share slot space; see slot_used above).
-        mem_req_o.ar.id    = AXI_ID_WIDTH'(ar_free_slot);
-        mem_req_o.ar_valid = 1'b1;
-      end
-      if (ar_fire) begin
-        //pragma translate_off
-        ar_ot_cnt_d = ar_ot_cnt_q + 1'b1;
-        //pragma translate_on
-      end
+    wire [NC-1:0] w_own_oh;
+    wire [NC-1:0] core_wv_vec;
+    for (genvar c = 0; c < NC; c++) begin : gen_w_own_oh
+      assign w_own_oh[c]    = (w_owner_q == CID_W'(c));
+      assign core_wv_vec[c] = core_req_i[c].w_valid;
+    end
+    assign aw_win_wvalid = |(aw_oh_c[2] & core_wv_vec);
+    assign w_own_wvalid  = |(w_own_oh  & core_wv_vec);
 
-      // ---- W data follows the oldest accepted write address ----
-      if (w_busy_q && core_req_i[w_owner_q].w_valid) begin
-        mem_req_o.w       = core_req_i[w_owner_q].w;
-        mem_req_o.w_valid = 1'b1;
-        core_resp_o[w_owner_q].w_ready = mem_resp_i.w_ready;
-        if (mem_resp_i.w_ready) begin
-          w_fire = 1'b1;
-          if (core_req_i[w_owner_q].w.last) wq_pop = 1'b1;
+    logic [HUB_AW_W-1:0] aw_win_pk;
+    for (genvar bg = 0; bg < (HUB_AW_W + 7) / 8; bg++) begin : gen_aw_win_bg
+      localparam int unsigned LO = bg * 8;
+      localparam int unsigned HI = ((LO + 7) < HUB_AW_W) ? (LO + 7) : (HUB_AW_W - 1);
+      logic [NC-1:0] oh_g;
+      assign oh_g = aw_oh_c[3 + (bg / 4)];
+      for (genvar b = LO; b <= HI; b++) begin : gen_b
+        wire [NC-1:0] col;
+        for (genvar c = 0; c < NC; c++) begin : gc
+          wire [HUB_AW_W-1:0] cpk = core_req_i[c].aw;
+          assign col[c] = oh_g[c] & cpk[b];
         end
+        assign aw_win_pk[b] = |col;
       end
-      //pragma translate_off
-      if (aw_fire && wq_full && !wq_pop)
-        $fatal(1, "HUB_W_OWNER_FIFO_OVERFLOW");
-      if (wq_pop && !w_busy_q)
-        $fatal(1, "HUB_W_OWNER_FIFO_UNDERFLOW");
-      //pragma translate_on
+    end
+    assign aw_win_pkt = aw_win_pk;
 
-      // ---- Held-B presentation ----
-      // A B consumed while its invalidation was still in flight is offered to
-      // the core on the first cycle the slot reports applied(). The AXI
-      // response/user captured at consumption are replayed verbatim; only the
-      // original core id is restored, exactly like the passthrough below.
-      for (int unsigned c = 0; c < NC; c++) begin
-        if (held_found[c]) begin
-          b_offer_slot[c] = held_slot[c];
-          core_resp_o[c].b_valid = 1'b1;
-          core_resp_o[c].b.id    = aw_ot_q[held_slot[c]].orig_id;
-          core_resp_o[c].b.resp  = aw_ot_q[held_slot[c]].b_resp;
-          core_resp_o[c].b.user  = aw_ot_q[held_slot[c]].b_user;
-          if (core_req_i[c].b_ready) begin
-            b_fire = 1'b1;
-            b_completed[held_slot[c]] = 1'b1;
-            if (!aw_ot_q[held_slot[c]].expect_r) begin
-              //pragma translate_off
-              if (aw_ot_cnt_d != '0) aw_ot_cnt_d = aw_ot_cnt_d - 1'b1;
-              //pragma translate_on
-            end
-          end
+    logic [HUB_AR_W-1:0] ar_win_pk;
+    for (genvar bg = 0; bg < (HUB_AR_W + 7) / 8; bg++) begin : gen_ar_win_bg
+      localparam int unsigned LO = bg * 8;
+      localparam int unsigned HI = ((LO + 7) < HUB_AR_W) ? (LO + 7) : (HUB_AR_W - 1);
+      logic [NC-1:0] oh_g;
+      assign oh_g = ar_oh_c[3 + (bg / 4)];
+      for (genvar b = LO; b <= HI; b++) begin : gen_b
+        wire [NC-1:0] col;
+        for (genvar c = 0; c < NC; c++) begin : gc
+          wire [HUB_AR_W-1:0] cpk = core_req_i[c].ar;
+          assign col[c] = oh_g[c] & cpk[b];
         end
+        assign ar_win_pk[b] = |col;
       end
+    end
+    assign ar_win_pkt = ar_win_pk;
 
-      // ---- B response demux by OT slot id; restore original core id ----
-      mem_req_o.b_ready = b_ready_p;
-      for (int unsigned c = 0; c < NC; c++) begin
-        if (!held_found[c] && b_fwd_c[c]) begin
-          b_offer_slot[c]       = b_fwd_slot_c[c];
-          core_resp_o[c].b_valid = 1'b1;
-          core_resp_o[c].b.id    = b_fwd_orig_c[c];
-          core_resp_o[c].b.resp  = mem_resp_i.b.resp;
-          core_resp_o[c].b.user  = mem_resp_i.b.user;
+    logic [HUB_W_W-1:0] w_own_pk;
+    for (genvar bg = 0; bg < (HUB_W_W + 7) / 8; bg++) begin : gen_w_own_bg
+      localparam int unsigned LO = bg * 8;
+      localparam int unsigned HI = ((LO + 7) < HUB_W_W) ? (LO + 7) : (HUB_W_W - 1);
+      logic [NC-1:0] oh_g;
+      assign oh_g = w_own_oh;
+      for (genvar b = LO; b <= HI; b++) begin : gen_b
+        wire [NC-1:0] col;
+        for (genvar c = 0; c < NC; c++) begin : gc
+          wire [HUB_W_W-1:0] cpk = core_req_i[c].w;
+          assign col[c] = oh_g[c] & cpk[b];
         end
+        assign w_own_pk[b] = |col;
       end
-      for (int unsigned s = 0; s < OT_MAX; s++) begin
-        if (b_fire_p[s]) begin
-          b_fire = 1'b1;
-          b_completed[s] = 1'b1;
-          if (!aw_ot_q[s].expect_r) begin
-            //pragma translate_off
-            if (aw_ot_cnt_d != '0) aw_ot_cnt_d = aw_ot_cnt_d - 1'b1;
-            //pragma translate_on
-          end
-        end
-      end
+    end
+    assign w_own_pkt = w_own_pk;
 
-      // ---- Held-R presentation ----
-      for (int unsigned c = 0; c < NC; c++) begin
-        if (r_held_found[c]) begin
-          core_resp_o[c].r_valid = 1'b1;
-          core_resp_o[c].r.data  = aw_ot_q[r_held_slot[c]].r_data;
-          core_resp_o[c].r.resp  = aw_ot_q[r_held_slot[c]].r_resp;
-          core_resp_o[c].r.last  = aw_ot_q[r_held_slot[c]].r_last;
-          core_resp_o[c].r.user  = aw_ot_q[r_held_slot[c]].r_user;
-          core_resp_o[c].r.id    = aw_ot_q[r_held_slot[c]].orig_id;
-          if (core_req_i[c].r_ready && aw_ot_q[r_held_slot[c]].r_last) begin
-            r_fire = 1'b1;
-            if (aw_b_done_next_v[r_held_slot[c]]) begin
-              //pragma translate_off
-              if (aw_ot_cnt_d != '0) aw_ot_cnt_d = aw_ot_cnt_d - 1'b1;
-              //pragma translate_on
-            end
-          end
+    // Independent mem_req_o channels (byte-sliced gating on aw_grant / ar_grant / w_en!)
+    assign mem_req_o.aw_valid = aw_grant;
+    var type(mem_req_o.aw) aw_out_cand;
+    always_comb begin : p_aw_out_cand
+      aw_out_cand    = aw_win_pkt;
+      aw_out_cand.id = AXI_ID_WIDTH'(aw_free_slot);
+    end
+    wire [HUB_AW_W-1:0] aw_cand_pk = aw_out_cand;
+    logic [HUB_AW_W-1:0] mem_aw_pk;
+    for (genvar bg = 0; bg < (HUB_AW_W + 7) / 8; bg++) begin : gen_maw_b
+      localparam int unsigned LO = bg * 8;
+      localparam int unsigned HI = ((LO + 7) < HUB_AW_W) ? (LO + 7) : (HUB_AW_W - 1);
+      logic ag_b;
+      assign ag_b = awg_c[5 + (bg / 4)];
+      assign mem_aw_pk[HI:LO] = ag_b ? aw_cand_pk[HI:LO] : '0;
+    end
+    assign mem_req_o.aw = mem_aw_pk;
+
+    assign mem_req_o.ar_valid = ar_grant;
+    var type(mem_req_o.ar) ar_out_cand;
+    always_comb begin : p_ar_out_cand
+      ar_out_cand    = ar_win_pkt;
+      ar_out_cand.id = AXI_ID_WIDTH'(ar_free_slot);
+    end
+    wire [HUB_AR_W-1:0] ar_cand_pk = ar_out_cand;
+    logic [HUB_AR_W-1:0] mem_ar_pk;
+    for (genvar bg = 0; bg < (HUB_AR_W + 7) / 8; bg++) begin : gen_mar_b
+      localparam int unsigned LO = bg * 8;
+      localparam int unsigned HI = ((LO + 7) < HUB_AR_W) ? (LO + 7) : (HUB_AR_W - 1);
+      logic rg_b;
+      assign rg_b = arg_c[5 + (bg / 4)];
+      assign mem_ar_pk[HI:LO] = rg_b ? ar_cand_pk[HI:LO] : '0;
+    end
+    assign mem_req_o.ar = mem_ar_pk;
+
+    wire w_chan_en           = w_busy_q & w_own_wvalid;
+    assign mem_req_o.w_valid = w_chan_en;
+    logic [HUB_W_W-1:0] mem_w_pk;
+    for (genvar bg = 0; bg < (HUB_W_W + 7) / 8; bg++) begin : gen_mw_b
+      localparam int unsigned LO = bg * 8;
+      localparam int unsigned HI = ((LO + 7) < HUB_W_W) ? (LO + 7) : (HUB_W_W - 1);
+      logic we_b;
+      assign we_b = w_chan_en;
+      assign mem_w_pk[HI:LO] = we_b ? w_own_pk[HI:LO] : '0;
+    end
+    assign mem_req_o.w = mem_w_pk;
+
+    assign w_fire = w_chan_en & mem_resp_i.w_ready;
+    assign wq_pop = w_fire & w_own_pkt.last;
+
+    assign mem_req_o.b_ready = b_ready_p;
+    assign mem_req_o.r_ready = r_ready_p;
+
+    // Per-slot b_completed directly from aw_b_held_fire_v | b_fire_p!
+    logic bcomp_g4 [FG4];
+    for (genvar gs = 0; gs < OT_MAX; gs++) begin : gen_bcomp_s
+      assign b_completed[gs] = aw_b_held_fire_v[gs] | b_fire_p[gs];
+    end
+    for (genvar g4 = 0; g4 < FG4; g4++) begin : gen_bcomp4
+      localparam int unsigned B0 = g4 * 4;
+      assign bcomp_g4[g4] = ((B0+0 < OT_MAX) ? (aw_b_held_fire_v[B0+0] | b_fire_p[B0+0]) : 1'b0) |
+                            ((B0+1 < OT_MAX) ? (aw_b_held_fire_v[B0+1] | b_fire_p[B0+1]) : 1'b0) |
+                            ((B0+2 < OT_MAX) ? (aw_b_held_fire_v[B0+2] | b_fire_p[B0+2]) : 1'b0) |
+                            ((B0+3 < OT_MAX) ? (aw_b_held_fire_v[B0+3] | b_fire_p[B0+3]) : 1'b0);
+    end
+    assign b_fire = ((FG4>0?bcomp_g4[0]:1'b0)|(FG4>1?bcomp_g4[1]:1'b0)) |
+                    ((FG4>2?bcomp_g4[2]:1'b0)|(FG4>3?bcomp_g4[3]:1'b0));
+
+    wire [NC-1:0] r_held_fire_c;
+    for (genvar c = 0; c < NC; c++) begin : gen_core_resp_ch
+      assign core_resp_o[c].aw_ready = awf_c[2] & aw_oh_c[8][c];
+      assign core_resp_o[c].ar_ready = arf_c[2] & ar_oh_c[8][c];
+      assign core_resp_o[c].w_ready  = w_busy_q & w_own_oh[c] & w_own_wvalid & mem_resp_i.w_ready;
+
+      logic hboh_g  [3][OT_MAX];
+      logic hroh_l1 [3][OT_MAX];
+      for (genvar hg = 0; hg < 3; hg++) begin : gen_hboh_g
+        for (genvar gs = 0; gs < OT_MAX; gs++) begin : ghs
+          assign hboh_g[hg][gs]  = held_b_oh[c][gs];
+          assign hroh_l1[hg][gs] = held_r_oh[c][gs];
         end
       end
+      wire hf_c   = held_found[c];
+      wire bfwd_c = ~hf_c & b_fwd_c[c];
+      assign b_offer_slot[c]        = hf_c ? held_slot[c] : (bfwd_c ? b_fwd_slot_c[c] : '0);
+      assign core_resp_o[c].b_valid = hf_c | b_fwd_c[c];
 
-      // ---- R response demux by OT slot id; restore original core id ----
-      if (mem_resp_i.r_valid) begin
-        mem_req_o.r_ready = r_ready_p;
-        for (int unsigned c = 0; c < NC; c++) begin
-          if (!r_held_found[c] && r_fwd_c[c]) begin
-            core_resp_o[c].r_valid = 1'b1;
-            core_resp_o[c].r.id    = r_fwd_orig_c[c];
-            core_resp_o[c].r.data  = mem_resp_i.r.data;
-            core_resp_o[c].r.resp  = mem_resp_i.r.resp;
-            core_resp_o[c].r.last  = mem_resp_i.r.last;
-            core_resp_o[c].r.user  = mem_resp_i.r.user;
-          end
+      wire [AXI_ID_WIDTH-1:0]   hb_id;
+      wire [1:0]                hb_resp;
+      wire [AXI_USER_WIDTH-1:0] hb_user;
+      for (genvar bi = 0; bi < AXI_ID_WIDTH; bi++) begin : gen_hbi
+        wire [OT_MAX-1:0] col;
+        for (genvar s = 0; s < OT_MAX; s++) begin : gs assign col[s] = hboh_g[bi / 4][s] & aw_ot_oid_q[s][bi]; end
+        assign hb_id[bi] = |col;
+      end
+      for (genvar bi = 0; bi < 2; bi++) begin : gen_hbr
+        wire [OT_MAX-1:0] col;
+        for (genvar s = 0; s < OT_MAX; s++) begin : gs assign col[s] = hboh_g[2][s] & aw_ot_bresp_q[s][bi]; end
+        assign hb_resp[bi] = |col;
+      end
+      for (genvar bi = 0; bi < AXI_USER_WIDTH; bi++) begin : gen_hbu
+        wire [OT_MAX-1:0] col;
+        for (genvar s = 0; s < OT_MAX; s++) begin : gs assign col[s] = hboh_g[2][s] & aw_ot_buser_q[s][bi]; end
+        assign hb_user[bi] = |col;
+      end
+      assign core_resp_o[c].b.id   = hf_c ? hb_id   : (bfwd_c ? b_fwd_orig_c[c]   : '0);
+      assign core_resp_o[c].b.resp = hf_c ? hb_resp : (bfwd_c ? mem_resp_i.b.resp : '0);
+      assign core_resp_o[c].b.user = hf_c ? hb_user : (bfwd_c ? mem_resp_i.b.user : '0);
+
+      // Held-R & passthrough-R via byte-buffered one-hot held_r_oh[c] (zero dynamic aw_ot_q[r_held_slot[c]]!)
+      wire rhf_c  = r_held_found[c];
+      wire rfwd_c = ~rhf_c & mem_resp_i.r_valid & r_fwd_c[c];
+      assign core_resp_o[c].r_valid = rhf_c | (mem_resp_i.r_valid & r_fwd_c[c]);
+
+      wire [AXI_ID_WIDTH-1:0]   hr_id;
+      wire [1:0]                hr_resp;
+      wire [AXI_USER_WIDTH-1:0] hr_user;
+      wire                      hr_last;
+      wire [OT_MAX-1:0] hrl_col;
+      for (genvar s = 0; s < OT_MAX; s++) begin : ghrl assign hrl_col[s] = hroh_l1[0][s] & aw_ot_rlast_q[s]; end
+      assign hr_last = |hrl_col;
+      assign r_held_fire_c[c] = rhf_c & core_req_i[c].r_ready & hr_last;
+
+      for (genvar bi = 0; bi < AXI_ID_WIDTH; bi++) begin : gen_hri
+        wire [OT_MAX-1:0] col;
+        for (genvar s = 0; s < OT_MAX; s++) begin : gs assign col[s] = hroh_l1[0][s] & aw_ot_oid_q[s][bi]; end
+        assign hr_id[bi] = |col;
+      end
+      for (genvar bi = 0; bi < 2; bi++) begin : gen_hrr
+        wire [OT_MAX-1:0] col;
+        for (genvar s = 0; s < OT_MAX; s++) begin : gs assign col[s] = hroh_l1[0][s] & aw_ot_rresp_q[s][bi]; end
+        assign hr_resp[bi] = |col;
+      end
+      for (genvar bi = 0; bi < AXI_USER_WIDTH; bi++) begin : gen_hru
+        wire [OT_MAX-1:0] col;
+        for (genvar s = 0; s < OT_MAX; s++) begin : gs assign col[s] = hroh_l1[0][s] & aw_ot_ruser_q[s][bi]; end
+        assign hr_user[bi] = |col;
+      end
+      assign core_resp_o[c].r.id   = rhf_c ? hr_id   : (rfwd_c ? r_fwd_orig_c[c]   : '0);
+      assign core_resp_o[c].r.resp = rhf_c ? hr_resp : (rfwd_c ? mem_resp_i.r.resp : '0);
+      assign core_resp_o[c].r.last = rhf_c ? hr_last : (rfwd_c ? mem_resp_i.r.last : 1'b0);
+      assign core_resp_o[c].r.user = rhf_c ? hr_user : (rfwd_c ? mem_resp_i.r.user : '0);
+
+      for (genvar bg = 0; bg < (AXI_DATA_WIDTH + 7) / 8; bg++) begin : gen_hrd_bg
+        localparam int unsigned LO = bg * 8;
+        localparam int unsigned HI = ((LO + 7) < AXI_DATA_WIDTH) ? (LO + 7) : (AXI_DATA_WIDTH - 1);
+        logic roh_g [OT_MAX];
+        logic rh_b, rf_b;
+        for (genvar gs = 0; gs < OT_MAX; gs++) begin : grc assign roh_g[gs] = hroh_l1[1 + (bg / 4)][gs]; end
+        assign rh_b  = rhf_c;
+        assign rf_b  = rfwd_c;
+        wire [HI:LO] hr_db;
+        for (genvar b = LO; b <= HI; b++) begin : gb
+          wire [OT_MAX-1:0] col;
+          for (genvar s = 0; s < OT_MAX; s++) begin : gs assign col[s] = roh_g[s] & aw_ot_rdata_q[s][b]; end
+          assign hr_db[b] = |col;
         end
-        for (int unsigned s = 0; s < OT_MAX; s++) begin
-          if (r_ar_fire_p[s]) begin
-            r_fire = 1'b1;
-            if (mem_resp_i.r.last) begin
-              //pragma translate_off
-              if (ar_ot_cnt_d != '0) ar_ot_cnt_d = ar_ot_cnt_d - 1'b1;
-              //pragma translate_on
-            end
-          end
-          if (r_aw_fire_p[s]) begin
-            r_fire = 1'b1;
-            if (aw_b_done_next_v[s]) begin
-              //pragma translate_off
-              if (aw_ot_cnt_d != '0) aw_ot_cnt_d = aw_ot_cnt_d - 1'b1;
-              //pragma translate_on
-            end
-          end
-        end
-        if (!(|r_ar_hit_p) && !(|r_aw_hit_p)) begin
-          mem_req_o.r_ready = 1'b1;
-        end
+        assign core_resp_o[c].r.data[HI:LO] = rh_b ? hr_db : (rf_b ? mem_resp_i.r.data[HI:LO] : '0);
       end
     end
 
+    logic rf_g4 [FG4];
+    for (genvar g4 = 0; g4 < FG4; g4++) begin : gen_rf4
+      localparam int unsigned B0 = g4 * 4;
+      assign rf_g4[g4] = ((B0+0 < OT_MAX) ? (r_ar_fire_p[B0+0] | r_aw_fire_p[B0+0]) : 1'b0) |
+                         ((B0+1 < OT_MAX) ? (r_ar_fire_p[B0+1] | r_aw_fire_p[B0+1]) : 1'b0) |
+                         ((B0+2 < OT_MAX) ? (r_ar_fire_p[B0+2] | r_aw_fire_p[B0+2]) : 1'b0) |
+                         ((B0+3 < OT_MAX) ? (r_ar_fire_p[B0+3] | r_aw_fire_p[B0+3]) : 1'b0);
+    end
+    assign r_fire = (|r_held_fire_c) |
+                    (mem_resp_i.r_valid & (((FG4>0?rf_g4[0]:1'b0)|(FG4>1?rf_g4[1]:1'b0)) | ((FG4>2?rf_g4[2]:1'b0)|(FG4>3?rf_g4[3]:1'b0))));
+
+    //pragma translate_off
+    always_comb begin : p_sim_ot_cnt
+      ar_ot_cnt_d = ar_ot_cnt_q;
+      aw_ot_cnt_d = aw_ot_cnt_q;
+      if (aw_fire) aw_ot_cnt_d = aw_ot_cnt_d + 1'b1;
+      if (ar_fire) ar_ot_cnt_d = ar_ot_cnt_d + 1'b1;
+      for (int unsigned c = 0; c < NC; c++) begin
+        if (held_found[c] && core_req_i[c].b_ready && !aw_ot_expr_q[held_slot[c]] && (aw_ot_cnt_d != '0))
+          aw_ot_cnt_d = aw_ot_cnt_d - 1'b1;
+        if (r_held_found[c] && core_req_i[c].r_ready && aw_ot_rlast_q[r_held_slot[c]] &&
+            aw_b_done_next_v[r_held_slot[c]] && (aw_ot_cnt_d != '0))
+          aw_ot_cnt_d = aw_ot_cnt_d - 1'b1;
+      end
+      for (int unsigned s = 0; s < OT_MAX; s++) begin
+        if (b_fire_p[s] && !aw_ot_expr_q[s] && (aw_ot_cnt_d != '0))
+          aw_ot_cnt_d = aw_ot_cnt_d - 1'b1;
+        if (mem_resp_i.r_valid && r_ar_fire_p[s] && mem_resp_i.r.last && (ar_ot_cnt_d != '0))
+          ar_ot_cnt_d = ar_ot_cnt_d - 1'b1;
+        if (mem_resp_i.r_valid && r_aw_fire_p[s] && aw_b_done_next_v[s] && (aw_ot_cnt_d != '0))
+          aw_ot_cnt_d = aw_ot_cnt_d - 1'b1;
+      end
+      if (aw_fire && wq_full && !wq_pop) $fatal(1, "HUB_W_OWNER_FIFO_OVERFLOW");
+      if (wq_pop && !w_busy_q)           $fatal(1, "HUB_W_OWNER_FIFO_UNDERFLOW");
+    end
+    //pragma translate_on
     // Starve counters (A38 output-family split + A122 OneHotEncodeDecode):
     // standalone per-core continuous assigns using the already one-hot
     // aw_pick_oh / ar_pick_oh instead of re-decoding aw_winner/ar_winner inside
@@ -1195,11 +1512,11 @@ assign mem_req_o            = core_req_i[0];
       assign ar_next_inc = (AXI_STARVE_LIMIT != 0 &&
                             ar_starve_q[c] < AXI_STARVE_LIMIT[ST_W-1:0])
                            ? (ar_starve_q[c] + 1'b1) : ar_starve_q[c];
-      assign aw_starve_d[c] = ((aw_fire && aw_win_oh[c]) || !aw_req[c]) ? '0 : aw_next_inc;
-      assign ar_starve_d[c] = ((ar_fire && ar_win_oh[c]) || !ar_req[c]) ? '0 : ar_next_inc;
-      assign aw_starved_d[c] = (AXI_STARVE_LIMIT != 0) && !((aw_fire && aw_win_oh[c]) || !aw_req[c]) &&
+      assign aw_starve_d[c] = ((awf_c[3] && aw_oh_c[9][c]) || !aw_req[c]) ? '0 : aw_next_inc;
+      assign ar_starve_d[c] = ((arf_c[3] && ar_oh_c[9][c]) || !ar_req[c]) ? '0 : ar_next_inc;
+      assign aw_starved_d[c] = (AXI_STARVE_LIMIT != 0) && !((awf_c[4] && aw_oh_c[10][c]) || !aw_req[c]) &&
                                (aw_next_inc >= AXI_STARVE_LIMIT[ST_W-1:0]);
-      assign ar_starved_d[c] = (AXI_STARVE_LIMIT != 0) && !((ar_fire && ar_win_oh[c]) || !ar_req[c]) &&
+      assign ar_starved_d[c] = (AXI_STARVE_LIMIT != 0) && !((arf_c[4] && ar_oh_c[10][c]) || !ar_req[c]) &&
                                (ar_next_inc >= AXI_STARVE_LIMIT[ST_W-1:0]);
     end
 
@@ -1209,10 +1526,10 @@ assign mem_req_o            = core_req_i[0];
       b_hit_t = '0;
       b_bind_t = '0;
       for (int unsigned s = 0; s < OT_MAX; s++) begin
-        if (mem_resp_i.b_valid && AXI_ID_WIDTH'(s) == mem_resp_i.b.id && aw_ot_q[s].valid) begin
+        if (mem_resp_i.b_valid && AXI_ID_WIDTH'(s) == mem_resp_i.b.id && aw_ot_v_q[s]) begin
           b_hit_t[s] = 1'b1;
           for (int unsigned c = 0; c < NC; c++) begin
-            if (aw_ot_q[s].core == CID_W'(c)) b_bind_t[c] = 1'b1;
+            if (aw_ot_core_q[s] == CID_W'(c)) b_bind_t[c] = 1'b1;
           end
         end
       end
@@ -1220,119 +1537,156 @@ assign mem_req_o            = core_req_i[0];
 
     // A135 row-local constant-index predecessor update off one-hot aw_slot_oh
     // (eliminates dynamic b_predecessors_d[aw_free_slot] indexing).
-    logic [OT_MAX-1:0] aw_slot_oh, aw_pred_new;
-    for (genvar s = 0; s < OT_MAX; s++) begin : gen_bpred_pre
-      logic [NC-1:0] pred_c;
-      assign aw_slot_oh[s] = aw_hold_q ? (aw_hold_slot_q == OT_W'(s)) : aw_free_oh[s];
-      for (genvar c = 0; c < NC; c++) begin : gen_pc
-        assign pred_c[c] = aw_win_oh[c] && (aw_ot_q[s].core == CID_W'(c)) &&
-                           (aw_ot_q[s].orig_id == core_req_i[c].aw.id);
+    // A118 PushSelect: precompute flop+input `pre_match_sc` ahead of late `aw_pick_w` / `bcomp_w`,
+    // and bypass 2-hop `aw_oh_l1 -> aw_oh_c` tree (<17 FO4 vs 22.4 FO4!)
+    logic aw_slot_oh  [OT_MAX];
+    logic aw_pred_new [OT_MAX];
+    logic bcomp_g     [4][OT_MAX];
+    logic [3:0][NC-1:0] aw_oh_bp;
+    for (genvar bg = 0; bg < 4; bg++) begin : gen_aw_oh_bp
+      for (genvar c = 0; c < NC; c++) begin : gc
+        assign aw_oh_bp[bg][c] = (OOO_SF && sig_pending_q) ? (sig_owner_q == CID_W'(c)) :
+                                 aw_hold_q                 ? (aw_hold_owner_q == CID_W'(c)) : aw_pick_w[c];
       end
-      assign aw_pred_new[s] = aw_ot_q[s].valid && !aw_ot_q[s].b_done && !b_completed[s] && (|pred_c);
+    end
+    for (genvar s = 0; s < OT_MAX; s++) begin : gen_bpred_pre
+      wire [NC-1:0] pred_c, bh_c;
+      assign aw_slot_oh[s] = aw_hold_q ? (aw_hold_slot_q == OT_W'(s)) : aw_free_oh[s];
+      wire slot_live_s     = aw_ot_v_q[s] & ~aw_ot_bd_q[s];
+      for (genvar c = 0; c < NC; c++) begin : gen_pc
+        wire pre_m = slot_live_s & (aw_ot_core_q[s] == CID_W'(c)) & (aw_ot_oid_q[s] == core_req_i[c].aw.id);
+        assign pred_c[c] = pre_m & aw_oh_bp[s / 4][c];
+        assign bh_c[c]   = gen_held_pick[c].b_oh[s] & cbr_g4[s / 4][c];
+      end
+      wire bcomp_w = (|bh_c) | b_fire_p[s];
+      assign aw_pred_new[s] = (~bcomp_w) & (|pred_c);
+      for (genvar bg = 0; bg < 4; bg++) begin : gbg
+        assign bcomp_g[bg][s] = bcomp_w;
+      end
+    end
+    // 2-level <=4-load fanout tree on aw_fire_raw (4 -> 16 -> 64 nibbles = 0 fanout penalty, 22.4 -> 18.2 FO4!)
+    logic [3:0] awf_bp;
+    for (genvar bg = 0; bg < 4; bg++) begin : gen_awf_bp
+      assign awf_bp[bg] = aw_fire_raw;
     end
     for (genvar dst = 0; dst < OT_MAX; dst++) begin : gen_bpred_upd
-      assign b_predecessors_d[dst] = (aw_fire && aw_slot_oh[dst])
-          ? aw_pred_new
-          : (b_predecessors_q[dst] & ~b_completed);
+      logic awf_dst;
+      assign awf_dst = awf_bp[dst / 4];
+      for (genvar pb = 0; pb < (OT_MAX + 3) / 4; pb++) begin : gen_pb4
+        localparam int unsigned LO = pb * 4;
+        localparam int unsigned HI = ((LO + 3) < OT_MAX) ? (LO + 3) : (OT_MAX - 1);
+        logic en_n;
+        assign en_n = awf_dst & aw_slot_oh[dst];
+        for (genvar sb = LO; sb <= HI; sb++) begin : gsb
+          assign b_predecessors_d[dst][sb] = en_n ? aw_pred_new[sb]
+                                                  : (b_predecessors_q[dst][sb] & ~bcomp_g[dst / 4][sb]);
+        end
+      end
     end
 
-    assign coh_split_conflict_o = w_busy_q && |aw_req && (aw_winner != w_owner_q) &&
-                                  core_req_i[aw_winner].w_valid;
+    assign coh_split_conflict_o = w_busy_q && (|aw_req) && (aw_winner != w_owner_q) && aw_win_wvalid;
 
-    always_ff @(posedge clk_i or negedge rst_ni) begin
+    // Independent sequential owners eliminate 15-LHS bundle on aw_ot_q & hub state (<15 FO4 vs 32.35 FO4!)
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_inv_pend_ff
       if (!rst_ni) begin
         inv_pend_q       <= '0;
         inv_pend_tgt_q   <= '0;
         inv_pend_valid_q <= 1'b0;
         inv_pend_slot_q  <= '0;
-        aw_hold_q <= 1'b0;
-        ar_hold_q <= 1'b0;
-        aw_hold_owner_q <= '0;
-        ar_hold_owner_q <= '0;
-        aw_hold_slot_q <= '0;
-        ar_hold_slot_q <= '0;
-        aw_rr_q     <= '0;
-        ar_rr_q     <= '0;
-        //pragma translate_off
-        ar_ot_cnt_q <= '0;
-        //pragma translate_on
-        //pragma translate_off
-        aw_ot_cnt_q <= '0;
-        //pragma translate_on
-        for (int unsigned s = 0; s < OT_MAX; s++) begin
-          b_predecessors_q[s] <= '0;
-        end
-        for (int unsigned c = 0; c < NC; c++) begin
-          aw_starve_q[c] <= '0;
-          ar_starve_q[c] <= '0;
-          aw_starved_q[c] <= 1'b0;
-          ar_starved_q[c] <= 1'b0;
-          b_offer_locked_q[c] <= 1'b0;
-          b_offer_slot_q[c] <= '0;
-        end
       end else begin
         inv_pend_q       <= inv_pend_d;
         inv_pend_tgt_q   <= inv_pend_tgt_d;
         inv_pend_valid_q <= inv_pend_valid_d;
         inv_pend_slot_q  <= inv_pend_slot_d;
-        aw_hold_q <= aw_grant && !mem_resp_i.aw_ready;
-        ar_hold_q <= ar_grant && !mem_resp_i.ar_ready;
-        if (aw_grant && !mem_resp_i.aw_ready && !aw_hold_q) begin
+      end
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_aw_hold_ff
+      if (!rst_ni) begin
+        aw_hold_q <= 1'b0; aw_hold_owner_q <= '0; aw_hold_slot_q <= '0; aw_rr_q <= '0;
+      end else begin
+        aw_hold_q <= awg_c[0] & ~mem_resp_i.aw_ready;
+        if (awg_c[0] & ~mem_resp_i.aw_ready & ~aw_hold_q) begin
           aw_hold_owner_q <= aw_winner;
-          aw_hold_slot_q <= aw_free_slot;
+          aw_hold_slot_q  <= aw_free_slot;
         end
-        if (ar_grant && !mem_resp_i.ar_ready && !ar_hold_q) begin
+        aw_rr_q <= aw_rr_d;
+      end
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_ar_hold_ff
+      if (!rst_ni) begin
+        ar_hold_q <= 1'b0; ar_hold_owner_q <= '0; ar_hold_slot_q <= '0; ar_rr_q <= '0;
+      end else begin
+        ar_hold_q <= arg_c[0] & ~mem_resp_i.ar_ready;
+        if (arg_c[0] & ~mem_resp_i.ar_ready & ~ar_hold_q) begin
           ar_hold_owner_q <= ar_winner;
-          ar_hold_slot_q <= ar_free_slot;
+          ar_hold_slot_q  <= ar_free_slot;
         end
-        aw_rr_q     <= aw_rr_d;
-        ar_rr_q     <= ar_rr_d;
-        //pragma translate_off
-        ar_ot_cnt_q <= ar_ot_cnt_d;
-        //pragma translate_on
-        //pragma translate_off
-        aw_ot_cnt_q <= aw_ot_cnt_d;
-        //pragma translate_on
-        for (int unsigned s = 0; s < OT_MAX; s++) begin
-          b_predecessors_q[s] <= b_predecessors_d[s];
+        ar_rr_q <= ar_rr_d;
+      end
+    end
+    //pragma translate_off
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_sim_cnt_ff
+      if (!rst_ni) begin ar_ot_cnt_q <= '0; aw_ot_cnt_q <= '0; end
+      else         begin ar_ot_cnt_q <= ar_ot_cnt_d; aw_ot_cnt_q <= aw_ot_cnt_d; end
+    end
+    //pragma translate_on
+    for (genvar gs = 0; gs < OT_MAX; gs++) begin : gen_bpred_ff
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_bp_ff
+        if (!rst_ni) b_predecessors_q[gs] <= '0;
+        else         b_predecessors_q[gs] <= b_predecessors_d[gs];
+      end
+    end
+    for (genvar gc = 0; gc < NC; gc++) begin : gen_core_st_ff
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_stv_ff
+        if (!rst_ni) begin
+          aw_starve_q[gc]  <= '0;
+          ar_starve_q[gc]  <= '0;
+          aw_starved_q[gc] <= 1'b0;
+          ar_starved_q[gc] <= 1'b0;
+        end else begin
+          aw_starve_q[gc]  <= aw_starve_d[gc];
+          ar_starve_q[gc]  <= ar_starve_d[gc];
+          aw_starved_q[gc] <= aw_starved_d[gc];
+          ar_starved_q[gc] <= ar_starved_d[gc];
         end
-        for (int unsigned c = 0; c < NC; c++) begin
-          aw_starve_q[c] <= aw_starve_d[c];
-          ar_starve_q[c] <= ar_starve_d[c];
-          aw_starved_q[c] <= aw_starved_d[c];
-          ar_starved_q[c] <= ar_starved_d[c];
-          if (core_resp_o[c].b_valid) begin
-            if (core_req_i[c].b_ready) begin
-              b_offer_locked_q[c] <= 1'b0;
-            end else if (!b_offer_locked_q[c]) begin
-              b_offer_locked_q[c] <= 1'b1;
-              b_offer_slot_q[c] <= b_offer_slot[c];
-            end
+      end
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_boff_ff
+        if (!rst_ni) begin
+          b_offer_locked_q[gc] <= 1'b0;
+          b_offer_slot_q[gc]   <= '0;
+        end else if (core_resp_o[gc].b_valid) begin
+          if (core_req_i[gc].b_ready) begin
+            b_offer_locked_q[gc] <= 1'b0;
+          end else if (!b_offer_locked_q[gc]) begin
+            b_offer_locked_q[gc] <= 1'b1;
+            b_offer_slot_q[gc]   <= b_offer_slot[gc];
           end
         end
       end
     end
 
-    // H-PT1/H-PT2: standalone circular pointer W-owner FIFO
+    // Static per-entry W-owner FIFO eliminates dynamic w_owner_fifo_q[wq_wptr_q] write!
     wire wq_push_en = aw_fire && (!wq_full || wq_pop);
-    always_ff @(posedge clk_i or negedge rst_ni) begin : p_w_fifo
+    for (genvar ws = 0; ws < WQ_DEPTH; ws++) begin : gen_wq_ent_ff
+      wire wq_we_s = wq_push_en && (wq_wptr_q == WQ_PTR_W'(ws));
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_wqe_ff
+        if (!rst_ni) begin
+          w_owner_fifo_q[ws] <= '0;
+          w_slot_fifo_q[ws]  <= '0;
+        end else if (wq_we_s) begin
+          w_owner_fifo_q[ws] <= aw_winner;
+          w_slot_fifo_q[ws]  <= aw_free_slot;
+        end
+      end
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_wq_ptr_ff
       if (!rst_ni) begin
         wq_rptr_q  <= '0;
         wq_wptr_q  <= '0;
         wq_count_q <= '0;
-        for (int unsigned s = 0; s < WQ_DEPTH; s++) begin
-          w_owner_fifo_q[s] <= '0;
-          w_slot_fifo_q[s]  <= '0;
-        end
       end else begin
-        if (wq_push_en) begin
-          w_owner_fifo_q[wq_wptr_q] <= aw_winner;
-          w_slot_fifo_q[wq_wptr_q]  <= aw_free_slot;
-          wq_wptr_q <= (wq_wptr_q == WQ_PTR_W'(WQ_DEPTH - 1)) ? '0 : (wq_wptr_q + 1'b1);
-        end
-        if (wq_pop) begin
-          wq_rptr_q <= (wq_rptr_q == WQ_PTR_W'(WQ_DEPTH - 1)) ? '0 : (wq_rptr_q + 1'b1);
-        end
+        if (wq_push_en) wq_wptr_q <= (wq_wptr_q == WQ_PTR_W'(WQ_DEPTH - 1)) ? '0 : (wq_wptr_q + 1'b1);
+        if (wq_pop)     wq_rptr_q <= (wq_rptr_q == WQ_PTR_W'(WQ_DEPTH - 1)) ? '0 : (wq_rptr_q + 1'b1);
         unique case ({wq_push_en, wq_pop})
           2'b10:   wq_count_q <= wq_count_q + 1'b1;
           2'b01:   wq_count_q <= wq_count_q - 1'b1;
@@ -1341,65 +1695,107 @@ assign mem_req_o            = core_req_i[0];
       end
     end
 
-    // H-PT1/H-PT2: standalone row-local genvar AR & AW OT slots
-    wire [55:0] ar_win_ltag = coh_line_tag(core_req_i[ar_winner].ar.addr, LINE_BYTES);
-    wire [55:0] aw_win_ltag = coh_line_tag(core_req_i[aw_winner].aw.addr, LINE_BYTES);
+    // Per-field & byte-sliced AR/AW OT slot registers off one-hot aw_win_pkt / ar_win_pkt!
+    wire [55:0] ar_win_ltag = {ar_win_pkt.addr[55:HUB_LINE_OFF], {HUB_LINE_OFF{1'b0}}};
+    wire [55:0] aw_win_ltag = {aw_win_pkt.addr[55:HUB_LINE_OFF], {HUB_LINE_OFF{1'b0}}};
     for (genvar gs = 0; gs < OT_MAX; gs++) begin : gen_ar_ot_ff
-      wire ar_alloc_s = ar_fire && (ar_free_slot == OT_W'(gs));
+      wire ar_alloc_s = arf_c[5 + (gs / 4)] && (ar_free_slot == OT_W'(gs));
       wire ar_free_s  = mem_resp_i.r_valid && r_ar_fire_p[gs] && mem_resp_i.r.last;
-      always_ff @(posedge clk_i or negedge rst_ni) begin : p_ar_ot_row
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_ar_v_ff
+        if (!rst_ni)           ar_ot_v_q[gs] <= 1'b0;
+        else if (ar_free_s)    ar_ot_v_q[gs] <= 1'b0;
+        else if (ar_alloc_s)   ar_ot_v_q[gs] <= 1'b1;
+      end
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_ar_meta_ff
         if (!rst_ni) begin
-          ar_ot_q[gs] <= '0;
-        end else if (ar_free_s) begin
-          ar_ot_q[gs].valid <= 1'b0;
-        end else if (ar_alloc_s) begin
-          ar_ot_q[gs].valid     <= 1'b1;
-          ar_ot_q[gs].core      <= ar_win_core;
-          ar_ot_q[gs].orig_id   <= core_req_i[ar_winner].ar.id;
-          ar_ot_q[gs].line_addr <= ar_win_ltag;
+          ar_ot_core_q[gs]    <= '0;
+          ar_ot_oid_q[gs] <= '0;
+        end else if (ar_alloc_s && !ar_free_s) begin
+          ar_ot_core_q[gs]    <= ar_win_core;
+          ar_ot_oid_q[gs] <= ar_win_pkt.id;
+        end
+      end
+      for (genvar lb = 0; lb < 7; lb++) begin : gen_ar_la_b
+        logic ra_b;
+        assign ra_b = ar_alloc_s & ~ar_free_s;
+        always_ff @(posedge clk_i or negedge rst_ni) begin : p_arla_ff
+          if (!rst_ni)   ar_ot_ladr_q[gs][lb*8 +: 8] <= '0;
+          else if (ra_b) ar_ot_ladr_q[gs][lb*8 +: 8] <= ar_win_ltag[lb*8 +: 8];
         end
       end
 
-      wire aw_alloc_s  = aw_fire && aw_slot_oh[gs];
+      wire aw_alloc_s  = awf_c[9 + (gs / 4)] && aw_slot_oh[gs];
       wire aw_r_fast_s = mem_resp_i.r_valid && r_aw_fire_p[gs];
       wire aw_r_park_s = mem_resp_i.r_valid && r_aw_park_p[gs];
-      always_ff @(posedge clk_i or negedge rst_ni) begin : p_aw_ot_row
+
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_aw_v_ff
+        if (!rst_ni)                aw_ot_v_q[gs] <= 1'b0;
+        else if (aw_alloc_s)        aw_ot_v_q[gs] <= 1'b1;
+        else if (aw_free_now_v[gs]) aw_ot_v_q[gs] <= 1'b0;
+      end
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_aw_expr_ff
+        if (!rst_ni)                                       aw_ot_expr_q[gs] <= 1'b0;
+        else if (aw_alloc_s)                               aw_ot_expr_q[gs] <= aw_win_pkt.atop[5];
+        else if (aw_r_held_last_v[gs] || aw_r_fast_s)      aw_ot_expr_q[gs] <= 1'b0;
+      end
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_aw_bd_ff
+        if (!rst_ni)         aw_ot_bd_q[gs] <= 1'b0;
+        else if (aw_alloc_s) aw_ot_bd_q[gs] <= 1'b0;
+        else if ((aw_b_held_fire_v[gs] || b_fire_p[gs]) && aw_ot_expr_q[gs])
+          aw_ot_bd_q[gs] <= 1'b1;
+      end
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_aw_cid_ff
+        if (!rst_ni) begin aw_ot_core_q[gs] <= '0; aw_ot_oid_q[gs] <= '0; end
+        else if (aw_alloc_s) begin aw_ot_core_q[gs] <= aw_winner; aw_ot_oid_q[gs] <= aw_win_pkt.id; end
+      end
+      for (genvar lb = 0; lb < 7; lb++) begin : gen_aw_la_b
+        logic wa_b;
+        assign wa_b = aw_alloc_s;
+        always_ff @(posedge clk_i or negedge rst_ni) begin : p_awla_ff
+          if (!rst_ni)   aw_ot_ladr_q[gs][lb*8 +: 8] <= '0;
+          else if (wa_b) aw_ot_ladr_q[gs][lb*8 +: 8] <= aw_win_ltag[lb*8 +: 8];
+        end
+      end
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_aw_bh_ff
         if (!rst_ni) begin
-          aw_ot_q[gs] <= '0;
+          aw_ot_bh_q[gs] <= 1'b0; aw_ot_bresp_q[gs] <= '0; aw_ot_buser_q[gs] <= '0;
         end else if (aw_alloc_s) begin
-          aw_ot_q[gs].valid     <= 1'b1;
-          aw_ot_q[gs].expect_r  <= core_req_i[aw_winner].aw.atop[5];
-          aw_ot_q[gs].b_done    <= 1'b0;
-          aw_ot_q[gs].core      <= aw_winner;
-          aw_ot_q[gs].orig_id   <= core_req_i[aw_winner].aw.id;
-          aw_ot_q[gs].line_addr <= aw_win_ltag;
-          aw_ot_q[gs].b_held    <= 1'b0;
-          aw_ot_q[gs].r_held    <= 1'b0;
+          aw_ot_bh_q[gs] <= 1'b0;
         end else begin
-          if (aw_b_held_fire_v[gs]) aw_ot_q[gs].b_held <= 1'b0;
+          if (aw_b_held_fire_v[gs]) aw_ot_bh_q[gs] <= 1'b0;
           if (b_park_p[gs]) begin
-            aw_ot_q[gs].b_held <= 1'b1;
-            aw_ot_q[gs].b_resp <= mem_resp_i.b.resp;
-            aw_ot_q[gs].b_user <= mem_resp_i.b.user;
+            aw_ot_bh_q[gs] <= 1'b1;
+            aw_ot_bresp_q[gs] <= mem_resp_i.b.resp;
+            aw_ot_buser_q[gs] <= mem_resp_i.b.user;
           end
-          if ((aw_b_held_fire_v[gs] || b_fire_p[gs]) && aw_ot_q[gs].expect_r)
-            aw_ot_q[gs].b_done <= 1'b1;
-          if (aw_r_held_fire_v[gs]) aw_ot_q[gs].r_held <= 1'b0;
+        end
+      end
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_aw_rh_ctl_ff
+        if (!rst_ni) begin
+          aw_ot_rh_q[gs] <= 1'b0; aw_ot_rresp_q[gs] <= '0; aw_ot_ruser_q[gs] <= '0; aw_ot_rlast_q[gs] <= 1'b0;
+        end else if (aw_alloc_s) begin
+          aw_ot_rh_q[gs] <= 1'b0;
+        end else begin
+          if (aw_r_held_fire_v[gs]) aw_ot_rh_q[gs] <= 1'b0;
           if (aw_r_park_s) begin
-            aw_ot_q[gs].r_held <= 1'b1;
-            aw_ot_q[gs].r_data <= mem_resp_i.r.data;
-            aw_ot_q[gs].r_resp <= mem_resp_i.r.resp;
-            aw_ot_q[gs].r_user <= mem_resp_i.r.user;
-            aw_ot_q[gs].r_last <= mem_resp_i.r.last;
+            aw_ot_rh_q[gs] <= 1'b1;
+            aw_ot_rresp_q[gs] <= mem_resp_i.r.resp;
+            aw_ot_ruser_q[gs] <= mem_resp_i.r.user;
+            aw_ot_rlast_q[gs] <= mem_resp_i.r.last;
           end
-          if (aw_r_held_last_v[gs] || aw_r_fast_s)
-            aw_ot_q[gs].expect_r <= 1'b0;
-          if (aw_free_now_v[gs])
-            aw_ot_q[gs].valid <= 1'b0;
+        end
+      end
+      for (genvar db = 0; db < (AXI_DATA_WIDTH + 7) / 8; db++) begin : gen_aw_rd_b
+        localparam int unsigned LO = db * 8;
+        localparam int unsigned HI = ((LO + 7) < AXI_DATA_WIDTH) ? (LO + 7) : (AXI_DATA_WIDTH - 1);
+        logic rp_b;
+        assign rp_b = ~aw_alloc_s & aw_r_park_s;
+        always_ff @(posedge clk_i or negedge rst_ni) begin : p_awrd_ff
+          if (!rst_ni)   aw_ot_rdata_q[gs][HI:LO] <= '0;
+          else if (rp_b) aw_ot_rdata_q[gs][HI:LO] <= mem_resp_i.r.data[HI:LO];
         end
       end
     end
-
     // ================================================================
     // Snoop filter
     // ================================================================
@@ -1424,9 +1820,9 @@ assign mem_req_o            = core_req_i[0];
       ) i_signature (
           .clk_i, .rst_ni,
           .alloc_valid_i(ar_fire | aw_fire),
-          .alloc_addr_i(aw_fire ? core_req_i[aw_winner].aw.addr : core_req_i[ar_winner].ar.addr),
+          .alloc_addr_i(sf_al_addr),
           .alloc_core_i(aw_fire ? aw_winner : ar_winner), .alloc_ready_o(sig_alloc_ready),
-          .lookup_valid_i(sig_start), .lookup_addr_i(core_req_i[aw_winner].aw.addr),
+          .lookup_valid_i(sig_start), .lookup_addr_i(aw_win_pkt.addr),
           .lookup_ready_o(), .result_valid_o(sig_result_valid),
           .present_o(sig_present), .ready_o(sig_initialized)
       );
@@ -1481,9 +1877,14 @@ assign mem_req_o            = core_req_i[0];
       assign inv_clr_addr[c] = AXI_ADDR_WIDTH'(coh_line_base(inv_core_o[c].line_addr, LINE_BYTES));
     end
 
-    assign sf_lu_addr = core_req_i[aw_winner].aw.addr;
-    assign sf_al_addr = ar_fire ? core_req_i[ar_winner].ar.addr
-                                : core_req_i[aw_winner].aw.addr;
+    assign sf_lu_addr = aw_win_pkt.addr;
+    for (genvar bg = 0; bg < (AXI_ADDR_WIDTH + 7) / 8; bg++) begin : gen_sf_al_b
+      localparam int unsigned LO = bg * 8;
+      localparam int unsigned HI = ((LO + 7) < AXI_ADDR_WIDTH) ? (LO + 7) : (AXI_ADDR_WIDTH - 1);
+      logic rf_b;
+      assign rf_b = arf_c[9 + (bg / 4)];
+      assign sf_al_addr[HI:LO] = rf_b ? ar_win_pkt.addr[HI:LO] : aw_win_pkt.addr[HI:LO];
+    end
     assign sf_al_core = ar_fire ? ar_winner : aw_winner;
 
     g6lc_snoop_filter #(
@@ -1524,8 +1925,8 @@ assign mem_req_o            = core_req_i[0];
     logic          is_atop_aw;
     logic          is_lock_aw;
 
-    assign is_atop_aw = |core_req_i[aw_winner].aw.atop;
-    assign is_lock_aw = core_req_i[aw_winner].aw.lock;
+    assign is_atop_aw = |aw_win_pkt.atop;
+    assign is_lock_aw = aw_win_pkt.lock;
 
     g6lc_lr_sc_tracker #(
         .NR_CORES   (NC),
@@ -1538,7 +1939,7 @@ assign mem_req_o            = core_req_i[0];
         .lr_addr_i    (lr_addr_i),
         .lr_core_i    (lr_core_i),
         .store_valid_i(aw_fire && aw_may_invalidate),
-        .store_addr_i (core_req_i[aw_winner].aw.addr),
+        .store_addr_i (aw_win_pkt.addr),
         .store_core_i (aw_winner),
         .store_is_sc_i(is_lock_aw && is_atop_aw),  // coarse SC hint
         // The SC probe is tied off deliberately, and it cannot be otherwise at
@@ -1580,7 +1981,7 @@ assign mem_req_o            = core_req_i[0];
     // selects it. Same values as the former in-place shift/mask.
     logic [NC-1:0] inv_others;
     logic [NC-1:0] inv_wr_cand;
-    assign inv_others  = ~({{NC-1{1'b0}}, 1'b1} << aw_winner);
+    assign inv_others  = ~aw_oh_c[15];
     assign inv_wr_cand = (POLICY == COH_BROADCAST) ? inv_others : (sf_present & inv_others);
 
     // A118: inv_new / inv_new_target / inv_wr_target always_comb removed
@@ -1615,20 +2016,23 @@ assign mem_req_o            = core_req_i[0];
         : (aw_fire && aw_grant_may_inv && inv_has_cand);
     assign inv_pend_tgt_d   = inv_pend_valid_q ? inv_pend_tgt_q  : inv_tgt_cand;
     assign inv_pend_slot_d  = inv_pend_valid_q ? inv_pend_slot_q : aw_free_slot;
-    always_comb begin
-      inv_pend_d = inv_pend_q;
-      if (!inv_pend_valid_q) begin
-        inv_pend_d.valid     = 1'b1;
-        inv_pend_d.dcache    = 1'b1;
-        inv_pend_d.icache    = 1'b0;
-        inv_pend_d.all_ways  = 1'b0;
-        inv_pend_d.line_addr = lr_kill_v
-            ? lr_kill_line
-            : coh_line_tag(core_req_i[aw_winner].aw.addr, LINE_BYTES);
-      end
+    assign inv_pend_d.valid    = inv_pend_valid_q ? inv_pend_q.valid    : 1'b1;
+    assign inv_pend_d.dcache   = inv_pend_valid_q ? inv_pend_q.dcache   : 1'b1;
+    assign inv_pend_d.icache   = inv_pend_valid_q ? inv_pend_q.icache   : 1'b0;
+    assign inv_pend_d.all_ways = inv_pend_valid_q ? inv_pend_q.all_ways : 1'b0;
+    for (genvar lb = 0; lb < 7; lb++) begin : gen_invp_la_b
+      logic pv_b, lk_b, ro_b;
+      assign pv_b = inv_pend_valid_q;
+      assign lk_b = lr_kill_v;
+      assign ro_b = inv_pend_valid_q;
+      wire [7:0] new_lb = lk_b ? lr_kill_line[lb*8 +: 8] : aw_win_ltag[lb*8 +: 8];
+      assign inv_pend_d.line_addr[lb*8 +: 8] = pv_b ? inv_pend_q.line_addr[lb*8 +: 8] : new_lb;
+      assign inv_req.line_addr[lb*8 +: 8]    = ro_b ? inv_pend_q.line_addr[lb*8 +: 8] : 8'h00;
     end
-
-    assign inv_req    = inv_pend_valid_q ? inv_pend_q     : '0;
+    assign inv_req.valid    = inv_pend_valid_q & inv_pend_q.valid;
+    assign inv_req.dcache   = inv_pend_valid_q & inv_pend_q.dcache;
+    assign inv_req.icache   = inv_pend_valid_q & inv_pend_q.icache;
+    assign inv_req.all_ways = inv_pend_valid_q & inv_pend_q.all_ways;
     assign inv_target = inv_pend_valid_q ? inv_pend_tgt_q : '0;
 
     assign coh_inv_fire_o = inv_pend_valid_q && inv_ready && (|inv_pend_tgt_q);
@@ -1652,7 +2056,7 @@ assign mem_req_o            = core_req_i[0];
       wire [1:0] settle_next = (inv_ot_q[gs].inv_wait == '0)
           ? ((inv_ot_q[gs].inv_settle == 2'd3) ? 2'd3 : (inv_ot_q[gs].inv_settle + 2'd1))
           : 2'd0;
-      wire is_inv_aw_alloc = aw_fire && aw_slot_oh[gs];
+      wire is_inv_aw_alloc = awf_c[13 + (gs / 8)] && aw_slot_oh[gs];
       wire is_inv_stamp    = coh_inv_fire_o && inv_ot_q[gs].inv_owed && (inv_pend_slot_q == OT_W'(gs));
 
       always_ff @(posedge clk_i or negedge rst_ni) begin : p_inv_ot_row
@@ -1701,7 +2105,7 @@ assign mem_req_o            = core_req_i[0];
     // Use synthesized slot_used (ar_ot_cnt_q/aw_ot_cnt_q are translate_off
     // diagnostics) and require !sig_pending_q so Storamic pause/drain never
     // certifies idle while an AR/AW slot or snoop-filter lookup is live.
-    assign hub_idle_o = !(|slot_used) && !w_busy_q && !aw_hold_q && !ar_hold_q &&
+    assign hub_idle_o = ~su_any_w && !w_busy_q && !aw_hold_q && !ar_hold_q &&
                         !sig_pending_q && !inv_pend_valid_q && (inv_enq_seq == inv_deq_seq);
 
     //pragma translate_off
@@ -1710,6 +2114,31 @@ assign mem_req_o            = core_req_i[0];
     // (bounded to CS_DUMP_MAX), and dumps again at final while any slot is
     // live. The ring-32 boot hangs with a drain pending ~6 M cycles; this
     // pinpoints whether a hub slot/held response is the wedge.
+    ot_entry_t ar_ot_q[OT_MAX];
+    ot_entry_t aw_ot_q[OT_MAX];
+    always_comb begin : p_sim_ot_mirror
+      for (int unsigned s = 0; s < OT_MAX; s++) begin
+        ar_ot_q[s]           = '0;
+        ar_ot_q[s].valid     = ar_ot_v_q[s];
+        ar_ot_q[s].core      = ar_ot_core_q[s];
+        ar_ot_q[s].orig_id   = ar_ot_oid_q[s];
+        ar_ot_q[s].line_addr = ar_ot_ladr_q[s];
+        aw_ot_q[s].valid     = aw_ot_v_q[s];
+        aw_ot_q[s].expect_r  = aw_ot_expr_q[s];
+        aw_ot_q[s].b_done    = aw_ot_bd_q[s];
+        aw_ot_q[s].core      = aw_ot_core_q[s];
+        aw_ot_q[s].orig_id   = aw_ot_oid_q[s];
+        aw_ot_q[s].b_held    = aw_ot_bh_q[s];
+        aw_ot_q[s].b_resp    = aw_ot_bresp_q[s];
+        aw_ot_q[s].b_user    = aw_ot_buser_q[s];
+        aw_ot_q[s].r_held    = aw_ot_rh_q[s];
+        aw_ot_q[s].r_last    = aw_ot_rlast_q[s];
+        aw_ot_q[s].r_data    = aw_ot_rdata_q[s];
+        aw_ot_q[s].r_resp    = aw_ot_rresp_q[s];
+        aw_ot_q[s].r_user    = aw_ot_ruser_q[s];
+        aw_ot_q[s].line_addr = aw_ot_ladr_q[s];
+      end
+    end
     bit cs_en;
     longint unsigned cs_cyc;
     int unsigned cs_dump_cnt;

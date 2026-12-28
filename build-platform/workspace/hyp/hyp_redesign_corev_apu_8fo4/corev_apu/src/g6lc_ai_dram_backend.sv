@@ -115,16 +115,25 @@ module g6lc_ai_dram_backend
     logic [AI_DRAM_MAX_CHANNELS-1:0][31:0] ch_r_q, ch_w_q;
     assign ch_r_beats_o = ch_r_q;
     assign ch_w_beats_o = ch_w_q;
-    always_ff @(posedge clk_i or negedge rst_ni) begin
-      if (!rst_ni) begin
-        ch_r_q <= '0;
-        ch_w_q <= '0;
-      end else begin
-        if (slave.w_valid && slave.w_ready)
-          ch_w_q[0] <= ch_w_q[0] + 32'd1;
-        if (slave.r_valid && slave.r_ready)
-          ch_r_q[0] <= ch_r_q[0] + 32'd1;
+    // Precomputed +1 + A146 byte-sliced beat counters (<9 FO4 vs 27.5 FO4!)
+    wire [31:0] ch_w0_p1 = ch_w_q[0] + 32'd1;
+    wire [31:0] ch_r0_p1 = ch_r_q[0] + 32'd1;
+    for (genvar bi = 0; bi < 4; bi++) begin : gen_sim_cnt_b
+      logic we_b, re_b;
+      assign we_b = slave.w_valid & slave.w_ready;
+      assign re_b = slave.r_valid & slave.r_ready;
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_wb_ff
+        if (!rst_ni)   ch_w_q[0][bi*8 +: 8] <= '0;
+        else if (we_b) ch_w_q[0][bi*8 +: 8] <= ch_w0_p1[bi*8 +: 8];
       end
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_rb_ff
+        if (!rst_ni)   ch_r_q[0][bi*8 +: 8] <= '0;
+        else if (re_b) ch_r_q[0][bi*8 +: 8] <= ch_r0_p1[bi*8 +: 8];
+      end
+    end
+    for (genvar gc = 1; gc < AI_DRAM_MAX_CHANNELS; gc++) begin : gen_sim_cnt_pad
+      assign ch_w_q[gc] = '0;
+      assign ch_r_q[gc] = '0;
     end
     // [0] is the only live channel; upper slices stay 0 from reset.
 
@@ -402,9 +411,17 @@ module g6lc_ai_dram_backend
     assign init_done_o  = rst_ni;
     assign ch_r_beats_o = '0;
     assign ch_w_beats_o = ch_w_q;
-    always_ff @(posedge clk_i or negedge rst_ni) begin
-      if (!rst_ni) ch_w_q <= '0;
-      else if (slave.w_valid && slave.w_ready) ch_w_q[0] <= ch_w_q[0] + 32'd1;
+    wire [31:0] c2_w0_p1 = ch_w_q[0] + 32'd1;
+    for (genvar bi = 0; bi < 4; bi++) begin : gen_c2_cnt_b
+      logic we_b;
+      assign we_b = slave.w_valid & slave.w_ready;
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_c2w_ff
+        if (!rst_ni)   ch_w_q[0][bi*8 +: 8] <= '0;
+        else if (we_b) ch_w_q[0][bi*8 +: 8] <= c2_w0_p1[bi*8 +: 8];
+      end
+    end
+    for (genvar gc = 1; gc < AI_DRAM_MAX_CHANNELS; gc++) begin : gen_c2_cnt_pad
+      assign ch_w_q[gc] = '0;
     end
     assign slave.aw_ready = rst_ni;
     assign slave.w_ready  = rst_ni;

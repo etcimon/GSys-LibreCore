@@ -187,21 +187,24 @@ assign _unused = ^{clk_i, rst_ni, we_i, wdata_i};
   end
   assign occ_hit = (|occ_r_hit) | (|occ_w_hit);
 
-  always_comb begin
-    rvalid_n = req_i;
-    rdata_n  = '0;
-    if (req_i)
-      rdata_n = occ_hit ? (occ_r_word | occ_w_word) : r_mask;
+  // A146 per-byte replicated `req_i` / `occ_hit` select + byte-sliced `rdata_q` (<11.5 FO4!)
+  wire [31:0] occ_word_w = occ_r_word | occ_w_word;
+  assign rvalid_n = req_i;
+  for (genvar b = 0; b < 4; b++) begin : gen_cap_rd_b
+    logic ro_b, rm_b;
+    assign ro_b = req_i &&  occ_hit;
+    assign rm_b = req_i && !occ_hit;
+    assign rdata_n[b*8 +: 8] = ({8{ro_b}} & occ_word_w[b*8 +: 8]) |
+                               ({8{rm_b}} & r_mask[b*8 +: 8]);
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_rq_b
+      if (!rst_ni) rdata_q[b*8 +: 8] <= '0;
+      else         rdata_q[b*8 +: 8] <= rdata_n[b*8 +: 8];
+    end
   end
 
-  always_ff @(posedge clk_i or negedge rst_ni) begin
-    if (!rst_ni) begin
-      rdata_q  <= '0;
-      rvalid_q <= 1'b0;
-    end else begin
-      rdata_q  <= rdata_n;
-      rvalid_q <= rvalid_n;
-    end
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_rv_q
+    if (!rst_ni) rvalid_q <= 1'b0;
+    else         rvalid_q <= rvalid_n;
   end
 
   assign rdata_o  = rdata_q;

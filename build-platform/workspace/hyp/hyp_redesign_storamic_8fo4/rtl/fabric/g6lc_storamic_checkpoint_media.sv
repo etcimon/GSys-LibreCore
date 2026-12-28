@@ -2,17 +2,6 @@
 // SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-GSys-Commercial
 
 // SRAM-backed media model's record/backup owner, not a physical flash driver.
-// The caller seals/drains all writers and arbitrates the existing command
-// seams exclusively. Records are rediscovered from committed media on reset.
-//
-// hyp8 FO4-optimized (Rank-0, ALGORITHMS-EXPERTS A38/A134/A140/Part XII #4):
-//   - Precomputes best_next_gen_q (A134) whenever best_q updates, removing
-//     the 64-bit +1 adder from EIdle publish validation (L250).
-//   - Parallel 16-bit chunk equality trees for 160-bit module_id and 64-bit
-//     generation comparisons.
-//   - Splits the monolithic ~1500-bit control_t into independent always_ff
-//     domains (p_fsm, p_ctx, p_records, p_crc_data) so abort/CRC never fan
-//     through the 1024-bit record/best structs.
 module g6lc_storamic_checkpoint_media #(
   parameter logic [63:0] RawFlashBytes = 1024,
   parameter logic [63:0] ImageBytes = 64,
@@ -86,7 +75,6 @@ module g6lc_storamic_checkpoint_media #(
   typedef enum logic [1:0] {MRecover, MPublish, MRestore} mode_e;
   typedef enum logic [1:0] {PRecovery, PVerifyRestore, PCopyRestore} purpose_e;
 
-  // Domain 1: narrow FSM control registers
   state_e   state_q, state_d, crc_return_q, crc_return_d;
   mode_e    mode_q, mode_d;
   purpose_e purpose_q, purpose_d;
@@ -101,63 +89,62 @@ module g6lc_storamic_checkpoint_media #(
   logic restore_done_q, restore_done_d, restore_error_q, restore_error_d;
   logic error_event_q, error_event_d;
 
-  // Domain 2: context & generation registers
   logic [159:0] context_module_q;
   logic [31:0]  context_map_q, context_reset_q;
   logic [63:0]  foreign_generation_q, best_next_gen_q;
 
-  // Domain 3: heavy record / best structs
   checkpoint_record_t record_q, best_q;
-
-  // Domain 4: CRC & streaming word registers
   logic [63:0] shift_q, data_q;
   logic [31:0] crc_q;
 
   logic io_command, io_ready, io_ram, io_flush, io_write;
   logic [63:0] io_addr, io_write_data, io_data;
   logic io_response, io_error, context_matches, running;
-  logic [63:0] record_base, image_base;
 
-  assign record_base = image_bank_q ? Layout.record1 : Layout.record0;
-  assign image_base  = image_bank_q ? Layout.image1  : Layout.image0;
+  function automatic logic eq64_c(input logic [63:0] x, input logic [63:0] y);
+    return (x[15:0]  == y[15:0])  && (x[31:16] == y[31:16]) &&
+           (x[47:32] == y[47:32]) && (x[63:48] == y[63:48]);
+  endfunction
+  function automatic logic eq32_c(input logic [31:0] x, input logic [31:0] y);
+    return (x[15:0] == y[15:0]) && (x[31:16] == y[31:16]);
+  endfunction
 
-  // Parallel 16-bit chunk equality trees for 160-bit module_id & 64-bit generation
-  logic [9:0] ctx_mod_eq_v, pub_mod_eq_v;
+  // H-PT3 parallel 16-bit chunk equality trees for all 160b / 64b / 32b compares!
+  logic [9:0] ctx_mod_eq_v, pub_mod_eq_v, rec_mod_eq_v;
   for (genvar gc = 0; gc < 10; gc++) begin : gen_mod_eq
     assign ctx_mod_eq_v[gc] = (context_module_q[gc*16 +: 16] == module_id_i[gc*16 +: 16]);
     assign pub_mod_eq_v[gc] = (publish_module_id_i[gc*16 +: 16] == module_id_i[gc*16 +: 16]);
+    assign rec_mod_eq_v[gc] = (record_q.module_id[gc*16 +: 16] == context_module_q[gc*16 +: 16]);
   end
-  wire ctx_map_eq = (context_map_q[15:0]  == mapping_generation_i[15:0]) &&
-                    (context_map_q[31:16] == mapping_generation_i[31:16]);
-  wire ctx_rst_eq = (context_reset_q[15:0]  == reset_generation_i[15:0]) &&
-                    (context_reset_q[31:16] == reset_generation_i[31:16]);
-  wire pub_map_eq = (publish_mapping_generation_i[15:0]  == mapping_generation_i[15:0]) &&
-                    (publish_mapping_generation_i[31:16] == mapping_generation_i[31:16]);
-  wire pub_gen_eq = (publish_generation_i[15:0]  == best_next_gen_q[15:0])  &&
-                    (publish_generation_i[31:16] == best_next_gen_q[31:16]) &&
-                    (publish_generation_i[47:32] == best_next_gen_q[47:32]) &&
-                    (publish_generation_i[63:48] == best_next_gen_q[63:48]);
+  wire ctx_map_eq = eq32_c(context_map_q, mapping_generation_i);
+  wire ctx_rst_eq = eq32_c(context_reset_q, reset_generation_i);
+  wire pub_map_eq = eq32_c(publish_mapping_generation_i, mapping_generation_i);
+  wire pub_gen_eq = eq64_c(publish_generation_i, best_next_gen_q);
 
-  assign context_matches = available_i && (&ctx_mod_eq_v) && ctx_map_eq && ctx_rst_eq;
-  assign idle_o = (state_q == EIdle) && io_ready;
-  assign recovered_o = recovered_q && context_matches;
-  assign metadata_ok_o = ok_q && recovered_o;
-  assign checkpoint_valid_o = best_valid_q && metadata_ok_o;
-  assign checkpoint_bank_o = best_valid_q && best_q.generation[0];
-  assign checkpoint_generation_o = best_valid_q ? best_q.generation : 64'd0;
-  assign layout_legal_o = Layout.legal;
-  assign user_capacity_bytes_o = Layout.user_bytes;
-  assign reserved_bytes_o = Layout.reserved_bytes;
-  assign maintenance_o = (mode_q != MRecover) && (state_q != EIdle);
-  assign media_owned_o = ((state_q != EIdle) && (state_q != ERecoveryStart)) || !io_ready;
-  assign restore_busy_o = (mode_q == MRestore) && (state_q != EIdle);
-  assign degraded_o = degraded_q;
-  assign publish_ack_o = pub_ack_q;
-  assign publish_error_o = pub_error_q;
-  assign restore_done_o = restore_done_q;
-  assign restore_error_o = restore_error_q;
-  assign error_event_o = error_event_q;
-  assign phase_o = state_q;
+  assign context_matches         = available_i && (&ctx_mod_eq_v) && ctx_map_eq && ctx_rst_eq;
+  assign idle_o                  = (state_q == EIdle) && io_ready;
+  assign recovered_o             = recovered_q && context_matches;
+  assign metadata_ok_o           = ok_q && recovered_o;
+  assign checkpoint_valid_o      = best_valid_q && metadata_ok_o;
+  assign checkpoint_bank_o       = best_valid_q && best_q.generation[0];
+  for (genvar b = 0; b < 8; b++) begin : gen_ckgen_out
+    logic bv_b;
+    assign bv_b = best_valid_q;
+    assign checkpoint_generation_o[b*8 +: 8] = bv_b ? best_q.generation[b*8 +: 8] : 8'h00;
+  end
+  assign layout_legal_o          = Layout.legal;
+  assign user_capacity_bytes_o   = Layout.user_bytes;
+  assign reserved_bytes_o        = Layout.reserved_bytes;
+  assign maintenance_o           = (mode_q != MRecover) && (state_q != EIdle);
+  assign media_owned_o           = ((state_q != EIdle) && (state_q != ERecoveryStart)) || !io_ready;
+  assign restore_busy_o          = (mode_q == MRestore) && (state_q != EIdle);
+  assign degraded_o              = degraded_q;
+  assign publish_ack_o           = pub_ack_q;
+  assign publish_error_o         = pub_error_q;
+  assign restore_done_o          = restore_done_q;
+  assign restore_error_o         = restore_error_q;
+  assign error_event_o           = error_event_q;
+  assign phase_o                 = state_q;
   assign running = (state_q != EIdle) && (state_q != ERecoveryStart) &&
       (state_q != EAbort) && (state_q != EPubDone) && (state_q != EWaitPubDrop) &&
       (state_q != ERestoreDone) && (state_q != ERestoreDefer);
@@ -183,347 +170,369 @@ module g6lc_storamic_checkpoint_media #(
   end
   // pragma translate_on
 
-  // Standalone combinational predicates (A38)
-  wire abort_trig = running && (power_cut_i || !context_matches || !exclusive_i ||
+  // Inline chunked header validation & matching (replaces 160b/64b package functions!).
+  wire [63:0] exp_marker_w = commit_marker(record_q);
+  wire rec_gen_nz  = (|record_q.generation[31:0]) || (|record_q.generation[63:32]);
+  wire rec_img_ge8 = (|record_q.image_bytes[63:3]);
+  wire hdr_valid_w = eq64_c(record_q.magic, RecordMagic) && rec_gen_nz &&
+                     (record_q.generation[0] == slot_q) && rec_img_ge8 &&
+                     (record_q.image_bytes[2:0] == 3'b000) &&
+                     eq32_c(record_q.record_crc, ~crc_q) &&
+                     eq64_c(record_q.marker, exp_marker_w);
+  wire hdr_match_w = (&rec_mod_eq_v) && eq32_c(record_q.mapping_generation, context_map_q) &&
+                     eq64_c(record_q.image_bytes, ImageBytes);
+  wire rec_marker_nz = (|record_q.marker[31:0]) || (|record_q.marker[63:32]);
+
+  wire abort_raw = running && (power_cut_i || !context_matches || !exclusive_i ||
       ((mode_q != MRecover) && abort_i) ||
       ((mode_q == MPublish) && (!protection_ok_i || !publish_req_i)));
+  wire abort_fsm_w = abort_raw;
+  wire abort_io_w  = abort_raw;
+  wire abort_rec_w = abort_raw;
+
+  wire best_gen_all1 = (&best_q.generation[15:0])  && (&best_q.generation[31:16]) &&
+                       (&best_q.generation[47:32]) && (&best_q.generation[63:48]);
   wire pub_req_bad = !metadata_ok_o || !exclusive_i || !protection_ok_i || degraded_q ||
       tag_exhausted_o || abort_i || restore_i || !(&pub_mod_eq_v) || !pub_map_eq ||
       (publish_bank_i != publish_generation_i[0]) ||
-      (best_valid_q && (&best_q.generation)) || !pub_gen_eq;
-  wire rst_req_bad = !checkpoint_valid_o || !exclusive_i || tag_exhausted_o || abort_i;
-  wire hdr_valid_w = record_header_valid(record_q, slot_q, ~crc_q);
-  wire hdr_match_w = record_matches(record_q, context_module_q, context_map_q, ImageBytes);
-  wire idx_last_w  = (64'(index_q) == (ImageWords - 64'd1));
-  wire crc_match_w = (~crc_q == record_q.image_crc);
-  wire io_data_blank = (io_data == BlankWord);
+      (best_valid_q && best_gen_all1) || !pub_gen_eq;
+  wire rst_req_bad   = !checkpoint_valid_o || !exclusive_i || tag_exhausted_o || abort_i;
+  wire idx_last_w    = (index_q == IW'(ImageWords - 64'd1));
+  wire crc_match_w   = eq32_c(~crc_q, record_q.image_crc);
+  wire io_data_blank = eq64_c(io_data, BlankWord);
   wire pub_done_err_w = error_q || power_cut_i || abort_i || !publish_req_i ||
                         !context_matches || !exclusive_i || !protection_ok_i;
   wire rst_done_err_w = error_q || power_cut_i || abort_i || !context_matches || !exclusive_i;
-  wire rec_gt_for_w  = !foreign_seen_q || (record_q.generation > foreign_generation_q);
-  wire rec_gt_best_w = !best_valid_q   || (record_q.generation > best_q.generation);
-  wire best_gt_for_w = best_valid_q    && (best_q.generation > foreign_generation_q);
+  // H-PT3 32-bit chunked 64-bit magnitude compares + low-fanout `io_rsp_ok`!
+  function automatic logic gt64_c(input logic [63:0] a, input logic [63:0] b);
+    return (a[63:32] > b[63:32]) || ((a[63:32] == b[63:32]) && (a[31:0] > b[31:0]));
+  endfunction
+  wire rec_gt_for_w   = !foreign_seen_q || gt64_c(record_q.generation, foreign_generation_q);
+  wire rec_gt_best_w  = !best_valid_q   || gt64_c(record_q.generation, best_q.generation);
+  wire best_gt_for_w  = best_valid_q    && gt64_c(best_q.generation, foreign_generation_q);
+  wire io_rsp_ok      = io_response && !io_error;
 
-  // Separate domain write-enable strobes (decoded from state_q only)
-  wire ev_rec_start  = !abort_trig && (state_q == ERecoveryStart) &&
+  // Standalone IO command interface (completely decoupled from p_fsm_step!):
+  wire st_is_flush_cmd = (state_q == ERecoveryFlush) || (state_q == EInvalidateFlush) ||
+                         (state_q == ECopyFlush)     || (state_q == EBodyFlush)       ||
+                         (state_q == ECommitFlush);
+  wire st_is_ram_cmd   = (state_q == ECopyRamRead) || (state_q == EWriteRam);
+  wire st_is_wr_cmd    = (state_q == EInvalidate)  || (state_q == ECopyNvmWrite) ||
+                         (state_q == EWriteBody)   || (state_q == ECommit)       ||
+                         (state_q == EWriteRam);
+  wire st_is_rd_cmd    = (state_q == EHeaderRead)  || (state_q == EDataRead) ||
+                         (state_q == ECopyRamRead);
+  wire io_err_trig     = io_response && io_error && (state_q != EAbort);
+
+  assign io_command = !abort_io_w && !io_err_trig && io_ready &&
+                      (st_is_flush_cmd || st_is_wr_cmd || st_is_rd_cmd);
+  assign io_ram     = st_is_ram_cmd;
+  assign io_flush   = st_is_flush_cmd;
+  assign io_write   = st_is_wr_cmd;
+
+  // A118 PushSelect: precompute candidate IO addresses directly off flops!
+  wire [63:0] record_base  = image_bank_q ? Layout.record1 : Layout.record0;
+  wire [63:0] addr_rec_w   = {record_base[63:6], word_index_q, 3'b000};
+  wire [63:0] addr_rec_inv = {record_base[63:6], 6'd56};
+  wire [63:0] addr_img0_w  = Layout.image0 + (64'(index_q) << 3);
+  wire [63:0] addr_img1_w  = Layout.image1 + (64'(index_q) << 3);
+  wire [63:0] addr_ram_w   = RamBaseOffset + (64'(index_q) << 3);
+
+  wire use_rec_w   = (state_q == EHeaderRead) || (state_q == EWriteBody);
+  wire use_rec_inv = (state_q == EInvalidate) || (state_q == ECommit);
+  wire use_img_w   = (state_q == EDataRead)   || (state_q == ECopyNvmWrite);
+  wire use_ram_w   = st_is_ram_cmd;
+
+  wire [63:0] rec_wdata_mux = record_word(record_q, word_index_q);
+  wire use_wd_data = (state_q == ECopyNvmWrite) || (state_q == EWriteRam);
+  wire use_wd_body = (state_q == EWriteBody);
+  wire use_wd_mark = (state_q == ECommit);
+
+  for (genvar b = 0; b < 8; b++) begin : gen_io_pay_b
+    logic ur, ui, ug0, ug1, um;
+    logic wd_d, wd_b, wd_m;
+    assign ur  = use_rec_w;
+    assign ui  = use_rec_inv;
+    assign ug0 = use_img_w && !image_bank_q;
+    assign ug1 = use_img_w &&  image_bank_q;
+    assign um  = use_ram_w;
+    assign io_addr[b*8 +: 8] =
+        ({8{ur}}  & addr_rec_w[b*8 +: 8])   |
+        ({8{ui}}  & addr_rec_inv[b*8 +: 8]) |
+        ({8{ug0}} & addr_img0_w[b*8 +: 8])  |
+        ({8{ug1}} & addr_img1_w[b*8 +: 8])  |
+        ({8{um}}  & addr_ram_w[b*8 +: 8]);
+
+    assign wd_d = use_wd_data;
+    assign wd_b = use_wd_body;
+    assign wd_m = use_wd_mark;
+    assign io_write_data[b*8 +: 8] =
+        ({8{wd_d}} & data_q[b*8 +: 8])        |
+        ({8{wd_b}} & rec_wdata_mux[b*8 +: 8]) |
+        ({8{wd_m}} & record_q.marker[b*8 +: 8]);
+  end
+
+  // Separate domain write-enable strobes
+  wire ev_rec_start  = !abort_rec_w && (state_q == ERecoveryStart) &&
                        io_ready && available_i && exclusive_i && !power_cut_i && store_idle_i;
-  wire ev_hdr_wait   = !abort_trig && (state_q == EHeaderWait) && io_response && !io_error;
-  wire ev_chk_for    = !abort_trig && (state_q == ECheckHeader) && hdr_valid_w && !hdr_match_w;
-  wire ev_vfy_best   = !abort_trig && (state_q == EVerifyData) && crc_match_w && (purpose_q == PRecovery) && rec_gt_best_w;
-  wire ev_next_slot0 = !abort_trig && (state_q == ENextSlot) && !slot_q;
-  wire ev_idle_pub   = !abort_trig && (state_q == EIdle) && context_matches && !power_cut_i && publish_req_i;
-  wire ev_idle_rst   = !abort_trig && (state_q == EIdle) && context_matches && !power_cut_i && !publish_req_i && restore_i;
-  wire ev_pub_commit = !abort_trig && (state_q == EPubDone) && !pub_done_err_w;
+  wire ev_hdr_wait   = !abort_rec_w && (state_q == EHeaderWait) && io_response && !io_error;
+  wire ev_chk_for    = !abort_rec_w && (state_q == ECheckHeader) && hdr_valid_w && !hdr_match_w;
+  wire ev_vfy_best   = !abort_rec_w && (state_q == EVerifyData) && crc_match_w && (purpose_q == PRecovery) && rec_gt_best_w;
+  wire ev_next_slot0 = !abort_rec_w && (state_q == ENextSlot) && !slot_q;
+  wire ev_idle_pub   = !abort_rec_w && (state_q == EIdle) && context_matches && !power_cut_i && publish_req_i;
+  wire ev_idle_rst   = !abort_rec_w && (state_q == EIdle) && context_matches && !power_cut_i && !publish_req_i && restore_i;
+  wire ev_pub_commit = !abort_rec_w && (state_q == EPubDone) && !pub_done_err_w;
 
-  always_comb begin : p_fsm_next
-    state_d        = state_q;
-    crc_return_d   = crc_return_q;
-    mode_d         = mode_q;
-    purpose_d      = purpose_q;
-    best_valid_d   = best_valid_q;
-    recovered_d    = recovered_q;
-    ok_d           = ok_q;
-    degraded_d     = degraded_q;
-    saw_nonblank_d = saw_nonblank_q;
-    foreign_seen_d = foreign_seen_q;
-    error_d        = error_q;
-    needs_rescan_d = needs_rescan_q;
-    slot_d         = slot_q;
-    image_bank_d   = image_bank_q;
-    slot_blank_d   = slot_blank_q;
-    crc_step_d     = crc_step_q;
-    word_index_d   = word_index_q;
-    index_d        = index_q;
-    pub_ack_d      = 1'b0;
-    pub_error_d    = 1'b0;
-    restore_done_d = 1'b0;
-    restore_error_d= 1'b0;
-    error_event_d  = 1'b0;
+  // Separate pure `unique case (state_q)` step from late `io_err_trig` & `abort_fsm_w` overrides!
+  state_e state_step;
+  logic best_valid_s, recovered_s, ok_s, degraded_s, saw_nonblank_s, foreign_seen_s;
+  logic error_s, needs_rescan_s, error_event_s;
 
-    io_command = 1'b0; io_ram = 1'b0; io_flush = 1'b0; io_write = 1'b0;
-    io_addr = 64'h0; io_write_data = 64'h0;
+  always_comb begin : p_fsm_step
+    state_step      = state_q;
+    crc_return_d    = crc_return_q;
+    mode_d          = mode_q;
+    purpose_d       = purpose_q;
+    best_valid_s    = best_valid_q;
+    recovered_s     = recovered_q;
+    ok_s            = ok_q;
+    degraded_s      = degraded_q;
+    saw_nonblank_s  = saw_nonblank_q;
+    foreign_seen_s  = foreign_seen_q;
+    error_s         = error_q;
+    needs_rescan_s  = needs_rescan_q;
+    slot_d          = slot_q;
+    image_bank_d    = image_bank_q;
+    slot_blank_d    = slot_blank_q;
+    crc_step_d      = crc_step_q;
+    word_index_d    = word_index_q;
+    index_d         = index_q;
+    pub_ack_d       = 1'b0;
+    pub_error_d     = 1'b0;
+    restore_done_d  = 1'b0;
+    restore_error_d = 1'b0;
+    error_event_s   = 1'b0;
 
     unique case (state_q)
       ERecoveryStart: if (io_ready && available_i && exclusive_i && !power_cut_i && store_idle_i) begin
         mode_d = MRecover;
-        recovered_d = 1'b0; ok_d = 1'b0; best_valid_d = 1'b0;
+        recovered_s = 1'b0; ok_s = 1'b0; best_valid_s = 1'b0;
         slot_d = 1'b0; image_bank_d = 1'b0; word_index_d = 3'd0;
-        slot_blank_d = 1'b1; saw_nonblank_d = 1'b0; foreign_seen_d = 1'b0;
-        error_d = 1'b0; needs_rescan_d = 1'b0;
-        state_d = Layout.legal ? ERecoveryFlush : ERecoveryFinish;
+        slot_blank_d = 1'b1; saw_nonblank_s = 1'b0; foreign_seen_s = 1'b0;
+        error_s = 1'b0; needs_rescan_s = 1'b0;
+        state_step = Layout.legal ? ERecoveryFlush : ERecoveryFinish;
       end
-      ERecoveryFlush: if (io_ready) begin
-        io_command = 1'b1; io_flush = 1'b1; state_d = ERecoveryFlushWait;
-      end
-      ERecoveryFlushWait: if (io_response && !io_error) state_d = EHeaderRead;
-      EHeaderRead: if (io_ready) begin
-        io_command = 1'b1; io_addr = record_base + {58'h0, word_index_q, 3'b000};
-        state_d = EHeaderWait;
-      end
-      EHeaderWait: if (io_response && !io_error) begin
-        saw_nonblank_d = saw_nonblank_q || !io_data_blank;
+      ERecoveryFlush:     if (io_ready) state_step = ERecoveryFlushWait;
+      ERecoveryFlushWait: if (io_rsp_ok) state_step = EHeaderRead;
+      EHeaderRead:        if (io_ready) state_step = EHeaderWait;
+      EHeaderWait: if (io_rsp_ok) begin
+        saw_nonblank_s = saw_nonblank_q || !io_data_blank;
         slot_blank_d   = slot_blank_q && io_data_blank;
-        if (word_index_q == 3'd7) state_d = ECheckHeader;
+        if (word_index_q == 3'd7) state_step = ECheckHeader;
         else begin
-          crc_step_d = 5'd0; crc_return_d = ENextHeaderWord; state_d = ECrc;
+          crc_step_d = 5'd0; crc_return_d = ENextHeaderWord; state_step = ECrc;
         end
       end
-      ENextHeaderWord: begin word_index_d = word_index_q + 3'd1; state_d = EHeaderRead; end
+      ENextHeaderWord: begin word_index_d = word_index_q + 3'd1; state_step = EHeaderRead; end
       ECheckHeader: begin
-        state_d = ENextSlot;
+        state_step = ENextSlot;
         if (hdr_valid_w) begin
-          if (!hdr_match_w) begin
-            foreign_seen_d = 1'b1;
-          end else begin
-            index_d = '0; purpose_d = PRecovery; state_d = EDataRead;
-          end
-        end else if (!slot_blank_q && (record_q.marker != 64'h0)) begin
-          degraded_d = 1'b1; error_event_d = 1'b1;
+          if (!hdr_match_w) foreign_seen_s = 1'b1;
+          else begin index_d = '0; purpose_d = PRecovery; state_step = EDataRead; end
+        end else if (!slot_blank_q && rec_marker_nz) begin
+          degraded_s = 1'b1; error_event_s = 1'b1;
         end
       end
-      EDataRead: if (io_ready) begin
-        io_command = 1'b1; io_addr = image_base + (64'(index_q) << 3); state_d = EDataWait;
-      end
-      EDataWait: if (io_response && !io_error) begin
-        crc_step_d = 5'd0;
+      EDataRead: if (io_ready) state_step = EDataWait;
+      EDataWait: if (io_rsp_ok) begin
+        crc_step_d   = 5'd0;
         crc_return_d = (purpose_q == PCopyRestore) ? EWriteRam : EDataNext;
-        state_d = ECrc;
+        state_step   = ECrc;
       end
-      EDataNext: if (idx_last_w) state_d = EVerifyData;
-                 else begin index_d = index_q + 1'b1; state_d = EDataRead; end
+      EDataNext: if (idx_last_w) state_step = EVerifyData;
+                 else begin index_d = index_q + 1'b1; state_step = EDataRead; end
       EVerifyData: begin
         if (!crc_match_w) begin
-          degraded_d = 1'b1; error_event_d = 1'b1;
-          if (mode_q == MRecover) state_d = ENextSlot;
-          else begin error_d = 1'b1; needs_rescan_d = 1'b1; state_d = ERestoreDone; end
+          degraded_s = 1'b1; error_event_s = 1'b1;
+          if (mode_q == MRecover) state_step = ENextSlot;
+          else begin error_s = 1'b1; needs_rescan_s = 1'b1; state_step = ERestoreDone; end
         end else if (purpose_q == PRecovery) begin
-          if (rec_gt_best_w) best_valid_d = 1'b1;
-          state_d = ENextSlot;
+          if (rec_gt_best_w) best_valid_s = 1'b1;
+          state_step = ENextSlot;
         end else begin
-          purpose_d = PCopyRestore; index_d = '0; state_d = EDataRead;
+          purpose_d = PCopyRestore; index_d = '0; state_step = EDataRead;
         end
       end
       ENextSlot: if (!slot_q) begin
         slot_d = 1'b1; image_bank_d = 1'b1; word_index_d = 3'd0;
-        slot_blank_d = 1'b1; state_d = EHeaderRead;
-      end else state_d = ERecoveryFinish;
+        slot_blank_d = 1'b1; state_step = EHeaderRead;
+      end else state_step = ERecoveryFinish;
       ERecoveryFinish: begin
-        recovered_d = 1'b1;
-        ok_d = Layout.legal && (best_valid_q || !saw_nonblank_q) &&
-               (!foreign_seen_q || best_gt_for_w);
-        state_d = EIdle;
+        recovered_s = 1'b1;
+        ok_s = Layout.legal && (best_valid_q || !saw_nonblank_q) && (!foreign_seen_q || best_gt_for_w);
+        state_step = EIdle;
       end
       EIdle: begin
         if (!context_matches || power_cut_i) begin
-          recovered_d = 1'b0; mode_d = MRecover; state_d = ERecoveryStart;
+          recovered_s = 1'b0; mode_d = MRecover; state_step = ERecoveryStart;
         end else if (publish_req_i) begin
-          mode_d = MPublish; error_d = pub_req_bad; needs_rescan_d = 1'b0;
+          mode_d = MPublish; error_s = pub_req_bad; needs_rescan_s = 1'b0;
           image_bank_d = publish_bank_i;
-          state_d = pub_req_bad ? EPubDone : EInvalidate;
+          state_step = pub_req_bad ? EPubDone : EInvalidate;
         end else if (restore_i) begin
-          mode_d = MRestore; error_d = rst_req_bad; needs_rescan_d = 1'b0;
+          mode_d = MRestore; error_s = rst_req_bad; needs_rescan_s = 1'b0;
           image_bank_d = best_q.generation[0];
           index_d = '0; purpose_d = PVerifyRestore;
-          state_d = rst_req_bad ? ERestoreDone : EDataRead;
+          state_step = rst_req_bad ? ERestoreDone : EDataRead;
         end
       end
-      EInvalidate: if (io_ready) begin
-        io_command = 1'b1; io_write = 1'b1; io_addr = record_base + 64'd56;
-        state_d = EInvalidateWait;
+      EInvalidate:         if (io_ready) state_step = EInvalidateWait;
+      EInvalidateWait:     if (io_rsp_ok) state_step = EInvalidateFlush;
+      EInvalidateFlush:    if (io_ready) state_step = EInvalidateFlushWait;
+      ECopyFlush:          if (io_ready) state_step = ECopyFlushWait;
+      EBodyFlush:          if (io_ready) state_step = EBodyFlushWait;
+      ECommitFlush:        if (io_ready) state_step = ECommitFlushWait;
+      EInvalidateFlushWait:if (io_rsp_ok) begin index_d = '0; state_step = ECopyRamRead; end
+      ECopyRamRead:        if (io_ready) state_step = ECopyRamWait;
+      ECopyRamWait:        if (io_rsp_ok) begin
+        crc_step_d = 5'd0; crc_return_d = ECopyNvmWrite; state_step = ECrc;
       end
-      EInvalidateWait: if (io_response && !io_error) state_d = EInvalidateFlush;
-      EInvalidateFlush, ECopyFlush, EBodyFlush, ECommitFlush: if (io_ready) begin
-        io_command = 1'b1; io_flush = 1'b1;
-        unique case (state_q)
-          EInvalidateFlush: state_d = EInvalidateFlushWait;
-          ECopyFlush:       state_d = ECopyFlushWait;
-          EBodyFlush:       state_d = EBodyFlushWait;
-          default:          state_d = ECommitFlushWait;
-        endcase
+      ECopyNvmWrite:       if (io_ready) state_step = ECopyNvmWait;
+      ECopyNvmWait:        if (io_rsp_ok) begin
+        if (idx_last_w) state_step = ECopyFlush;
+        else begin index_d = index_q + 1'b1; state_step = ECopyRamRead; end
       end
-      EInvalidateFlushWait: if (io_response && !io_error) begin
-        index_d = '0; state_d = ECopyRamRead;
+      ECopyFlushWait:      if (io_rsp_ok) begin word_index_d = 3'd0; state_step = EBuildCrc; end
+      EBuildCrc:           begin crc_step_d = 5'd0; crc_return_d = EBuildCrcNext; state_step = ECrc; end
+      EBuildCrcNext:       if (word_index_q == 3'd6) state_step = EBuildMarker;
+                           else begin word_index_d = word_index_q + 3'd1; state_step = EBuildCrc; end
+      EBuildMarker:        begin word_index_d = 3'd0; state_step = EWriteBody; end
+      EWriteBody:          if (io_ready) state_step = EWriteBodyWait;
+      EWriteBodyWait:      if (io_rsp_ok) begin
+        if (word_index_q == 3'd6) state_step = EBodyFlush;
+        else begin word_index_d = word_index_q + 3'd1; state_step = EWriteBody; end
       end
-      ECopyRamRead: if (io_ready) begin
-        io_command = 1'b1; io_ram = 1'b1;
-        io_addr = RamBaseOffset + (64'(index_q) << 3); state_d = ECopyRamWait;
-      end
-      ECopyRamWait: if (io_response && !io_error) begin
-        crc_step_d = 5'd0; crc_return_d = ECopyNvmWrite; state_d = ECrc;
-      end
-      ECopyNvmWrite: if (io_ready) begin
-        io_command = 1'b1; io_write = 1'b1;
-        io_addr = image_base + (64'(index_q) << 3); io_write_data = data_q;
-        state_d = ECopyNvmWait;
-      end
-      ECopyNvmWait: if (io_response && !io_error) begin
-        if (idx_last_w) state_d = ECopyFlush;
-        else begin index_d = index_q + 1'b1; state_d = ECopyRamRead; end
-      end
-      ECopyFlushWait: if (io_response && !io_error) begin
-        word_index_d = 3'd0; state_d = EBuildCrc;
-      end
-      EBuildCrc: begin
-        crc_step_d = 5'd0; crc_return_d = EBuildCrcNext; state_d = ECrc;
-      end
-      EBuildCrcNext: if (word_index_q == 3'd6) state_d = EBuildMarker;
-                     else begin word_index_d = word_index_q + 3'd1; state_d = EBuildCrc; end
-      EBuildMarker: begin
-        word_index_d = 3'd0; state_d = EWriteBody;
-      end
-      EWriteBody: if (io_ready) begin
-        io_command = 1'b1; io_write = 1'b1; io_addr = record_base + {58'h0, word_index_q, 3'b000};
-        io_write_data = record_word(record_q, word_index_q); state_d = EWriteBodyWait;
-      end
-      EWriteBodyWait: if (io_response && !io_error) begin
-        if (word_index_q == 3'd6) state_d = EBodyFlush;
-        else begin word_index_d = word_index_q + 3'd1; state_d = EWriteBody; end
-      end
-      EBodyFlushWait: if (io_response && !io_error) state_d = ECommit;
-      ECommit: if (io_ready) begin
-        io_command = 1'b1; io_write = 1'b1; io_addr = record_base + 64'd56;
-        io_write_data = record_q.marker; state_d = ECommitWait;
-      end
-      ECommitWait: if (io_response && !io_error) state_d = ECommitFlush;
-      ECommitFlushWait: if (io_response && !io_error) state_d = EPubDone;
-      EWriteRam: if (io_ready) begin
-        io_command = 1'b1; io_ram = 1'b1; io_write = 1'b1;
-        io_addr = RamBaseOffset + (64'(index_q) << 3); io_write_data = data_q;
-        state_d = EWriteRamWait;
-      end
-      EWriteRamWait: if (io_response && !io_error) begin
+      EBodyFlushWait:      if (io_rsp_ok) state_step = ECommit;
+      ECommit:             if (io_ready) state_step = ECommitWait;
+      ECommitWait:         if (io_rsp_ok) state_step = ECommitFlush;
+      ECommitFlushWait:    if (io_rsp_ok) state_step = EPubDone;
+      EWriteRam:           if (io_ready) state_step = EWriteRamWait;
+      EWriteRamWait:       if (io_rsp_ok) begin
         if (idx_last_w) begin
           if (!crc_match_w) begin
-            error_d = 1'b1; needs_rescan_d = 1'b1; degraded_d = 1'b1; error_event_d = 1'b1;
+            error_s = 1'b1; needs_rescan_s = 1'b1; degraded_s = 1'b1; error_event_s = 1'b1;
           end
-          state_d = ERestoreDone;
-        end else begin index_d = index_q + 1'b1; state_d = EDataRead; end
+          state_step = ERestoreDone;
+        end else begin index_d = index_q + 1'b1; state_step = EDataRead; end
       end
       ECrc: begin
-        if (crc_step_q == 5'd31) state_d = crc_return_q;
+        if (crc_step_q == 5'd31) state_step = crc_return_q;
         else crc_step_d = crc_step_q + 5'd1;
       end
       EAbort: if (io_ready && available_i && !power_cut_i) begin
-        if (mode_q == MPublish) state_d = EPubDone;
-        else if (mode_q == MRestore) state_d = ERestoreDone;
-        else begin recovered_d = 1'b0; state_d = ERecoveryStart; end
+        if (mode_q == MPublish) state_step = EPubDone;
+        else if (mode_q == MRestore) state_step = ERestoreDone;
+        else begin recovered_s = 1'b0; state_step = ERecoveryStart; end
       end
       EPubDone: begin
         pub_ack_d   = 1'b1;
         pub_error_d = pub_done_err_w;
         if (pub_done_err_w) begin
-          error_event_d = 1'b1;
+          error_event_s = 1'b1;
           if (power_cut_i || abort_i || !context_matches || !exclusive_i || !protection_ok_i)
-            needs_rescan_d = 1'b1;
+            needs_rescan_s = 1'b1;
         end else begin
-          best_valid_d = 1'b1; recovered_d = 1'b1; ok_d = 1'b1;
+          best_valid_s = 1'b1; recovered_s = 1'b1; ok_s = 1'b1;
         end
-        state_d = EWaitPubDrop;
+        state_step = EWaitPubDrop;
       end
       EWaitPubDrop: if (!publish_req_i) begin
         if (needs_rescan_q) begin
-          recovered_d = 1'b0; mode_d = MRecover; state_d = ERecoveryStart;
-        end else state_d = EIdle;
+          recovered_s = 1'b0; mode_d = MRecover; state_step = ERecoveryStart;
+        end else state_step = EIdle;
       end
       ERestoreDone: begin
         restore_done_d  = 1'b1;
         restore_error_d = rst_done_err_w;
-        if (rst_done_err_w) begin error_event_d = 1'b1; state_d = ERestoreDefer; end
-        else state_d = EIdle;
+        if (rst_done_err_w) begin error_event_s = 1'b1; state_step = ERestoreDefer; end
+        else state_step = EIdle;
       end
       ERestoreDefer: begin
-        recovered_d = 1'b0; mode_d = MRecover; state_d = ERecoveryStart;
+        recovered_s = 1'b0; mode_d = MRecover; state_step = ERecoveryStart;
       end
-      default: begin error_d = 1'b1; needs_rescan_d = 1'b1; state_d = EAbort; end
+      default: begin error_s = 1'b1; needs_rescan_s = 1'b1; state_step = EAbort; end
     endcase
-
-    if (io_response && io_error && (state_q != EAbort)) begin
-      if (!error_q && !power_cut_i && !abort_i && !tag_exhausted_o) degraded_d = 1'b1;
-      error_event_d = 1'b1;
-      if (state_q == ERecoveryFlushWait) begin
-        recovered_d = 1'b1; ok_d = 1'b0; state_d = EIdle;
-      end else if (mode_q == MRecover) begin saw_nonblank_d = 1'b1; state_d = ENextSlot; end
-      else begin error_d = 1'b1; needs_rescan_d = 1'b1; state_d = EAbort; end
-    end
-
-    if (abort_trig) begin
-      io_command = 1'b0; error_d = 1'b1; needs_rescan_d = 1'b1; state_d = EAbort;
-    end
   end
 
-  // Domain 1: narrow FSM control registers
+  // Flat 2-level late override wires (eliminates post-case multi-write chaining!).
+  wire state_e io_err_state =
+      (state_q == ERecoveryFlushWait) ? EIdle :
+      (mode_q  == MRecover)           ? ENextSlot : EAbort;
+  assign state_d        = abort_fsm_w ? EAbort       : (io_err_trig ? io_err_state : state_step);
+  assign best_valid_d   = best_valid_s;
+  assign foreign_seen_d = foreign_seen_s;
+  assign recovered_d    = (io_err_trig && (state_q == ERecoveryFlushWait)) ? 1'b1 : recovered_s;
+  assign ok_d           = (io_err_trig && (state_q == ERecoveryFlushWait)) ? 1'b0 : ok_s;
+  assign degraded_d     = (io_err_trig && !error_q && !power_cut_i && !abort_i && !tag_exhausted_o) ? 1'b1 : degraded_s;
+  assign saw_nonblank_d = (io_err_trig && (state_q != ERecoveryFlushWait) && (mode_q == MRecover)) ? 1'b1 : saw_nonblank_s;
+  assign error_d        = abort_fsm_w ? 1'b1 : ((io_err_trig && (state_q != ERecoveryFlushWait) && (mode_q != MRecover)) ? 1'b1 : error_s);
+  assign needs_rescan_d = abort_fsm_w ? 1'b1 : ((io_err_trig && (state_q != ERecoveryFlushWait) && (mode_q != MRecover)) ? 1'b1 : needs_rescan_s);
+  assign error_event_d  = io_err_trig ? 1'b1 : error_event_s;
+
   always_ff @(posedge clk_i or negedge rst_ni) begin : p_fsm
     if (!rst_ni) begin
-      state_q        <= ERecoveryStart;
-      crc_return_q   <= ERecoveryStart;
-      mode_q         <= MRecover;
-      purpose_q      <= PRecovery;
-      best_valid_q   <= 1'b0;
-      recovered_q    <= 1'b0;
-      ok_q           <= 1'b0;
-      degraded_q     <= 1'b0;
-      saw_nonblank_q <= 1'b0;
-      foreign_seen_q <= 1'b0;
-      error_q        <= 1'b0;
-      needs_rescan_q <= 1'b0;
-      slot_q         <= 1'b0;
-      image_bank_q   <= 1'b0;
-      slot_blank_q   <= 1'b0;
-      crc_step_q     <= 5'd0;
-      word_index_q   <= 3'd0;
-      index_q        <= '0;
-      pub_ack_q      <= 1'b0;
-      pub_error_q    <= 1'b0;
-      restore_done_q <= 1'b0;
-      restore_error_q<= 1'b0;
-      error_event_q  <= 1'b0;
+      state_q <= ERecoveryStart; crc_return_q <= ERecoveryStart;
+      mode_q <= MRecover; purpose_q <= PRecovery;
+      best_valid_q <= 1'b0; recovered_q <= 1'b0; ok_q <= 1'b0;
+      degraded_q <= 1'b0; saw_nonblank_q <= 1'b0; foreign_seen_q <= 1'b0;
+      error_q <= 1'b0; needs_rescan_q <= 1'b0;
+      slot_q <= 1'b0; image_bank_q <= 1'b0; slot_blank_q <= 1'b0;
+      crc_step_q <= 5'd0; word_index_q <= 3'd0; index_q <= '0;
+      pub_ack_q <= 1'b0; pub_error_q <= 1'b0;
+      restore_done_q <= 1'b0; restore_error_q <= 1'b0; error_event_q <= 1'b0;
     end else begin
-      state_q        <= state_d;
-      crc_return_q   <= crc_return_d;
-      mode_q         <= mode_d;
-      purpose_q      <= purpose_d;
-      best_valid_q   <= best_valid_d;
-      recovered_q    <= recovered_d;
-      ok_q           <= ok_d;
-      degraded_q     <= degraded_d;
-      saw_nonblank_q <= saw_nonblank_d;
-      foreign_seen_q <= foreign_seen_d;
-      error_q        <= error_d;
-      needs_rescan_q <= needs_rescan_d;
-      slot_q         <= slot_d;
-      image_bank_q   <= image_bank_d;
-      slot_blank_q   <= slot_blank_d;
-      crc_step_q     <= crc_step_d;
-      word_index_q   <= word_index_d;
-      index_q        <= index_d;
-      pub_ack_q      <= pub_ack_d;
-      pub_error_q    <= pub_error_d;
-      restore_done_q <= restore_done_d;
-      restore_error_q<= restore_error_d;
-      error_event_q  <= error_event_d;
+      state_q <= state_d; crc_return_q <= crc_return_d;
+      mode_q <= mode_d; purpose_q <= purpose_d;
+      best_valid_q <= best_valid_d; recovered_q <= recovered_d; ok_q <= ok_d;
+      degraded_q <= degraded_d; saw_nonblank_q <= saw_nonblank_d; foreign_seen_q <= foreign_seen_d;
+      error_q <= error_d; needs_rescan_q <= needs_rescan_d;
+      slot_q <= slot_d; image_bank_q <= image_bank_d; slot_blank_q <= slot_blank_d;
+      crc_step_q <= crc_step_d; word_index_q <= word_index_d; index_q <= index_d;
+      pub_ack_q <= pub_ack_d; pub_error_q <= pub_error_d;
+      restore_done_q <= restore_done_d; restore_error_q <= restore_error_d; error_event_q <= error_event_d;
     end
   end
 
-  // Domain 2: context & generation registers (H-PT1/H-PT4 split)
+  // A146 byte-sliced `context_module_q` (160b) & `foreign_generation_q` (64b)
   wire [63:0] rec_gen_plus1_w = record_q.generation + 64'd1;
-  always_ff @(posedge clk_i or negedge rst_ni) begin : p_ctx
+  wire for_gen_we = !ev_rec_start && ev_chk_for && rec_gt_for_w;
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_ctx_map_rst
     if (!rst_ni) begin
-      context_module_q     <= '0;
-      context_map_q        <= 32'h0;
-      context_reset_q      <= 32'h0;
-      foreign_generation_q <= 64'h0;
-    end else begin
-      if (ev_rec_start) begin
-        context_module_q     <= module_id_i;
-        context_map_q        <= mapping_generation_i;
-        context_reset_q      <= reset_generation_i;
-        foreign_generation_q <= 64'h0;
-      end else begin
-        if (ev_chk_for && rec_gt_for_w)
-          foreign_generation_q <= record_q.generation;
-        if (ev_idle_pub)
-          context_reset_q <= reset_generation_i;
-      end
+      context_map_q   <= 32'h0;
+      context_reset_q <= 32'h0;
+    end else if (ev_rec_start) begin
+      context_map_q   <= mapping_generation_i;
+      context_reset_q <= reset_generation_i;
+    end else if (ev_idle_pub) begin
+      context_reset_q <= reset_generation_i;
+    end
+  end
+  for (genvar b = 0; b < 20; b++) begin : gen_ctx_mod_b
+    logic rs_b;
+    assign rs_b = ev_rec_start;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_cm_b
+      if (!rst_ni)   context_module_q[b*8 +: 8] <= '0;
+      else if (rs_b) context_module_q[b*8 +: 8] <= module_id_i[b*8 +: 8];
+    end
+  end
+  for (genvar b = 0; b < 8; b++) begin : gen_for_gen_b
+    logic rs_b, fg_b;
+    assign rs_b = ev_rec_start;
+    assign fg_b = for_gen_we;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_fg_b
+      if (!rst_ni)   foreign_generation_q[b*8 +: 8] <= '0;
+      else if (rs_b) foreign_generation_q[b*8 +: 8] <= '0;
+      else if (fg_b) foreign_generation_q[b*8 +: 8] <= record_q.generation[b*8 +: 8];
     end
   end
 
@@ -534,84 +543,104 @@ module g6lc_storamic_checkpoint_media #(
                             best_next_gen_q <= rec_gen_plus1_w;
   end
 
-  // Domain 3: heavy 512-bit record_q & best_q structs (isolated from abort/CRC)
-  always_ff @(posedge clk_i or negedge rst_ni) begin : p_records
+  // H-PT2 static per-word / per-field updates for `record_q` and `best_q`
+  // (eliminates 512-bit `decode_word()` dynamic struct mux!).
+  wire ev_clr_rec = ev_rec_start || (!ev_rec_start && !ev_hdr_wait && !ev_vfy_best && ev_next_slot0);
+  wire ev_set_icrc= !abort_rec_w && (state_q == ECopyNvmWait)  && io_response && !io_error && idx_last_w;
+  wire ev_set_rcrc= !abort_rec_w && (state_q == EBuildCrcNext) && (word_index_q == 3'd6);
+  wire ev_set_mark= !abort_rec_w && (state_q == EBuildMarker);
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_rec_fields
     if (!rst_ni) begin
       record_q <= '0;
-      best_q   <= '0;
+    end else if (ev_clr_rec) begin
+      record_q <= '0;
+    end else if (ev_idle_pub) begin
+      record_q.magic              <= RecordMagic;
+      record_q.module_id          <= publish_module_id_i;
+      record_q.mapping_generation <= publish_mapping_generation_i;
+      record_q.generation         <= publish_generation_i;
+      record_q.image_bytes        <= ImageBytes;
+      record_q.image_crc          <= '0;
+      record_q.record_crc         <= '0;
+      record_q.marker             <= '0;
+    end else if (ev_idle_rst) begin
+      record_q <= best_q;
     end else begin
-      if (ev_rec_start) begin
-        record_q <= '0;
-        best_q   <= '0;
-      end else if (ev_hdr_wait) begin
-        record_q <= decode_word(record_q, word_index_q, io_data);
-      end else if (ev_vfy_best) begin
-        best_q <= record_q;
-      end else if (ev_next_slot0) begin
-        record_q <= '0;
-      end else if (ev_idle_pub) begin
-        record_q                    <= '0;
-        record_q.magic              <= RecordMagic;
-        record_q.module_id          <= publish_module_id_i;
-        record_q.mapping_generation <= publish_mapping_generation_i;
-        record_q.generation         <= publish_generation_i;
-        record_q.image_bytes        <= ImageBytes;
-      end else if (ev_idle_rst) begin
-        record_q <= best_q;
-      end else if (!abort_trig && (state_q == ECopyNvmWait) && io_response && !io_error && idx_last_w) begin
-        record_q.image_crc <= ~crc_q;
-      end else if (!abort_trig && (state_q == EBuildCrcNext) && (word_index_q == 3'd6)) begin
-        record_q.record_crc <= ~crc_q;
-      end else if (!abort_trig && (state_q == EBuildMarker)) begin
-        record_q.marker <= commit_marker(record_q);
-      end else if (ev_pub_commit) begin
-        best_q <= record_q;
+      if (ev_hdr_wait) begin
+        unique case (word_index_q)
+          3'd0: record_q.magic <= io_data;
+          3'd1: record_q.module_id[63:0] <= io_data;
+          3'd2: record_q.module_id[127:64] <= io_data;
+          3'd3: begin record_q.mapping_generation <= io_data[63:32]; record_q.module_id[159:128] <= io_data[31:0]; end
+          3'd4: record_q.generation <= io_data;
+          3'd5: record_q.image_bytes <= io_data;
+          3'd6: begin record_q.image_crc <= io_data[63:32]; record_q.record_crc <= io_data[31:0]; end
+          3'd7: record_q.marker <= io_data;
+        endcase
       end
+      if (ev_set_icrc) record_q.image_crc  <= ~crc_q;
+      if (ev_set_rcrc) record_q.record_crc <= ~crc_q;
+      if (ev_set_mark) record_q.marker     <= exp_marker_w;
     end
   end
 
-  // Domain 4a/4b: separate crc_q and shift_q/data_q always_ff blocks (A38)
-  wire [31:0] crc_next_w    = crc2(crc_q, shift_q[1:0]);
-  wire [63:0] rec_crc_word  = record_crc_word(record_q, word_index_q);
-  wire        crc_init_one  = !abort_trig && (
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_best_rec
+    if (!rst_ni)                          best_q <= '0;
+    else if (ev_rec_start)                best_q <= '0;
+    else if (ev_vfy_best || ev_pub_commit) best_q <= record_q;
+  end
+
+  wire [31:0] crc_next_w   = crc2(crc_q, shift_q[1:0]);
+  wire [63:0] rec_crc_word = (word_index_q == 3'd6) ? {32'd0, record_q.image_crc} : rec_wdata_mux;
+  wire        crc_init_one = !abort_rec_w && (
       ev_rec_start ||
       ((state_q == ECheckHeader) && hdr_valid_w && hdr_match_w) ||
       ((state_q == EVerifyData) && crc_match_w && (purpose_q != PRecovery)) ||
       ev_next_slot0 || ev_idle_rst ||
       ((state_q == EInvalidateFlushWait) && io_response && !io_error) ||
       ((state_q == ECopyFlushWait) && io_response && !io_error));
-  wire        crc_step_en   = !abort_trig && (state_q == ECrc);
-  wire        data_cap_en   = !abort_trig && io_response && !io_error &&
-                              ((state_q == EDataWait) || (state_q == ECopyRamWait));
-  wire        hdr_shift_en  = !abort_trig && (state_q == EHeaderWait) &&
-                              io_response && !io_error && (word_index_q != 3'd7);
-  wire        bld_shift_en  = !abort_trig && (state_q == EBuildCrc);
+  wire crc_step_en  = !abort_rec_w && (state_q == ECrc);
+  wire data_cap_en  = !abort_rec_w && io_response && !io_error &&
+                      ((state_q == EDataWait) || (state_q == ECopyRamWait));
+  wire hdr_shift_en = !abort_rec_w && (state_q == EHeaderWait) &&
+                      io_response && !io_error && (word_index_q != 3'd7);
+  wire bld_shift_en = !abort_rec_w && (state_q == EBuildCrc);
 
   always_ff @(posedge clk_i or negedge rst_ni) begin : p_crc_reg
-    if (!rst_ni)          crc_q <= 32'h0;
+    if (!rst_ni)           crc_q <= 32'h0;
     else if (crc_init_one) crc_q <= '1;
     else if (crc_step_en)  crc_q <= crc_next_w;
   end
 
-  always_ff @(posedge clk_i or negedge rst_ni) begin : p_shift_data
-    if (!rst_ni) begin
-      shift_q <= 64'h0;
-      data_q  <= 64'h0;
-    end else begin
-      if (data_cap_en) begin
-        data_q  <= io_data;
-        shift_q <= io_data;
-      end else if (hdr_shift_en) begin
-        shift_q <= (word_index_q == 3'd6) ? {32'd0, io_data[63:32]} : io_data;
-      end else if (bld_shift_en) begin
-        shift_q <= rec_crc_word;
-      end else if (crc_step_en) begin
-        shift_q <= shift_q >> 2;
-      end
+  for (genvar b = 0; b < 8; b++) begin : gen_sh_data_b
+    logic dc_b, hs_b, bs_b, cs_b;
+    assign dc_b = data_cap_en;
+    assign hs_b = hdr_shift_en;
+    assign bs_b = bld_shift_en;
+    assign cs_b = crc_step_en;
+    localparam int H_HI = (b < 4) ? (32 + b*8) : (b*8);
+    localparam int S_LO = (b == 7) ? 58 : (b*8 + 2);
+    localparam int S_W  = (b == 7) ? 6  : 8;
+    wire [7:0] hdr_sh_byte = (word_index_q == 3'd6)
+                           ? ((b < 4) ? io_data[H_HI +: 8] : 8'h00)
+                           : io_data[b*8 +: 8];
+    wire [7:0] shr2_byte   = (b == 7) ? {2'b00, shift_q[63:58]}
+                                      : 8'(shift_q[S_LO +: S_W]);
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_dat_b
+      if (!rst_ni)   data_q[b*8 +: 8] <= '0;
+      else if (dc_b) data_q[b*8 +: 8] <= io_data[b*8 +: 8];
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_shf_b
+      if (!rst_ni)   shift_q[b*8 +: 8] <= '0;
+      else if (dc_b) shift_q[b*8 +: 8] <= io_data[b*8 +: 8];
+      else if (hs_b) shift_q[b*8 +: 8] <= hdr_sh_byte;
+      else if (bs_b) shift_q[b*8 +: 8] <= rec_crc_word[b*8 +: 8];
+      else if (cs_b) shift_q[b*8 +: 8] <= shr2_byte;
     end
   end
+
   // pragma translate_off
-  // Whitebox compatibility view for tb_g6lc_storamic_checkpoint_media probes.
   struct packed {
     logic [2:0]    word_index;
     logic [IW-1:0] index;

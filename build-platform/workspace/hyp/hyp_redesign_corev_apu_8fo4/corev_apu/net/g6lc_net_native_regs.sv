@@ -204,39 +204,46 @@ module g6lc_net_native_regs #(
     wire [32:0] rx_lo_next = {1'b0, rx_bytes_lo_q[gp]} + {29'h0, rx_beat_bytes_i[gp*4 +: 4]};
     wire [31:0] rx_hi_p1   = rx_bytes_hi_q[gp] + 32'd1;
 
-    always_ff @(posedge clk_i or negedge rst_ni) begin : p_port_ctr
-      if (!rst_ni) begin
-        tx_frames_q[gp]      <= 32'h0;
-        rx_frames_q[gp]      <= 32'h0;
-        tx_bytes_lo_q[gp]    <= 32'h0;
-        tx_bytes_hi_q[gp]    <= 32'h0;
-        rx_bytes_lo_q[gp]    <= 32'h0;
-        rx_bytes_hi_q[gp]    <= 32'h0;
-        tx_used_events_q[gp] <= 32'h0;
-        rx_used_events_q[gp] <= 32'h0;
-      end else if (counter_clear) begin
-        tx_frames_q[gp]      <= 32'h0;
-        rx_frames_q[gp]      <= 32'h0;
-        tx_bytes_lo_q[gp]    <= 32'h0;
-        tx_bytes_hi_q[gp]    <= 32'h0;
-        rx_bytes_lo_q[gp]    <= 32'h0;
-        rx_bytes_hi_q[gp]    <= 32'h0;
-        tx_used_events_q[gp] <= 32'h0;
-        rx_used_events_q[gp] <= 32'h0;
-      end else begin
-        if (tx_beat_valid_i[gp]) begin
-          tx_bytes_lo_q[gp] <= tx_lo_next[31:0];
-          if (tx_lo_next[32]) tx_bytes_hi_q[gp] <= tx_hi_p1;
-        end
-        if (tx_frame_valid_i[gp]) tx_frames_q[gp] <= tx_frames_q[gp] + 32'd1;
-        if (rx_beat_valid_i[gp]) begin
-          rx_bytes_lo_q[gp] <= rx_lo_next[31:0];
-          if (rx_lo_next[32]) rx_bytes_hi_q[gp] <= rx_hi_p1;
-        end
-        if (rx_frame_valid_i[gp]) rx_frames_q[gp] <= rx_frames_q[gp] + 32'd1;
-        if (tx_used_event_i[gp])  tx_used_events_q[gp] <= tx_used_events_q[gp] + 32'd1;
-        if (rx_used_event_i[gp])  rx_used_events_q[gp] <= rx_used_events_q[gp] + 32'd1;
-      end
+    // Split 8 counter registers into independent always_ff owners (<12 FO4 vs 27.5 FO4!)
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_txf_ff
+      if (!rst_ni)                     tx_frames_q[gp] <= 32'h0;
+      else if (counter_clear)          tx_frames_q[gp] <= 32'h0;
+      else if (tx_frame_valid_i[gp])   tx_frames_q[gp] <= tx_frames_q[gp] + 32'd1;
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_rxf_ff
+      if (!rst_ni)                     rx_frames_q[gp] <= 32'h0;
+      else if (counter_clear)          rx_frames_q[gp] <= 32'h0;
+      else if (rx_frame_valid_i[gp])   rx_frames_q[gp] <= rx_frames_q[gp] + 32'd1;
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_txblo_ff
+      if (!rst_ni)                     tx_bytes_lo_q[gp] <= 32'h0;
+      else if (counter_clear)          tx_bytes_lo_q[gp] <= 32'h0;
+      else if (tx_beat_valid_i[gp])    tx_bytes_lo_q[gp] <= tx_lo_next[31:0];
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_txbhi_ff
+      if (!rst_ni)                                       tx_bytes_hi_q[gp] <= 32'h0;
+      else if (counter_clear)                            tx_bytes_hi_q[gp] <= 32'h0;
+      else if (tx_beat_valid_i[gp] && tx_lo_next[32])    tx_bytes_hi_q[gp] <= tx_hi_p1;
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_rxblo_ff
+      if (!rst_ni)                     rx_bytes_lo_q[gp] <= 32'h0;
+      else if (counter_clear)          rx_bytes_lo_q[gp] <= 32'h0;
+      else if (rx_beat_valid_i[gp])    rx_bytes_lo_q[gp] <= rx_lo_next[31:0];
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_rxbhi_ff
+      if (!rst_ni)                                       rx_bytes_hi_q[gp] <= 32'h0;
+      else if (counter_clear)                            rx_bytes_hi_q[gp] <= 32'h0;
+      else if (rx_beat_valid_i[gp] && rx_lo_next[32])    rx_bytes_hi_q[gp] <= rx_hi_p1;
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_txu_ff
+      if (!rst_ni)                     tx_used_events_q[gp] <= 32'h0;
+      else if (counter_clear)          tx_used_events_q[gp] <= 32'h0;
+      else if (tx_used_event_i[gp])    tx_used_events_q[gp] <= tx_used_events_q[gp] + 32'd1;
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_rxu_ff
+      if (!rst_ni)                     rx_used_events_q[gp] <= 32'h0;
+      else if (counter_clear)          rx_used_events_q[gp] <= 32'h0;
+      else if (rx_used_event_i[gp])    rx_used_events_q[gp] <= rx_used_events_q[gp] + 32'd1;
     end
   end
 

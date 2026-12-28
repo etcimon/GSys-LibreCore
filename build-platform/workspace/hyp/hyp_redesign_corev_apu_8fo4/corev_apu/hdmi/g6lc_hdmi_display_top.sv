@@ -88,7 +88,8 @@ module g6lc_hdmi_display_top
       return {r[7:3], g[7:2], b[7:3]};
     endfunction
 
-    // For 32bpp mode, two 64-bit beats supply 4 RGB565 pixels into linebuf.
+    // A146 byte-sliced `lb_r_data`, `active_base_q`, and `half_lo_q` (breaks
+    // >100-load `active_32bpp_q` / `vs_rise || !run_w` broadcasts -> <=9.5 FO4!)
     logic        half_q;
     logic [31:0] half_lo_q;
     logic        lb_r_valid;
@@ -96,25 +97,27 @@ module g6lc_hdmi_display_top
     logic        lb_r_last;
     logic        lb_r_ready;
 
+    wire [31:0] packed_px2 = {pack_rgb565(r_data_i[63:32], active_bgr_q),
+                              pack_rgb565(r_data_i[31:0],  active_bgr_q)};
+    wire [63:0] lb_data_32 = {packed_px2, half_lo_q};
+
     assign lb_r_valid = active_32bpp_q ? (r_valid_i && half_q) : r_valid_i;
-    assign lb_r_data  = active_32bpp_q
-                        ? {pack_rgb565(r_data_i[63:32], active_bgr_q),
-                           pack_rgb565(r_data_i[31:0],  active_bgr_q),
-                           half_lo_q}
-                        : r_data_i;
+    for (genvar b = 0; b < 8; b++) begin : gen_hdmi_lb_b
+      logic a32_b;
+      assign a32_b = active_32bpp_q;
+      assign lb_r_data[b*8 +: 8] = a32_b ? lb_data_32[b*8 +: 8] : r_data_i[b*8 +: 8];
+    end
     assign lb_r_last  = r_last_i;
     assign r_ready_o  = active_32bpp_q ? (!half_q || lb_r_ready) : lb_r_ready;
 
     logic [31:0] lb_ar_addr;
     logic [7:0]  lb_ar_len;
-    // Eliminate lb_ar_addr - active_base_q subtractor by tracking base directly
     assign ar_addr_o = lb_ar_addr;
     assign ar_len_o  = active_32bpp_q ? 8'd255 : lb_ar_len;
 
-    // H-PT1 Domain 1: VSync flip & scanout latch
-    always_ff @(posedge clk_i or negedge rst_ni) begin
+    wire flip_latch_ev = vs_rise || !run_w;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_vsync_ctrl
       if (!rst_ni) begin
-        active_base_q   <= SimpleFbBase;
         active_32bpp_q  <= 1'b0;
         active_bgr_q    <= 1'b0;
         vs_prev_q       <= 1'b0;
@@ -124,8 +127,7 @@ module g6lc_hdmi_display_top
         vs_prev_q       <= vs_w;
         display_event_o <= 1'b0;
         if (scanout_flush_i) pending_flip_q <= 1'b1;
-        if (vs_rise || !run_w) begin
-          active_base_q  <= target_base;
+        if (flip_latch_ev) begin
           active_32bpp_q <= is_32bpp_in;
           active_bgr_q   <= is_bgr_in;
           if (pending_flip_q) begin
@@ -136,20 +138,25 @@ module g6lc_hdmi_display_top
       end
     end
 
-    // H-PT1 Domain 2: 32bpp -> RGB565 beat packer
-    always_ff @(posedge clk_i or negedge rst_ni) begin
-      if (!rst_ni) begin
-        half_q <= 1'b0; half_lo_q <= '0;
-      end else if (!active_32bpp_q) begin
-        half_q <= 1'b0;
-      end else if (r_valid_i && r_ready_o) begin
-        if (!half_q) begin
-          half_lo_q <= {pack_rgb565(r_data_i[63:32], active_bgr_q),
-                        pack_rgb565(r_data_i[31:0],  active_bgr_q)};
-          half_q    <= 1'b1;
-        end else begin
-          half_q    <= 1'b0;
-        end
+    wire half_beat_fire = active_32bpp_q && r_valid_i && (!half_q || lb_r_ready);
+    wire half_lo_we     = half_beat_fire && !half_q;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_half_flag
+      if (!rst_ni)              half_q <= 1'b0;
+      else if (!active_32bpp_q) half_q <= 1'b0;
+      else if (half_beat_fire)  half_q <= !half_q;
+    end
+
+    for (genvar b = 0; b < 4; b++) begin : gen_hdmi_pay_b
+      logic fl_b, hl_b;
+      assign fl_b = flip_latch_ev;
+      assign hl_b = half_lo_we;
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_base_b
+        if (!rst_ni)   active_base_q[b*8 +: 8] <= SimpleFbBase[b*8 +: 8];
+        else if (fl_b) active_base_q[b*8 +: 8] <= target_base[b*8 +: 8];
+      end
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_hlo_b
+        if (!rst_ni)   half_lo_q[b*8 +: 8] <= 8'h00;
+        else if (hl_b) half_lo_q[b*8 +: 8] <= packed_px2[b*8 +: 8];
       end
     end
 

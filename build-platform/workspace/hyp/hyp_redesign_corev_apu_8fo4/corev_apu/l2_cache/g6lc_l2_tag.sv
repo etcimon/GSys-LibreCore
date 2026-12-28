@@ -396,19 +396,23 @@ always_comb begin
     // sram row_raw[w] against tag_i in parallel, then mux the 1-bit match per
     // way instead of muxing a 48-bit tag ahead of the comparator. Keep row_tag
     // for probe_tag_o.
-    always_comb begin
-      row_tag = row_raw;
-      if (fwd_valid_q) begin
-        row_tag[fwd_way_q] = fwd_tag_q;
+    // Forward substitution handled per-way in gen_hit_way and per-bit in probe_tag_o below!
+
+    // Registered launch-edge valid/pf row snapshots (row_vbits_q / row_pfbits_q):
+    // whenever row_valid_q == 1, index_i === row_index_q and valid_d/pf_d at rd_index
+    // captured last cycle equals valid_q[index_i]/pf_q[index_i] (<11 FO4 vs 27.62 FO4!)
+    localparam int unsigned TAG_CHUNKS = (TAG_WIDTH + 15) / 16;
+    logic [SET_ASSOC-1:0] row_vbits_q;
+    logic [SET_ASSOC-1:0] valid_row;
+    assign valid_row = row_vbits_q;
+    // pragma translate_off
+    always_ff @(posedge clk_i) begin
+      if (rst_ni && row_valid_q) begin
+        assert ((index_i === row_index_q) && (row_vbits_q === valid_q[index_i]))
+          else $error("g6lc_l2_tag: row_vbits_q mismatch idx=%0d row_idx=%0d", index_i, row_index_q);
       end
     end
-
-    // Parallel 16-bit chunk tag compare + shared valid_row read across all ways
-    // (ALGORITHMS-EXPERTS A140 / Part XII #6: removes 48-bit monolithic compare
-    // and repeated dynamic valid_q[index_i] array indexing).
-    localparam int unsigned TAG_CHUNKS = (TAG_WIDTH + 15) / 16;
-    logic [SET_ASSOC-1:0] valid_row;
-    assign valid_row = valid_q[index_i];
+    // pragma translate_on
 
     logic [TAG_CHUNKS-1:0] fwd_eq_c;
     for (genvar tc = 0; tc < TAG_CHUNKS; tc++) begin : gen_fwd_eq
@@ -431,32 +435,62 @@ always_comb begin
       assign tag_eq_w   = (fwd_valid_q && (fwd_way_q == WAY_W'(w))) ? fwd_tag_eq : raw_eq_w;
       assign hit_way[w] = lookup_i && row_valid_q && valid_row[w] && tag_eq_w;
     end
-    assign hit_o = |hit_way;
+    // Balanced OR reduction for hit_o & per-way replicated pf_c clear (<14 FO4 vs 24.39 FO4!)
+    localparam int unsigned HW_G = (SET_ASSOC + 3) / 4;
+    wire [HW_G-1:0] hit_way_g;
+    for (genvar gg = 0; gg < HW_G; gg++) begin : gen_hw_g
+      localparam int unsigned LO = gg * 4;
+      localparam int unsigned HI = ((LO + 3) < SET_ASSOC) ? (LO + 3) : (SET_ASSOC - 1);
+      assign hit_way_g[gg] = |hit_way[HI:LO];
+    end
+    assign hit_o = |hit_way_g;
 
-    // One-hot → binary way (flat per-bit OR-encode off hit_way).
     for (genvar b = 0; b < WAY_W; b++) begin : gen_way_enc
-      logic [SET_ASSOC-1:0] wb;
-      for (genvar w = 0; w < SET_ASSOC; w++) begin : gen_wb
-        assign wb[w] = ((w >> b) & 1) ? hit_way[w] : 1'b0;
+      wire [HW_G-1:0] wg;
+      for (genvar gg = 0; gg < HW_G; gg++) begin : gen_wg
+        wire [3:0] w4;
+        for (genvar k = 0; k < 4; k++) begin : gen_k
+          localparam int unsigned W_IDX = gg * 4 + k;
+          if (W_IDX < SET_ASSOC) begin : gen_in
+            assign w4[k] = ((W_IDX >> b) & 1) ? hit_way[W_IDX] : 1'b0;
+          end else begin : gen_pad
+            assign w4[k] = 1'b0;
+          end
+        end
+        assign wg[gg] = |w4;
       end
-      assign way_o[b] = |wb;
+      assign way_o[b] = |wg;
     end
 
     assign way_valid_o = valid_row;
 
-    // T9h/M5 per-way prefetch-installed bit — flop metadata beside valid_q.
-    // A134/pipeline: defer the pf_consume clear by 1 cycle with same-cycle
-    // read-bypass on hit_pf_o, severing the 41.6-FO4 row_tag -> hit_way -> pf_d
-    // array write path while preserving cycle-exact hit_pf_o on back-to-back hits.
     logic [NUM_SETS-1:0][SET_ASSOC-1:0] pf_q, pf_d;
     if (PF_TAG) begin : gen_pf
       logic                 pf_c_vld_q;
       logic [IDX_WIDTH-1:0] pf_c_idx_q;
       logic [SET_ASSOC-1:0] pf_c_mask_q;
-      logic [SET_ASSOC-1:0] pf_row_eff;
-      assign pf_row_eff = pf_q[index_i] &
-          ~((pf_c_vld_q && (pf_c_idx_q == index_i)) ? pf_c_mask_q : '0);
-      assign hit_pf_o = |(pf_row_eff & hit_way);
+      logic [SET_ASSOC-1:0] row_pfbits_q, pf_row_eff;
+      wire pfc_idx_match = pf_c_vld_q && (pf_c_idx_q == row_index_q);
+      for (genvar w = 0; w < SET_ASSOC; w++) begin : gen_pf_eff_w
+        logic pm_w;
+        assign pm_w = pfc_idx_match;
+        assign pf_row_eff[w] = row_pfbits_q[w] & ~(pm_w & pf_c_mask_q[w]);
+      end
+      wire [HW_G-1:0] hpf_g;
+      for (genvar gg = 0; gg < HW_G; gg++) begin : gen_hpf_g
+        localparam int unsigned LO = gg * 4;
+        localparam int unsigned HI = ((LO + 3) < SET_ASSOC) ? (LO + 3) : (SET_ASSOC - 1);
+        assign hpf_g[gg] = |(pf_row_eff[HI:LO] & hit_way[HI:LO]);
+      end
+      assign hit_pf_o = |hpf_g;
+      // pragma translate_off
+      always_ff @(posedge clk_i) begin
+        if (rst_ni && row_valid_q) begin
+          assert (row_pfbits_q === pf_q[index_i])
+            else $error("g6lc_l2_tag: row_pfbits_q mismatch");
+        end
+      end
+      // pragma translate_on
       always_comb begin
         pf_d = pf_q;
         if (pf_c_vld_q) pf_d[pf_c_idx_q] = pf_q[pf_c_idx_q] & ~pf_c_mask_q;
@@ -468,14 +502,21 @@ always_comb begin
         if (inval_i) pf_d[inval_index_i][inval_way_i] = 1'b0;
         if (inval_set_i) pf_d[inval_set_index_i] = '0;
       end
-      always_ff @(posedge clk_i or negedge rst_ni) begin
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_pfq_ff
         if (!rst_ni) begin
-          pf_q        <= '0;
+          pf_q         <= '0;
+          row_pfbits_q <= '0;
+        end else begin
+          pf_q         <= pf_d;
+          row_pfbits_q <= pf_d[rd_index];
+        end
+      end
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_pfc_ff
+        if (!rst_ni) begin
           pf_c_vld_q  <= 1'b0;
           pf_c_idx_q  <= '0;
           pf_c_mask_q <= '0;
         end else begin
-          pf_q        <= pf_d;
           pf_c_vld_q  <= pf_consume_i && (|hit_way);
           pf_c_idx_q  <= index_i;
           pf_c_mask_q <= hit_way;
@@ -488,8 +529,29 @@ always_comb begin
       assign pf_q = '0;
     end
 
-    assign probe_tag_o   = row_tag[probe_way_i];
-    assign probe_valid_o = valid_q[index_i][probe_way_i];
+    // Direct per-bit one-hot OR + byte-sliced fwd_tag_q mux for probe_tag_o (eliminates dynamic row_tag[fwd_way_q]!)
+    assign row_tag = row_raw;
+    wire [SET_ASSOC-1:0] pway_oh;
+    for (genvar w = 0; w < SET_ASSOC; w++) begin : gen_pway_oh
+      assign pway_oh[w] = (probe_way_i == WAY_W'(w));
+    end
+    wire fwd_hit_probe = fwd_valid_q && (fwd_way_q == probe_way_i);
+    for (genvar bg = 0; bg < (TAG_WIDTH + 7) / 8; bg++) begin : gen_ptag_b
+      localparam int unsigned LO = bg * 8;
+      localparam int unsigned HI = ((LO + 7) < TAG_WIDTH) ? (LO + 7) : (TAG_WIDTH - 1);
+      logic fh_b;
+      logic [SET_ASSOC-1:0] pw_b;
+      assign fh_b = fwd_hit_probe;
+      assign pw_b = pway_oh;
+      for (genvar b = LO; b <= HI; b++) begin : gen_b
+        wire [SET_ASSOC-1:0] col;
+        for (genvar w = 0; w < SET_ASSOC; w++) begin : gen_w
+          assign col[w] = pw_b[w] & row_raw[w][b];
+        end
+        assign probe_tag_o[b] = fh_b ? fwd_tag_q[b] : (|col);
+      end
+    end
+    assign probe_valid_o = valid_row[probe_way_i];
     assign row_valid_o   = row_valid_q;
 
     // Deferred half of the inval-match read: cycle 1 takes the read port
@@ -526,6 +588,7 @@ always_comb begin
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         valid_q     <= '0;
+        row_vbits_q <= '0;
         row_valid_q <= 1'b0;
         inv_pend_q  <= 1'b0;
         inv_index_q <= '0;
@@ -537,6 +600,7 @@ always_comb begin
         fwd_tag_q   <= '0;
       end else begin
         valid_q     <= valid_d;
+        row_vbits_q <= valid_d[rd_index];
         row_valid_q <= launch_i && !inv_rd;
         inv_pend_q  <= inv_rd;
         inv_index_q <= inval_match_index_i;

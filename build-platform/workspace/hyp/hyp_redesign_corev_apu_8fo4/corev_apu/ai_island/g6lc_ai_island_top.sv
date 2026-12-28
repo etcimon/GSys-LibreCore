@@ -897,35 +897,52 @@ assign cap_sel = req_i && (addr_i[15:8] == 8'h00);
 
 
 
-  always_ff @(posedge clk_i or negedge rst_ni) begin
+  // H-PT1 + A146: isolate 512-bit `sb_desc_hold_q` and 64-bit `sb_ptr_hold_q` out of
+  // `sb_enq_sticky_q`/`sb_fetch_pending_q` control (<12 FO4 vs 22.45 at L924!)
+  wire sb_ptr_nz = (sb_desc_ptr_i[15:0]  != 16'd0) || (sb_desc_ptr_i[31:16] != 16'd0) ||
+                   (sb_desc_ptr_i[47:32] != 16'd0) || (sb_desc_ptr_i[63:48] != 16'd0);
+  wire sb_clr_stk   = sb_let_through && (sb_enq_sticky_q || sb_imm_submit);
+  wire sb_hold_imm  = !sb_clr_stk && sb_imm_submit && !sb_let_through;
+  wire sb_leg_ptr   = !sb_clr_stk && !sb_hold_imm && EnableDmaFetch && legacy_sb_valid && sb_ptr_nz;
+  wire sb_hold_fok  = sb_leg_ptr && desc_fetch_ok;
+
+  for (genvar b = 0; b < 64; b++) begin : gen_sb_desc_hold_b
+    logic hi_b;
+    assign hi_b = sb_hold_imm;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_sdh_b
+      if (!rst_ni)   sb_desc_hold_q[b*8 +: 8] <= '0;
+      else if (hi_b) sb_desc_hold_q[b*8 +: 8] <= desc_bits[b*8 +: 8];
+    end
+  end
+  for (genvar bg = 0; bg < (AddrWidth + 7) / 8; bg++) begin : gen_sb_ptr_hold_b
+    localparam int LO = bg * 8;
+    localparam int HI = ((LO + 7) < AddrWidth) ? (LO + 7) : (AddrWidth - 1);
+    logic hf_b;
+    assign hf_b = sb_hold_fok;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_sph_b
+      if (!rst_ni)   sb_ptr_hold_q[HI:LO] <= '0;
+      else if (hf_b) sb_ptr_hold_q[HI:LO] <= sb_desc_ptr_i[HI:LO];
+    end
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_sb_hold_ctrl
     if (!rst_ni) begin
       sb_enq_sticky_q    <= 1'b0;
       sb_qid_hold_q      <= '0;
       sb_ticket_hold_q   <= '0;
       sb_fetch_pending_q <= 1'b0;
-      sb_ptr_hold_q      <= '0;
-      sb_desc_hold_q     <= '0;
     end else begin
-      if (sb_let_through && (sb_enq_sticky_q || sb_imm_submit)) begin
+      if (sb_clr_stk) begin
         sb_enq_sticky_q <= 1'b0;
-      end else if (sb_imm_submit && !sb_let_through) begin
+      end else if (sb_hold_imm) begin
         sb_enq_sticky_q  <= 1'b1;
         sb_qid_hold_q    <= sb_qid_i;
         sb_ticket_hold_q <= sb_ticket_eff;
-        sb_desc_hold_q   <= desc_bits;
-      end else if (EnableDmaFetch && legacy_sb_valid && (sb_desc_ptr_i != '0)
-                   && desc_fetch_ok) begin
-        // Hold identity for post-fetch submit
+      end else if (sb_leg_ptr) begin
         sb_qid_hold_q      <= sb_qid_i;
         sb_ticket_hold_q   <= sb_ticket_eff;
-        sb_ptr_hold_q      <= sb_desc_ptr_i;
-        sb_fetch_pending_q <= 1'b1;
-      end else if (EnableDmaFetch && legacy_sb_valid && (sb_desc_ptr_i != '0)) begin
-        sb_qid_hold_q      <= sb_qid_i;
-        sb_ticket_hold_q   <= sb_ticket_eff;
-        sb_fetch_pending_q <= 1'b0;
+        sb_fetch_pending_q <= desc_fetch_ok;
       end
-      // Once sideband DMA owns the identity, release its pending fetch slot.
       if (EnableDmaFetch && fetch_start_q && fetch_src_sb_q && !legacy_sb_valid)
         sb_fetch_pending_q <= 1'b0;
     end
@@ -1601,37 +1618,41 @@ assign cap_sel = req_i && (addr_i[15:8] == 8'h00);
                    && !(l_pend_or_pulse && l_eng_let && !fetch_submit_pending_q
                         && !l_sb_stk_or_imm);
 
-  // A38/A39: split cmd_quiescent into flop-only and live halves and separate
-  // reg_write_error arms so fetch_ready -> fetch_busy does not ride the full 15-term tree.
+  // Balanced 2-level `cmd_quiet_flops` + byte-sliced 128-bit `cmd_push_data` (<14 FO4!)
   logic cmd_quiet_flops, cmd_quiet_live, reg_wr_err_cmd, reg_wr_err_mode;
   assign cmd_region_decode = ai_queue_decode(addr_i, NumQueues);
-  assign cmd_quiet_flops = (cmd_count == 0) && cpl_empty && !fetch_start_q &&
-      !fetch_submit_pending_q && !fetch_err_complete_q && !fetch_refuse_q &&
-      !db_pending_q && !submit_pulse_q && !sb_enq_sticky_q && !sb_fetch_pending_q;
-  assign cmd_quiet_live  = !busy_engine && !fetch_busy && fetch_ready &&
-      !sb_enq_valid_i && !done_valid;
+  wire cqf_a = (cmd_count == '0) && cpl_empty && !fetch_start_q && !fetch_submit_pending_q && !fetch_err_complete_q;
+  wire cqf_b = !fetch_refuse_q && !db_pending_q && !submit_pulse_q && !sb_enq_sticky_q && !sb_fetch_pending_q;
+  assign cmd_quiet_flops = cqf_a && cqf_b;
+  // Note: `fetch_busy == (!fetch_ready || sb_fetch_pending_q || !wr_ready || !gemm_ready)`, and
+  // `!sb_fetch_pending_q` is already in `cqf_b`! Writing `fetch_ready && wr_ready && gemm_ready`
+  // directly saves the extra `fetch_busy` OR+NOT level (`22.85 -> <=16 FO4`!).
+  assign cmd_quiet_live  = (!busy_engine && fetch_ready && wr_ready && gemm_ready) && (!sb_enq_valid_i && !done_valid);
   assign cmd_quiescent   = cmd_quiet_flops && cmd_quiet_live;
-  assign reg_wr_err_cmd  = cmd_mode_q && (addr_i == REG_OFF_CTL || addr_i == REG_OFF_DOORBELL ||
-      cmd_region_decode[11] || addr_i == REG_OFF_REUSE_EPOCH ||
-      addr_i == REG_OFF_VA_TURBO_LEVEL || addr_i == REG_OFF_VA_TURBO_RECIPE ||
-      addr_i == REG_OFF_VA_TURBO_WINDOW);
+  wire rwe_a = (addr_i == REG_OFF_CTL) || (addr_i == REG_OFF_DOORBELL) || cmd_region_decode[11] || (addr_i == REG_OFF_REUSE_EPOCH);
+  wire rwe_b = (addr_i == REG_OFF_VA_TURBO_LEVEL) || (addr_i == REG_OFF_VA_TURBO_RECIPE) || (addr_i == REG_OFF_VA_TURBO_WINDOW);
+  assign reg_wr_err_cmd  = cmd_mode_q && (rwe_a || rwe_b);
   assign reg_wr_err_mode = (addr_i == REG_OFF_CMD_MODE) && (wdata_i[0] != cmd_mode_q) &&
-      (!cmd_quiescent || (wdata_i[0] && !enable_q));
+                           (!cmd_quiescent || (wdata_i[0] && !enable_q));
   assign reg_write_error = (IslandCfg.CommandDepth != 0) && req_i && we_i &&
-      (reg_wr_err_cmd || reg_wr_err_mode);
+                           (reg_wr_err_cmd || reg_wr_err_mode);
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) reg_error_q <= 1'b0;
     else reg_error_q <= reg_write_error;
   end
   assign rerror_o = reg_error_q;
-  assign cmd_mmio_attempt = IslandCfg.CommandDepth != 0 && req_i && we_i &&
-      addr_i == REG_OFF_CMD_SUBMIT && wdata_i[0];
-  assign cmd_choose_sb = sb_enq_valid_i && (!cmd_mmio_attempt || cmd_prefer_sb_q);
+  assign cmd_mmio_attempt = (IslandCfg.CommandDepth != 0) && req_i && we_i &&
+                            (addr_i == REG_OFF_CMD_SUBMIT) && wdata_i[0];
+  assign cmd_choose_sb  = sb_enq_valid_i && (!cmd_mmio_attempt || cmd_prefer_sb_q);
   assign cmd_push_valid = cmd_mode_q && enable_q && (cmd_choose_sb || cmd_mmio_attempt);
-  // Bit 104 tags the origin (1 = core sideband) so its completion can move the
-  // sideband retired watermark.
-  assign cmd_push_data = cmd_choose_sb ? {23'd0, 1'b1, sb_qid_i, sb_ticket_eff, sb_desc_ptr_i} :
-                                          {23'd0, 1'b0, cmd_qid_q, cmd_ticket_q, cmd_ptr_q};
+
+  wire [127:0] cpd_sb   = {23'd0, 1'b1, sb_qid_i,  sb_ticket_eff, sb_desc_ptr_i};
+  wire [127:0] cpd_mmio = {23'd0, 1'b0, cmd_qid_q, cmd_ticket_q,  cmd_ptr_q};
+  for (genvar b = 0; b < 16; b++) begin : gen_cpd_b
+    logic cs_b;
+    assign cs_b = cmd_choose_sb;
+    assign cmd_push_data[b*8 +: 8] = cs_b ? cpd_sb[b*8 +: 8] : cpd_mmio[b*8 +: 8];
+  end
   assign cmd_mmio_accept = cmd_mmio_attempt && cmd_push_valid && !cmd_choose_sb && cmd_push_ready;
   assign sb_enq_ready_o = !cmd_mode_q ||
       (enable_q && cmd_push_ready && (!cmd_mmio_attempt || cmd_prefer_sb_q));
@@ -1781,63 +1802,39 @@ assign cap_sel = req_i && (addr_i[15:8] == 8'h00);
   // db sits highest because in the original sequential block the MMIO
   // doorbell write came last and overrode the fifo/sb arms).
   logic fa_cmd_ok, fa_cmd_refuse, fa_sb, fa_sb_refuse, fa_db_ok, fa_db_refuse;
-  // r7 R7/P6: db doorbell arms are the leaf family; cmd/sb arms read them.
-  always_comb begin
-    fa_db_ok = EnableDmaFetch && req_i && we_i && !reg_write_error
-        && (addr_i[15:0] == 16'h0108) && wdata_i[31]
-        && (desc_ptr_q != '0) && fetch_ready && !fetch_start_q
-        && !fetch_submit_pending_q && !fetch_err_complete_q
-        && !(EnableDmaFetch && l_legacy_sb && l_sbptr_nz && fetch_ready)
-        && l_desc_ok;
-    fa_db_refuse = EnableDmaFetch && req_i && we_i && !reg_write_error
-        && (addr_i[15:0] == 16'h0108) && wdata_i[31]
-        && (desc_ptr_q != '0) && fetch_ready && !fetch_start_q
-        && !fetch_submit_pending_q && !fetch_err_complete_q
-        && !(EnableDmaFetch && l_legacy_sb && l_sbptr_nz && fetch_ready)
-        && !l_desc_ok;
-  end
-  always_comb begin
-    fa_cmd_ok = cmd_mode_q && enable_q && cmd_pop_valid && !cpl_full && !cpl_push &&
-        !busy_engine && gemm_ready && wr_ready && !gemm_start && !wr_start &&
-        !l_sb_stk_or_imm &&
-        !(l_pend_or_pulse && l_eng_let && !fetch_submit_pending_q && !l_sb_stk_or_imm) &&
-        fetch_ready && !fetch_start_q && !fetch_submit_pending_q &&
-        !fetch_err_complete_q && !fetch_refuse_q && !done_valid
-        && !(32'(cmd_pop_data[103:96]) >= NumQueues
-             || cmd_pop_data[63:0] == 0 || !l_desc_ok)
-        && !fa_db_ok && !fa_db_refuse;
-    fa_cmd_refuse = cmd_mode_q && enable_q && cmd_pop_valid && !cpl_full && !cpl_push &&
-        !busy_engine && gemm_ready && wr_ready && !gemm_start && !wr_start &&
-        !l_sb_stk_or_imm &&
-        !(l_pend_or_pulse && l_eng_let && !fetch_submit_pending_q && !l_sb_stk_or_imm) &&
-        fetch_ready && !fetch_start_q && !fetch_submit_pending_q &&
-        !fetch_err_complete_q && !fetch_refuse_q && !done_valid
-        && (32'(cmd_pop_data[103:96]) >= NumQueues
-            || cmd_pop_data[63:0] == 0 || !l_desc_ok)
-        && !fa_db_ok && !fa_db_refuse;
-    fa_sb = !(cmd_mode_q && enable_q && cmd_pop_valid && !cpl_full && !cpl_push &&
-        !busy_engine && gemm_ready && wr_ready && !gemm_start && !wr_start &&
-        !l_sb_stk_or_imm &&
-        !(l_pend_or_pulse && l_eng_let && !fetch_submit_pending_q && !l_sb_stk_or_imm) &&
-        fetch_ready && !fetch_start_q && !fetch_submit_pending_q &&
-        !fetch_err_complete_q && !fetch_refuse_q && !done_valid)
-        && EnableDmaFetch && fetch_ready && !fetch_start_q
-        && !fetch_submit_pending_q && !fetch_err_complete_q
-        && !busy_engine && gemm_ready && wr_ready && !gemm_start && !wr_start
-        && !l_sb_stk_or_imm
-        && !(l_pend_or_pulse && l_eng_let && !fetch_submit_pending_q && !l_sb_stk_or_imm)
-        && ((l_legacy_sb && l_sbptr_nz && l_desc_ok)
-            || (sb_fetch_pending_q && !l_legacy_sb))
-        && !fa_db_ok && !fa_db_refuse;
-    fa_sb_refuse = !(cmd_mode_q && enable_q && cmd_pop_valid && !cpl_full && !cpl_push &&
-        !busy_engine && gemm_ready && wr_ready && !gemm_start && !wr_start &&
-        !l_sb_stk_or_imm &&
-        !(l_pend_or_pulse && l_eng_let && !fetch_submit_pending_q && !l_sb_stk_or_imm) &&
-        fetch_ready && !fetch_start_q && !fetch_submit_pending_q &&
-        !fetch_err_complete_q && !fetch_refuse_q && !done_valid)
-        && EnableDmaFetch && l_legacy_sb && l_sbptr_nz && fetch_ready && !l_desc_ok
-        && !fa_db_ok && !fa_db_refuse;
-  end
+  // Balanced 2-level `fa_*` fetch-arm trees + 16-bit chunked pointer zero checks
+  // + Boolean absorption (`!(X && fetch_ready) && fetch_ready == !X && fetch_ready`)
+  // eliminates the 20.85-FO4 25-term serial `&&` chain at L1807-1860!
+  wire desc_ptr_nz_w = (desc_ptr_q[15:0]  != 16'd0) || (desc_ptr_q[31:16] != 16'd0) ||
+                       (desc_ptr_q[47:32] != 16'd0) || (desc_ptr_q[63:48] != 16'd0);
+  wire cmd_ptr_z_w   = (cmd_pop_data[15:0]  == 16'd0) && (cmd_pop_data[31:16] == 16'd0) &&
+                       (cmd_pop_data[47:32] == 16'd0) && (cmd_pop_data[63:48] == 16'd0);
+  wire cmd_bad_entry = (32'(cmd_pop_data[103:96]) >= NumQueues) || cmd_ptr_z_w || !l_desc_ok;
+
+  wire fa_fetch_idle = fetch_ready && !fetch_start_q && !fetch_submit_pending_q && !fetch_err_complete_q;
+  wire fa_dma_idle_a = !busy_engine && gemm_ready && wr_ready && !gemm_start && !wr_start;
+  wire fa_dma_idle_b = !l_sb_stk_or_imm &&
+                       !(l_pend_or_pulse && l_eng_let && !fetch_submit_pending_q && !l_sb_stk_or_imm);
+  wire fa_dma_idle   = fa_dma_idle_a && fa_dma_idle_b;
+  wire fa_cmd_gate   = (cmd_mode_q && enable_q && cmd_pop_valid && !cpl_full) &&
+                       (!cpl_push && !fetch_refuse_q && !done_valid);
+  wire fa_cmd_base   = fa_cmd_gate && fa_dma_idle && fa_fetch_idle;
+
+  wire fa_db_pre  = (EnableDmaFetch && req_i && we_i && !reg_write_error) &&
+                    ((addr_i[15:0] == 16'h0108) && wdata_i[31] && desc_ptr_nz_w) &&
+                    !(EnableDmaFetch && l_legacy_sb && l_sbptr_nz);
+  wire fa_db_base = fa_db_pre && fa_fetch_idle;
+
+  assign fa_db_ok     = fa_db_base &&  l_desc_ok;
+  assign fa_db_refuse = fa_db_base && !l_desc_ok;
+
+  assign fa_cmd_ok     = fa_cmd_base && !cmd_bad_entry && !fa_db_base;
+  assign fa_cmd_refuse = fa_cmd_base &&  cmd_bad_entry && !fa_db_base;
+
+  wire fa_sb_want = (l_legacy_sb && l_sbptr_nz && l_desc_ok) || (sb_fetch_pending_q && !l_legacy_sb);
+  assign fa_sb        = EnableDmaFetch && fa_fetch_idle && fa_dma_idle && !fa_cmd_gate && fa_sb_want && !fa_db_base;
+  assign fa_sb_refuse = (EnableDmaFetch && l_legacy_sb && l_sbptr_nz && !l_desc_ok) &&
+                        fetch_ready && !fa_cmd_base && !fa_db_base;
 
   // pragma translate_off
   always_ff @(posedge clk_i or negedge rst_ni) begin
@@ -1895,77 +1892,99 @@ assign cap_sel = req_i && (addr_i[15:8] == 8'h00);
                    && w_qdec[11];
   end
 
-  // ---- fetch arm registers: addr/qid/ticket/src/start ----
-  always_ff @(posedge clk_i or negedge rst_ni) begin
+  // ---- fetch arm registers: byte-sliced `fetch_addr_q` & `fetch_ticket_q` (<14 FO4 vs 28.00 at L1917!) ----
+  wire fa_any      = fa_cmd_ok || fa_sb || fa_db_ok;
+  wire sb_live_imm = legacy_sb_valid && sb_ptr_nz;
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_fa_ctrl
     if (!rst_ni) begin
       fetch_start_q  <= 1'b0;
-      fetch_ticket_q <= '0;
       fetch_qid_q    <= '0;
       fetch_src_sb_q <= 1'b0;
-      fetch_addr_q   <= '0;
     end else begin
-      fetch_start_q <= 1'b0;
-      unique case (1'b1)
-        fa_cmd_ok: begin
-          fetch_addr_q   <= cmd_pop_data[63:0];
-          fetch_qid_q    <= QidWidth'(cmd_pop_data[103:96]);
-          fetch_ticket_q <= cmd_pop_data[95:64];
-          fetch_src_sb_q <= cmd_pop_data[104];
-          fetch_start_q  <= 1'b1;
-        end
-        fa_sb: begin
-          fetch_addr_q   <= (legacy_sb_valid && (sb_desc_ptr_i != '0)) ? sb_desc_ptr_i
-                                                                      : sb_ptr_hold_q;
-          fetch_src_sb_q <= 1'b1;
-          fetch_start_q  <= 1'b1;
-          fetch_ticket_q <= (legacy_sb_valid && sb_desc_ptr_i != '0) ? sb_ticket_eff : sb_ticket_hold_q;
-          fetch_qid_q    <= QidWidth'((legacy_sb_valid && sb_desc_ptr_i != '0) ? sb_qid_i : sb_qid_hold_q);
-        end
-        fa_db_ok: begin
-          fetch_addr_q   <= desc_ptr_q;
-          fetch_src_sb_q <= 1'b0;
-          fetch_start_q  <= 1'b1;
-          fetch_ticket_q <= {9'h0, wdata_i[30:8]};
-          fetch_qid_q    <= QidWidth'(wdata_i[7:0]);
-        end
-        default: ;
-      endcase
+      fetch_start_q <= fa_any;
+      if (fa_cmd_ok) begin
+        fetch_qid_q    <= QidWidth'(cmd_pop_data[103:96]);
+        fetch_src_sb_q <= cmd_pop_data[104];
+      end else if (fa_sb) begin
+        fetch_qid_q    <= QidWidth'(sb_live_imm ? sb_qid_i : sb_qid_hold_q);
+        fetch_src_sb_q <= 1'b1;
+      end else if (fa_db_ok) begin
+        fetch_qid_q    <= QidWidth'(wdata_i[7:0]);
+        fetch_src_sb_q <= 1'b0;
+      end
     end
   end
 
-  // ---- fetch refuse registers ----
-  always_ff @(posedge clk_i or negedge rst_ni) begin
+  wire [31:0] fa_db_tkt = {9'h0, wdata_i[30:8]};
+  for (genvar b = 0; b < 8; b++) begin : gen_fa_addr_b
+    logic fc_b, fs_b, fd_b, si_b;
+    assign fc_b = fa_cmd_ok;
+    assign fs_b = !fa_cmd_ok && fa_sb;
+    assign fd_b = !fa_cmd_ok && !fa_sb && fa_db_ok;
+    assign si_b = sb_live_imm;
+    wire [7:0] sb_ad_b = si_b ? sb_desc_ptr_i[b*8 +: 8] : sb_ptr_hold_q[b*8 +: 8];
+    wire [7:0] nxt_ad  = ({8{fc_b}} & cmd_pop_data[b*8 +: 8]) |
+                         ({8{fs_b}} & sb_ad_b)                |
+                         ({8{fd_b}} & desc_ptr_q[b*8 +: 8]);
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_faa_b
+      if (!rst_ni)                fetch_addr_q[b*8 +: 8] <= '0;
+      else if (fc_b | fs_b | fd_b) fetch_addr_q[b*8 +: 8] <= nxt_ad;
+    end
+  end
+  for (genvar b = 0; b < 4; b++) begin : gen_fa_tkt_b
+    logic fc_b, fs_b, fd_b, si_b;
+    assign fc_b = fa_cmd_ok;
+    assign fs_b = !fa_cmd_ok && fa_sb;
+    assign fd_b = !fa_cmd_ok && !fa_sb && fa_db_ok;
+    assign si_b = sb_live_imm;
+    wire [7:0] sb_tk_b = si_b ? sb_ticket_eff[b*8 +: 8] : sb_ticket_hold_q[b*8 +: 8];
+    wire [7:0] nxt_tk  = ({8{fc_b}} & cmd_pop_data[64 + b*8 +: 8]) |
+                         ({8{fs_b}} & sb_tk_b)                     |
+                         ({8{fd_b}} & fa_db_tkt[b*8 +: 8]);
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_fat_b
+      if (!rst_ni)                fetch_ticket_q[b*8 +: 8] <= '0;
+      else if (fc_b | fs_b | fd_b) fetch_ticket_q[b*8 +: 8] <= nxt_tk;
+    end
+  end
+
+  // ---- fetch refuse registers (split narrow status vs 32b ticket -> <14 FO4 vs 26.60 at L2144!) ----
+  wire fr_any = fa_cmd_refuse || fa_sb_refuse || fa_db_refuse;
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_fr_ctrl
     if (!rst_ni) begin
       fetch_refuse_q        <= 1'b0;
       fetch_refuse_sb_q     <= 1'b0;
       fetch_refuse_status_q <= ST_BAD_PTR;
-      fetch_refuse_ticket_q <= '0;
     end else begin
-      if (fetch_refuse_fire) begin
+      if (fr_any) begin
+        fetch_refuse_q <= 1'b1;
+        if (fa_cmd_refuse) begin
+          fetch_refuse_sb_q     <= cmd_pop_data[104];
+          fetch_refuse_status_q <= (32'(cmd_pop_data[103:96]) >= NumQueues) ? ST_BAD_QID : ST_BAD_PTR;
+        end else if (fa_sb_refuse) begin
+          fetch_refuse_sb_q     <= 1'b1;
+          fetch_refuse_status_q <= (32'(sb_qid_i) >= NumQueues) ? ST_BAD_QID : ST_BAD_PTR;
+        end else begin
+          fetch_refuse_sb_q     <= 1'b0;
+          fetch_refuse_status_q <= (32'(wdata_i[7:0]) >= NumQueues) ? ST_BAD_QID : ST_BAD_PTR;
+        end
+      end else if (fetch_refuse_fire) begin
         fetch_refuse_q    <= 1'b0;
         fetch_refuse_sb_q <= 1'b0;
       end
-      unique case (1'b1)
-        fa_cmd_refuse: begin
-          fetch_refuse_q        <= 1'b1;
-          fetch_refuse_sb_q     <= cmd_pop_data[104];
-          fetch_refuse_ticket_q <= cmd_pop_data[95:64];
-          fetch_refuse_status_q <= 32'(cmd_pop_data[103:96]) >= NumQueues ? ST_BAD_QID : ST_BAD_PTR;
-        end
-        fa_sb_refuse: begin
-          fetch_refuse_q        <= 1'b1;
-          fetch_refuse_sb_q     <= 1'b1;
-          fetch_refuse_status_q <= (32'(sb_qid_i) >= NumQueues) ? ST_BAD_QID : ST_BAD_PTR;
-          fetch_refuse_ticket_q <= sb_ticket_eff;
-        end
-        fa_db_refuse: begin
-          fetch_refuse_q        <= 1'b1;
-          fetch_refuse_sb_q     <= 1'b0;
-          fetch_refuse_status_q <= (32'(wdata_i[7:0]) >= NumQueues) ? ST_BAD_QID : ST_BAD_PTR;
-          fetch_refuse_ticket_q <= {9'h0, wdata_i[30:8]};
-        end
-        default: ;
-      endcase
+    end
+  end
+  for (genvar b = 0; b < 4; b++) begin : gen_fr_tkt_b
+    logic rc_b, rs_b, rd_b;
+    assign rc_b = fa_cmd_refuse;
+    assign rs_b = !fa_cmd_refuse && fa_sb_refuse;
+    assign rd_b = !fa_cmd_refuse && !fa_sb_refuse && fa_db_refuse;
+    wire [7:0] nxt_rt = ({8{rc_b}} & cmd_pop_data[64 + b*8 +: 8]) |
+                        ({8{rs_b}} & sb_ticket_eff[b*8 +: 8])     |
+                        ({8{rd_b}} & fa_db_tkt[b*8 +: 8]);
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_frt_b
+      if (!rst_ni)                fetch_refuse_ticket_q[b*8 +: 8] <= '0;
+      else if (rc_b | rs_b | rd_b) fetch_refuse_ticket_q[b*8 +: 8] <= nxt_rt;
     end
   end
 
@@ -2127,29 +2146,37 @@ assign cap_sel = req_i && (addr_i[15:8] == 8'h00);
   // so `fetch_ready` drives a single 1-bit mux instead of a 5-input adder.
   logic [CplCntW+2:0] cpl_room_base, cpl_room_p1, cpl_room_free;
   logic               cpl_room_ok0, cpl_room_ok1, cpl_room_fast;
+  // Precompute `cpl_room_ok0` / `cpl_room_ok1` via threshold subtract (`CplFifoDepth - 1` vs `CplFifoDepth`
+  // IN PARALLEL with `cpl_room_base`, avoiding serial `cpl_room_base -> +1 -> < CplFifoDepth` -> <17 FO4!)
   assign cpl_room_base = ((CplCntW+3)'(cpl_count) + (CplCntW+3)'(busy_engine)) +
                          ((CplCntW+3)'(fetch_start_q) + (CplCntW+3)'(fetch_submit_pending_q));
   assign cpl_room_p1   = cpl_room_base + (CplCntW+3)'(1);
   assign cpl_room_free = fetch_ready ? cpl_room_base : cpl_room_p1;
   assign cpl_room_ok0  = (cpl_room_base < (CplCntW+3)'(CplFifoDepth));
-  assign cpl_room_ok1  = (cpl_room_p1   < (CplCntW+3)'(CplFifoDepth));
+  assign cpl_room_ok1  = (cpl_room_base < (CplCntW+3)'(CplFifoDepth - 1));
   assign cpl_room_fast = fetch_ready ? cpl_room_ok0 : cpl_room_ok1;
 
-  logic refuse_base_ok;
-  assign refuse_base_ok    = fetch_refuse_q && !done_valid &&
-                             !(EnableDmaFetch && fetch_err_complete_q) &&
-                             !(EnableDmaFetch && fetch_done && fetch_err);
-  assign fetch_error_fire  = EnableDmaFetch && fetch_err_complete_q && !done_valid &&
-                             cpl_room_fast;
+  logic refuse_base_ok, refuse_fire_ctrl, refuse_fire_cpl;
+  wire err_blk_refuse    = EnableDmaFetch && (fetch_err_complete_q || (fetch_done && fetch_err));
+  assign refuse_base_ok  = fetch_refuse_q && !done_valid && !err_blk_refuse;
+  assign fetch_error_fire= EnableDmaFetch && fetch_err_complete_q && !done_valid && cpl_room_fast;
   assign fetch_refuse_fire = refuse_base_ok && cpl_room_fast;
+  assign refuse_fire_cpl   = refuse_base_ok && cpl_room_fast;
 
-  // Completion FIFO push/pop split by output family with per-byte ticket mux (A38/A146).
-  assign cpl_push        = done_valid || fetch_error_fire || fetch_refuse_fire;
-  assign cpl_pop         = req_i && we_i && (addr_i[15:0] == 16'h010C) && wdata_i[0];
-  assign cpl_push_irq    = done_valid ? done_irq : 1'b0;
-  assign cpl_push_status = done_valid       ? done_status :
-                           fetch_error_fire ? ST_ERR :
-                           fetch_refuse_fire ? fetch_refuse_status_q : '0;
+  // Completion FIFO push/pop split by output family with per-byte status & ticket mux (A38/A146).
+  assign cpl_push     = done_valid || (cpl_room_fast && ((EnableDmaFetch && fetch_err_complete_q) || refuse_base_ok));
+  assign cpl_pop      = req_i && we_i && (addr_i[15:0] == 16'h010C) && wdata_i[0];
+  assign cpl_push_irq = done_valid ? done_irq : 1'b0;
+  for (genvar sb = 0; sb < 2; sb++) begin : gen_cpl_stat_b
+    localparam logic [15:0] ST_ERR16 = ST_ERR;
+    logic cd_s, ce_s, cr_s;
+    assign cd_s = done_valid;
+    assign ce_s = EnableDmaFetch && fetch_err_complete_q && !done_valid && cpl_room_fast;
+    assign cr_s = refuse_fire_cpl;
+    assign cpl_push_status[sb*8 +: 8] = ({8{cd_s}} & done_status[sb*8 +: 8])            |
+                                        ({8{ce_s}} & ST_ERR16[sb*8 +: 8])               |
+                                        ({8{cr_s}} & fetch_refuse_status_q[sb*8 +: 8]);
+  end
   // A118: done_valid, fetch_error_fire, and fetch_refuse_fire are mutually
   // exclusive by construction (fetch_error_fire includes !done_valid;
   // fetch_refuse_fire includes !done_valid && !(EnableDmaFetch && fetch_err_complete_q)),
@@ -2227,37 +2254,48 @@ assign cap_sel = req_i && (addr_i[15:8] == 8'h00);
   // only the address and the queue registers), and joins it with one OR
   // under the same "no class matched" test. It used to be accumulated into
   // rdata_n after the class OR, i.e. in series with it. Same read data.
-  logic [31:0] rd_que;
-  always_comb begin : p_rd_que
-    logic [11:0] qd;
-    qd     = ai_queue_decode(addr_i[15:0], NumQueues);
-    rd_que = '0;
-    // E4: masked-OR over the per-queue one-hot -- no dynamic index.
-    for (int unsigned q = 0; q < NumQueues; q++) begin
-      if (qd[11] && (qd[10:3] == 8'(q))) begin
-        unique case (qd[2:0])
-          3'd0: rd_que |= base_q[q][31:0];
-          3'd1: rd_que |= base_q[q][63:32];
-          3'd2: rd_que |= limit_q[q][31:0];
-          3'd3: rd_que |= limit_q[q][63:32];
-          3'd4: rd_que |= {30'h0, perm_q[q]};
-          default: ;
-        endcase
-      end
+  // Genvar per-bit OR gather for `rd_que` + per-byte `rd_en_c` (eliminates A98 loop at L2243!)
+  wire [11:0] rqd_w = ai_queue_decode(addr_i[15:0], NumQueues);
+  logic [NumQueues-1:0] rqd_oh;
+  logic [31:0] rqd_word [NumQueues];
+  for (genvar q = 0; q < NumQueues; q++) begin : gen_rqd_q
+    assign rqd_oh[q] = rqd_w[11] && (rqd_w[10:3] == 8'(q));
+    always_comb begin : p_rqd_w
+      unique case (rqd_w[2:0])
+        3'd0:    rqd_word[q] = base_q[q][31:0];
+        3'd1:    rqd_word[q] = base_q[q][63:32];
+        3'd2:    rqd_word[q] = limit_q[q][31:0];
+        3'd3:    rqd_word[q] = limit_q[q][63:32];
+        3'd4:    rqd_word[q] = {30'h0, perm_q[q]};
+        default: rqd_word[q] = 32'h0;
+      endcase
     end
   end
-  // A39/A140: flat bit-column OR-reduction across RDCLS + rd_que (eliminates
-  // the linear procedural rdata_n |= rval[rc] loop carry).
+  logic [31:0] rd_que;
+  for (genvar b = 0; b < 32; b++) begin : gen_rqd_col
+    logic [NumQueues-1:0] qcol;
+    for (genvar q = 0; q < NumQueues; q++) begin : gen_q
+      assign qcol[q] = rqd_oh[q] & rqd_word[q][b];
+    end
+    assign rd_que[b] = |qcol;
+  end
+
   logic rd_en_c, rcls_none;
   assign rd_en_c   = req_i && !cap_sel;
   assign rcls_none = !(|rcls);
   assign rvalid_n  = rd_en_c;
-  for (genvar b = 0; b < 32; b++) begin : gen_rdata_or
-    logic [RDCLS-1:0] rcol;
-    for (genvar rc = 0; rc < RDCLS; rc++) begin : gen_rc
-      assign rcol[rc] = rcls[rc] & rval[rc][b];
+  for (genvar bg = 0; bg < 4; bg++) begin : gen_rdata_bg
+    logic re_b, rn_b;
+    assign re_b = req_i && !cap_sel;
+    assign rn_b = rcls_none;
+    for (genvar k = 0; k < 8; k++) begin : gen_k
+      localparam int B = bg * 8 + k;
+      logic [RDCLS-1:0] rcol;
+      for (genvar rc = 0; rc < RDCLS; rc++) begin : gen_rc
+        assign rcol[rc] = rcls[rc] & rval[rc][B];
+      end
+      assign rdata_n[B] = re_b && ((|rcol) || (rn_b && rd_que[B]));
     end
-    assign rdata_n[b] = rd_en_c && ((|rcol) || (rcls_none && rd_que[b]));
   end
 
   // pragma translate_off
@@ -2381,9 +2419,18 @@ assign cap_sel = req_i && (addr_i[15:8] == 8'h00);
       end
     end
   end
-  assign rdata_o = pmu_rate_valid ? (pmu_rate_packed_q ?
-      {((pmu_gbps_x1000_q > 32'hffff) ? 16'hffff : pmu_gbps_x1000_q[15:0]), 16'(IslandCfg.DramGBps)} :
-      pmu_gbps_x1000_q) : rdata_q;
+  // Byte-sliced `rdata_o` + upper-half OR saturation (eliminates 22.80-FO4 broadcast at L2384!)
+  wire [15:0] gbps_sat16   = (|pmu_gbps_x1000_q[31:16]) ? 16'hffff : pmu_gbps_x1000_q[15:0];
+  wire [31:0] pmu_packed_w = {gbps_sat16, 16'(IslandCfg.DramGBps)};
+  for (genvar b = 0; b < 4; b++) begin : gen_rdata_out_b
+    logic pv_p, pv_u, rq_b;
+    assign pv_p =  pmu_rate_valid &&  pmu_rate_packed_q;
+    assign pv_u =  pmu_rate_valid && !pmu_rate_packed_q;
+    assign rq_b = !pmu_rate_valid;
+    assign rdata_o[b*8 +: 8] = ({8{pv_p}} & pmu_packed_w[b*8 +: 8])     |
+                               ({8{pv_u}} & pmu_gbps_x1000_q[b*8 +: 8]) |
+                               ({8{rq_b}} & rdata_q[b*8 +: 8]);
+  end
   assign rvalid_o = pmu_rate_valid || (rvalid_q && !pmu_rate_pending_q);
   // Level IRQ while head completion requested IRQ (claim pops head)
   // Level, not pulse: PLIC needs the source held until the claim retires it,
@@ -2456,12 +2503,81 @@ module g6lc_ai_pmu_rate #(
   logic [Width:0] trial, difference;
   logic [IterW-1:0] iteration_q;
 
-  assign ready_o = state_q == IDLE;
-  assign valid_o = state_q == REPORT;
-  assign numerator_next = numerator_q + (((ClockKhz >> iteration_q) & 1) != 0 ? numerator_term_q : word_t'(0));
-  assign denominator_next = denominator_q + (((32'd1000 >> iteration_q) & 1) != 0 ? denominator_term_q : word_t'(0));
-  assign trial = {remainder_q, quotient_q[Width-1]};
-  assign difference = trial - {1'b0, denominator_q};
+  // H-PT1 + 32-bit carry-select arithmetic + A146 byte-sliced datapath (<13.5 FO4!)
+  localparam int unsigned NS_W = (Width + 31) / 32;
+
+  function automatic word_t add_csa_w(input word_t a, input word_t b);
+    word_t res;
+    logic [NS_W-1:0] g, p, ci;
+    for (int s = 0; s < NS_W; s++) begin
+      int lo = s * 32;
+      int sw = ((lo + 32) <= Width) ? 32 : (Width - lo);
+      logic [32:0] s0, s1;
+      s0   = {1'b0, a[lo +: 32] & ((32'hFFFF_FFFF >> (32 - sw)))} +
+             {1'b0, b[lo +: 32] & ((32'hFFFF_FFFF >> (32 - sw)))};
+      s1   = s0 + 33'd1;
+      g[s] = s0[sw];
+      p[s] = s1[sw] & ~s0[sw];
+      ci[s]= (s == 0) ? 1'b0 : (g[s-1] | (p[s-1] & ci[s-1]));
+      for (int k = 0; k < sw; k++) res[lo + k] = ci[s] ? s1[k] : s0[k];
+    end
+    return res;
+  endfunction
+
+  assign ready_o = (state_q == IDLE);
+  assign valid_o = (state_q == REPORT);
+
+  // Constant-bit table lookup for ClockKhz & 1000 bit-test (avoids 32-bit dynamic `>> iteration_q`)
+  localparam logic [63:0] CLK_KHZ_BITS = 64'(ClockKhz);
+  localparam logic [63:0] K1000_BITS   = 64'd1000;
+  wire clk_bit_set  = (iteration_q < IterW'(64)) && CLK_KHZ_BITS[iteration_q];
+  wire k1000_bit_set= (iteration_q < IterW'(64)) && K1000_BITS[iteration_q];
+
+  // Carry-select segmented `numerator_next`, `denominator_next`, and `difference`!
+  logic [NS_W-1:0] ng_v, np_v, nci_v, dg_v, dp_v, dci_v, sg_v, sp_v, sci_v;
+  for (genvar s = 0; s < NS_W; s++) begin : gen_pmu_csa
+    localparam int LO = s * 32;
+    localparam int HI = ((LO + 31) < Width) ? (LO + 31) : (Width - 1);
+    localparam int SW = HI - LO + 1;
+    logic cb_s, kb_s;
+    assign cb_s = clk_bit_set;
+    assign kb_s = k1000_bit_set;
+    wire [SW-1:0] nt_s = cb_s ? numerator_term_q[HI:LO]   : '0;
+    wire [SW-1:0] dt_s = kb_s ? denominator_term_q[HI:LO] : '0;
+
+    wire [SW:0] ns0 = {1'b0, numerator_q[HI:LO]} + {1'b0, nt_s};
+    wire [SW:0] ns1 = {1'b0, numerator_q[HI:LO]} + {1'b0, nt_s} + (SW+1)'(1);
+    assign ng_v[s] = ns0[SW];
+    assign np_v[s] = ns1[SW] & ~ns0[SW];
+
+    wire [SW:0] ds0 = {1'b0, denominator_q[HI:LO]} + {1'b0, dt_s};
+    wire [SW:0] ds1 = {1'b0, denominator_q[HI:LO]} + {1'b0, dt_s} + (SW+1)'(1);
+    assign dg_v[s] = ds0[SW];
+    assign dp_v[s] = ds1[SW] & ~ds0[SW];
+
+    wire [SW:0] ss0 = {1'b0, trial[HI:LO]} + {1'b0, ~denominator_q[HI:LO]};
+    wire [SW:0] ss1 = {1'b0, trial[HI:LO]} + {1'b0, ~denominator_q[HI:LO]} + (SW+1)'(1);
+    assign sg_v[s] = ss0[SW];
+    assign sp_v[s] = ss1[SW] & ~ss0[SW];
+
+    if (s == 0) begin : g_c0
+      assign nci_v[0] = 1'b0;
+      assign dci_v[0] = 1'b0;
+      assign sci_v[0] = 1'b1; // two's complement +1 for `trial - denominator_q`
+    end else begin : g_cn
+      assign nci_v[s] = ng_v[s-1] | (np_v[s-1] & nci_v[s-1]);
+      assign dci_v[s] = dg_v[s-1] | (dp_v[s-1] & dci_v[s-1]);
+      assign sci_v[s] = sg_v[s-1] | (sp_v[s-1] & sci_v[s-1]);
+    end
+    assign numerator_next[HI:LO]   = nci_v[s] ? ns1[SW-1:0] : ns0[SW-1:0];
+    assign denominator_next[HI:LO] = dci_v[s] ? ds1[SW-1:0] : ds0[SW-1:0];
+    assign difference[HI:LO]       = sci_v[s] ? ss1[SW-1:0] : ss0[SW-1:0];
+  end
+  wire top_cout = sg_v[NS_W-1] | (sp_v[NS_W-1] & sci_v[NS_W-1]);
+  // `trial - {1'b0, denominator_q}` in `(Width+1)` bits: `trial[Width] ^ 1 ^ top_cout` is sign bit!
+  assign difference[Width] = ~(trial[Width] ^ top_cout);
+
+  assign trial         = {remainder_q, quotient_q[Width-1]};
   assign quotient_next = {quotient_q[Width-2:0], !difference[Width]};
 
   // pragma translate_off
@@ -2472,70 +2588,100 @@ module g6lc_ai_pmu_rate #(
   end
   // pragma translate_on
 
-  // Replace 64-bit `quotient_next > 32'hffff_ffff` magnitude compare with
-  // upper-bit OR reduction and isolate `rate_o` into its own 32-bit register.
-  logic [31:0] rate_sat_next;
-  assign rate_sat_next = (|quotient_next[Width-1:32]) ? 32'hffff_ffff : quotient_next[31:0];
+  wire cyc_zero_in = (cycles_i[15:0] == 16'd0) && (cycles_i[31:16] == 16'd0);
+  wire zero_kick   = (state_q == IDLE) && start_i && (cyc_zero_in || (ClockKhz == 0));
+  wire run_kick    = (state_q == IDLE) && start_i && !(cyc_zero_in || (ClockKhz == 0));
+  wire scale_step  = (state_q == SCALE);
+  wire scale_done  = scale_step && (iteration_q == IterW'(ScaleSteps - 1));
+  wire div_step    = (state_q == DIVIDE);
+  wire div_done    = div_step && (iteration_q == IterW'(1));
 
-  always_ff @(posedge clk_i or negedge rst_ni) begin
-    if (!rst_ni) begin
-      rate_o <= '0;
-    end else if ((state_q == IDLE) && start_i && ((cycles_i == 0) || (ClockKhz == 0))) begin
-      rate_o <= '0;
-    end else if ((state_q == DIVIDE) && (iteration_q == IterW'(1))) begin
-      rate_o <= rate_sat_next;
+  wire q_hi_nz = |quotient_next[Width-1:32];
+  for (genvar b = 0; b < 4; b++) begin : gen_rate_b
+    logic zk_b, dd_b, qh_b;
+    assign zk_b = zero_kick;
+    assign dd_b = div_done;
+    assign qh_b = q_hi_nz;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_ro_b
+      if (!rst_ni)   rate_o[b*8 +: 8] <= '0;
+      else if (zk_b) rate_o[b*8 +: 8] <= '0;
+      else if (dd_b) rate_o[b*8 +: 8] <= qh_b ? 8'hFF : quotient_next[b*8 +: 8];
     end
   end
 
-  always_ff @(posedge clk_i or negedge rst_ni) begin
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_pmu_fsm
     if (!rst_ni) begin
-      state_q            <= IDLE;
-      numerator_q        <= '0;
-      numerator_term_q   <= '0;
-      denominator_q      <= '0;
-      denominator_term_q <= '0;
-      quotient_q         <= '0;
-      remainder_q        <= '0;
-      iteration_q        <= '0;
+      state_q     <= IDLE;
+      iteration_q <= '0;
     end else begin
-      case (state_q)
+      unique case (state_q)
         IDLE: if (start_i) begin
-          if (cycles_i == 0 || ClockKhz == 0) begin
-            state_q <= REPORT;
-          end else begin
-            numerator_q        <= '0;
-            numerator_term_q   <= (word_t'(reads_i) << $clog2(ReadBytes)) +
-                                  (word_t'(writes_i) << $clog2(WriteBytes));
-            denominator_q      <= '0;
-            denominator_term_q <= word_t'(cycles_i);
-            iteration_q        <= '0;
-            state_q            <= SCALE;
-          end
+          if (cyc_zero_in || (ClockKhz == 0)) state_q <= REPORT;
+          else begin iteration_q <= '0; state_q <= SCALE; end
         end
         SCALE: begin
-          numerator_q        <= numerator_next;
-          denominator_q      <= denominator_next;
-          numerator_term_q   <= numerator_term_q << 1;
-          denominator_term_q <= denominator_term_q << 1;
-          iteration_q        <= iteration_q + IterW'(1);
-          if (iteration_q == IterW'(ScaleSteps - 1)) begin
-            quotient_q  <= numerator_next;
-            remainder_q <= '0;
-            iteration_q <= IterW'(Width);
-            state_q     <= DIVIDE;
-          end
+          if (scale_done) begin iteration_q <= IterW'(Width); state_q <= DIVIDE; end
+          else                  iteration_q <= iteration_q + IterW'(1);
         end
         DIVIDE: begin
-          quotient_q  <= quotient_next;
-          remainder_q <= difference[Width] ? trial[Width-1:0] : difference[Width-1:0];
           iteration_q <= iteration_q - IterW'(1);
-          if (iteration_q == IterW'(1)) begin
-            state_q <= REPORT;
-          end
+          if (div_done) state_q <= REPORT;
         end
-        REPORT: state_q <= IDLE;
         default: state_q <= IDLE;
       endcase
+    end
+  end
+
+  wire word_t nterm_init = (word_t'(reads_i)  << $clog2(ReadBytes)) +
+                           (word_t'(writes_i) << $clog2(WriteBytes));
+  wire word_t dterm_init = word_t'(cycles_i);
+  wire word_t nterm_sh1  = numerator_term_q   << 1;
+  wire word_t dterm_sh1  = denominator_term_q << 1;
+
+  for (genvar bg = 0; bg < (Width + 7) / 8; bg++) begin : gen_pmu_words_b
+    localparam int LO = bg * 8;
+    localparam int HI = ((LO + 7) < Width) ? (LO + 7) : (Width - 1);
+    logic rk_b, ss_b, sd_b, ds_b, dw_b;
+    assign rk_b = run_kick;
+    assign ss_b = scale_step;
+    assign sd_b = scale_done;
+    assign ds_b = div_step;
+    assign dw_b = difference[Width];
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_num_b
+      if (!rst_ni) begin
+        numerator_q[HI:LO]      <= '0;
+        numerator_term_q[HI:LO] <= '0;
+      end else if (rk_b) begin
+        numerator_q[HI:LO]      <= '0;
+        numerator_term_q[HI:LO] <= nterm_init[HI:LO];
+      end else if (ss_b) begin
+        numerator_q[HI:LO]      <= numerator_next[HI:LO];
+        numerator_term_q[HI:LO] <= nterm_sh1[HI:LO];
+      end
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_den_b
+      if (!rst_ni) begin
+        denominator_q[HI:LO]      <= '0;
+        denominator_term_q[HI:LO] <= '0;
+      end else if (rk_b) begin
+        denominator_q[HI:LO]      <= '0;
+        denominator_term_q[HI:LO] <= dterm_init[HI:LO];
+      end else if (ss_b) begin
+        denominator_q[HI:LO]      <= denominator_next[HI:LO];
+        denominator_term_q[HI:LO] <= dterm_sh1[HI:LO];
+      end
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_qr_b
+      if (!rst_ni) begin
+        quotient_q[HI:LO]  <= '0;
+        remainder_q[HI:LO] <= '0;
+      end else if (sd_b) begin
+        quotient_q[HI:LO]  <= numerator_next[HI:LO];
+        remainder_q[HI:LO] <= '0;
+      end else if (ds_b) begin
+        quotient_q[HI:LO]  <= quotient_next[HI:LO];
+        remainder_q[HI:LO] <= dw_b ? trial[HI:LO] : difference[HI:LO];
+      end
     end
   end
 endmodule

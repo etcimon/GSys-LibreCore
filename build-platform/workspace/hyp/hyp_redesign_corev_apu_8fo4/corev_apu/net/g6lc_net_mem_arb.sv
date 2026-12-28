@@ -1,11 +1,6 @@
 // Copyright 2026 Etienne Cimon
 // SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-GSys-Commercial
 // Two-client arbiter for the leaf-level exact-length network memory port.
-// Read data returns in request order on the fixed-ID downstream DMA port.
-// Small owner FIFOs therefore permit multiple pipelined reads and writes.
-// Completion responses return in request order on the serialized downstream
-// DMA path and are routed back to the requesting client. Round-robin turns
-// prevent permanent starvation.
 
 module g6lc_net_mem_arb #(
   parameter integer ReadDepth = 8,
@@ -48,36 +43,23 @@ module g6lc_net_mem_arb #(
 
   localparam integer PtrW = (ReadDepth > 1) ? $clog2(ReadDepth) : 1;
   localparam logic [PtrW:0] ReadDepthCount = (PtrW+1)'(ReadDepth);
-  localparam logic [3:0] BurstHoldCount = 4'(BurstHold);
+  localparam logic [3:0]    BurstHoldCount = 4'(BurstHold);
 
-  logic turn_q;
-  logic last_is_a_q;
-  logic last_write_q;
+  logic turn_q, last_is_a_q, last_write_q;
   logic [63:0] last_addr_next_q;
-  logic [3:0] burst_cnt_q;
-  logic owner_q [ReadDepth];
-  logic [PtrW-1:0] rd_wptr_q, rd_rptr_q;
-  logic [PtrW:0] rd_count_q;
-  logic read_full, write_full, select_a, req_is_read, req_fire, read_fire, write_fire, read_rsp, write_rsp;
-  logic a_ok, b_ok, hold_a, hold_b, prefer_write, prefer_read;
-  logic wr_owner_q [ReadDepth];
-  logic [PtrW-1:0] wr_wptr_q, wr_rptr_q;
-  logic [PtrW:0] wr_count_q;
-  // A134 companion flags registered alongside rd_count_q/wr_count_q/burst_cnt_q
-  // so a_ok/b_ok/hold_a/hold_b/sel_valid start directly at 0-FO4 flops.
+  logic [3:0]  burst_cnt_q;
+  logic [ReadDepth-1:0] owner_q, wr_owner_q;
+  logic [PtrW-1:0] rd_wptr_q, rd_rptr_q, wr_wptr_q, wr_rptr_q;
+  logic [PtrW:0]   rd_count_q, wr_count_q;
   logic read_full_q, write_full_q, rd_nz_q, wr_nz_q, burst_hold_ok_q;
 
-  // Mutual exclusion of in-flight reads & writes prevents OutPipeEn=1 from
-  // overlapping rd_count_q and wr_count_q and misrouting read_rsp as write_rsp.
   wire allow_write = !write_full_q && (!OutPipeEn || !rd_nz_q);
   wire allow_read  = !read_full_q  && (!OutPipeEn || !wr_nz_q);
-  assign read_full = read_full_q;
-  assign write_full = write_full_q;
-  assign a_ok = a_req_valid_i && (a_req_write_i ? allow_write : allow_read);
-  assign b_ok = b_req_valid_i && (b_req_write_i ? allow_write : allow_read);
-  assign prefer_write = wr_nz_q && !rd_nz_q;
-  assign prefer_read  = rd_nz_q && !wr_nz_q;
-  // Split 64-bit address equality into 4 parallel 16-bit comparators (A140).
+  wire a_ok        = a_req_valid_i && (a_req_write_i ? allow_write : allow_read);
+  wire b_ok        = b_req_valid_i && (b_req_write_i ? allow_write : allow_read);
+  wire prefer_write= wr_nz_q && !rd_nz_q;
+  wire prefer_read = rd_nz_q && !wr_nz_q;
+
   wire a_addr_eq = (a_addr_i[15:0]  == last_addr_next_q[15:0])  &&
                    (a_addr_i[31:16] == last_addr_next_q[31:16]) &&
                    (a_addr_i[47:32] == last_addr_next_q[47:32]) &&
@@ -86,25 +68,30 @@ module g6lc_net_mem_arb #(
                    (b_addr_i[31:16] == last_addr_next_q[31:16]) &&
                    (b_addr_i[47:32] == last_addr_next_q[47:32]) &&
                    (b_addr_i[63:48] == last_addr_next_q[63:48]);
-  assign hold_a = (BurstHold > 1) && burst_hold_ok_q &&
-                  last_is_a_q && a_ok && (a_req_write_i == last_write_q) && a_addr_eq;
-  assign hold_b = (BurstHold > 1) && burst_hold_ok_q &&
-                  !last_is_a_q && b_ok && (b_req_write_i == last_write_q) && b_addr_eq;
+  wire hold_a = (BurstHold > 1) && burst_hold_ok_q && last_is_a_q  && a_ok && (a_req_write_i == last_write_q) && a_addr_eq;
+  wire hold_b = (BurstHold > 1) && burst_hold_ok_q && !last_is_a_q && b_ok && (b_req_write_i == last_write_q) && b_addr_eq;
 
-  // Flat boolean select_a (eliminates 7-deep if/else-if chain) + direct sel_valid
   wire ab_diff_rw = a_req_write_i ^ b_req_write_i;
   wire pref_a_win = ab_diff_rw && ((prefer_write && a_req_write_i) || (prefer_read && !a_req_write_i));
   wire pref_b_win = ab_diff_rw && ((prefer_write && b_req_write_i) || (prefer_read && !b_req_write_i));
   wire tie_a_win  = pref_a_win || (!pref_b_win && turn_q);
-  assign select_a = hold_a || (!hold_b && (a_ok ? (!b_ok || tie_a_win) : (!b_ok && a_req_valid_i && (!b_req_valid_i || turn_q))));
-  assign req_is_read = select_a ? !a_req_write_i : !b_req_write_i;
-  // Exact identity: sel_valid == (a_ok || b_ok), decoupling valid from select_a!
+  wire select_a   = hold_a || (!hold_b && (a_ok ? (!b_ok || tie_a_win) : (!b_ok && a_req_valid_i && (!b_req_valid_i || turn_q))));
+
   wire sel_valid = a_ok || b_ok;
-  wire        sel_write = select_a ? a_req_write_i : b_req_write_i;
-  wire [63:0] sel_addr  = select_a ? a_addr_i      : b_addr_i;
-  wire [2:0]  sel_len   = select_a ? a_len_i       : b_len_i;
-  wire [63:0] sel_wdata = select_a ? a_wdata_i     : b_wdata_i;
-  wire [7:0]  sel_wstrb = select_a ? a_wstrb_i     : b_wstrb_i;
+  wire sel_write = select_a ? a_req_write_i : b_req_write_i;
+  wire [2:0] sel_len   = select_a ? a_len_i   : b_len_i;
+  wire [7:0] sel_wstrb = select_a ? a_wstrb_i : b_wstrb_i;
+
+  // A146 per-byte replicated `select_a` on 64-bit `sel_addr` and `sel_wdata`
+  // (breaks 145-load broadcast on `select_a` -> <12.5 FO4!)
+  logic [63:0] sel_addr, sel_wdata;
+  for (genvar b = 0; b < 8; b++) begin : gen_sel_b
+    logic sa_a, sa_d;
+    assign sa_a = select_a;
+    assign sa_d = select_a;
+    assign sel_addr[b*8 +: 8]  = sa_a ? a_addr_i[b*8 +: 8]  : b_addr_i[b*8 +: 8];
+    assign sel_wdata[b*8 +: 8] = sa_d ? a_wdata_i[b*8 +: 8] : b_wdata_i[b*8 +: 8];
+  end
 
   logic pipe_ready;
   generate
@@ -120,16 +107,22 @@ module g6lc_net_mem_arb #(
       assign mem_len_o       = op_len_q;
       assign mem_wdata_o     = op_wdata_q;
       assign mem_wstrb_o     = op_wstrb_q;
-      always_ff @(posedge clk_i or negedge rst_ni) begin : p_out_pipe
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_out_pipe_meta
         if (!rst_ni) begin
-          op_v_q <= 1'b0; op_w_q <= 1'b0; op_addr_q <= 64'h0;
-          op_len_q <= 3'd0; op_wdata_q <= 64'h0; op_wstrb_q <= 8'h0;
+          op_v_q <= 1'b0; op_w_q <= 1'b0; op_len_q <= 3'd0; op_wstrb_q <= 8'h0;
         end else if (pipe_ready) begin
           op_v_q <= sel_valid;
           if (sel_valid) begin
-            op_w_q <= sel_write; op_addr_q <= sel_addr;
-            op_len_q <= sel_len; op_wdata_q <= sel_wdata; op_wstrb_q <= sel_wstrb;
+            op_w_q <= sel_write; op_len_q <= sel_len; op_wstrb_q <= sel_wstrb;
           end
+        end
+      end
+      for (genvar b = 0; b < 8; b++) begin : gen_op_b
+        logic pe_b;
+        assign pe_b = pipe_ready && sel_valid;
+        always_ff @(posedge clk_i or negedge rst_ni) begin : p_op_ad
+          if (!rst_ni)   begin op_addr_q[b*8 +: 8] <= '0; op_wdata_q[b*8 +: 8] <= '0; end
+          else if (pe_b) begin op_addr_q[b*8 +: 8] <= sel_addr[b*8 +: 8]; op_wdata_q[b*8 +: 8] <= sel_wdata[b*8 +: 8]; end
         end
       end
     end else begin : gen_comb_out
@@ -143,69 +136,85 @@ module g6lc_net_mem_arb #(
     end
   endgenerate
 
-  assign a_req_ready_o = pipe_ready && select_a && sel_valid;
+  assign a_req_ready_o = pipe_ready &&  select_a && sel_valid;
   assign b_req_ready_o = pipe_ready && !select_a && sel_valid;
-  assign req_fire = sel_valid && pipe_ready;
-  assign read_fire = req_fire && !sel_write;
-  assign write_fire = req_fire && sel_write;
-  assign write_rsp = mem_rsp_valid_i && (wr_count_q != 0);
-  assign read_rsp = mem_rsp_valid_i && (wr_count_q == 0) && (rd_count_q != 0);
+  wire req_fire   = sel_valid && pipe_ready;
+  wire read_fire  = req_fire && !sel_write;
+  wire write_fire = req_fire &&  sel_write;
 
-  assign a_rsp_valid_o = (read_rsp && !owner_q[rd_rptr_q]) || (write_rsp && !wr_owner_q[wr_rptr_q]);
-  assign b_rsp_valid_o = (read_rsp && owner_q[rd_rptr_q]) || (write_rsp && wr_owner_q[wr_rptr_q]);
-  assign a_rsp_data_o = mem_rdata_i;
-  assign b_rsp_data_o = mem_rdata_i;
+  wire write_rsp = mem_rsp_valid_i && wr_nz_q;
+  wire read_rsp  = mem_rsp_valid_i && !wr_nz_q && rd_nz_q;
 
-  function automatic logic [PtrW-1:0] ptr_next(input logic [PtrW-1:0] ptr);
-    if (ptr == PtrW'(ReadDepth-1)) return '0;
-    return ptr + 1'b1;
-  endfunction
+  // H-PT2 one-hot owner lookup + stationary per-slot writes
+  logic [ReadDepth-1:0] rd_r_oh, wr_r_oh;
+  for (genvar e = 0; e < ReadDepth; e++) begin : gen_own_oh
+    assign rd_r_oh[e] = (rd_rptr_q == PtrW'(e));
+    assign wr_r_oh[e] = (wr_rptr_q == PtrW'(e));
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_own_e
+      if (!rst_ni) begin
+        owner_q[e]    <= 1'b0;
+        wr_owner_q[e] <= 1'b0;
+      end else begin
+        if (read_fire  && (rd_wptr_q == PtrW'(e))) owner_q[e]    <= !select_a;
+        if (write_fire && (wr_wptr_q == PtrW'(e))) wr_owner_q[e] <= !select_a;
+      end
+    end
+  end
+  wire rd_own_b = |(rd_r_oh & owner_q);
+  wire wr_own_b = |(wr_r_oh & wr_owner_q);
 
-  always_ff @(posedge clk_i or negedge rst_ni) begin
+  assign a_rsp_valid_o = (read_rsp && !rd_own_b) || (write_rsp && !wr_own_b);
+  assign b_rsp_valid_o = (read_rsp &&  rd_own_b) || (write_rsp &&  wr_own_b);
+  assign a_rsp_data_o  = mem_rdata_i;
+  assign b_rsp_data_o  = mem_rdata_i;
+
+  // A118 PushSelect on `last_addr_next_q`: precompute `a_addr + 8` and `b_addr + 8`
+  // in parallel with `select_a`!
+  wire [63:0] a_addr_p8 = a_addr_i + 64'd8;
+  wire [63:0] b_addr_p8 = b_addr_i + 64'd8;
+  for (genvar b = 0; b < 8; b++) begin : gen_last_ad_b
+    logic rf_b, sa_b;
+    assign rf_b = req_fire;
+    assign sa_b = select_a;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_la_b
+      if (!rst_ni)   last_addr_next_q[b*8 +: 8] <= '0;
+      else if (rf_b) last_addr_next_q[b*8 +: 8] <= sa_b ? a_addr_p8[b*8 +: 8] : b_addr_p8[b*8 +: 8];
+    end
+  end
+
+  wire [PtrW-1:0] rd_w_nxt = (rd_wptr_q == PtrW'(ReadDepth - 1)) ? '0 : (rd_wptr_q + 1'b1);
+  wire [PtrW-1:0] rd_r_nxt = (rd_rptr_q == PtrW'(ReadDepth - 1)) ? '0 : (rd_rptr_q + 1'b1);
+  wire [PtrW-1:0] wr_w_nxt = (wr_wptr_q == PtrW'(ReadDepth - 1)) ? '0 : (wr_wptr_q + 1'b1);
+  wire [PtrW-1:0] wr_r_nxt = (wr_rptr_q == PtrW'(ReadDepth - 1)) ? '0 : (wr_rptr_q + 1'b1);
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_arb_meta
     if (!rst_ni) begin
-      turn_q <= 1'b1;
-      last_is_a_q <= 1'b0;
-      last_write_q <= 1'b0;
-      last_addr_next_q <= 64'h0;
-      burst_cnt_q <= 4'd0;
-      rd_wptr_q <= '0;
-      rd_rptr_q <= '0;
-      rd_count_q <= '0;
-      wr_wptr_q <= '0;
-      wr_rptr_q <= '0;
-      wr_count_q <= '0;
-      read_full_q <= 1'b0;
-      write_full_q <= 1'b0;
-      rd_nz_q <= 1'b0;
-      wr_nz_q <= 1'b0;
+      turn_q <= 1'b1; last_is_a_q <= 1'b0; last_write_q <= 1'b0;
+      burst_cnt_q <= 4'd0; burst_hold_ok_q <= 1'b0;
+    end else if (req_fire) begin
+      turn_q       <= !select_a;
+      last_is_a_q  <= select_a;
+      last_write_q <= sel_write;
+      if ((select_a && hold_a) || (!select_a && hold_b)) begin
+        burst_cnt_q     <= burst_cnt_q + 4'd1;
+        burst_hold_ok_q <= ((burst_cnt_q + 4'd1) < BurstHoldCount);
+      end else begin
+        burst_cnt_q     <= 4'd1;
+        burst_hold_ok_q <= (4'd1 < BurstHoldCount);
+      end
+    end else if (!sel_valid) begin
+      burst_cnt_q     <= 4'd0;
       burst_hold_ok_q <= 1'b0;
+    end
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_rd_q
+    if (!rst_ni) begin
+      rd_wptr_q <= '0; rd_rptr_q <= '0; rd_count_q <= '0;
+      read_full_q <= 1'b0; rd_nz_q <= 1'b0;
     end else begin
-      if (req_fire) begin
-        turn_q <= !select_a;
-        last_is_a_q <= select_a;
-        last_write_q <= sel_write;
-        last_addr_next_q <= sel_addr + 64'd8;
-        if ((select_a && hold_a) || (!select_a && hold_b)) begin
-          burst_cnt_q <= burst_cnt_q + 4'd1;
-          burst_hold_ok_q <= ((burst_cnt_q + 4'd1) < BurstHoldCount);
-        end else begin
-          burst_cnt_q <= 4'd1;
-          burst_hold_ok_q <= (4'd1 < BurstHoldCount);
-        end
-      end else if (!sel_valid) begin
-        burst_cnt_q <= 4'd0;
-        burst_hold_ok_q <= 1'b0;
-      end
-      if (read_fire) begin
-        owner_q[rd_wptr_q] <= !select_a;
-        rd_wptr_q <= ptr_next(rd_wptr_q);
-      end
-      if (write_fire) begin
-        wr_owner_q[wr_wptr_q] <= !select_a;
-        wr_wptr_q <= ptr_next(wr_wptr_q);
-      end
-      if (write_rsp) wr_rptr_q <= ptr_next(wr_rptr_q);
-      if (read_rsp) rd_rptr_q <= ptr_next(rd_rptr_q);
+      if (read_fire) rd_wptr_q <= rd_w_nxt;
+      if (read_rsp)  rd_rptr_q <= rd_r_nxt;
       unique case ({read_fire, read_rsp})
         2'b10: begin
           rd_count_q  <= rd_count_q + 1'b1;
@@ -217,8 +226,18 @@ module g6lc_net_mem_arb #(
           read_full_q <= 1'b0;
           rd_nz_q     <= (rd_count_q != (PtrW+1)'(1));
         end
-        default: rd_count_q <= rd_count_q;
+        default: ;
       endcase
+    end
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_wr_q
+    if (!rst_ni) begin
+      wr_wptr_q <= '0; wr_rptr_q <= '0; wr_count_q <= '0;
+      write_full_q <= 1'b0; wr_nz_q <= 1'b0;
+    end else begin
+      if (write_fire) wr_wptr_q <= wr_w_nxt;
+      if (write_rsp)  wr_rptr_q <= wr_r_nxt;
       unique case ({write_fire, write_rsp})
         2'b10: begin
           wr_count_q   <= wr_count_q + 1'b1;
@@ -230,7 +249,7 @@ module g6lc_net_mem_arb #(
           write_full_q <= 1'b0;
           wr_nz_q      <= (wr_count_q != (PtrW+1)'(1));
         end
-        default: wr_count_q <= wr_count_q;
+        default: ;
       endcase
     end
   end

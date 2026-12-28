@@ -159,19 +159,36 @@ assign full  = (cnt_q == CntW'(Depth));
   logic [AddrWidth-1:0] aw_last_byte;
   logic [AddrWidth-LineShift-1:0] aw_line0, aw_line1;
   logic [7:0] aw_nlines;
+  // Narrow `(LineShift + 8)`-bit AW span identity (`ALGORITHMS-EXPERTS` Part XII):
+  //   `((len + 1) << size) - 1 == (len << size) | ((1 << size) - 1)`
+  // Synthesis needs ONLY `aw_line0 = aw_addr_i[AddrWidth-1:LineShift]` (0-FO4 wire slice!)
+  // and 8-bit `aw_nlines` (which depends ONLY on `aw_addr_i[LineShift+7:0]`, 14 bits instead of 64!).
+  localparam int unsigned SpanW = LineShift + 8;
+  logic [SpanW-1:0] aw_len_sh, aw_low_mask;
+  always_comb begin : p_aw_span_lut
+    unique case (aw_size_i)
+      3'd0: begin aw_len_sh = SpanW'(aw_len_i);        aw_low_mask = SpanW'('h00); end
+      3'd1: begin aw_len_sh = SpanW'(aw_len_i) << 1;   aw_low_mask = SpanW'('h01); end
+      3'd2: begin aw_len_sh = SpanW'(aw_len_i) << 2;   aw_low_mask = SpanW'('h03); end
+      3'd3: begin aw_len_sh = SpanW'(aw_len_i) << 3;   aw_low_mask = SpanW'('h07); end
+      3'd4: begin aw_len_sh = SpanW'(aw_len_i) << 4;   aw_low_mask = SpanW'('h0f); end
+      3'd5: begin aw_len_sh = SpanW'(aw_len_i) << 5;   aw_low_mask = SpanW'('h1f); end
+      3'd6: begin aw_len_sh = SpanW'(aw_len_i) << 6;   aw_low_mask = SpanW'('h3f); end
+      3'd7: begin aw_len_sh = SpanW'(aw_len_i) << 7;   aw_low_mask = SpanW'('h7f); end
+    endcase
+  end
+  wire [SpanW-1:0] aw_span_m1 = aw_len_sh | aw_low_mask;
+  wire [SpanW-1:0] aw_end_lo  = aw_addr_i[SpanW-1:0] + aw_span_m1;
+
+  assign aw_line0  = aw_addr_i[AddrWidth-1:LineShift];
+  assign aw_nlines = aw_end_lo[SpanW-1:LineShift] - aw_addr_i[SpanW-1:LineShift];
+
   // pragma translate_off
+  assign aw_last_byte = aw_addr_i + ((AddrWidth'(aw_len_i) + 1) << aw_size_i) - 1;
+  assign aw_line1     = aw_last_byte[AddrWidth-1:LineShift];
   always @(posedge clk_i) if (rst_ni && aw_fire_i)
     assert (aw_nlines == 8'(aw_line1 - aw_line0)) else $error("AW line arithmetic");
   // pragma translate_on
-  always_comb begin
-    // r26: the line difference needs only the low 8 + LineShift address
-    // bits. (A one-hot constant-shift form of the burst bytes measured
-    // 70.0 on the structural board and was reverted.)
-    aw_last_byte = aw_addr_i + ((AddrWidth'(aw_len_i) + 1) << aw_size_i) - 1;
-    aw_line0  = aw_addr_i[AddrWidth-1:LineShift];
-    aw_line1  = aw_last_byte[AddrWidth-1:LineShift];
-    aw_nlines = aw_last_byte[LineShift+7:LineShift] - aw_addr_i[LineShift+7:LineShift];
-  end
 
   // Tail coalescing: single-line AW onto a single-line tail that still awaits
   // at least one B (the tail has not been consumed by bp) and has count room.

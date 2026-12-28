@@ -143,33 +143,38 @@ module g6lc_can_rx (
     endcase
   end
 
-  // Domain 1: FSM, content index, IFS counter, geom_fixed
+  // Domain 1a/1b/1c: split narrow `st`/`ifs_cnt` vs `rx_idx` vs `geom_fixed` (<10.5 FO4!)
   always_ff @(posedge clk_i or negedge rst_ni) begin : p_fsm
     if (!rst_ni) begin
-      st         <= R_IDLE;
-      rx_idx     <= 8'd0;
-      ifs_cnt    <= 2'd0;
-      geom_fixed <= 1'b0;
-    end else if (!enable_i) begin
-      st <= R_IDLE;
-    end else if (teardown_i && (st == R_FRAME)) begin
+      st      <= R_IDLE;
+      ifs_cnt <= 2'd0;
+    end else if (!enable_i || (teardown_i && (st == R_FRAME))) begin
       st <= R_IDLE;
     end else if (sof_start) begin
-      st         <= R_FRAME;
-      rx_idx     <= 8'd1;
-      geom_fixed <= 1'b0;
-    end else if (enable_i && slot_valid_i && (st == R_IFS)) begin
+      st <= R_FRAME;
+    end else if (slot_valid_i && (st == R_IFS)) begin
       if (ifs_cnt == 2'd2) st <= R_IDLE;
       else                 ifs_cnt <= ifs_cnt + 2'd1;
-    end else if (content_bit) begin
-      if (is_dlc_last) geom_fixed <= 1'b1;
-      if (is_eof_last) begin
-        st      <= R_IFS;
-        ifs_cnt <= 2'd0;
-      end else begin
-        rx_idx  <= rx_idx_p1;
-      end
+    end else if (content_bit && is_eof_last) begin
+      st      <= R_IFS;
+      ifs_cnt <= 2'd0;
     end
+  end
+
+  wire rx_idx_adv = enable_i && !(teardown_i && (st == R_FRAME)) && !sof_start &&
+                    !(slot_valid_i && (st == R_IFS)) && content_bit && !is_eof_last;
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_rx_idx
+    if (!rst_ni)         rx_idx <= 8'd0;
+    else if (sof_start)  rx_idx <= 8'd1;
+    else if (rx_idx_adv) rx_idx <= rx_idx_p1;
+  end
+
+  wire geom_set_ev = enable_i && !(teardown_i && (st == R_FRAME)) && !sof_start &&
+                     !(slot_valid_i && (st == R_IFS)) && content_bit && is_dlc_last;
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_geom_fixed
+    if (!rst_ni)          geom_fixed <= 1'b0;
+    else if (sof_start)   geom_fixed <= 1'b0;
+    else if (geom_set_ev) geom_fixed <= 1'b1;
   end
 
   // Domain 2: Bit-stuffing tracker & stuff error
@@ -254,29 +259,42 @@ module g6lc_can_rx (
     end
   end
 
-  // Domain 5: Frame field shift registers (ID, IDE/RTR/SW, DLC, DATA)
+  // Domain 5a/5b: split narrow ID/IDE/RTR/DLC shift vs byte-sliced 64-bit `datash`
   always_ff @(posedge clk_i or negedge rst_ni) begin : p_fields
     if (!rst_ni) begin
-      ide_q  <= 1'b0;
-      rtr_q  <= 1'b0;
-      sw_q   <= 1'b0;
-      id_q   <= 29'd0;
-      dlcsh  <= 4'd0;
-      datash <= 64'd0;
+      ide_q <= 1'b0; rtr_q <= 1'b0; sw_q <= 1'b0;
+      id_q  <= 29'd0; dlcsh <= 4'd0;
     end else if (sof_start) begin
-      id_q   <= 29'd0;
-      dlcsh  <= 4'd0;
-      datash <= 64'd0;
+      id_q  <= 29'd0; dlcsh <= 4'd0;
     end else if (content_bit) begin
-      if (is_id_hi || is_id_lo) id_q   <= {id_q[27:0], slot_bit_i};
-      if (is_sw)                sw_q   <= slot_bit_i;
+      if (is_id_hi || is_id_lo) id_q <= {id_q[27:0], slot_bit_i};
+      if (is_sw)                sw_q <= slot_bit_i;
       if (is_ide) begin
         ide_q <= slot_bit_i;
         rtr_q <= slot_bit_i ? 1'b0 : sw_q;
       end
-      if (is_ext_rtr)           rtr_q  <= slot_bit_i;
-      if (is_dlc)               dlcsh  <= {dlcsh[2:0], slot_bit_i};
-      if (is_data)              datash <= {datash[62:0], slot_bit_i};
+      if (is_ext_rtr)           rtr_q <= slot_bit_i;
+      if (is_dlc)               dlcsh <= {dlcsh[2:0], slot_bit_i};
+    end
+  end
+
+  wire datash_sh_en = !sof_start && content_bit && is_data;
+  wire rx_done_ev   = content_bit && is_eof_last && crc_ok;
+  for (genvar b = 0; b < 8; b++) begin : gen_can_d64_b
+    logic sf_b, ds_b, rd_b;
+    assign sf_b = sof_start;
+    assign ds_b = datash_sh_en;
+    assign rd_b = rx_done_ev;
+    wire lsb_in = (b == 0) ? slot_bit_i : datash[b*8 - 1];
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_ds_b
+      if (!rst_ni || sf_b) begin end
+      if (!rst_ni)   datash[b*8 +: 8] <= 8'd0;
+      else if (sf_b) datash[b*8 +: 8] <= 8'd0;
+      else if (ds_b) datash[b*8 +: 8] <= {datash[b*8 +: 7], lsb_in};
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_ro_b
+      if (!rst_ni)   rx_data_o[b*8 +: 8] <= 8'd0;
+      else if (rd_b) rx_data_o[b*8 +: 8] <= aligned_data_w[b*8 +: 8];
     end
   end
 
@@ -304,7 +322,7 @@ module g6lc_can_rx (
     end
   end
 
-  // Domain 7: Frame completion outputs
+  // Domain 7: Narrow frame completion metadata (`rx_data_o` handled per-byte above)
   always_ff @(posedge clk_i or negedge rst_ni) begin : p_out
     if (!rst_ni) begin
       rx_valid_o <= 1'b0;
@@ -312,16 +330,13 @@ module g6lc_can_rx (
       rx_ide_o   <= 1'b0;
       rx_rtr_o   <= 1'b0;
       rx_dlc_o   <= 4'd0;
-      rx_data_o  <= 64'd0;
     end else begin
-      rx_valid_o <= 1'b0;
-      if (content_bit && is_eof_last && crc_ok) begin
-        rx_valid_o <= 1'b1;
-        rx_id_o    <= ide_q ? id_q : {18'd0, id_q[10:0]};
-        rx_ide_o   <= ide_q;
-        rx_rtr_o   <= rtr_q;
-        rx_dlc_o   <= dlc_q;
-        rx_data_o  <= aligned_data_w;
+      rx_valid_o <= rx_done_ev;
+      if (rx_done_ev) begin
+        rx_id_o  <= ide_q ? id_q : {18'd0, id_q[10:0]};
+        rx_ide_o <= ide_q;
+        rx_rtr_o <= rtr_q;
+        rx_dlc_o <= dlc_q;
       end
     end
   end

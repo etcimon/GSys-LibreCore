@@ -90,12 +90,22 @@ module g6lc_net_axi_slave32 #(
   assign write_first = aw_hold_q && w_hold_q && !bvalid_q && !wr_active_q;
   assign write_second = wr_active_q;
   wire aw_hi_sel = aw_wide_q ? write_second : aw_lane_q;
-  assign axi_wdata32 = aw_hi_sel ? wdata64_q[63:32] : wdata64_q[31:0];
-  assign axi_wstrb32 = aw_hi_sel ? wstrb8_q[7:4]    : wstrb8_q[3:0];
+  for (genvar b = 0; b < 4; b++) begin : gen_wdata32_b
+    logic ahs_b;
+    assign ahs_b = aw_hi_sel;
+    assign axi_wdata32[b*8 +: 8] = ahs_b ? wdata64_q[32 + b*8 +: 8] : wdata64_q[b*8 +: 8];
+  end
+  assign axi_wstrb32 = aw_hi_sel ? wstrb8_q[7:4] : wstrb8_q[3:0];
 
-  assign read_first = ar_valid_i && ar_ready_o;
+  assign read_first  = ar_valid_i && ar_ready_o;
   assign read_second = rd_active_q;
-  assign read_addr = read_second ? rd_addr_q : ar_addr_i[RegAddrWidth-1:0];
+  for (genvar bg = 0; bg < (RegAddrWidth + 7) / 8; bg++) begin : gen_rad_b
+    localparam int LO = bg * 8;
+    localparam int HI = ((LO + 7) < RegAddrWidth) ? (LO + 7) : (RegAddrWidth - 1);
+    logic rs_b;
+    assign rs_b = read_second;
+    assign read_addr[HI:LO] = rs_b ? rd_addr_q[HI:LO] : ar_addr_i[HI:LO];
+  end
   assign ar_ready_o = !r_valid_o && !rd_active_q;
   assign r_last_o = 1'b1;
   assign r_user_o = '0;
@@ -131,108 +141,132 @@ module g6lc_net_axi_slave32 #(
   };
   assign axi_rdshift32 = rd_masked32;
   assign axi_rdsel32   = rd_masked32;
-  assign axi_rdata64   = read_addr[2] ? {rd_masked32, 32'h0} : {32'h0, rd_masked32};
+  for (genvar b = 0; b < 4; b++) begin : gen_ard64_b
+    logic ra_lo, ra_hi;
+    assign ra_lo = !read_addr[2];
+    assign ra_hi =  read_addr[2];
+    assign axi_rdata64[b*8 +: 8]      = ra_lo ? rd_masked32[b*8 +: 8] : 8'h00;
+    assign axi_rdata64[32 + b*8 +: 8] = ra_hi ? rd_masked32[b*8 +: 8] : 8'h00;
+  end
   assign ar_wide = ar_size_i == 3'd3;
   assign ar_bad = ar_len_i != 0 || ar_size_i > 3'd3 ||
                   (ar_size_i == 3'd1 && (ar_addr_i[0] || ar_addr_i[1:0] == 2'b11)) ||
                   (ar_size_i == 3'd2 && ar_addr_i[1:0] != 2'b00) ||
                   (ar_size_i == 3'd3 && ar_addr_i[2:0] != 3'b000);
   assign reg_req_o = read_first || read_second || write_first || write_second;
-  assign reg_we_o = write_first || write_second;
-  assign reg_addr_o = (write_first || write_second)
-                      ? {awaddr_q[RegAddrWidth-1:3], (write_second ? 1'b1 : awaddr_q[2]), 2'b00}
-                      : {read_addr[RegAddrWidth-1:3], (read_second ? 1'b1 : read_addr[2]), 2'b00};
+  assign reg_we_o  = write_first || write_second;
+  wire [RegAddrWidth-1:0] wr_reg_addr = {awaddr_q[RegAddrWidth-1:3],  (write_second ? 1'b1 : awaddr_q[2]),  2'b00};
+  wire [RegAddrWidth-1:0] rd_reg_addr = {read_addr[RegAddrWidth-1:3], (read_second  ? 1'b1 : read_addr[2]), 2'b00};
+  for (genvar bg = 0; bg < (RegAddrWidth + 7) / 8; bg++) begin : gen_regad_b
+    localparam int LO = bg * 8;
+    localparam int HI = ((LO + 7) < RegAddrWidth) ? (LO + 7) : (RegAddrWidth - 1);
+    logic we_b;
+    assign we_b = write_first || write_second;
+    assign reg_addr_o[HI:LO] = we_b ? wr_reg_addr[HI:LO] : rd_reg_addr[HI:LO];
+  end
   assign reg_wdata_o = axi_wdata32;
   assign reg_wstrb_o = axi_wstrb32;
 
-  always_ff @(posedge clk_i or negedge rst_ni) begin
+  // H-PT1 + A146: isolate 64-bit `wdata64_q` and `r_data_o`/`rd_low_q` into byte-sliced owners!
+  wire w_cap_ev  = w_valid_i  && w_ready_o;
+  wire aw_cap_ev = aw_valid_i && aw_ready_o;
+  for (genvar b = 0; b < 8; b++) begin : gen_wd64_b
+    logic wc_b;
+    assign wc_b = w_cap_ev;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_w64_b
+      if (!rst_ni)   wdata64_q[b*8 +: 8] <= 8'h0;
+      else if (wc_b) wdata64_q[b*8 +: 8] <= w_data_i[b*8 +: 8];
+    end
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_wr_ctrl
     if (!rst_ni) begin
-      aw_hold_q <= 1'b0;
-      w_hold_q <= 1'b0;
-      awid_q <= '0;
-      awaddr_q <= '0;
-      aw_lane_q <= 1'b0;
-      aw_wide_q <= 1'b0;
-      aw_bad_q <= 1'b0;
-      wdata64_q <= 64'h0;
-      wstrb8_q <= 8'h0;
-      w_bad_q <= 1'b0;
-      bvalid_q <= 1'b0;
-      berr_q <= 1'b0;
-      wr_active_q <= 1'b0;
-      wr_err_q <= 1'b0;
+      aw_hold_q <= 1'b0; w_hold_q <= 1'b0;
+      awid_q <= '0; awaddr_q <= '0;
+      aw_lane_q <= 1'b0; aw_wide_q <= 1'b0; aw_bad_q <= 1'b0;
+      wstrb8_q <= 8'h0; w_bad_q <= 1'b0;
+      bvalid_q <= 1'b0; berr_q <= 1'b0;
+      wr_active_q <= 1'b0; wr_err_q <= 1'b0;
     end else begin
-      if (aw_valid_i && aw_ready_o) begin
+      if (aw_cap_ev) begin
         aw_hold_q <= 1'b1;
-        awid_q <= aw_id_i;
-        awaddr_q <= aw_addr_i[RegAddrWidth-1:0];
+        awid_q    <= aw_id_i;
+        awaddr_q  <= aw_addr_i[RegAddrWidth-1:0];
         aw_lane_q <= aw_addr_i[2];
-        aw_wide_q <= aw_size_i == 3'd3;
-        aw_bad_q <= aw_len_i != 0 ||
-                    !(aw_size_i == 3'd2 || (aw_size_i == 3'd3 && aw_addr_i[2:0] == 3'b000));
+        aw_wide_q <= (aw_size_i == 3'd3);
+        aw_bad_q  <= (aw_len_i != 8'd0) ||
+                     !((aw_size_i == 3'd2) || ((aw_size_i == 3'd3) && (aw_addr_i[2:0] == 3'b000)));
       end
-      if (w_valid_i && w_ready_o) begin
+      if (w_cap_ev) begin
         w_hold_q <= 1'b1;
-        wdata64_q <= w_data_i;
         wstrb8_q <= w_strb_i;
-        w_bad_q <= !w_last_i;
+        w_bad_q  <= !w_last_i;
       end
       if (write_first) begin
         if (aw_wide_q && !aw_bad_q) begin
           wr_active_q <= 1'b1;
-          wr_err_q <= reg_error_i;
+          wr_err_q    <= reg_error_i;
         end else begin
-          aw_hold_q <= 1'b0;
-          w_hold_q <= 1'b0;
-          bvalid_q <= 1'b1;
+          aw_hold_q <= 1'b0; w_hold_q <= 1'b0; bvalid_q <= 1'b1;
           berr_q <= reg_error_i || aw_bad_q || w_bad_q;
         end
       end
       if (write_second) begin
-        wr_active_q <= 1'b0;
-        aw_hold_q <= 1'b0;
-        w_hold_q <= 1'b0;
-        bvalid_q <= 1'b1;
+        wr_active_q <= 1'b0; aw_hold_q <= 1'b0; w_hold_q <= 1'b0; bvalid_q <= 1'b1;
         berr_q <= reg_error_i || wr_err_q || aw_bad_q || w_bad_q;
       end
       if (bvalid_q && b_ready_i) bvalid_q <= 1'b0;
     end
   end
 
-  always_ff @(posedge clk_i or negedge rst_ni) begin
+  wire rf_done = read_first && !(ar_wide && !ar_bad);
+  for (genvar b = 0; b < 4; b++) begin : gen_rd64_b
+    logic rf_b, rfd_b, rs_b;
+    assign rf_b  = read_first;
+    assign rfd_b = rf_done;
+    assign rs_b  = read_second;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_rl_b
+      if (!rst_ni)   rd_low_q[b*8 +: 8] <= 8'h0;
+      else if (rf_b) rd_low_q[b*8 +: 8] <= reg_rdata_i[b*8 +: 8];
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_ro_b
+      if (!rst_ni) begin
+        r_data_o[b*8 +: 8]      <= 8'h0;
+        r_data_o[32 + b*8 +: 8] <= 8'h0;
+      end else if (rfd_b) begin
+        r_data_o[b*8 +: 8]      <= axi_rdata64[b*8 +: 8];
+        r_data_o[32 + b*8 +: 8] <= axi_rdata64[32 + b*8 +: 8];
+      end else if (rs_b) begin
+        r_data_o[b*8 +: 8]      <= rd_low_q[b*8 +: 8];
+        r_data_o[32 + b*8 +: 8] <= reg_rdata_i[b*8 +: 8];
+      end
+    end
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_rd_ctrl
     if (!rst_ni) begin
-      r_id_o <= '0;
-      r_data_o <= 64'h0;
-      r_resp_o <= 2'b00;
-      r_valid_o <= 1'b0;
-      rd_active_q <= 1'b0;
-      rd_bad_q <= 1'b0;
-      rd_err_q <= 1'b0;
-      rd_id_q <= '0;
-      rd_addr_q <= '0;
-      rd_low_q <= 32'h0;
+      r_id_o <= '0; r_resp_o <= 2'b00; r_valid_o <= 1'b0;
+      rd_active_q <= 1'b0; rd_bad_q <= 1'b0; rd_err_q <= 1'b0;
+      rd_id_q <= '0; rd_addr_q <= '0;
     end else begin
       if (read_first) begin
-        rd_id_q <= ar_id_i;
+        rd_id_q   <= ar_id_i;
         rd_addr_q <= ar_addr_i[RegAddrWidth-1:0];
-        rd_bad_q <= ar_bad;
-        rd_err_q <= reg_error_i;
-        rd_low_q <= reg_rdata_i;
+        rd_bad_q  <= ar_bad;
+        rd_err_q  <= reg_error_i;
         if (ar_wide && !ar_bad) begin
           rd_active_q <= 1'b1;
         end else begin
-          r_id_o <= ar_id_i;
-          r_data_o <= axi_rdata64;
-          r_resp_o <= (reg_error_i || ar_bad) ? 2'b10 : 2'b00;
+          r_id_o    <= ar_id_i;
+          r_resp_o  <= (reg_error_i || ar_bad) ? 2'b10 : 2'b00;
           r_valid_o <= 1'b1;
         end
       end
       if (read_second) begin
         rd_active_q <= 1'b0;
-        r_id_o <= rd_id_q;
-        r_data_o <= {reg_rdata_i, rd_low_q};
-        r_resp_o <= (reg_error_i || rd_err_q || rd_bad_q) ? 2'b10 : 2'b00;
-        r_valid_o <= 1'b1;
+        r_id_o      <= rd_id_q;
+        r_resp_o    <= (reg_error_i || rd_err_q || rd_bad_q) ? 2'b10 : 2'b00;
+        r_valid_o   <= 1'b1;
       end else if (r_valid_o && r_ready_i) begin
         r_valid_o <= 1'b0;
       end

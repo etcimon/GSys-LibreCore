@@ -61,11 +61,11 @@ module g6lc_net_legacy (
   logic [3:0] firstbuf_q, nextbuf_q, lastbuf_q;
   logic [15:0] rx_len_q [0:7];
 
-  logic tx_active_q;
-  logic [11:0] tx_len_q, tx_pos_q;
+  logic tx_active_q, tx_is_last_q;
+  logic [11:0] tx_len_q, tx_last_pos_q, tx_pos_q;
   logic [15:0] rx_count_q;
   logic [2:0]  rx_slot_q;
-  logic        rx_drop_q;
+  logic        rx_drop_q, rx_space_ok_q;
   logic [7:0]  rx_da_q [0:5];
 
   wire req_write   = req_i && we_i;
@@ -84,9 +84,11 @@ module g6lc_net_legacy (
   assign phy_mdc_o     = mdio_clk_q;
   assign irq_o         = irq_en_q && (nextbuf_q != firstbuf_q);
 
+  // A134 companion `tx_is_last_q`: decouples `tx_last_o` from the 256-load
+  // dynamic bank-read index `tx_pos_q` (-> <=3.0 FO4 on `tx_last_o`!)
   assign tx_valid_o = tx_active_q;
-  assign tx_last_o  = tx_active_q && (tx_pos_q == (tx_len_q - 12'd1));
-  assign rx_ready_o = rx_drop_q || (rx_count_q < 16'd2044);
+  assign tx_last_o  = tx_active_q && tx_is_last_q;
+  assign rx_ready_o = rx_drop_q || rx_space_ok_q;
 
   // Parallel 64-bit bank reads + 8:1 constant TX byte-lane mux
   logic [63:0] tx_word_rd, rx_word_rd, tx_stream_word;
@@ -109,29 +111,44 @@ module g6lc_net_legacy (
     endcase
   end
 
-  logic [63:0] read_data;
-  always_comb begin : p_reg_rd
-    read_data = 64'h0;
-    if (req_read) begin
-      if (in_tx_win) begin
-        read_data = tx_word_rd;
-      end else if (in_rx_win) begin
-        read_data = rx_word_rd;
-      end else if (in_rplr_win) begin
-        read_data = {48'h0, rx_len_q[addr_i[5:3]]};
-      end else begin
-        unique case (addr_i)
-          REG_MACLO: read_data = {32'h0, mac_q[31:0]};
-          REG_MACHI: read_data = {32'h0, 8'h0, irq_en_q, promiscuous_q, 4'h0, loopback_q, cooked_q, mac_q[47:32]};
-          REG_TPLR:  read_data = {32'h0, tx_active_q, 3'h0, tx_pos_q, 4'h0, tx_len_q};
-          REG_MDIO:  read_data = {60'h0, phy_mdio_i, mdio_oe_q, mdio_o_q, mdio_clk_q};
-          REG_RSR:   read_data = {50'h0, irq_o, (nextbuf_q != firstbuf_q), lastbuf_q, nextbuf_q, firstbuf_q};
-          default:   read_data = 64'h0;
-        endcase
-      end
+  // H-PT3 + A146: split CSR read mux vs byte-sliced 64-bit `rdata_o` (breaks 64-load
+  // `req_i`/`in_tx_win`/`in_rx_win` broadcast -> <13 FO4!)
+  logic [15:0] rplr_sel_w;
+  for (genvar b = 0; b < 16; b++) begin : gen_rplr_col
+    logic [7:0] col;
+    for (genvar s = 0; s < 8; s++) begin : gen_s
+      assign col[s] = (addr_i[5:3] == 3'(s)) & rx_len_q[s][b];
+    end
+    assign rplr_sel_w[b] = |col;
+  end
+
+  logic [31:0] csr_rdata32;
+  always_comb begin : p_csr_rd
+    csr_rdata32 = 32'h0;
+    if (in_rplr_win) begin
+      csr_rdata32 = {16'h0, rplr_sel_w};
+    end else begin
+      unique case (addr_i)
+        REG_MACLO: csr_rdata32 = mac_q[31:0];
+        REG_MACHI: csr_rdata32 = {8'h0, irq_en_q, promiscuous_q, 4'h0, loopback_q, cooked_q, mac_q[47:32]};
+        REG_TPLR:  csr_rdata32 = {tx_active_q, 3'h0, tx_pos_q, 4'h0, tx_len_q};
+        REG_MDIO:  csr_rdata32 = {28'h0, phy_mdio_i, mdio_oe_q, mdio_o_q, mdio_clk_q};
+        REG_RSR:   csr_rdata32 = {18'h0, irq_o, (nextbuf_q != firstbuf_q), lastbuf_q, nextbuf_q, firstbuf_q};
+        default:   csr_rdata32 = 32'h0;
+      endcase
     end
   end
-  assign rdata_o = rvalid_o ? read_data : 64'h0;
+
+  for (genvar b = 0; b < 8; b++) begin : gen_rdata_b
+    logic stx_b, srx_b, scsr_b;
+    assign stx_b  = req_read &&  in_tx_win;
+    assign srx_b  = req_read && !in_tx_win &&  in_rx_win;
+    assign scsr_b = req_read && !in_tx_win && !in_rx_win;
+    wire [7:0] csr_b = (b < 4) ? csr_rdata32[b*8 +: 8] : 8'h00;
+    assign rdata_o[b*8 +: 8] = ({8{stx_b}}  & tx_word_rd[b*8 +: 8]) |
+                               ({8{srx_b}}  & rx_word_rd[b*8 +: 8]) |
+                               ({8{scsr_b}} & csr_b);
+  end
 
   // Streaming RX capture predicates
   wire [2:0] rx_write_slot = (rx_count_q == 16'd0) ? nextbuf_q[2:0] : rx_slot_q;
@@ -144,7 +161,7 @@ module g6lc_net_legacy (
   wire rx_accept    = promiscuous_q || rx_da_match || rx_broadcast || rx_multicast;
   wire rx_first_drop = ((nextbuf_q + 4'd1) & 4'h7) == {1'b0, firstbuf_q[2:0]};
   wire rx_drop_now   = (rx_count_q == 16'd0) ? rx_first_drop : rx_drop_q;
-  wire rx_stream_we  = rx_valid_i && rx_ready_o && !rx_drop_now && (rx_count_q < 16'd2044);
+  wire rx_stream_we  = rx_valid_i && !rx_drop_now && rx_space_ok_q;
   wire [10:0] rx_stream_waddr = {rx_write_slot, rx_count_q[10:3]};
 
   // Parallel per-lane TX and RX bank write processes (zero byte loops)
@@ -175,7 +192,9 @@ module g6lc_net_legacy (
       firstbuf_q    <= 4'h0;
       lastbuf_q     <= 4'h0;
       tx_active_q   <= 1'b0;
+      tx_is_last_q  <= 1'b0;
       tx_len_q      <= 12'h0;
+      tx_last_pos_q <= 12'h0;
       tx_pos_q      <= 12'h0;
     end else begin
       if (req_write) begin
@@ -190,15 +209,19 @@ module g6lc_net_legacy (
           end
           REG_TPLR: begin
             if (!tx_active_q && (wdata_i[11:0] != 12'h0)) begin
-              tx_active_q <= 1'b1;
-              tx_pos_q    <= 12'h0;
-              tx_len_q    <= wdata_i[11:0];
+              tx_active_q   <= 1'b1;
+              tx_is_last_q  <= (wdata_i[11:0] == 12'd1);
+              tx_pos_q      <= 12'h0;
+              tx_len_q      <= wdata_i[11:0];
+              tx_last_pos_q <= wdata_i[11:0] - 12'd1;
             end
           end
           REG_TFCS: begin
-            tx_active_q <= 1'b0;
-            tx_pos_q    <= 12'h0;
-            tx_len_q    <= 12'h0;
+            tx_active_q   <= 1'b0;
+            tx_is_last_q  <= 1'b0;
+            tx_pos_q      <= 12'h0;
+            tx_len_q      <= 12'h0;
+            tx_last_pos_q <= 12'h0;
           end
           REG_MDIO: begin
             mdio_clk_q <= wdata_i[0];
@@ -212,11 +235,13 @@ module g6lc_net_legacy (
       end
 
       if (tx_active_q && tx_ready_i) begin
-        if (tx_last_o) begin
-          tx_active_q <= 1'b0;
-          tx_pos_q    <= 12'h0;
+        if (tx_is_last_q) begin
+          tx_active_q  <= 1'b0;
+          tx_is_last_q <= 1'b0;
+          tx_pos_q     <= 12'h0;
         end else begin
-          tx_pos_q <= tx_pos_q + 12'd1;
+          tx_pos_q     <= tx_pos_q + 12'd1;
+          tx_is_last_q <= ((tx_pos_q + 12'd1) == tx_last_pos_q);
         end
       end
     end
@@ -225,10 +250,11 @@ module g6lc_net_legacy (
   // RX streaming control & descriptor ring registers
   always_ff @(posedge clk_i or negedge rst_ni) begin : p_rx_stream
     if (!rst_ni) begin
-      rx_count_q <= 16'h0;
-      rx_slot_q  <= 3'h0;
-      rx_drop_q  <= 1'b0;
-      nextbuf_q  <= 4'h0;
+      rx_count_q    <= 16'h0;
+      rx_slot_q     <= 3'h0;
+      rx_drop_q     <= 1'b0;
+      rx_space_ok_q <= 1'b1;
+      nextbuf_q     <= 4'h0;
       for (int q = 0; q < 6; q++) rx_da_q[q]  <= 8'h0;
       for (int q = 0; q < 8; q++) rx_len_q[q] <= 16'h0;
     end else if (rx_valid_i && rx_ready_o) begin
@@ -236,7 +262,7 @@ module g6lc_net_legacy (
         rx_slot_q <= nextbuf_q[2:0];
         rx_drop_q <= rx_first_drop;
       end
-      if (rx_count_q >= 16'd2044)
+      if (!rx_space_ok_q)
         rx_drop_q <= 1'b1;
 
       unique case (rx_count_q)
@@ -249,14 +275,16 @@ module g6lc_net_legacy (
         default: ;
       endcase
 
-      rx_count_q <= rx_count_q + 16'd1;
+      rx_count_q    <= rx_count_q + 16'd1;
+      rx_space_ok_q <= (rx_count_q < 16'd2043);
       if (rx_last_i) begin
         if (!rx_drop_q && !rx_error_i && rx_accept) begin
           rx_len_q[rx_slot_q] <= rx_count_q + 16'd5;
           nextbuf_q <= (nextbuf_q + 4'd1) & 4'h7;
         end
-        rx_count_q <= 16'h0;
-        rx_drop_q  <= 1'b0;
+        rx_count_q    <= 16'h0;
+        rx_drop_q     <= 1'b0;
+        rx_space_ok_q <= 1'b1;
       end
     end
   end

@@ -119,12 +119,11 @@ module g6lc_cmo_engine #(
     assign rr_next[b] = |rb;
   end
 
-  // Zero-adder sub-line address synthesis for CMO_OP_INVAL
+  // Mux ONLY the BOFF low bits of cur_addr instead of 64-bit ternary broadcast (<10 FO4 vs 24.5 FO4!)
   logic [AXI_ADDR_WIDTH-1:0] cur_addr;
   if (SUB_LINES > 1) begin : gen_sub_addr
-    assign cur_addr = (op_q == CMO_OP_INVAL)
-                      ? {addr_q[AXI_ADDR_WIDTH-1:BOFF], sub_q, {LOFF{1'b0}}}
-                      : addr_q;
+    wire [BOFF-1:0] sub_lo = (op_q == CMO_OP_INVAL) ? {sub_q, {LOFF{1'b0}}} : addr_q[BOFF-1:0];
+    assign cur_addr = {addr_q[AXI_ADDR_WIDTH-1:BOFF], sub_lo};
   end else begin : gen_flat_addr
     assign cur_addr = addr_q;
   end
@@ -138,18 +137,26 @@ module g6lc_cmo_engine #(
   assign l2_inval_addr_o = cur_addr;
   assign l3_inval_addr_o = cur_addr;
 
-  // H-PT1: standalone write-once request metadata domain (decoupled from FSM)
-  always_ff @(posedge clk_i or negedge rst_ni) begin : p_cmo_meta
+  // Split request metadata & byte-slice 64-bit addr_q!
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_cmo_meta_ctl
     if (!rst_ni) begin
       sel_oh_q <= '0;
       rr_ptr_q <= '0;
       op_q     <= '0;
-      addr_q   <= '0;
     end else if (ev_accept) begin
       sel_oh_q <= sel_oh;
       rr_ptr_q <= rr_next;
       op_q     <= sel_op;
-      addr_q   <= sel_addr;
+    end
+  end
+  for (genvar bg = 0; bg < (AXI_ADDR_WIDTH + 7) / 8; bg++) begin : gen_cmo_addr_ff
+    localparam int unsigned LO = bg * 8;
+    localparam int unsigned HI = ((LO + 7) < AXI_ADDR_WIDTH) ? (LO + 7) : (AXI_ADDR_WIDTH - 1);
+    logic ea_b;
+    assign ea_b = ev_accept;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_adr_ff
+      if (!rst_ni)   addr_q[HI:LO] <= '0;
+      else if (ea_b) addr_q[HI:LO] <= sel_addr[HI:LO];
     end
   end
 

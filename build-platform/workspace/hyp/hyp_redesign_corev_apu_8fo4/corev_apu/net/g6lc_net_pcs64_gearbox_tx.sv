@@ -1,13 +1,12 @@
 // Copyright 2026 Etienne Cimon
 // SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-GSys-Commercial
 //
-// 10GBASE-R 66-bit-block to 16-bit PMA-data-unit gearbox. The PMA vector is
-// transmitted bit 0 first. Each input block is packed as synchronization
-// header bit 0, synchronization header bit 1, then payload bits 0..63; this
-// matches the Clause-49 first-bit-out ordering for the internal block-aligned
-// representation used by the PCS channel. The implementation uses a 528-bit
-// circular bit register (the least common multiple of 66 and 16), so neither
-// a block append nor a 16-bit read ever wraps across the end of the register.
+// 10GBASE-R 66-bit-block to 16-bit PMA-data-unit gearbox.
+// Stationary H-PT2 LCM(66, 16) = 528-bit slice architecture:
+//   - Write pointer takes ONLY 8 discrete 66-bit slot positions (0..7).
+//   - Read pointer takes ONLY 33 discrete 16-bit unit positions (0..32).
+//   - Eliminates both 528-bit dynamic indexed `[wr_ptr_q +: 66]` write mux
+//     and `[rd_ptr_q +: 16]` read mux, plus A118 parallel count candidates!
 
 module g6lc_net_pcs64_gearbox_tx (
   input  logic        blk_clk_i,
@@ -25,21 +24,22 @@ module g6lc_net_pcs64_gearbox_tx (
   output logic        underflow_o
 );
 
-  localparam int BufBits = 528;
+  localparam int BufBits   = 528;
   localparam int BlockBits = 66;
-  localparam int UnitBits = 16;
+  localparam int UnitBits  = 16;
   localparam int PrimeBits = 132;
-  localparam int PtrW = 10;
-  localparam logic [PtrW-1:0] UnitBitsW = PtrW'(UnitBits);
-  localparam logic [PtrW:0] AppendSpaceXW = (PtrW+1)'(BufBits-BlockBits);
-  localparam logic [PtrW:0] PrimeBitsXW = (PtrW+1)'(PrimeBits);
+  localparam int PtrW      = 10;
+  localparam logic [PtrW-1:0] UnitBitsW     = PtrW'(UnitBits);
+  localparam logic [PtrW-1:0] AppendMaxNoC  = PtrW'(BufBits - BlockBits);
+  localparam logic [PtrW-1:0] AppendMaxWithC= PtrW'(BufBits - BlockBits + UnitBits);
+  localparam logic [PtrW:0]   PrimeBitsXW   = (PtrW+1)'(PrimeBits);
 
   logic [65:0] fifo_data;
   logic        fifo_valid;
   logic        fifo_ready;
   logic        fifo_src_ready;
 
-  assign ready_o = fifo_src_ready;
+  assign ready_o    = fifo_src_ready;
   assign overflow_o = valid_i && !fifo_src_ready;
 
   g6lc_net_async_fifo #(
@@ -53,63 +53,76 @@ module g6lc_net_pcs64_gearbox_tx (
   );
 
   logic [BufBits-1:0] bits_q;
-  logic [PtrW-1:0]   rd_ptr_q;
-  logic [PtrW-1:0]   wr_ptr_q;
-  logic [PtrW-1:0]   count_q;
-  logic              primed_q;
+  logic [5:0]         rd_idx_q;   // 0..32 (528 / 16 = 33 units)
+  logic [2:0]         wr_idx_q;   // 0..7  (528 / 66 = 8 blocks)
+  logic [PtrW-1:0]    count_q;
+  logic               primed_q, ge_unit_q;
 
-  logic consume;
-  logic append;
-  logic [PtrW:0] count_after_consume;
-  logic [PtrW:0] count_after_append;
+  // A134 + A118 PushSelect: `consume` is a 2-input gate off flops, and all four
+  // count candidates (`-16`, `+66`, `+50`, `+0`) compute in parallel off `count_q`!
+  wire consume = primed_q && ge_unit_q;
+  wire room_no_cons   = (count_q <= AppendMaxNoC);
+  wire room_with_cons = (count_q <= AppendMaxWithC);
+  assign fifo_ready = fifo_valid && (consume ? room_with_cons : room_no_cons);
+  wire append = fifo_ready;
 
-  assign consume = primed_q && (count_q >= UnitBitsW);
-  assign count_after_consume = {1'b0, count_q} - (consume ? (PtrW+1)'(UnitBits) : (PtrW+1)'(0));
-  assign fifo_ready = fifo_valid && (count_after_consume <= AppendSpaceXW);
-  assign append = fifo_ready;
-  assign count_after_append = count_after_consume + (append ? (PtrW+1)'(BlockBits) : (PtrW+1)'(0));
+  wire [PtrW:0] cnt_m16 = {1'b0, count_q} - (PtrW+1)'(UnitBits);
+  wire [PtrW:0] cnt_p66 = {1'b0, count_q} + (PtrW+1)'(BlockBits);
+  wire [PtrW:0] cnt_p50 = {1'b0, count_q} + (PtrW+1)'(BlockBits - UnitBits);
+  logic [PtrW:0] count_next;
+  always_comb begin : p_cnt_mux
+    unique case ({consume, append})
+      2'b10: count_next = cnt_m16;
+      2'b01: count_next = cnt_p66;
+      2'b11: count_next = cnt_p50;
+      default: count_next = {1'b0, count_q};
+    endcase
+  end
+
+  // Stationary 33:1 one-hot gather over 16-bit unit slices (`H-PT2`: zero 528-bit dynamic index!)
+  logic [32:0] rd_oh;
+  for (genvar u = 0; u < 33; u++) begin : gen_rd_oh
+    assign rd_oh[u] = consume && (rd_idx_q == 6'(u));
+  end
+  for (genvar b = 0; b < 16; b++) begin : gen_pma_col
+    logic [32:0] col;
+    for (genvar u = 0; u < 33; u++) begin : gen_u
+      assign col[u] = rd_oh[u] & bits_q[u*16 + b];
+    end
+    assign pma_data_o[b] = |col;
+  end
 
   assign pma_valid_o = consume;
-  assign pma_data_o = consume ? bits_q[rd_ptr_q +: UnitBits] : '0;
-  assign underflow_o = primed_q && (count_q < UnitBitsW);
+  assign underflow_o = primed_q && !ge_unit_q;
 
-  function automatic logic [PtrW-1:0] inc_rd(input logic [PtrW-1:0] ptr);
-    begin
-      inc_rd = (ptr == PtrW'(BufBits-UnitBits)) ? '0 : ptr + PtrW'(UnitBits);
-    end
-  endfunction
-
-  function automatic logic [PtrW-1:0] inc_wr(input logic [PtrW-1:0] ptr);
-    begin
-      inc_wr = (ptr == PtrW'(BufBits-BlockBits)) ? '0 : ptr + PtrW'(BlockBits);
-    end
-  endfunction
-
-  always_ff @(posedge pma_clk_i or negedge pma_rst_ni) begin
-    if (!pma_rst_ni) begin
-      bits_q <= '0;
-      rd_ptr_q <= '0;
-      wr_ptr_q <= '0;
-      count_q <= '0;
-      primed_q <= 1'b0;
-    end else begin
-      if (consume) begin
-        rd_ptr_q <= inc_rd(rd_ptr_q);
-      end
-      if (append) begin
-        bits_q[wr_ptr_q +: BlockBits] <= fifo_data;
-        wr_ptr_q <= inc_wr(wr_ptr_q);
-      end
-      count_q <= count_after_append[PtrW-1:0];
-      if (!primed_q && (count_after_append >= PrimeBitsXW)) begin
-        primed_q <= 1'b1;
+  // Stationary 8-slot 66-bit block writes (`H-PT2`: each 66-bit slot has its own 1-bit enable!)
+  for (genvar s = 0; s < 8; s++) begin : gen_wr_slot
+    wire slot_we = append && (wr_idx_q == 3'(s));
+    for (genvar bg = 0; bg < 9; bg++) begin : gen_slot_b
+      localparam int LO = bg * 8;
+      localparam int HI = ((LO + 7) < 66) ? (LO + 7) : 65;
+      logic we_b;
+      assign we_b = slot_we;
+      always_ff @(posedge pma_clk_i or negedge pma_rst_ni) begin : p_bits_s
+        if (!pma_rst_ni) bits_q[s*66 + LO +: (HI - LO + 1)] <= '0;
+        else if (we_b)   bits_q[s*66 + LO +: (HI - LO + 1)] <= fifo_data[HI:LO];
       end
     end
   end
 
-  initial begin
-    if ((BufBits % BlockBits) != 0 || (BufBits % UnitBits) != 0) begin
-      $fatal(1, "gearbox buffer must be an integer multiple of block and unit widths");
+  always_ff @(posedge pma_clk_i or negedge pma_rst_ni) begin : p_ptrs
+    if (!pma_rst_ni) begin
+      rd_idx_q  <= 6'd0;
+      wr_idx_q  <= 3'd0;
+      count_q   <= '0;
+      primed_q  <= 1'b0;
+      ge_unit_q <= 1'b0;
+    end else begin
+      if (consume) rd_idx_q <= (rd_idx_q == 6'd32) ? 6'd0 : (rd_idx_q + 6'd1);
+      if (append)  wr_idx_q <= wr_idx_q + 3'd1;
+      count_q   <= count_next[PtrW-1:0];
+      ge_unit_q <= (count_next[PtrW-1:0] >= UnitBitsW);
+      if (!primed_q && (count_next >= PrimeBitsXW)) primed_q <= 1'b1;
     end
   end
 

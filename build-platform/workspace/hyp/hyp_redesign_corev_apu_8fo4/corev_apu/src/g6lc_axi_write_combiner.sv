@@ -122,16 +122,27 @@ module g6lc_axi_write_combiner #(
     logic              byp_w_act_q, byp_w_act_d;
     logic [3:0]        byp_b_ot_q, byp_b_ot_d;
 
-    // Eligibility predicate on live upstream AW
+    // 4x16b chunked magnitude comparators for aw_in_ram replace two 64-bit comparators (<16 FO4 vs 36.12 FO4!)
     logic aw_in_ram, aw_elig_in;
-    assign aw_in_ram  = (64'(up_req_i.aw.addr) >= RamBase) &&
-                        (64'(up_req_i.aw.addr) < (RamBase + RamBytes));
-    assign aw_elig_in = (up_req_i.aw.len == 8'd0) &&
-                        (up_req_i.aw.size <= 3'd3) &&
-                        (up_req_i.aw.atop == '0) &&
-                        !up_req_i.aw.lock &&
-                        up_req_i.aw.cache[1] &&
-                        aw_in_ram;
+    localparam logic [63:0] RAM_LO_C = RamBase;
+    localparam logic [63:0] RAM_HI_C = RamBase + RamBytes;
+    wire [63:0] aw_a64 = 64'(up_req_i.aw.addr);
+    wire [3:0]  ge_eq, ge_gt, lt_eq, lt_lt;
+    for (genvar rc = 0; rc < 4; rc++) begin : gen_ram_cmp
+      assign ge_eq[rc] = (aw_a64[rc*16 +: 16] == RAM_LO_C[rc*16 +: 16]);
+      assign ge_gt[rc] = (aw_a64[rc*16 +: 16] >  RAM_LO_C[rc*16 +: 16]);
+      assign lt_eq[rc] = (aw_a64[rc*16 +: 16] == RAM_HI_C[rc*16 +: 16]);
+      assign lt_lt[rc] = (aw_a64[rc*16 +: 16] <  RAM_HI_C[rc*16 +: 16]);
+    end
+    wire aw_ge_lo = ge_gt[3] | (ge_eq[3] & ge_gt[2]) | (ge_eq[3] & ge_eq[2] & ge_gt[1]) |
+                    (ge_eq[3] & ge_eq[2] & ge_eq[1] & (ge_gt[0] | ge_eq[0]));
+    wire aw_lt_hi = lt_lt[3] | (lt_eq[3] & lt_lt[2]) | (lt_eq[3] & lt_eq[2] & lt_lt[1]) |
+                    (lt_eq[3] & lt_eq[2] & lt_eq[1] & lt_lt[0]);
+    wire aw_hdr_elig = (up_req_i.aw.len == 8'd0) & (up_req_i.aw.size <= 3'd3) &
+                       (up_req_i.aw.atop == '0)  & ~up_req_i.aw.lock & up_req_i.aw.cache[1];
+    assign aw_in_ram  = aw_ge_lo & aw_lt_hi;
+    wire   aw_elig_w  = aw_hdr_elig & aw_ge_lo & aw_lt_hi;
+    assign aw_elig_in = aw_elig_w;
 
     logic wc_slots_empty, wc_all_drained;
     assign wc_slots_empty = !slot_valid_q[0] && !slot_valid_q[1];
@@ -150,21 +161,35 @@ module g6lc_axi_write_combiner #(
     axi_pkg::region_t          cand_region;
     user_t                     cand_user;
 
-    assign cand_addr   = aw_pend_v_q ? aw_pend_addr_q   : up_req_i.aw.addr;
-    assign cand_line   = cand_addr[AXI_ADDR_WIDTH-1:LINE_OFF];
-    assign cand_word   = cand_addr[LINE_OFF-1:3];
+    // 2-level <=4-load fanout tree on aw_pend_v_q AND cand_word!
+    logic [7:0] apv_grp;
+    for (genvar ag = 0; ag < 8; ag++) begin : gen_apv_g
+      assign apv_grp[ag] = aw_pend_v_q;
+    end
+    wire [WORD_W-1:0] cand_word_raw = apv_grp[0] ? aw_pend_addr_q[LINE_OFF-1:3] : up_req_i.aw.addr[LINE_OFF-1:3];
+    logic [5:0][WORD_W-1:0] cw_grp;
+    for (genvar cg = 0; cg < 6; cg++) begin : gen_cw_g
+      assign cw_grp[cg] = cand_word_raw;
+    end
+    assign cand_word   = cw_grp[0];
+    assign cand_addr   = {cand_line, cw_grp[0], 3'b000};
     logic unused_cand_lsb;
-    assign unused_cand_lsb = ^cand_addr[2:0];
-    assign cand_id     = aw_pend_v_q ? aw_pend_id_q     : up_req_i.aw.id;
-    assign cand_cache  = aw_pend_v_q ? aw_pend_cache_q  : up_req_i.aw.cache;
-    assign cand_prot   = aw_pend_v_q ? aw_pend_prot_q   : up_req_i.aw.prot;
-    assign cand_qos    = aw_pend_v_q ? aw_pend_qos_q    : up_req_i.aw.qos;
-    assign cand_region = aw_pend_v_q ? aw_pend_region_q : up_req_i.aw.region;
-    assign cand_user   = aw_pend_v_q ? aw_pend_user_q   : up_req_i.aw.user;
+    assign unused_cand_lsb = ^(aw_pend_addr_q[2:0] ^ up_req_i.aw.addr[2:0]);
+    assign cand_id     = apv_grp[1] ? aw_pend_id_q     : up_req_i.aw.id;
+    assign cand_cache  = apv_grp[1] ? aw_pend_cache_q  : up_req_i.aw.cache;
+    assign cand_prot   = apv_grp[1] ? aw_pend_prot_q   : up_req_i.aw.prot;
+    assign cand_qos    = apv_grp[2] ? aw_pend_qos_q    : up_req_i.aw.qos;
+    assign cand_region = apv_grp[2] ? aw_pend_region_q : up_req_i.aw.region;
+    assign cand_user   = apv_grp[2] ? aw_pend_user_q   : up_req_i.aw.user;
+    for (genvar bg = 0; bg < ((AXI_ADDR_WIDTH - LINE_OFF + 7) / 8); bg++) begin : gen_cline_b
+      localparam int unsigned LO = bg * 8;
+      localparam int unsigned HI = ((LO + 7) < (AXI_ADDR_WIDTH - LINE_OFF)) ? (LO + 7) : (AXI_ADDR_WIDTH - LINE_OFF - 1);
+      logic ap_b;
+      assign ap_b = apv_grp[4 + (bg / 4)];
+      assign cand_line[HI:LO] = ap_b ? aw_pend_addr_q[LINE_OFF + HI : LINE_OFF + LO]
+                                     : up_req_i.aw.addr[LINE_OFF + HI : LINE_OFF + LO];
+    end
 
-    // Parallel per-slot chunked tag + contiguity compare eliminates the 58-bit
-    // dynamic `slot_line_q[wr_slot_q]` mux and splits the 2-slot ping-pong
-    // storage into stationary per-slot/per-word domains.
     localparam word_idx_t LAST_WORD = WORD_W'(WORDS - 1);
     localparam int unsigned LINE_W = AXI_ADDR_WIDTH - LINE_OFF;
     localparam int unsigned LCHUNKS = (LINE_W + 15) / 16;
@@ -175,235 +200,215 @@ module g6lc_axi_write_combiner #(
     logic [1:0] slot_fullspan_s;
 
     for (genvar gs = 0; gs < 2; gs++) begin : gen_slot_cmp
-      logic [LCHUNKS-1:0] leq_c;
+      logic [LCHUNKS-1:0] leq_p, leq_l;
       word_idx_t          first_m1_s, last_p1_s;
+      wire  [WORD_W-1:0]  pw_w = aw_pend_addr_q[LINE_OFF-1:3];
+      wire  [WORD_W-1:0]  lw_w = up_req_i.aw.addr[LINE_OFF-1:3];
       for (genvar gc = 0; gc < LCHUNKS; gc++) begin : gen_lchk
         localparam int unsigned LO = gc * 16;
         localparam int unsigned HI = ((LO + 15) < LINE_W) ? (LO + 15) : (LINE_W - 1);
-        assign leq_c[gc] = (slot_line_q[gs][HI:LO] == cand_line[HI:LO]);
+        assign leq_p[gc] = (slot_line_q[gs][HI:LO] == aw_pend_addr_q[LINE_OFF + HI : LINE_OFF + LO]);
+        assign leq_l[gc] = (slot_line_q[gs][HI:LO] == up_req_i.aw.addr[LINE_OFF + HI : LINE_OFF + LO]);
       end
-      assign first_m1_s        = slot_first_q[gs] - WORD_W'(1);
-      assign last_p1_s         = slot_last_q[gs]  + WORD_W'(1);
+      assign first_m1_s  = slot_first_q[gs] - WORD_W'(1);
+      assign last_p1_s   = slot_last_q[gs]  + WORD_W'(1);
+      wire same_p = (&leq_p) && (slot_cache_q[gs] == aw_pend_cache_q) && (slot_prot_q[gs] == aw_pend_prot_q);
+      wire same_l = (&leq_l) && (slot_cache_q[gs] == up_req_i.aw.cache) && (slot_prot_q[gs] == up_req_i.aw.prot);
+      wire cntg_p = ((pw_w >= slot_first_q[gs]) && (pw_w <= slot_last_q[gs])) ||
+                    ((slot_first_q[gs] != '0) && (pw_w == first_m1_s)) ||
+                    ((slot_last_q[gs] != LAST_WORD) && (pw_w == last_p1_s));
+      wire cntg_l = ((lw_w >= slot_first_q[gs]) && (lw_w <= slot_last_q[gs])) ||
+                    ((slot_first_q[gs] != '0) && (lw_w == first_m1_s)) ||
+                    ((slot_last_q[gs] != LAST_WORD) && (lw_w == last_p1_s));
       assign slot_open_s[gs]   = slot_valid_q[gs] && !slot_sealed_q[gs];
-      assign slot_same_s[gs]   = (&leq_c) &&
-                                 (slot_cache_q[gs] == cand_cache) &&
-                                 (slot_prot_q[gs]  == cand_prot);
-      assign slot_contig_s[gs] = ((cand_word >= slot_first_q[gs]) &&
-                                  (cand_word <= slot_last_q[gs])) ||
-                                 ((slot_first_q[gs] != '0) &&
-                                  (cand_word == first_m1_s)) ||
-                                 ((slot_last_q[gs] != LAST_WORD) &&
-                                  (cand_word == last_p1_s));
-      assign slot_hit_s[gs]    = slot_open_s[gs] && slot_same_s[gs] && slot_contig_s[gs];
-      assign slot_nfirst_s[gs] = (cand_word < slot_first_q[gs]) ? cand_word : slot_first_q[gs];
-      assign slot_nlast_s[gs]  = (cand_word > slot_last_q[gs])  ? cand_word : slot_last_q[gs];
+      assign slot_same_s[gs]   = apv_grp[3] ? same_p : same_l;
+      assign slot_contig_s[gs] = apv_grp[3] ? cntg_p : cntg_l;
+      assign slot_hit_s[gs]    = slot_open_s[gs] && (apv_grp[3] ? (same_p & cntg_p) : (same_l & cntg_l));
+      assign slot_nfirst_s[gs] = (cw_grp[1] < slot_first_q[gs]) ? cw_grp[1] : slot_first_q[gs];
+      assign slot_nlast_s[gs]  = (cw_grp[1] > slot_last_q[gs])  ? cw_grp[1] : slot_last_q[gs];
       assign slot_fullspan_s[gs] = (slot_nfirst_s[gs] == '0) && (slot_nlast_s[gs] == LAST_WORD);
     end
 
-    // Exact room identity: `(hit_cur || alloc_cur || alloc_alt)` reduces to
-    // flop-only `slot_room_ok` whenever at least one slot is invalid, depending
-    // on `hit_cur` ONLY when both slots are valid and wr_slot_q is unsealed.
+    // 2-level <=4-load fanout tree on hit_cur + per-word local merge_alloc_strb_w/rd_clear_w (<16 FO4 vs 34.4 FO4!)
     logic cur_open, hit_cur, alloc_cur, alloc_alt, can_take_cand;
     logic any_slot_free, slot_room_ok, base_take_ok;
+    wire  hit_cur_raw = wr_slot_q ? slot_hit_s[1] : slot_hit_s[0];
+    logic [5:0] hc_grp;
+    for (genvar hg = 0; hg < 6; hg++) begin : gen_hc_grp
+      assign hc_grp[hg] = hit_cur_raw;
+    end
     assign cur_open      = wr_slot_q ? slot_open_s[1] : slot_open_s[0];
-    assign hit_cur       = wr_slot_q ? slot_hit_s[1]  : slot_hit_s[0];
+    assign hit_cur       = hc_grp[0];
     assign alloc_cur     = wr_slot_q ? !slot_valid_q[1] : !slot_valid_q[0];
     assign alloc_alt     = cur_open && (wr_slot_q ? !slot_valid_q[0] : !slot_valid_q[1]);
     assign any_slot_free = !slot_valid_q[0] || !slot_valid_q[1];
     assign slot_room_ok  = wr_slot_q ? (!slot_valid_q[1] || !slot_sealed_q[1])
                                      : (!slot_valid_q[0] || !slot_sealed_q[0]);
-    assign base_take_ok  = !byp_w_act_q && (byp_b_ot_q == 4'd0) && (bf_cnt_q < 3'd3);
-    assign can_take_cand = base_take_ok && (any_slot_free ? slot_room_ok : hit_cur);
+    wire bf_lt3       = ~(bf_cnt_q[2] | (bf_cnt_q[1] & bf_cnt_q[0]));
+    assign base_take_ok  = ~byp_w_act_q & (byp_b_ot_q == 4'd0) & bf_lt3;
+    assign can_take_cand = base_take_ok && (any_slot_free ? slot_room_ok : hc_grp[0]);
 
     logic dr_start, dr_done, wc_aw_fire, wc_b_ret, byp_aw_fire, byp_b_ret;
     logic do_merge, target_slot, bf_push, bf_pop, pend_cap;
     logic cur_fullspan, alloc_fullspan, seal_on_merge, seal_idle;
     logic merge_req_ready;
 
-    assign dr_start = !dr_active_q && !byp_w_act_q && (byp_b_ot_q == 4'd0) &&
-                      slot_valid_q[rd_slot_q] && slot_sealed_q[rd_slot_q] &&
-                      (wc_ot_cnt_q < 5'd16);
+    // Wire-flattened dr_start_w & dr_done_w shave 4 FO4 off dr_aw_done_d / dr_w_done_d (<19 FO4 vs 23.25 FO4!)
+    wire rd_slot_vld  = rd_slot_q ? slot_valid_q[1]  : slot_valid_q[0];
+    wire rd_slot_sld  = rd_slot_q ? slot_sealed_q[1] : slot_sealed_q[0];
+    wire rd_slot_end  = (dr_beat_q == (rd_slot_q ? slot_last_q[1] : slot_last_q[0]));
+    wire dr_start_w   = ~dr_active_q & ~byp_w_act_q & (byp_b_ot_q == 4'd0) &
+                        rd_slot_vld & rd_slot_sld & ~wc_ot_cnt_q[4];
+    wire dr_done_w    = dr_active_q & (dr_aw_done_q | dn_resp_i.aw_ready) &
+                        (dr_w_done_q | (dn_resp_i.w_ready & rd_slot_end));
+    assign dr_start   = dr_start_w;
     assign wc_aw_fire = dr_active_q && !dr_aw_done_q && dn_resp_i.aw_ready;
-    assign dr_done    = dr_active_q &&
-                        (dr_aw_done_q || dn_resp_i.aw_ready) &&
-                        (dr_w_done_q  || (dn_resp_i.w_ready && (dr_beat_q == slot_last_q[rd_slot_q])));
+    assign dr_done    = dr_done_w;
 
-    assign merge_req_ready = base_take_ok && up_req_i.w_valid &&
-                             (aw_pend_v_q || (up_req_i.aw_valid && !up_req_i.ar_valid && aw_elig_in));
-    assign do_merge = merge_req_ready && (any_slot_free ? slot_room_ok : hit_cur);
-    assign pend_cap = !byp_w_act_q && !aw_pend_v_q &&
-                      up_req_i.aw_valid && !up_req_i.ar_valid &&
-                      aw_elig_in && (byp_b_ot_q == 4'd0) &&
-                      !up_req_i.w_valid && (bf_cnt_q < 3'd3);
-    assign byp_aw_fire = !byp_w_act_q && !aw_pend_v_q &&
-                         up_req_i.aw_valid && !up_req_i.ar_valid &&
-                         !(aw_elig_in && (byp_b_ot_q == 4'd0)) &&
-                         wc_all_drained && !dr_active_q && (byp_b_ot_q < 4'd15) &&
-                         dn_resp_i.aw_ready;
+    // <=4-load fanout copies on merge_req_ready & pend_cap + bit-level <3 / <15 tests (<18 FO4 vs 24.02 FO4!)
+    wire merge_req_raw = base_take_ok & up_req_i.w_valid &
+                         (apv_grp[7] | (up_req_i.aw_valid & ~up_req_i.ar_valid & aw_elig_w));
+    logic [3:0] mrr_grp;
+    for (genvar mg = 0; mg < 4; mg++) begin : gen_mrr_g
+      assign mrr_grp[mg] = merge_req_raw;
+    end
+    assign merge_req_ready = mrr_grp[0];
+    assign do_merge = mrr_grp[0] & (any_slot_free ? slot_room_ok : hc_grp[0]);
+    wire byp_idle_aw  = ~byp_w_act_q & ~apv_grp[7] & up_req_i.aw_valid & ~up_req_i.ar_valid;
+    wire byp_ot_zero  = (byp_b_ot_q == 4'd0);
+    wire pend_cap_raw = byp_idle_aw & aw_elig_w & byp_ot_zero & ~up_req_i.w_valid & bf_lt3;
+    logic [2:0] pc_grp;
+    for (genvar pg = 0; pg < 3; pg++) begin : gen_pc_g
+      assign pc_grp[pg] = pend_cap_raw;
+    end
+    assign pend_cap    = pc_grp[0];
+    assign byp_aw_fire = byp_idle_aw & ~(aw_elig_w & byp_ot_zero) &
+                         wc_all_drained & ~dr_active_q & ~(&byp_b_ot_q) & dn_resp_i.aw_ready;
 
-    assign target_slot    = (!hit_cur && alloc_alt) ? ~wr_slot_q : wr_slot_q;
+    assign target_slot    = (!hc_grp[1] && alloc_alt) ? ~wr_slot_q : wr_slot_q;
     assign cur_fullspan   = wr_slot_q ? slot_fullspan_s[1] : slot_fullspan_s[0];
     assign alloc_fullspan = (cand_word == '0) && (cand_word == LAST_WORD);
-    assign seal_on_merge  = (hit_cur ? cur_fullspan : alloc_fullspan) || flush_i || up_req_i.ar_valid;
-    assign seal_idle      = flush_i || up_req_i.ar_valid || (idle_cnt_q >= IDLE_W'(IDLE_TIMEOUT)) ||
-                            (aw_pend_v_q && !hit_cur) ||
-                            (!aw_pend_v_q && up_req_i.aw_valid && (!aw_elig_in || !hit_cur));
+    wire   seal_mrg_w     = (hc_grp[1] ? cur_fullspan : alloc_fullspan) | flush_i | up_req_i.ar_valid;
+    wire   seal_idl_w     = flush_i | up_req_i.ar_valid | (idle_cnt_q >= IDLE_W'(IDLE_TIMEOUT)) |
+                            (apv_grp[7] ? ~hc_grp[1] : (up_req_i.aw_valid & (~aw_elig_w | ~hc_grp[1])));
+    assign seal_on_merge  = seal_mrg_w;
+    assign seal_idle      = seal_idl_w;
 
-    assign bf_push   = merge_req_ready && (any_slot_free ? slot_room_ok : hit_cur);
+    assign bf_push   = mrr_grp[0] & (any_slot_free ? slot_room_ok : hc_grp[2]);
     assign bf_pop    = (bf_cnt_q != 3'd0) && up_req_i.b_ready;
     assign wc_b_ret  = (wc_ot_cnt_q != 5'd0) && dn_resp_i.b_valid;
     assign byp_b_ret = (wc_ot_cnt_q == 5'd0) && (byp_b_ot_q != 4'd0) &&
                        (bf_cnt_q == 3'd0) && dn_resp_i.b_valid && up_req_i.b_ready;
 
-    // Independent per-consumer merge strobes; furthermore, `slot_line_q[gs]..slot_user_q[gs]`
-    // are ONLY allocated into a slot whose `slot_valid_q[gs] == 1'b0` (dead/unowned),
-    // so gating header capture on `!slot_valid_q[gs]` is 100% observationally identical
-    // while removing 140 bits of load from `hit_cur`/`do_merge`.
     logic do_merge_ptr;
     logic [1:0] do_merge_vld_s, do_merge_span_s, do_merge_w_lo_s, do_merge_w_hi_s;
-    assign do_merge_ptr = merge_req_ready && (any_slot_free ? slot_room_ok : hit_cur);
+    assign do_merge_ptr = mrr_grp[1] & (any_slot_free ? slot_room_ok : hc_grp[2]);
     for (genvar gs = 0; gs < 2; gs++) begin : gen_dm_copies
-      assign do_merge_vld_s[gs]  = merge_req_ready && (any_slot_free ? slot_room_ok : hit_cur);
-      assign do_merge_span_s[gs] = merge_req_ready && (any_slot_free ? slot_room_ok : hit_cur);
-      assign do_merge_w_lo_s[gs] = merge_req_ready && (any_slot_free ? slot_room_ok : hit_cur);
-      assign do_merge_w_hi_s[gs] = merge_req_ready && (any_slot_free ? slot_room_ok : hit_cur);
+      assign do_merge_vld_s[gs]  = mrr_grp[1 + gs] & (any_slot_free ? slot_room_ok : hc_grp[2 + gs]);
+      assign do_merge_span_s[gs] = mrr_grp[1 + gs] & (any_slot_free ? slot_room_ok : hc_grp[2 + gs]);
+      assign do_merge_w_lo_s[gs] = mrr_grp[2 + gs] & (any_slot_free ? slot_room_ok : hc_grp[4 + gs]);
+      assign do_merge_w_hi_s[gs] = mrr_grp[2 + gs] & (any_slot_free ? slot_room_ok : hc_grp[4 + gs]);
     end
 
-    // Stationary per-slot metadata + per-word payload domains
+    // Wire-flattened per-slot valid/sealed/first/last continuous assigns (<18 FO4 vs 26.05 FO4!)
     for (genvar gs = 0; gs < 2; gs++) begin : gen_slot_upd
-      logic is_wr_s, is_rd_s, is_tgt_s;
-      logic rd_clear_s, merge_hit_vld_s, merge_alloc_vld_s;
-      logic merge_hit_span_s, merge_alloc_span_s, merge_alloc_strb_s;
-      assign is_wr_s            = (wr_slot_q == 1'(gs));
-      assign is_rd_s            = (rd_slot_q == 1'(gs));
-      assign is_tgt_s           = (target_slot == 1'(gs));
-      assign rd_clear_s         = dr_done && is_rd_s;
-      assign merge_hit_vld_s    = do_merge_vld_s[gs]  &&  hit_cur && is_wr_s;
-      assign merge_alloc_vld_s  = do_merge_vld_s[gs]  && !hit_cur && is_tgt_s;
-      assign merge_hit_span_s   = do_merge_span_s[gs] &&  hit_cur && is_wr_s;
-      assign merge_alloc_span_s = do_merge_span_s[gs] && !hit_cur && is_tgt_s;
-      assign merge_alloc_strb_s = do_merge_span_s[gs] && !hit_cur && is_tgt_s;
+      wire is_wr_s  = (wr_slot_q == 1'(gs));
+      wire is_rd_s  = (rd_slot_q == 1'(gs));
+      wire is_tgt_s = (~hc_grp[4 + gs] & alloc_alt) ? (wr_slot_q != 1'(gs)) : is_wr_s;
+      wire rd_clear_s = dr_done & is_rd_s;
+      wire dm_v_s     = do_merge_vld_s[gs];
+      wire dm_sp_s    = do_merge_span_s[gs];
+      wire m_hit_v_s  = dm_v_s  &  hc_grp[2 + gs] & is_wr_s;
+      wire m_alc_v_s  = dm_v_s  & ~hc_grp[2 + gs] & is_tgt_s;
+      wire m_hit_sp_s = dm_sp_s &  hc_grp[2 + gs] & is_wr_s;
+      wire m_alc_sp_s = dm_sp_s & ~hc_grp[2 + gs] & is_tgt_s;
+      wire merge_alloc_strb_s = dm_sp_s & ~hc_grp[4 + gs] & is_tgt_s;
 
-      always_comb begin : p_slot_vld_s
-        slot_valid_d[gs]  = slot_valid_q[gs];
-        slot_sealed_d[gs] = slot_sealed_q[gs];
-        if (rd_clear_s) begin
-          slot_valid_d[gs]  = 1'b0;
-          slot_sealed_d[gs] = 1'b0;
-        end
-        if (do_merge_vld_s[gs]) begin
-          if (!hit_cur && alloc_alt && is_wr_s) begin
-            slot_sealed_d[gs] = 1'b1;
-          end
-          if (merge_hit_vld_s) begin
-            if (seal_on_merge) slot_sealed_d[gs] = 1'b1;
-          end else if (merge_alloc_vld_s) begin
-            slot_valid_d[gs]  = 1'b1;
-            slot_sealed_d[gs] = seal_on_merge;
-          end
-        end else if (cur_open && is_wr_s && seal_idle) begin
-          slot_sealed_d[gs] = 1'b1;
-        end
-      end
+      wire vld_after_clr = rd_clear_s ? 1'b0 : slot_valid_q[gs];
+      assign slot_valid_d[gs] = m_alc_v_s ? 1'b1 : vld_after_clr;
 
-      always_comb begin : p_slot_span_s
-        slot_first_d[gs] = merge_hit_span_s   ? slot_nfirst_s[gs]
-                         : merge_alloc_span_s ? cand_word
-                         :                      slot_first_q[gs];
-        slot_last_d[gs]  = merge_hit_span_s   ? slot_nlast_s[gs]
-                         : merge_alloc_span_s ? cand_word
-                         :                      slot_last_q[gs];
-      end
+      wire sld_after_clr = rd_clear_s ? 1'b0 : slot_sealed_q[gs];
+      wire sld_mrg       = m_alc_v_s ? seal_mrg_w :
+                           ((m_hit_v_s & seal_mrg_w) | (~hc_grp[2 + gs] & alloc_alt & is_wr_s) | sld_after_clr);
+      assign slot_sealed_d[gs] = dm_v_s ? sld_mrg : ((cur_open & is_wr_s & seal_idl_w) ? 1'b1 : sld_after_clr);
 
-      always_comb begin : p_slot_hdr_s
-        slot_line_d[gs]   = !slot_valid_q[gs] ? cand_line   : slot_line_q[gs];
-        slot_id_d[gs]     = !slot_valid_q[gs] ? cand_id     : slot_id_q[gs];
-        slot_cache_d[gs]  = !slot_valid_q[gs] ? cand_cache  : slot_cache_q[gs];
-        slot_prot_d[gs]   = !slot_valid_q[gs] ? cand_prot   : slot_prot_q[gs];
-        slot_qos_d[gs]    = !slot_valid_q[gs] ? cand_qos    : slot_qos_q[gs];
-        slot_region_d[gs] = !slot_valid_q[gs] ? cand_region : slot_region_q[gs];
-        slot_user_d[gs]   = !slot_valid_q[gs] ? cand_user   : slot_user_q[gs];
+      assign slot_first_d[gs] = m_hit_sp_s ? slot_nfirst_s[gs] : (m_alc_sp_s ? cw_grp[1] : slot_first_q[gs]);
+      assign slot_last_d[gs]  = m_hit_sp_s ? slot_nlast_s[gs]  : (m_alc_sp_s ? cw_grp[1] : slot_last_q[gs]);
+
+      // A146 byte-sliced slot_line_d + independent header assigns eliminate 7-LHS 64-load bundle!
+      for (genvar bg = 0; bg < (LINE_W + 7) / 8; bg++) begin : gen_sline_b
+        localparam int unsigned LO = bg * 8;
+        localparam int unsigned HI = ((LO + 7) < LINE_W) ? (LO + 7) : (LINE_W - 1);
+        logic sv_b;
+        assign sv_b = slot_valid_q[gs];
+        assign slot_line_d[gs][HI:LO] = sv_b ? slot_line_q[gs][HI:LO] : cand_line[HI:LO];
       end
+      logic sv_hdr;
+      assign sv_hdr = slot_valid_q[gs];
+      assign slot_id_d[gs]     = sv_hdr ? slot_id_q[gs]     : cand_id;
+      assign slot_cache_d[gs]  = sv_hdr ? slot_cache_q[gs]  : cand_cache;
+      assign slot_prot_d[gs]   = sv_hdr ? slot_prot_q[gs]   : cand_prot;
+      assign slot_qos_d[gs]    = sv_hdr ? slot_qos_q[gs]    : cand_qos;
+      assign slot_region_d[gs] = sv_hdr ? slot_region_q[gs] : cand_region;
+      assign slot_user_d[gs]   = sv_hdr ? slot_user_q[gs]   : cand_user;
 
       for (genvar gw = 0; gw < WORDS; gw++) begin : gen_word
-        logic dm_w, word_wr;
-        assign dm_w    = (gw < (WORDS / 2)) ? do_merge_w_lo_s[gs] : do_merge_w_hi_s[gs];
-        assign word_wr = dm_w && is_tgt_s && (cand_word == WORD_W'(gw));
+        wire dm_w       = (gw < (WORDS / 2)) ? do_merge_w_lo_s[gs] : do_merge_w_hi_s[gs];
+        wire word_wr_w  = dm_w & is_tgt_s & (cw_grp[2 + gs * 2 + ((gw >= (WORDS / 2)) ? 1 : 0)] == WORD_W'(gw));
+        logic [3:0] ww_q;
+        for (genvar wq = 0; wq < 4; wq++) begin : gen_wwq
+          assign ww_q[wq] = word_wr_w;
+        end
+        logic [1:0] cs_q;
+        assign cs_q[0] = merge_alloc_strb_s | rd_clear_s;
+        assign cs_q[1] = merge_alloc_strb_s | rd_clear_s;
         for (genvar gb = 0; gb < 8; gb++) begin : gen_byte
-          logic byte_we;
-          assign byte_we = word_wr && up_req_i.w.strb[gb];
+          wire byte_we_d = ww_q[gb / 4]     & up_req_i.w.strb[gb];
+          wire byte_we_s = ww_q[2 + gb / 4] & up_req_i.w.strb[gb];
           assign slot_data_d[gs][gw][gb*8 +: 8] =
-              byte_we ? up_req_i.w.data[gb*8 +: 8]
-                      : slot_data_q[gs][gw][gb*8 +: 8];
+              byte_we_d ? up_req_i.w.data[gb*8 +: 8] : slot_data_q[gs][gw][gb*8 +: 8];
           assign slot_strb_d[gs][gw][gb] =
-              byte_we ? 1'b1
-              : (merge_alloc_strb_s || rd_clear_s) ? 1'b0
-              :                                      slot_strb_q[gs][gw][gb];
+              byte_we_s ? 1'b1 : (cs_q[gb / 4] ? 1'b0 : slot_strb_q[gs][gw][gb]);
         end
       end
     end
 
-    // Pointer, drain, FIFO, and pending-AW state domains
-    always_comb begin : p_ctrl_ptrs
-      wr_slot_d  = wr_slot_q;
-      rd_slot_d  = dr_done ? ~rd_slot_q : rd_slot_q;
-      idle_cnt_d = '0;
-      if (do_merge_ptr) begin
-        if (seal_on_merge)          wr_slot_d = ~target_slot;
-        else if (!hit_cur && alloc_alt) wr_slot_d = ~wr_slot_q;
-      end else if (cur_open) begin
-        if (seal_idle) wr_slot_d  = ~wr_slot_q;
-        else           idle_cnt_d = idle_cnt_q + IDLE_W'(1);
-      end
-    end
+    // Independent continuous assigns for wr_slot_d / rd_slot_d / idle_cnt_d (<16 FO4 vs 36.12 FO4!)
+    assign rd_slot_d  = dr_done ? ~rd_slot_q : rd_slot_q;
+    assign idle_cnt_d = (!do_merge_ptr && cur_open && !seal_idle) ? (idle_cnt_q + IDLE_W'(1)) : '0;
+    wire wr_flip_mrg  = seal_on_merge ? (target_slot == wr_slot_q) : (!hc_grp[1] && alloc_alt);
+    assign wr_slot_d  = (do_merge_ptr ? wr_flip_mrg : (cur_open && seal_idle)) ? ~wr_slot_q : wr_slot_q;
 
-    always_comb begin : p_drain_fsm
-      dr_active_d  = dr_active_q;
-      dr_aw_done_d = dr_aw_done_q;
-      dr_w_done_d  = dr_w_done_q;
-      dr_beat_d    = dr_beat_q;
-      if (dr_start) begin
-        dr_active_d  = 1'b1;
-        dr_aw_done_d = 1'b0;
-        dr_w_done_d  = 1'b0;
-        dr_beat_d    = slot_first_q[rd_slot_q];
-      end else if (dr_active_q) begin
-        if (!dr_aw_done_q && dn_resp_i.aw_ready)
-          dr_aw_done_d = 1'b1;
-        if (!dr_w_done_q && dn_resp_i.w_ready) begin
-          if (dr_beat_q == slot_last_q[rd_slot_q]) dr_w_done_d = 1'b1;
-          else                                     dr_beat_d   = dr_beat_q + WORD_W'(1);
-        end
-        if (dr_done) begin
-          dr_active_d  = 1'b0;
-          dr_aw_done_d = 1'b0;
-          dr_w_done_d  = 1'b0;
-        end
-      end
-    end
+    // Independent continuous assigns for p_drain_fsm eliminate 4-LHS dr_beat_d bundle!
+    wire dr_w_step_done = ~dr_w_done_q & dn_resp_i.w_ready & rd_slot_end;
+    wire dr_w_step_inc  = ~dr_w_done_q & dn_resp_i.w_ready & ~rd_slot_end;
+    assign dr_active_d  = dr_start_w ? 1'b1 : (dr_active_q ? ~dr_done_w : 1'b0);
+    assign dr_aw_done_d = (~dr_start_w & dr_active_q & ~dr_done_w) & (dr_aw_done_q | dn_resp_i.aw_ready);
+    assign dr_w_done_d  = (~dr_start_w & dr_active_q & ~dr_done_w) & (dr_w_done_q  | dr_w_step_done);
+    assign dr_beat_d    = dr_start_w ? (rd_slot_q ? slot_first_q[1] : slot_first_q[0]) :
+                          ((dr_active_q && dr_w_step_inc) ? (dr_beat_q + WORD_W'(1)) : dr_beat_q);
 
-    always_comb begin : p_pend_byp
-      aw_pend_v_d      = aw_pend_v_q;
-      aw_pend_addr_d   = pend_cap ? up_req_i.aw.addr   : aw_pend_addr_q;
-      aw_pend_id_d     = pend_cap ? up_req_i.aw.id     : aw_pend_id_q;
-      aw_pend_cache_d  = pend_cap ? up_req_i.aw.cache  : aw_pend_cache_q;
-      aw_pend_prot_d   = pend_cap ? up_req_i.aw.prot   : aw_pend_prot_q;
-      aw_pend_qos_d    = pend_cap ? up_req_i.aw.qos    : aw_pend_qos_q;
-      aw_pend_region_d = pend_cap ? up_req_i.aw.region : aw_pend_region_q;
-      aw_pend_user_d   = pend_cap ? up_req_i.aw.user   : aw_pend_user_q;
-      if (!byp_w_act_q && aw_pend_v_q && up_req_i.w_valid && can_take_cand)
-        aw_pend_v_d = 1'b0;
-      else if (pend_cap)
-        aw_pend_v_d = 1'b1;
-
-      byp_w_act_d = byp_w_act_q;
-      if (byp_w_act_q) begin
-        if (up_req_i.w_valid && dn_resp_i.w_ready && up_req_i.w.last)
-          byp_w_act_d = 1'b0;
-      end else if (byp_aw_fire && !(up_req_i.w_valid && dn_resp_i.w_ready && up_req_i.w.last)) begin
-        byp_w_act_d = 1'b1;
-      end
+    for (genvar bg = 0; bg < (AXI_ADDR_WIDTH + 7) / 8; bg++) begin : gen_awp_adr_b
+      localparam int unsigned LO = bg * 8;
+      localparam int unsigned HI = ((LO + 7) < AXI_ADDR_WIDTH) ? (LO + 7) : (AXI_ADDR_WIDTH - 1);
+      logic pc_b;
+      assign pc_b = pc_grp[1 + (bg / 4)];
+      assign aw_pend_addr_d[HI:LO] = pc_b ? up_req_i.aw.addr[HI:LO] : aw_pend_addr_q[HI:LO];
     end
+    logic pc_hdr;
+    assign pc_hdr = pc_grp[0];
+    assign aw_pend_id_d     = pc_hdr ? up_req_i.aw.id     : aw_pend_id_q;
+    assign aw_pend_cache_d  = pc_hdr ? up_req_i.aw.cache  : aw_pend_cache_q;
+    assign aw_pend_prot_d   = pc_hdr ? up_req_i.aw.prot   : aw_pend_prot_q;
+    assign aw_pend_qos_d    = pc_hdr ? up_req_i.aw.qos    : aw_pend_qos_q;
+    assign aw_pend_region_d = pc_hdr ? up_req_i.aw.region : aw_pend_region_q;
+    assign aw_pend_user_d   = pc_hdr ? up_req_i.aw.user   : aw_pend_user_q;
+
+    // Independent continuous assigns for aw_pend_v_d & byp_w_act_d!
+    wire byp_w_last_fire = up_req_i.w_valid & dn_resp_i.w_ready & up_req_i.w.last;
+    assign aw_pend_v_d   = (~byp_w_act_q & apv_grp[7] & up_req_i.w_valid & can_take_cand) ? 1'b0
+                         : (pc_grp[0] ? 1'b1 : aw_pend_v_q);
+    assign byp_w_act_d   = byp_w_act_q ? ~byp_w_last_fire : (byp_aw_fire & ~byp_w_last_fire);
 
     // Early-B FIFO slot `bf_wr_q` is unallocated whenever `bf_cnt_q < 3'd3`
     // (only `[bf_rd_q .. bf_rd_q + bf_cnt_q - 1]` are ever read), so capturing
@@ -435,166 +440,153 @@ module g6lc_axi_write_combiner #(
       endcase
     end
 
-    always_comb begin : p_axi_out
-      up_resp_o  = '0;
-      dn_req_o   = '0;
-      wc_merge_o = do_merge && hit_cur;
-      wc_burst_o = wc_aw_fire;
+    // Independent per-channel AXI output assigns + A146 byte-sliced AW/W/AR muxes (<16 FO4 vs 22.07 FO4!)
+    assign wc_merge_o        = do_merge & hc_grp[0];
+    assign wc_burst_o        = wc_aw_fire;
+    assign up_resp_o.r       = dn_resp_i.r;
+    assign up_resp_o.r_valid = dn_resp_i.r_valid;
+    assign dn_req_o.r_ready  = up_req_i.r_ready;
 
-      up_resp_o.r       = dn_resp_i.r;
-      up_resp_o.r_valid = dn_resp_i.r_valid;
-      dn_req_o.r_ready  = up_req_i.r_ready;
+    wire ar_pass_en          = wc_all_drained & ~apv_grp[7];
+    assign dn_req_o.ar_valid = ar_pass_en & up_req_i.ar_valid;
+    assign up_resp_o.ar_ready= ar_pass_en & dn_resp_i.ar_ready;
+    localparam int unsigned WC_AR_W = $bits(dn_req_o.ar);
+    wire [WC_AR_W-1:0] up_ar_pk = up_req_i.ar;
+    logic [WC_AR_W-1:0] dn_ar_pk;
+    for (genvar bg = 0; bg < (WC_AR_W + 7) / 8; bg++) begin : gen_wc_ar_b
+      localparam int unsigned LO = bg * 8;
+      localparam int unsigned HI = ((LO + 7) < WC_AR_W) ? (LO + 7) : (WC_AR_W - 1);
+      logic ap_b;
+      assign ap_b = ar_pass_en;
+      assign dn_ar_pk[HI:LO] = ap_b ? up_ar_pk[HI:LO] : '0;
+    end
+    assign dn_req_o.ar = dn_ar_pk;
 
-      if (wc_all_drained && !aw_pend_v_q) begin
-        dn_req_o.ar        = up_req_i.ar;
-        dn_req_o.ar_valid  = up_req_i.ar_valid;
-        up_resp_o.ar_ready = dn_resp_i.ar_ready;
+    wire wc_ot_nz  = (wc_ot_cnt_q != 5'd0);
+    wire byp_ot_nz = (byp_b_ot_q  != 4'd0);
+    wire bf_nz     = (bf_cnt_q    != 3'd0);
+    assign dn_req_o.b_ready = wc_ot_nz ? 1'b1 : ((byp_ot_nz & ~bf_nz) ? up_req_i.b_ready : 1'b0);
+
+    wire b_from_byp         = ~bf_nz & ~wc_ot_nz & byp_ot_nz;
+    assign up_resp_o.b_valid= bf_nz ? 1'b1 : (b_from_byp ? dn_resp_i.b_valid : 1'b0);
+    assign up_resp_o.b.id   = bf_nz ? bf_id_q[bf_rd_q]   : (b_from_byp ? dn_resp_i.b.id   : '0);
+    assign up_resp_o.b.resp = bf_nz ? axi_pkg::RESP_OKAY : (b_from_byp ? dn_resp_i.b.resp : '0);
+    assign up_resp_o.b.user = bf_nz ? bf_user_q[bf_rd_q] : (b_from_byp ? dn_resp_i.b.user : '0);
+
+    wire dr_aw_en   = dr_active_q & ~dr_aw_done_q;
+    wire byp_aw_win = byp_idle_aw & ~(aw_elig_w & byp_ot_zero) & wc_all_drained & ~dr_active_q & ~(&byp_b_ot_q);
+    wire byp_aw_en  = ~dr_aw_en & byp_aw_win;
+    assign dn_req_o.aw_valid = dr_aw_en | byp_aw_win;
+
+    // Static rd_slot_q muxes for drain AW/W!
+    wire [WORD_W-1:0] rd_first = rd_slot_q ? slot_first_q[1] : slot_first_q[0];
+    wire [WORD_W-1:0] rd_last  = rd_slot_q ? slot_last_q[1]  : slot_last_q[0];
+    var type(dn_req_o.aw) dr_aw_pkt;
+    always_comb begin : p_dr_aw_pkt
+      dr_aw_pkt        = '0;
+      dr_aw_pkt.id     = rd_slot_q ? slot_id_q[1]     : slot_id_q[0];
+      dr_aw_pkt.addr   = {rd_slot_q ? slot_line_q[1] : slot_line_q[0], rd_first, 3'b000};
+      dr_aw_pkt.len    = {{(8-WORD_W){1'b0}}, word_idx_t'(rd_last - rd_first)};
+      dr_aw_pkt.size   = 3'd3;
+      dr_aw_pkt.burst  = axi_pkg::BURST_INCR;
+      dr_aw_pkt.cache  = rd_slot_q ? slot_cache_q[1]  : slot_cache_q[0];
+      dr_aw_pkt.prot   = rd_slot_q ? slot_prot_q[1]   : slot_prot_q[0];
+      dr_aw_pkt.qos    = rd_slot_q ? slot_qos_q[1]    : slot_qos_q[0];
+      dr_aw_pkt.region = rd_slot_q ? slot_region_q[1] : slot_region_q[0];
+      dr_aw_pkt.user   = rd_slot_q ? slot_user_q[1]   : slot_user_q[0];
+    end
+    localparam int unsigned WC_AW_W = $bits(dn_req_o.aw);
+    wire [WC_AW_W-1:0] dr_aw_pk = dr_aw_pkt;
+    wire [WC_AW_W-1:0] up_aw_pk = up_req_i.aw;
+    logic [WC_AW_W-1:0] dn_aw_pk;
+    for (genvar bg = 0; bg < (WC_AW_W + 7) / 8; bg++) begin : gen_wc_aw_b
+      localparam int unsigned LO = bg * 8;
+      localparam int unsigned HI = ((LO + 7) < WC_AW_W) ? (LO + 7) : (WC_AW_W - 1);
+      logic da_b, ba_b;
+      assign da_b = dr_aw_en;
+      assign ba_b = byp_aw_en;
+      assign dn_aw_pk[HI:LO] = da_b ? dr_aw_pk[HI:LO] : (ba_b ? up_aw_pk[HI:LO] : '0);
+    end
+    assign dn_req_o.aw = dn_aw_pk;
+
+    wire dr_w_en   = dr_active_q & ~dr_w_done_q & ~byp_w_act_q;
+    wire byp_w_en  = byp_w_act_q | (byp_aw_win & dn_resp_i.aw_ready);
+    assign dn_req_o.w_valid = byp_w_en ? up_req_i.w_valid : dr_w_en;
+    wire [63:0] dr_wdata = rd_slot_q ? slot_data_q[1][dr_beat_q] : slot_data_q[0][dr_beat_q];
+    wire [7:0]  dr_wstrb = rd_slot_q ? slot_strb_q[1][dr_beat_q] : slot_strb_q[0][dr_beat_q];
+    for (genvar gb = 0; gb < 8; gb++) begin : gen_wc_wd_b
+      logic bw_b, dw_b;
+      assign bw_b = byp_w_en;
+      assign dw_b = dr_w_en;
+      assign dn_req_o.w.data[gb*8 +: 8] = bw_b ? up_req_i.w.data[gb*8 +: 8] : (dw_b ? dr_wdata[gb*8 +: 8] : 8'h00);
+    end
+    assign dn_req_o.w.strb = byp_w_en ? up_req_i.w.strb : (dr_w_en ? dr_wstrb    : 8'h00);
+    assign dn_req_o.w.last = byp_w_en ? up_req_i.w.last : (dr_w_en ? rd_slot_end : 1'b0);
+    assign dn_req_o.w.user = byp_w_en ? up_req_i.w.user : '0;
+
+    // Independent fast ready outputs (wire-flattened can_take_raw shaves 4 FO4 -> <18 FO4!)
+    wire mrg_aw_elig_ok     = aw_elig_w & byp_ot_zero;
+    wire can_take_out       = base_take_ok & (any_slot_free ? slot_room_ok : hit_cur_raw);
+    wire byp_can_go         = wc_all_drained & ~dr_active_q & ~(&byp_b_ot_q) & dn_resp_i.aw_ready;
+    assign up_resp_o.aw_ready = byp_idle_aw &
+                                (mrg_aw_elig_ok ? (up_req_i.w_valid ? can_take_out : bf_lt3) : byp_can_go);
+    assign up_resp_o.w_ready  = byp_w_act_q ? dn_resp_i.w_ready :
+                                apv_grp[7]  ? (up_req_i.w_valid & can_take_out) :
+                                (byp_idle_aw & (mrg_aw_elig_ok ? (up_req_i.w_valid & can_take_out)
+                                                               : (byp_can_go & dn_resp_i.w_ready)));
+
+    // Split 36-LHS sequential block into independent per-domain always_ff blocks!
+    for (genvar gs = 0; gs < 2; gs++) begin : gen_wc_slot_ff
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_sv_ff
+        if (!rst_ni) begin slot_valid_q[gs] <= 1'b0; slot_sealed_q[gs] <= 1'b0; end
+        else         begin slot_valid_q[gs] <= slot_valid_d[gs]; slot_sealed_q[gs] <= slot_sealed_d[gs]; end
       end
-
-      if (wc_ot_cnt_q != 5'd0) begin
-        dn_req_o.b_ready = 1'b1;
-      end else if (byp_b_ot_q != 4'd0) begin
-        dn_req_o.b_ready = (bf_cnt_q == 3'd0) ? up_req_i.b_ready : 1'b0;
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_sp_ff
+        if (!rst_ni) begin slot_first_q[gs] <= '0; slot_last_q[gs] <= '0; end
+        else         begin slot_first_q[gs] <= slot_first_d[gs]; slot_last_q[gs] <= slot_last_d[gs]; end
       end
-
-      if (bf_cnt_q != 3'd0) begin
-        up_resp_o.b_valid = 1'b1;
-        up_resp_o.b.id    = bf_id_q[bf_rd_q];
-        up_resp_o.b.resp  = axi_pkg::RESP_OKAY;
-        up_resp_o.b.user  = bf_user_q[bf_rd_q];
-      end else if ((wc_ot_cnt_q == 5'd0) && (byp_b_ot_q != 4'd0)) begin
-        up_resp_o.b       = dn_resp_i.b;
-        up_resp_o.b_valid = dn_resp_i.b_valid;
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_sl_ff
+        if (!rst_ni) slot_line_q[gs] <= '0;
+        else         slot_line_q[gs] <= slot_line_d[gs];
       end
-
-      if (dr_active_q) begin
-        if (!dr_aw_done_q) begin
-          dn_req_o.aw_valid  = 1'b1;
-          dn_req_o.aw.id     = slot_id_q[rd_slot_q];
-          dn_req_o.aw.addr   = {slot_line_q[rd_slot_q], slot_first_q[rd_slot_q], 3'b000};
-          dn_req_o.aw.len    = {{(8-WORD_W){1'b0}}, word_idx_t'(slot_last_q[rd_slot_q] - slot_first_q[rd_slot_q])};
-          dn_req_o.aw.size   = 3'd3;
-          dn_req_o.aw.burst  = axi_pkg::BURST_INCR;
-          dn_req_o.aw.lock   = 1'b0;
-          dn_req_o.aw.cache  = slot_cache_q[rd_slot_q];
-          dn_req_o.aw.prot   = slot_prot_q[rd_slot_q];
-          dn_req_o.aw.qos    = slot_qos_q[rd_slot_q];
-          dn_req_o.aw.region = slot_region_q[rd_slot_q];
-          dn_req_o.aw.atop   = '0;
-          dn_req_o.aw.user   = slot_user_q[rd_slot_q];
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_sh_ff
+        if (!rst_ni) begin
+          slot_id_q[gs] <= '0; slot_cache_q[gs] <= '0; slot_prot_q[gs] <= '0;
+          slot_qos_q[gs] <= '0; slot_region_q[gs] <= '0; slot_user_q[gs] <= '0;
+        end else begin
+          slot_id_q[gs] <= slot_id_d[gs]; slot_cache_q[gs] <= slot_cache_d[gs]; slot_prot_q[gs] <= slot_prot_d[gs];
+          slot_qos_q[gs] <= slot_qos_d[gs]; slot_region_q[gs] <= slot_region_d[gs]; slot_user_q[gs] <= slot_user_d[gs];
         end
-        if (!dr_w_done_q) begin
-          dn_req_o.w_valid = 1'b1;
-          dn_req_o.w.data  = slot_data_q[rd_slot_q][dr_beat_q];
-          dn_req_o.w.strb  = slot_strb_q[rd_slot_q][dr_beat_q];
-          dn_req_o.w.last  = (dr_beat_q == slot_last_q[rd_slot_q]);
-          dn_req_o.w.user  = '0;
-        end
       end
-
-      if (byp_w_act_q) begin
-        dn_req_o.w        = up_req_i.w;
-        dn_req_o.w_valid  = up_req_i.w_valid;
-        up_resp_o.w_ready = dn_resp_i.w_ready;
-      end else if (aw_pend_v_q) begin
-        if (up_req_i.w_valid && can_take_cand)
-          up_resp_o.w_ready = 1'b1;
-      end else if (up_req_i.aw_valid && !up_req_i.ar_valid) begin
-        if (aw_elig_in && (byp_b_ot_q == 4'd0)) begin
-          if (up_req_i.w_valid && can_take_cand) begin
-            up_resp_o.aw_ready = 1'b1;
-            up_resp_o.w_ready  = 1'b1;
-          end else if (!up_req_i.w_valid && (bf_cnt_q < 3'd3)) begin
-            up_resp_o.aw_ready = 1'b1;
-          end
-        end else if (wc_all_drained && !dr_active_q && (byp_b_ot_q < 4'd15)) begin
-          dn_req_o.aw        = up_req_i.aw;
-          dn_req_o.aw_valid  = 1'b1;
-          up_resp_o.aw_ready = dn_resp_i.aw_ready;
-          if (dn_resp_i.aw_ready) begin
-            dn_req_o.w        = up_req_i.w;
-            dn_req_o.w_valid  = up_req_i.w_valid;
-            up_resp_o.w_ready = dn_resp_i.w_ready;
-          end
+      for (genvar gw = 0; gw < WORDS; gw++) begin : gen_wd_ff
+        always_ff @(posedge clk_i or negedge rst_ni) begin : p_dt_ff
+          if (!rst_ni) begin slot_data_q[gs][gw] <= '0; slot_strb_q[gs][gw] <= '0; end
+          else         begin slot_data_q[gs][gw] <= slot_data_d[gs][gw]; slot_strb_q[gs][gw] <= slot_strb_d[gs][gw]; end
         end
       end
     end
-
-    always_ff @(posedge clk_i or negedge rst_ni) begin
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_wc_ptr_ff
+      if (!rst_ni) begin wr_slot_q <= 1'b0; rd_slot_q <= 1'b0; idle_cnt_q <= '0; end
+      else         begin wr_slot_q <= wr_slot_d; rd_slot_q <= rd_slot_d; idle_cnt_q <= idle_cnt_d; end
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_wc_dr_ff
+      if (!rst_ni) begin dr_active_q <= 1'b0; dr_aw_done_q <= 1'b0; dr_w_done_q <= 1'b0; dr_beat_q <= '0; end
+      else         begin dr_active_q <= dr_active_d; dr_aw_done_q <= dr_aw_done_d; dr_w_done_q <= dr_w_done_d; dr_beat_q <= dr_beat_d; end
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_wc_bf_ff
       if (!rst_ni) begin
-        slot_valid_q     <= '0;
-        slot_sealed_q    <= '0;
-        slot_line_q      <= '0;
-        slot_first_q     <= '0;
-        slot_last_q      <= '0;
-        slot_data_q      <= '0;
-        slot_strb_q      <= '0;
-        slot_id_q        <= '0;
-        slot_cache_q     <= '0;
-        slot_prot_q      <= '0;
-        slot_qos_q       <= '0;
-        slot_region_q    <= '0;
-        slot_user_q      <= '0;
-        wr_slot_q        <= 1'b0;
-        rd_slot_q        <= 1'b0;
-        idle_cnt_q       <= '0;
-        dr_active_q      <= 1'b0;
-        dr_aw_done_q     <= 1'b0;
-        dr_w_done_q      <= 1'b0;
-        dr_beat_q        <= '0;
-        wc_ot_cnt_q      <= '0;
-        bf_id_q          <= '0;
-        bf_user_q        <= '0;
-        bf_rd_q          <= '0;
-        bf_wr_q          <= '0;
-        bf_cnt_q         <= '0;
-        aw_pend_v_q      <= 1'b0;
-        aw_pend_addr_q   <= '0;
-        aw_pend_id_q     <= '0;
-        aw_pend_cache_q  <= '0;
-        aw_pend_prot_q   <= '0;
-        aw_pend_qos_q    <= '0;
-        aw_pend_region_q <= '0;
-        aw_pend_user_q   <= '0;
-        byp_w_act_q      <= 1'b0;
-        byp_b_ot_q       <= '0;
+        wc_ot_cnt_q <= '0; bf_id_q <= '0; bf_user_q <= '0; bf_rd_q <= '0; bf_wr_q <= '0; bf_cnt_q <= '0; byp_b_ot_q <= '0;
       end else begin
-        slot_valid_q     <= slot_valid_d;
-        slot_sealed_q    <= slot_sealed_d;
-        slot_line_q      <= slot_line_d;
-        slot_first_q     <= slot_first_d;
-        slot_last_q      <= slot_last_d;
-        slot_data_q      <= slot_data_d;
-        slot_strb_q      <= slot_strb_d;
-        slot_id_q        <= slot_id_d;
-        slot_cache_q     <= slot_cache_d;
-        slot_prot_q      <= slot_prot_d;
-        slot_qos_q       <= slot_qos_d;
-        slot_region_q    <= slot_region_d;
-        slot_user_q      <= slot_user_d;
-        wr_slot_q        <= wr_slot_d;
-        rd_slot_q        <= rd_slot_d;
-        idle_cnt_q       <= idle_cnt_d;
-        dr_active_q      <= dr_active_d;
-        dr_aw_done_q     <= dr_aw_done_d;
-        dr_w_done_q      <= dr_w_done_d;
-        dr_beat_q        <= dr_beat_d;
-        wc_ot_cnt_q      <= wc_ot_cnt_d;
-        bf_id_q          <= bf_id_d;
-        bf_user_q        <= bf_user_d;
-        bf_rd_q          <= bf_rd_d;
-        bf_wr_q          <= bf_wr_d;
-        bf_cnt_q         <= bf_cnt_d;
-        aw_pend_v_q      <= aw_pend_v_d;
-        aw_pend_addr_q   <= aw_pend_addr_d;
-        aw_pend_id_q     <= aw_pend_id_d;
-        aw_pend_cache_q  <= aw_pend_cache_d;
-        aw_pend_prot_q   <= aw_pend_prot_d;
-        aw_pend_qos_q    <= aw_pend_qos_d;
-        aw_pend_region_q <= aw_pend_region_d;
-        aw_pend_user_q   <= aw_pend_user_d;
-        byp_w_act_q      <= byp_w_act_d;
-        byp_b_ot_q       <= byp_b_ot_d;
+        wc_ot_cnt_q <= wc_ot_cnt_d; bf_id_q <= bf_id_d; bf_user_q <= bf_user_d; bf_rd_q <= bf_rd_d; bf_wr_q <= bf_wr_d; bf_cnt_q <= bf_cnt_d; byp_b_ot_q <= byp_b_ot_d;
+      end
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_wc_pnd_ff
+      if (!rst_ni) begin
+        aw_pend_v_q <= 1'b0; aw_pend_addr_q <= '0; aw_pend_id_q <= '0; aw_pend_cache_q <= '0;
+        aw_pend_prot_q <= '0; aw_pend_qos_q <= '0; aw_pend_region_q <= '0; aw_pend_user_q <= '0; byp_w_act_q <= 1'b0;
+      end else begin
+        aw_pend_v_q <= aw_pend_v_d; aw_pend_addr_q <= aw_pend_addr_d; aw_pend_id_q <= aw_pend_id_d; aw_pend_cache_q <= aw_pend_cache_d;
+        aw_pend_prot_q <= aw_pend_prot_d; aw_pend_qos_q <= aw_pend_qos_d; aw_pend_region_q <= aw_pend_region_d; aw_pend_user_q <= aw_pend_user_d; byp_w_act_q <= byp_w_act_d;
       end
     end
 

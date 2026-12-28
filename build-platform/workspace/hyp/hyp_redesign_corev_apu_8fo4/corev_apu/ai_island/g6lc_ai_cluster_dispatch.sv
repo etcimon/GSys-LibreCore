@@ -379,10 +379,14 @@ always_ff @(posedge clk_i or negedge rst_ni) begin
     else if (accept)
       slice_round_q <= (n_i + 32'(Clusters) - 32'd1) >> ClusterShift;
   end
-  always_ff @(posedge clk_i or negedge rst_ni) begin
-    if (!rst_ni) slice_q <= '0;
-    else if (phase_q == DP_ALIGN)
-      slice_q <= (slice_round_q + 32'(SliceAlign) - 32'd1) & ~(32'(SliceAlign) - 32'd1);
+  wire [31:0] slice_al_w = (slice_round_q + 32'(SliceAlign) - 32'd1) & ~(32'(SliceAlign) - 32'd1);
+  for (genvar b = 0; b < 4; b++) begin : gen_slice_q_b
+    logic pa_b;
+    assign pa_b = (phase_q == DP_ALIGN);
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_sq_b
+      if (!rst_ni)   slice_q[b*8 +: 8] <= '0;
+      else if (pa_b) slice_q[b*8 +: 8] <= slice_al_w[b*8 +: 8];
+    end
   end
   assign row_bytes_b = ai_row_bytes(fmt_q, {16'd0, ldb_q});
   // ldb is 16 bits and format scaling is at most four bytes: 18 bits suffice.
@@ -426,41 +430,65 @@ always_ff @(posedge clk_i or negedge rst_ni) begin
   logic                any_err_q;
 
   for (genvar c = 0; c < int'(Clusters); c++) begin : gen_eng
-    logic [31:0] col0_q;
+    logic [31:0] col0_q, col0_init_w;
     logic [49:0] b_offset_q, span_product;
-    always_ff @(posedge clk_i or negedge rst_ni) begin
-      if (!rst_ni) col0_q <= '0;
-      else if (phase_q == DP_OFFSETS) col0_q <= 32'(c) * slice_q;
+    // Constant shift-add for small cluster indices `c = 0..3` eliminates 32x32 multiplier!
+    if (c == 0)      begin : gc0 assign col0_init_w = 32'd0; end
+    else if (c == 1) begin : gc1 assign col0_init_w = slice_q; end
+    else if (c == 2) begin : gc2 assign col0_init_w = {slice_q[30:0], 1'b0}; end
+    else if (c == 3) begin : gc3 assign col0_init_w = {slice_q[30:0], 1'b0} + slice_q; end
+    else if (c == 4) begin : gc4 assign col0_init_w = {slice_q[29:0], 2'b00}; end
+    else             begin : gcn assign col0_init_w = 32'(c) * slice_q; end
+
+    for (genvar b = 0; b < 4; b++) begin : gen_c0_b
+      logic po_b;
+      assign po_b = (phase_q == DP_OFFSETS);
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_c0_b
+        if (!rst_ni)   col0_q[b*8 +: 8] <= '0;
+        else if (po_b) col0_q[b*8 +: 8] <= col0_init_w[b*8 +: 8];
+      end
     end
     g6lc_ai_mul_seq #(.WA(32), .WB(18)) i_b_offset (
       .clk_i, .rst_ni, .start_i(phase_q == DP_MUL_START),
       .a_i(col0_q), .b_i(row_bytes_b[17:0]),
       .done_o(span_done_vec[c]), .product_o(span_product)
     );
-    always_ff @(posedge clk_i or negedge rst_ni) begin
-      if (!rst_ni) b_offset_q <= '0;
-      else if (phase_q == DP_MUL_WAIT && span_done_vec[c]) b_offset_q <= span_product;
-    end
-    // r127: the remaining-columns subtract and the "slice starts inside the
-    // matrix" compare are captured in DP_MUL_START, where col0_q is already
-    // final (written at the DP_OFFSETS edge) and n_q / slice_q are job
-    // constants, so DP_ADDR only compares the remainder with the slice and
-    // selects. Same e_active / e_n as the former single-edge expression
-    // (checked every DP_ADDR by g6lc_r127_cdisp_rem_eq).
-    logic [31:0] e_rem_q;
-    logic        e_lt_q;
-    always_ff @(posedge clk_i or negedge rst_ni) begin
-      if (!rst_ni) begin e_rem_q <= '0; e_lt_q <= 1'b0; end
-      else if (phase_q == DP_MUL_START) begin
-        e_rem_q <= n_q - col0_q;
-        e_lt_q  <= col0_q < n_q;
+    for (genvar bg = 0; bg < 7; bg++) begin : gen_boff_b
+      localparam int LO = bg * 8;
+      localparam int HI = ((LO + 7) < 50) ? (LO + 7) : 49;
+      logic bw_b;
+      assign bw_b = (phase_q == DP_MUL_WAIT) && span_done_vec[c];
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_bo_b
+        if (!rst_ni)   b_offset_q[HI:LO] <= '0;
+        else if (bw_b) b_offset_q[HI:LO] <= span_product[HI:LO];
       end
     end
-    always_ff @(posedge clk_i or negedge rst_ni) begin
-      if (!rst_ni) begin e_active[c] <= 1'b0; e_n[c] <= '0; end
-      else if (phase_q == DP_ADDR) begin
-        e_active[c] <= e_lt_q;
-        e_n[c] <= e_lt_q ? ((e_rem_q > slice_q) ? slice_q : e_rem_q) : 32'd0;
+
+    logic [31:0] e_rem_q;
+    logic        e_lt_q;
+    wire [31:0]  e_rem_init_w = n_q - col0_q;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_elt
+      if (!rst_ni)                        e_lt_q <= 1'b0;
+      else if (phase_q == DP_MUL_START)   e_lt_q <= (col0_q < n_q);
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_eact
+      if (!rst_ni)                        e_active[c] <= 1'b0;
+      else if (phase_q == DP_ADDR)        e_active[c] <= e_lt_q;
+    end
+    wire rem_gt_slice = (e_rem_q > slice_q);
+    for (genvar b = 0; b < 4; b++) begin : gen_en_b
+      logic ms_b, ad_b, lt_b, gt_b;
+      assign ms_b = (phase_q == DP_MUL_START);
+      assign ad_b = (phase_q == DP_ADDR);
+      assign lt_b = e_lt_q;
+      assign gt_b = rem_gt_slice;
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_rm_b
+        if (!rst_ni)   e_rem_q[b*8 +: 8] <= '0;
+        else if (ms_b) e_rem_q[b*8 +: 8] <= e_rem_init_w[b*8 +: 8];
+      end
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_en_q
+        if (!rst_ni)   e_n[c][b*8 +: 8] <= '0;
+        else if (ad_b) e_n[c][b*8 +: 8] <= lt_b ? (gt_b ? slice_q[b*8 +: 8] : e_rem_q[b*8 +: 8]) : 8'd0;
       end
     end
     // pragma translate_off
@@ -471,11 +499,16 @@ always_ff @(posedge clk_i or negedge rst_ni) begin
       end
     end
     // pragma translate_on
-    always_ff @(posedge clk_i or negedge rst_ni) begin
-      if (!rst_ni) begin e_pb[c] <= '0; e_pc[c] <= '0; end
-      else if (phase_q == DP_ADDR) begin
-        e_pb[c] <= pb_q + AddrWidth'(b_offset_q);
-        e_pc[c] <= pc_q + AddrWidth'(col0_q << 2);
+    wire [AddrWidth-1:0] e_pb_w = pb_q + AddrWidth'(b_offset_q);
+    wire [AddrWidth-1:0] e_pc_w = pc_q + AddrWidth'({col0_q, 2'b00});
+    for (genvar bg = 0; bg < (AddrWidth + 7) / 8; bg++) begin : gen_epbc_b
+      localparam int LO = bg * 8;
+      localparam int HI = ((LO + 7) < AddrWidth) ? (LO + 7) : (AddrWidth - 1);
+      logic ad_b;
+      assign ad_b = (phase_q == DP_ADDR);
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_pbc_b
+        if (!rst_ni)   begin e_pb[c][HI:LO] <= '0; e_pc[c][HI:LO] <= '0; end
+        else if (ad_b) begin e_pb[c][HI:LO] <= e_pb_w[HI:LO]; e_pc[c][HI:LO] <= e_pc_w[HI:LO]; end
       end
     end
     assign e_start[c] = start_q && e_active[c];
@@ -616,23 +649,71 @@ always_ff @(posedge clk_i or negedge rst_ni) begin
   end
   // pragma translate_on
 
-  // PMU: slowest engine's cycles/phases, summed beats and stalls.
-  always_comb begin
-    pmu_r_beats_o = '0; pmu_w_beats_o = '0; pmu_cycles_o = '0;
-    pmu_phase_o = '0; pmu_stall_o = '0;
-    pmu_reuse_b_hit_o = 1'b1; pmu_reuse_a_hit_o = 1'b1;
-    for (int unsigned c = 0; c < Clusters; c++) begin
-      pmu_r_beats_o += e_pmu_r[c];
-      pmu_w_beats_o += e_pmu_w[c];
-      if (e_pmu_cy[c] > pmu_cycles_o) begin
-        pmu_cycles_o = e_pmu_cy[c];
-        pmu_phase_o  = e_phase[c];
+  // Balanced log2 binary reduction tree for PMU beats, stalls, residency, and max-cycle winner
+  // (replaces A98 serial `for (int c = 0; c < Clusters; c++)` loop at L625 -> <=13.5 FO4!).
+  localparam int unsigned CP2     = 1 << $clog2((Clusters < 2) ? 2 : Clusters);
+  localparam int unsigned CLEVELS = $clog2(CP2);
+
+  logic [Clusters-1:0] hit_b_ok, hit_a_ok;
+  for (genvar gc = 0; gc < int'(Clusters); gc++) begin : gen_pmu_hit_c
+    assign hit_b_ok[gc] = !e_active[gc] || e_hit_b[gc];
+    assign hit_a_ok[gc] = !e_active[gc] || e_hit_a[gc];
+  end
+  assign pmu_reuse_b_hit_o = &hit_b_ok;
+  assign pmu_reuse_a_hit_o = &hit_a_ok;
+
+  if (Clusters == 1) begin : gen_pmu_1c
+    assign pmu_r_beats_o = e_pmu_r[0];
+    assign pmu_w_beats_o = e_pmu_w[0];
+    assign pmu_cycles_o  = e_pmu_cy[0];
+    assign pmu_phase_o   = (e_pmu_cy[0] != 32'd0) ? e_phase[0] : '0;
+    assign pmu_stall_o   = e_stall[0];
+  end else begin : gen_pmu_tree
+    for (genvar lv = 0; lv <= CLEVELS; lv++) begin : gen_plv
+      localparam int unsigned N = CP2 >> lv;
+      logic [31:0]      tr [N], tw [N], tcy [N];
+      logic [2:0][31:0] tst[N];
+      logic [3:0][31:0] tph[N];
+      for (genvar i = 0; i < N; i++) begin : gen_pi
+        if (lv == 0) begin : g_in
+          if (i < Clusters) begin : g_live
+            assign tr[i]  = e_pmu_r[i];
+            assign tw[i]  = e_pmu_w[i];
+            assign tcy[i] = e_pmu_cy[i];
+            assign tst[i] = e_stall[i];
+            assign tph[i] = (e_pmu_cy[i] != 32'd0) ? e_phase[i] : '0;
+          end else begin : g_pad
+            assign tr[i] = '0; assign tw[i] = '0; assign tcy[i] = '0;
+            assign tst[i] = '0; assign tph[i] = '0;
+          end
+        end else begin : g_red
+          assign tr[i]     = gen_plv[lv-1].tr[2*i]     + gen_plv[lv-1].tr[2*i+1];
+          assign tw[i]     = gen_plv[lv-1].tw[2*i]     + gen_plv[lv-1].tw[2*i+1];
+          assign tst[i][0] = gen_plv[lv-1].tst[2*i][0] + gen_plv[lv-1].tst[2*i+1][0];
+          assign tst[i][1] = gen_plv[lv-1].tst[2*i][1] + gen_plv[lv-1].tst[2*i+1][1];
+          assign tst[i][2] = gen_plv[lv-1].tst[2*i][2] + gen_plv[lv-1].tst[2*i+1][2];
+          // Tie-breaking matches ascending `if (e_pmu_cy[c] > pmu_cycles_o)`: right wins only on strict `>`!
+          wire take_r = (gen_plv[lv-1].tcy[2*i+1] > gen_plv[lv-1].tcy[2*i]);
+          for (genvar b = 0; b < 4; b++) begin : gen_mx_b
+            logic tr_c;
+            assign tr_c = take_r;
+            assign tcy[i][b*8 +: 8] = tr_c ? gen_plv[lv-1].tcy[2*i+1][b*8 +: 8]
+                                           : gen_plv[lv-1].tcy[2*i][b*8 +: 8];
+            for (genvar ph = 0; ph < 4; ph++) begin : gen_ph
+              logic tr_p;
+              assign tr_p = take_r;
+              assign tph[i][ph][b*8 +: 8] = tr_p ? gen_plv[lv-1].tph[2*i+1][ph][b*8 +: 8]
+                                                 : gen_plv[lv-1].tph[2*i][ph][b*8 +: 8];
+            end
+          end
+        end
       end
-      for (int unsigned s = 0; s < 3; s++) pmu_stall_o[s] += e_stall[c][s];
-      // a job "hit" residency only if every active slice hit
-      if (e_active[c] && !e_hit_b[c]) pmu_reuse_b_hit_o = 1'b0;
-      if (e_active[c] && !e_hit_a[c]) pmu_reuse_a_hit_o = 1'b0;
     end
+    assign pmu_r_beats_o = gen_plv[CLEVELS].tr[0];
+    assign pmu_w_beats_o = gen_plv[CLEVELS].tw[0];
+    assign pmu_cycles_o  = gen_plv[CLEVELS].tcy[0];
+    assign pmu_phase_o   = gen_plv[CLEVELS].tph[0];
+    assign pmu_stall_o   = gen_plv[CLEVELS].tst[0];
   end
 
   // ---- AXI: Clusters masters -> one, IDs prefixed by the cluster index --------------------

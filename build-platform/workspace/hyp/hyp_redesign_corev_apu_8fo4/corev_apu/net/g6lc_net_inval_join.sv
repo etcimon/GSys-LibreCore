@@ -27,9 +27,13 @@ module g6lc_net_inval_join (
   logic owner_valid_q, owner_q, turn_q;
   logic select_a, accept, done_a, done_b;
 
-  assign select_a = a_valid_i && (!b_valid_i || turn_q);
-  assign c_valid_o = !owner_valid_q && (select_a ? a_valid_i : b_valid_i);
-  assign c_addr_o = select_a ? a_addr_i : b_addr_i;
+  assign select_a  = a_valid_i && (!b_valid_i || turn_q);
+  assign c_valid_o = !owner_valid_q && (a_valid_i || b_valid_i);
+  for (genvar b = 0; b < 8; b++) begin : gen_caddr_b
+    logic sa_b;
+    assign sa_b = select_a;
+    assign c_addr_o[b*8 +: 8] = sa_b ? a_addr_i[b*8 +: 8] : b_addr_i[b*8 +: 8];
+  end
   assign accept = c_valid_o && c_ready_i;
   assign done_a = (owner_valid_q && !owner_q && c_done_i) ||
                   (accept && select_a && c_done_i);

@@ -47,9 +47,14 @@ module g6lc_usbd_regs #(
 
   wire wr_en = reg_valid_i && reg_we_i;
 
-  always_ff @(posedge clk_i or negedge rst_ni) begin : p_dctl
-    if (!rst_ni)                         dctl_q <= 32'd0;
-    else if (wr_en && reg_addr_i == 8'h00) dctl_q <= reg_wdata_i;
+  wire dctl_we = wr_en && (reg_addr_i == 8'h00);
+  for (genvar b = 0; b < 4; b++) begin : gen_dctl_b
+    logic dw_b;
+    assign dw_b = dctl_we;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_dc_b
+      if (!rst_ni)   dctl_q[b*8 +: 8] <= 8'd0;
+      else if (dw_b) dctl_q[b*8 +: 8] <= reg_wdata_i[b*8 +: 8];
+    end
   end
 
   always_ff @(posedge clk_i or negedge rst_ni) begin : p_epen

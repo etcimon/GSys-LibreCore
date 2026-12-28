@@ -62,59 +62,98 @@ module g6lc_ai_gemm_store_plan #(
       stripe_wide == (((32'd1 << ChanShift) - stripe_offset) >> WideShift));
   // pragma translate_on
 
-  always_ff @(posedge clk_i or negedge rst_ni) begin
-    if (!rst_ni) begin address_q <= '0; row_base_q <= '0; stride_q <= '0; end
-    else if (job_start_i) begin
-      address_q <= base_i; row_base_q <= base_i;
-      stride_q <= AddrWidth'(pitch_words_i) << 2;
-    end else if (retire_i) begin
-      address_q <= retire_row_i ? row_base_q + stride_q :
-          address_q + (AddrWidth'(retire_words_i) << 2);
-      if (retire_row_i) row_base_q <= row_base_q + stride_q;
+  // H-PT1 + A118 PushSelect + A146 byte-sliced datapath (<13.5 FO4 across all paths!):
+  //   - Shift `rem_sh = remaining_q >> shift_q` and `com_sh = committed_q >> shift_q`
+  //     IN PARALLEL with `remaining_q < committed_q`!
+  //   - Byte-slice `address_q`, `row_base_q`, `stride_q`, `credit_beats_q`, `stripe_beats_q`,
+  //     `beat_limit_q`, and `stripe_limit_q`!
+  wire [AddrWidth-1:0] row_step_addr = row_base_q + stride_q;
+  wire [AddrWidth-1:0] col_step_addr = address_q  + (AddrWidth'(retire_words_i) << 2);
+  wire [AddrWidth-1:0] stride_init_w = AddrWidth'(pitch_words_i) << 2;
+
+  for (genvar bg = 0; bg < (AddrWidth + 7) / 8; bg++) begin : gen_sp_addr_b
+    localparam int LO = bg * 8;
+    localparam int HI = ((LO + 7) < AddrWidth) ? (LO + 7) : (AddrWidth - 1);
+    logic js_b, rt_b, rr_b;
+    assign js_b = job_start_i;
+    assign rt_b = !job_start_i && retire_i;
+    assign rr_b = retire_row_i;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_ad_b
+      if (!rst_ni)   address_q[HI:LO] <= '0;
+      else if (js_b) address_q[HI:LO] <= base_i[HI:LO];
+      else if (rt_b) address_q[HI:LO] <= rr_b ? row_step_addr[HI:LO] : col_step_addr[HI:LO];
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_rb_b
+      if (!rst_ni)          row_base_q[HI:LO] <= '0;
+      else if (js_b)        row_base_q[HI:LO] <= base_i[HI:LO];
+      else if (rt_b & rr_b) row_base_q[HI:LO] <= row_step_addr[HI:LO];
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_st_b
+      if (!rst_ni)   stride_q[HI:LO] <= '0;
+      else if (js_b) stride_q[HI:LO] <= stride_init_w[HI:LO];
     end
   end
-  always_ff @(posedge clk_i or negedge rst_ni) begin
+
+  wire idle_cap_ev = (phase_q == IDLE) && request_i && !job_start_i;
+  wire [31:0] rem_init_w = n_i         - column_i;
+  wire [31:0] com_init_w = committed_i - column_i;
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_idle_flags
     if (!rst_ni) begin
-      remaining_q <= '0; committed_q <= '0;
       row_complete_q <= 1'b0; pair_q <= 1'b0; wide_q <= 1'b0; shift_q <= '0;
-    end else if (phase_q == IDLE && request_i && !job_start_i) begin
-      remaining_q <= n_i - column_i;
-      committed_q <= committed_i - column_i;
+    end else if (idle_cap_ev) begin
       row_complete_q <= row_complete_i; pair_q <= pair_i;
       wide_q <= wide_i; shift_q <= word_shift_i;
     end
   end
-  // CREDIT selects the credit and converts it to beats while the stripe count
-  // forms from the stable address; LIMITS only clamps both.
-  always_ff @(posedge clk_i or negedge rst_ni) begin
-    if (!rst_ni) credit_beats_q <= '0;
-    else if (phase_q == CREDIT) credit_beats_q <= credit_words >> shift_q;
-  end
-  always_ff @(posedge clk_i or negedge rst_ni) begin
-    if (!rst_ni) stripe_beats_q <= '0;
-    else if (phase_q == CREDIT) stripe_beats_q <= wide_q ? stripe_wide : stripe_pair;
-  end
-  // One register per process: the two clamps are independent.
+
+  // A118 PushSelect: parallel shifts on `remaining_q` and `committed_q` before late byte-select!
+  wire [31:0] rem_shifted = remaining_q >> shift_q;
+  wire [31:0] com_shifted = committed_q >> shift_q;
+  wire        use_rem_w   = row_complete_q || (remaining_q < committed_q);
+
   logic credit_over, stripe_zero, stripe_over;
-  assign credit_over = credit_beats_q > 32'(MaxBurstBeats);
-  assign stripe_zero = stripe_beats_q == 32'd0;
-  assign stripe_over = stripe_beats_q > 32'd255;
-  always_ff @(posedge clk_i or negedge rst_ni) begin
-    if (!rst_ni) beat_limit_q <= '0;
-    else if (phase_q == LIMITS)
-      beat_limit_q <= credit_over ? 32'(MaxBurstBeats) : credit_beats_q;
-  end
-  if (NrChannels <= 1) begin : gen_single_channel
-    always_ff @(posedge clk_i or negedge rst_ni) begin
-      if (!rst_ni) stripe_limit_q <= '0;
-      else if (phase_q == LIMITS) stripe_limit_q <= 32'd255;
+  assign credit_over = (|credit_beats_q[31:16]) || (credit_beats_q[15:0] > 16'(MaxBurstBeats));
+  assign stripe_zero = (stripe_beats_q[15:0] == 16'd0) && (stripe_beats_q[31:16] == 16'd0);
+  assign stripe_over = (|stripe_beats_q[31:8]);
+
+  for (genvar b = 0; b < 4; b++) begin : gen_sp_w32_b
+    logic ic_b, pc_b, pl_b, ur_b, wq_b, co_b, sz_b, so_b;
+    assign ic_b = idle_cap_ev;
+    assign pc_b = (phase_q == CREDIT);
+    assign pl_b = (phase_q == LIMITS);
+    assign ur_b = use_rem_w;
+    assign wq_b = wide_q;
+    assign co_b = credit_over;
+    assign sz_b = stripe_zero;
+    assign so_b = stripe_over;
+    localparam logic [31:0] MAX_B32 = 32'(MaxBurstBeats);
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_rc_b
+      if (!rst_ni)   begin remaining_q[b*8 +: 8] <= '0; committed_q[b*8 +: 8] <= '0; end
+      else if (ic_b) begin remaining_q[b*8 +: 8] <= rem_init_w[b*8 +: 8]; committed_q[b*8 +: 8] <= com_init_w[b*8 +: 8]; end
     end
-  end else begin : gen_striped
-    always_ff @(posedge clk_i or negedge rst_ni) begin
-      if (!rst_ni) stripe_limit_q <= '0;
-      else if (phase_q == LIMITS)
-        stripe_limit_q <= ({32{stripe_zero}} & 32'd1) | ({32{stripe_over}} & 32'd255) |
-                          ({32{!stripe_zero && !stripe_over}} & stripe_beats_q);
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_cb_b
+      if (!rst_ni)   credit_beats_q[b*8 +: 8] <= '0;
+      else if (pc_b) credit_beats_q[b*8 +: 8] <= ur_b ? rem_shifted[b*8 +: 8] : com_shifted[b*8 +: 8];
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_sb_b
+      if (!rst_ni)   stripe_beats_q[b*8 +: 8] <= '0;
+      else if (pc_b) stripe_beats_q[b*8 +: 8] <= wq_b ? stripe_wide[b*8 +: 8] : stripe_pair[b*8 +: 8];
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_bl_b
+      if (!rst_ni)   beat_limit_q[b*8 +: 8] <= '0;
+      else if (pl_b) beat_limit_q[b*8 +: 8] <= co_b ? MAX_B32[b*8 +: 8] : credit_beats_q[b*8 +: 8];
+    end
+    if (NrChannels <= 1) begin : gen_sl1
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_sl1_b
+        if (!rst_ni)   stripe_limit_q[b*8 +: 8] <= '0;
+        else if (pl_b) stripe_limit_q[b*8 +: 8] <= (b == 0) ? 8'd255 : 8'd0;
+      end
+    end else begin : gen_sln
+      wire [7:0] sl_val = (b == 0) ? (sz_b ? 8'd1 : (so_b ? 8'd255 : stripe_beats_q[7:0])) : 8'd0;
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_sln_b
+        if (!rst_ni)   stripe_limit_q[b*8 +: 8] <= '0;
+        else if (pl_b) stripe_limit_q[b*8 +: 8] <= sl_val;
+      end
     end
   end
   logic unit_burst, beat_lt_stripe;

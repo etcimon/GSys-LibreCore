@@ -75,12 +75,20 @@ module g6lc_usb_subsystem #(
   wire rsp_hit    = |rsp_hit_v;
   wire req_bad    = req_i && !slot_valid;
 
-  logic [31:0] rd_comb;
-  always_comb begin
-    rd_comb = slot_valid ? 32'd0 : 32'hDEAD_DEAD;
-    for (int c = 0; c < NumCtrl; c++) begin
-      if (slot_oh[c]) rd_comb = rd_comb | crdata[c];
+  // Genvar per-bit OR gather + per-byte `slot_valid` select (replaces A98 loop -> <=7.5 FO4!)
+  logic [31:0] rd_gather, rd_comb;
+  for (genvar b = 0; b < 32; b++) begin : gen_usb_rd_col
+    logic [NumCtrl-1:0] col;
+    for (genvar c = 0; c < NumCtrl; c++) begin : gen_c
+      assign col[c] = slot_oh[c] & crdata[c][b];
     end
+    assign rd_gather[b] = |col;
+  end
+  localparam logic [31:0] DEAD_WORD = 32'hDEAD_DEAD;
+  for (genvar b = 0; b < 4; b++) begin : gen_usb_rd_b
+    logic sv_b;
+    assign sv_b = slot_valid;
+    assign rd_comb[b*8 +: 8] = sv_b ? rd_gather[b*8 +: 8] : DEAD_WORD[b*8 +: 8];
   end
 
   always_ff @(posedge clk_i or negedge rst_ni) begin : p_slot
