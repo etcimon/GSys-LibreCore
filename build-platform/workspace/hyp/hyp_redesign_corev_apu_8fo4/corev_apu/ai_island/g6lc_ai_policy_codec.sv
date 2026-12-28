@@ -145,12 +145,12 @@ assign ready_o = svt_bm_top_p17046_n23781 & ~win_busy; // r7 R5 window gate
     // pragma translate_on
     // Independent per-field `assign`s for `features` (eliminates 9-LHS `if (accept)`
     // procedural bundle penalty `24.10 -> <=15.5 FO4` at `SampleWidth = 512`!)
-    wire [3:0] fb_m = policy_bucket(m_i);
-    wire [3:0] fb_n = policy_bucket(n_i);
-    wire [3:0] fb_k = policy_bucket(k_i);
-    assign features.m           = {4{accept}} & fb_m;
-    assign features.n           = {4{accept}} & fb_n;
-    assign features.k           = {4{accept}} & fb_k;
+    wire [1:0] fb_m = policy_bucket(m_i);
+    wire [1:0] fb_n = policy_bucket(n_i);
+    wire [1:0] fb_k = policy_bucket(k_i);
+    assign features.m           = {2{accept}} & fb_m;
+    assign features.n           = {2{accept}} & fb_n;
+    assign features.k           = {2{accept}} & fb_k;
     assign features.opcode      = {3{accept}} & opcode_i;
     assign features.balance     = {2{accept}} & ((balance_i == 2'd3) ? 2'd1 : balance_i);
     assign features.sparse      = accept && sample_valid_i && sparse_residue_c;
