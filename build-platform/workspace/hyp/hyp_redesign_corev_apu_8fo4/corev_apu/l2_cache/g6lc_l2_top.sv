@@ -1501,9 +1501,8 @@ assign mst_req_o  = slv_req_i;
   wire [WAY_W-1:0] vic_fallback = (~found_inv & rr_is_nonpend) ? rr_w : (way_ok ? nonpend_enc : victim_primary);
   wire [WAY_W-1:0] victim_way_w = any_npinv ? npinv_enc : vic_fallback;
   assign victim_way     = victim_way_w;
-  logic [1:0][WAY_W-1:0] vway_c;
-  assign vway_c[0] = victim_way_w;
-  assign vway_c[1] = victim_way_w;
+  // One local way-select copy per four fill slots, including MSHRs 8-15.
+  wire [MO_G4-1:0][WAY_W-1:0] vway_c = {MO_G4{victim_way_w}};
   // Separate `victim_valid` (1-load S_TAG mshr_alloc gate: under way_ok==1,
   // victim_valid is algebraically !(|npinv_vec) because any non-pending
   // invalid way makes either inv_way_enc non-pending & invalid or triggers
@@ -1584,9 +1583,7 @@ assign mst_req_o  = slv_req_i;
   end
   wire [WAY_W-1:0] pf_way_w = pf_has_inv ? pf_inv_way_enc : ((|pfrr_np_col) ? pf_rr_q : pf_np_way_enc);
   assign pf_way = pf_way_w;
-  logic [1:0][WAY_W-1:0] pfway_c;
-  assign pfway_c[0] = pf_way_w;
-  assign pfway_c[1] = pf_way_w;
+  wire [MO_G4-1:0][WAY_W-1:0] pfway_c = {MO_G4{pf_way_w}};
 
   if (PF_EN) begin : gen_pf
     g6lc_l2_pf #(

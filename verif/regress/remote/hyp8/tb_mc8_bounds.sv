@@ -1,0 +1,78 @@
+// Copyright (c) 2026 Etienne Cimon
+// SPDX-License-Identifier: MIT
+`timescale 1ns/1ps
+
+module tb_mc8_bounds;
+  import g6lc_l2_tb_pkg::*;
+  logic clk = 0, rst_n = 0;
+  logic [7:0] push, token;
+  logic [7:0][7:0] tokens;
+  logic [6:0] idx;
+  logic valid, lookup, alloc;
+  always #5 clk = ~clk;
+
+  g6lc_bp_ckpt #(.DEPTH(128), .NR_PUSH(8), .TOK_W(8)) bp (
+    .clk_i(clk), .rst_ni(rst_n), .flush_i('0), .clear_i('0),
+    .push_hart_i('0), .pop_hart_i('0), .push_i(push), .push_tok_i(tokens),
+    .push_ghist_i('0), .push_ras_tos_i('0), .push_ras_cnt_i('0), .push_ras_top_i('0),
+    .alloc_v_o(alloc), .pop_i('0), .pop_v_i(lookup), .pop_idx_i(idx),
+    .restore_i('0), .entry_valid_o(valid), .entry_tok_o(token)
+  );
+
+  g6lc_l2_top #(
+    .Enable(1), .BYTE_SIZE(8192), .SET_ASSOC(8), .LINE_WIDTH(512),
+    .MSHR_DEPTH(16), .PF_EN(1), .AXI_ADDR_WIDTH(AW), .AXI_DATA_WIDTH(DW),
+    .AXI_ID_WIDTH(IDW), .AXI_USER_WIDTH(UW), .axi_req_t(req_t), .axi_resp_t(resp_t)
+  ) cache (
+    .clk_i(clk), .rst_ni(rst_n), .slv_req_i('0), .mst_resp_i('0),
+    .l2_quiesce_i('0), .l2_back_inval_valid_i('0), .l2_back_inval_addr_i('0),
+    .l2_block_slv_i('0), .l2_inval_all_i('0), .l2_evict_ready_i('1)
+  );
+
+  initial begin
+    push = 0;
+    lookup = 0;
+    idx = 0;
+    @(negedge clk);
+    rst_n = 1;
+    for (int base = 0; base < 128; base += 8) begin
+      push = '1;
+      for (int k = 0; k < 8; k++) tokens[k] = 8'(base + k + 1);
+      #1;
+      if (!alloc) $fatal(1, "allocation refused at %0d", base);
+      @(negedge clk);
+    end
+    push = 0;
+    lookup = 1;
+    for (int i = 0; i < 128; i++) begin
+      idx = 7'(i);
+      @(negedge clk);
+      if (!valid || token !== 8'(i + 1)) $fatal(1, "checkpoint %0d token=%0d", i, token);
+    end
+    lookup = 0;
+    $display("PASS 128 checkpoint tokens");
+
+    // Isolate the allocation edge, not the replacement policy or AXI protocol.
+    // Reset between forced allocations so no fictitious fill can advance.
+    for (int i = 0; i < 32; i++) begin
+      rst_n = 0;
+      @(negedge clk);
+      force cache.gen_l2.ev_fifo_push = 1;
+      force cache.gen_l2.mshr_alloc_idx = 4'(i);
+      force cache.gen_l2.alloc_is_pf_state = i[4];
+      force cache.gen_l2.victim_way_w = 3'd5;
+      force cache.gen_l2.pf_way_w = 3'd6;
+      rst_n = 1;
+      @(negedge clk);
+      if (cache.gen_l2.fill_way_q[i[3:0]] !== (i[4] ? 3'd6 : 3'd5))
+        $fatal(1, "fill slot %0d prefetch=%b", i[3:0], i[4]);
+      release cache.gen_l2.ev_fifo_push;
+      release cache.gen_l2.mshr_alloc_idx;
+      release cache.gen_l2.alloc_is_pf_state;
+      release cache.gen_l2.victim_way_w;
+      release cache.gen_l2.pf_way_w;
+    end
+    $display("PASS 16 demand and 16 prefetch fill ways");
+    $finish;
+  end
+endmodule

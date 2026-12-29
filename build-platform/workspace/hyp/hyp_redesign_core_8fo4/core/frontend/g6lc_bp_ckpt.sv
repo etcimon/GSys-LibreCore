@@ -489,19 +489,24 @@ assign pop_slot  = pop_idx_i[IDX_W-1:0];
     assign alloc_d[h] = drop_h ? '0 : (push_h ? alloc_pushed_h : (rest_h ? alloc_rest_h : alloc_q[h]));
     assign epoch_d[h] = (drop_h | rest_h) ? ep_p1_h : epoch_q[h];
 
-    // Two-level 8x8 octal target-slot decode eliminates 64-slot broadcast on push_rank[k] (<14 FO4!)
-    wire [NR_PUSH-1:0][7:0] pk_grp_oh, pk_loc_oh;
+    // Keep eight slots per group, including all sixteen groups on MC8.
+    localparam int unsigned GROUPS = (DEPTH + 7) / 8;
+    localparam int unsigned GROUP_W = (IDX_W > 3) ? IDX_W - 3 : 1;
+    wire [NR_PUSH-1:0][GROUPS-1:0] pk_grp_oh;
+    wire [NR_PUSH-1:0][7:0] pk_loc_oh;
     for (genvar k = 0; k < NR_PUSH; k++) begin : gen_pk_oct
       wire [IDX_W-1:0] tslot_k = alloc_q[h][IDX_W-1:0] + IDX_W'(push_rank[k]);
-      wire [2:0] tg_k = (IDX_W > 3) ? 3'(tslot_k[IDX_W-1:3]) : 3'd0;
+      wire [GROUP_W-1:0] tg_k = GROUP_W'(tslot_k >> 3);
       wire [2:0] tl_k = 3'(tslot_k);
+      for (genvar g = 0; g < GROUPS; g++) begin : gen_group
+        assign pk_grp_oh[k][g] = push_i[k] && (tg_k == GROUP_W'(g));
+      end
       for (genvar og = 0; og < 8; og++) begin : gen_og
-        assign pk_grp_oh[k][og] = push_i[k] && (tg_k == 3'(og));
         assign pk_loc_oh[k][og] = (tl_k == 3'(og));
       end
     end
 
-    for (genvar sg = 0; sg < (DEPTH + 7) / 8; sg++) begin : gen_ns_grp
+    for (genvar sg = 0; sg < GROUPS; sg++) begin : gen_ns_grp
       logic drop_g, push_g;
       assign drop_g = fl_clr & is_psel;
       assign push_g = alloc_en_w & is_psel;
