@@ -37,6 +37,8 @@
 #                                kept out of BUILD_VLT_ARGS so auto tuning still applies
 #   HYP8_BUILD_OPT=-O2            OPT_FAST/OPT_GLOBAL (verilated.mk default -Os)
 #   HYP8_BUILD_OPT_SLOW=-O1       OPT_SLOW (__Syms/init: not hot, -O2 costs hours)
+#   HYP8_BUILD_PGO_COLD=auto|off  auto: compile giant snapshot serializers
+#                                 at -O0 without profile-use in phase 2 only
 #   HYP8_BUILD_MARCH=native|<isa>|none   prefer native on AVX-512 + BMI2 fork hosts
 #   HYP8_BUILD_PGO=0|1            simulation PGO, default 1 and enforced: an
 #                                 explicit 0 is refused unless
@@ -633,6 +635,8 @@ PGO="${HYP8_BUILD_PGO:-1}"
 PGO_DIR="$VERLIB_DIR/pgo"
 RESUME="${HYP8_BUILD_RESUME:-0}"
 PGO_STAGE="${HYP8_BUILD_PGO_STAGE:-full}"
+PGO_COLD="${HYP8_BUILD_PGO_COLD:-auto}"
+case "$PGO_COLD" in auto|off) ;; *) log "bad HYP8_BUILD_PGO_COLD=$PGO_COLD"; exit 2 ;; esac
 case "$PGO_STAGE" in full|verilate|instrumented|use) ;; *) log "bad HYP8_BUILD_PGO_STAGE=$PGO_STAGE"; exit 2 ;; esac
 # Simulation PGO is the required default for every hyp8 C++ build: an explicit
 # HYP8_BUILD_PGO=0 is refused unless HYP8_BUILD_ALLOW_NOPGO=1 confirms a
@@ -821,8 +825,20 @@ fi
 if [[ "$PGO" == "1" ]]; then
   # --- simulation PGO: train the instrumented model, rebuild with the profile
   TRAIN_DIR="$VERLIB_DIR/pgo-train"; mkdir -p "$TRAIN_DIR"
+  # A Verilator abort can still flush every .gcda. Never reuse those
+  # profiles as evidence of a completed training workload.
+  check_training_log() {
+    if grep -Eq '%(Error|Fatal):|Assertion failed in ' "$1"; then
+      log "PGO FAIL: simulator error in $1"
+      tail -5 "$1"
+      exit 1
+    fi
+  }
   TRAIN_LIST="${HYP8_BUILD_PGO_TRAIN:-}"
   if [[ "$PGO_STAGE" == "use" && -z "$TRAIN_LIST" && -n "$(find "$PGO_DIR" -name '*.gcda' -print -quit 2>/dev/null)" ]]; then
+    for prior in "$TRAIN_DIR"/train[0-9]*.log; do
+      [[ ! -f "$prior" ]] || check_training_log "$prior"
+    done
     log "PGO: profile already written by runs on the instrumented model; no extra training"
   elif [[ -z "$TRAIN_LIST" ]]; then
     GCC="$RISCV/bin/riscv-none-elf-gcc"; COMMON="$ROOT/verif/tests/custom/common"
@@ -851,8 +867,14 @@ if [[ "$PGO" == "1" ]]; then
     [[ -n "$tohost" ]] || tohost=$("$RISCV/bin/riscv-none-elf-nm" "$elf" 2>/dev/null | awk '$3=="tohost"{print "0x"$1}' | head -1)
     n=$((n + 1))
     log "PGO training $n: $elf (tohost ${tohost:-none}, cap $TRAIN_CYC cycles)"
+    train_rc=0
     ( cd "$TRAIN_DIR" && "$VERLIB_DIR/Variane_testharness" +debug_disable +max-cycles=$TRAIN_CYC \
-        +time_out=$TRAIN_CYC "${TRAIN_TRACE_ARGS[@]}" ${tohost:++tohost_addr=$tohost} "$elf" > "train$n.log" 2>&1 ) || true
+        +time_out=$TRAIN_CYC "${TRAIN_TRACE_ARGS[@]}" ${tohost:++tohost_addr=$tohost} "$elf" > "train$n.log" 2>&1 ) || train_rc=$?
+    check_training_log "$TRAIN_DIR/train$n.log"
+    if (( train_rc >= 126 )); then
+      log "PGO FAIL: training $n terminated with rc=$train_rc"
+      exit 1
+    fi
   done
   nprof=$(find "$PGO_DIR" -name '*.gcda' 2>/dev/null | wc -l)
   log "PGO profiles: $nprof .gcda from $n training run(s)"
@@ -862,13 +884,28 @@ if [[ "$PGO" == "1" ]]; then
   fi
   PGO_USE="-fprofile-use=$PGO_DIR -fprofile-correction -fprofile-partial-training -Wno-missing-profile -Wno-coverage-mismatch"
   log "PGO phase 2: $BUILD_OPT $PGO_USE"
+  # GCC 16 spent >9h optimizing one 56 MiB save/restore unit. Do not
+  # change evaluation, DepSet, runtime, or phase-1 instrumentation flags.
+  COLD_MAKE=()
+  if [[ "$PGO_COLD" == auto && "$SNAPSHOT" == 1 ]]; then
+    for src in "$VERLIB_DIR"/Vg6lc_testharness_g6lc_core__pi*__Slow.cpp; do
+      [[ -f "$src" ]] || continue
+      unit=${src##*/}
+      [[ "$unit" =~ ^Vg6lc_testharness_g6lc_core__pi[0-9]+__Slow\.cpp$ ]] || continue
+      bytes=$(stat -c %s "$src")
+      (( bytes >= 32 * 1024 * 1024 )) || continue
+      grep -q '::__Vserialize(' "$src" && grep -q '::__Vdeserialize(' "$src" || continue
+      log "PGO cold override: $unit bytes=$bytes OPT_SLOW=-O0 no profile-use"
+      COLD_MAKE+=("--eval=${unit%.cpp}.o: private override OPT_SLOW := -O0")
+    done
+  fi
   # The .mk carries the phase-1 flags: strip the instrumentation there.
   sed -i "s# $PGO_GEN##g; s# -fprofile-generate=$PGO_DIR##g" "$VERLIB_DIR/Vg6lc_testharness.mk"
   cp -a "$VERLIB_DIR/Variane_testharness" "$TRAIN_DIR/Variane_testharness.instrumented"
   rm -f "$VERLIB_DIR"/*.o "$VERLIB_DIR"/*.a "$VERLIB_DIR/Variane_testharness"
   set +e
   make -C "$VERLIB_DIR" -j"$JOBS" -f Vg6lc_testharness.mk CXX="$CXX" CC="$CC" LINK="$CXX" \
-    "${TUNING_MAKE[@]}" \
+    "${TUNING_MAKE[@]}" "${COLD_MAKE[@]}" \
     "OPT_FAST=$BUILD_OPT $PGO_USE" "OPT_SLOW=$BUILD_OPT_SLOW $PGO_USE" "OPT_GLOBAL=$BUILD_OPT $PGO_USE" \
     > "$VERLIB_DIR/pgo-phase2.log" 2>&1
   rc=$?
@@ -879,7 +916,7 @@ if [[ "$PGO" == "1" ]]; then
     exit 1
   fi
   grep -q -- "-fprofile-generate" "$VERLIB_DIR/Vg6lc_testharness.mk" && { log "PGO FAIL: instrumentation left in the .mk"; exit 1; }
-  log "PGO phase 2 OK ($nprof profiles applied)"
+  log "PGO phase 2 OK ($nprof profiles available; ${#COLD_MAKE[@]} cold overrides)"
 fi
 
 warnings=$(grep -cE "%Warning" "$BUILD_LOG" 2>/dev/null || true)

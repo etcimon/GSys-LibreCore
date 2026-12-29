@@ -86,6 +86,13 @@ class Campaign:
             self.record("build", False, status=data["status"])
             raise SystemExit("no qualified model")
         model = self.build / "output/model/Variane_testharness"
+        # Older build drivers ignored simulator aborts during training.
+        for log in sorted((model.parent / "pgo-train").glob("train[0-9]*.log")):
+            with log.open(errors="replace") as lines:
+                fault = next((line for line in lines if re.search(r"%(Error|Fatal):|Assertion failed in ", line)), None)
+            if fault:
+                self.record("build", False, status="training_error", log=str(log), error=fault.strip())
+                raise SystemExit("training simulation failed; not launching qualification")
         env_args = json.loads((self.build / "output/command-build.json").read_bytes())["env"]
         cfg = json.loads((self.build / "cfg/mc-param-map.json").read_bytes())
         ok = (

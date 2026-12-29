@@ -89,6 +89,36 @@ native GCC, simulator PGO, two partitions, Lua `hyp8_mc_sentinel.lua`,
 sink clock skipping, split controls and rename carry. Check the build log
 and profile counts for actual use. Do not overlap memory-heavy MC lints.
 
+### Snapshot compilation and training
+
+`part7z-mc8-sto-r2` timed out after 43,200 s, with the 58,021,206-byte
+core snapshot translation unit still compiling. Its 5,423 counters did
+not prove successful training: the model had already aborted on the L2
+row assertion. `HYP8_BUILD_PGO_STAGE=use` reuses counters, **not** phase-two
+objects. It is not a single-object link retry.
+
+`HYP8_BUILD_PGO_COLD=auto` (default) applies a target-specific GNU make
+`OPT_SLOW=-O0` only during phase two for split core `__Slow.cpp` files
+at least 32 MiB containing both snapshot methods. All DepSet files keep
+their original PGO settings. `off` restores uniform profile-use. Inspect
+`simPgoColdOverrides`, the phase-two command log and `simPgoApplied`.
+`part8e-cold` compiled the missing object in 107 s and linked an isolated
+diagnostic model. Do not qualify that model or reuse its aborted training.
+The in-flight `part8b` received the equivalent conditional rule in its
+generated makefile only; `part8e-cold/live.sha256` records that intervention.
+
+At the original failure, `pf_row_q=1`, `state_q=0`, `pf_admit_en=0`,
+`wu_first_probe=0`: the registered row was set 4, no lookup consumed it,
+and the demand index still selected set 3. The tag observer must compare
+valid and prefetch snapshots against the **launched** set. The independent
+consumption check remains fatal. Run `tb_mc8_bounds` with `--assert`:
+the normal arm checks an unused PF row and a later hit, and `+wrong_row`
+must fail specifically with `L2_TAG_ROW_INDEX got=3 want=4`. Both arms
+were verified in `part8e-row`. The RTL change affects verification only:
+no datapath, FO4, storage, reset, ISA, config or device-tree change.
+The `part8f-mc8-sto` closure includes the corrected assertions; older
+generated models cannot validate them.
+
 All 1,245 inputs matched the checkout. The config probe reports four cores
 with two harts each, L1 hardware prefetch, L2/L3 and both prefetchers on,
 Storamic I/O and checkpoint on, and `AiCfg.IslandFpEn=0`. The old `part7u`

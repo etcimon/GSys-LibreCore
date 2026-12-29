@@ -399,8 +399,8 @@ always_comb begin
     // Forward substitution handled per-way in gen_hit_way and per-bit in probe_tag_o below!
 
     // Registered launch-edge valid/pf row snapshots (row_vbits_q / row_pfbits_q):
-    // whenever row_valid_q == 1, index_i === row_index_q and valid_d/pf_d at rd_index
-    // captured last cycle equals valid_q[index_i]/pf_q[index_i] (<11 FO4 vs 27.62 FO4!)
+    // A launched prefetch row may go unused while index_i selects a demand.
+    // Check the captured set here; L2_TAG_ROW_INDEX checks every consumption.
     localparam int unsigned TAG_CHUNKS = (TAG_WIDTH + 15) / 16;
     logic [SET_ASSOC-1:0] row_vbits_q;
     logic [SET_ASSOC-1:0] valid_row;
@@ -408,7 +408,7 @@ always_comb begin
     // pragma translate_off
     always_ff @(posedge clk_i) begin
       if (rst_ni && row_valid_q) begin
-        assert ((index_i === row_index_q) && (row_vbits_q === valid_q[index_i]))
+        assert (row_vbits_q === valid_q[row_index_q])
           else $error("g6lc_l2_tag: row_vbits_q mismatch idx=%0d row_idx=%0d", index_i, row_index_q);
       end
     end
@@ -486,7 +486,7 @@ always_comb begin
       // pragma translate_off
       always_ff @(posedge clk_i) begin
         if (rst_ni && row_valid_q) begin
-          assert (row_pfbits_q === pf_q[index_i])
+          assert (row_pfbits_q === pf_q[row_index_q])
             else $error("g6lc_l2_tag: row_pfbits_q mismatch");
         end
       end

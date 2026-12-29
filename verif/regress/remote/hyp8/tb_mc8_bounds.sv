@@ -11,6 +11,23 @@ module tb_mc8_bounds;
   logic valid, lookup, alloc;
   always #5 clk = ~clk;
 
+  logic launch_pf = 0, use_pf = 0, install_pf = 0;
+  logic [3:0] probe_idx = 3;
+  logic pf_row, pf_hit, pf_marked;
+  g6lc_l2_tag #(
+    .NUM_SETS(16), .SET_ASSOC(8), .TAG_WIDTH(8), .IDX_WIDTH(4),
+    .TAG_SRAM(1), .PF_TAG(1)
+  ) tags (
+    .clk_i(clk), .rst_ni(rst_n), .launch_i(launch_pf), .launch_index_i(4'd4),
+    .lookup_i(use_pf), .index_i(probe_idx), .tag_i(8'had), .probe_way_i('0),
+    .row_valid_o(pf_row), .hit_o(pf_hit), .hit_pf_o(pf_marked),
+    .write_i(install_pf), .write_index_i(4'd4), .write_way_i(3'd2),
+    .write_tag_i(8'had), .write_valid_i(1'b1), .write_pf_i(1'b1),
+    .pf_consume_i('0), .inval_i('0), .inval_index_i('0), .inval_way_i('0),
+    .inval_match_i('0), .inval_match_index_i('0), .inval_match_tag_i('0),
+    .inval_set_i('0), .inval_set_index_i('0)
+  );
+
   g6lc_bp_ckpt #(.DEPTH(128), .NR_PUSH(8), .TOK_W(8)) bp (
     .clk_i(clk), .rst_ni(rst_n), .flush_i('0), .clear_i('0),
     .push_hart_i('0), .pop_hart_i('0), .push_i(push), .push_tok_i(tokens),
@@ -44,6 +61,22 @@ module tb_mc8_bounds;
     idx = 0;
     @(negedge clk);
     rst_n = 1;
+    // Launch PF set 4, then leave the demand index on 3 while PF is idle.
+    install_pf = 1;
+    launch_pf = 1;
+    @(negedge clk);
+    install_pf = 0;
+    if (!pf_row || pf_hit || pf_marked) $fatal(1, "unused PF row produced hit");
+    use_pf = $test$plusargs("wrong_row");
+    @(negedge clk);
+    launch_pf = 0;
+    probe_idx = 4;
+    use_pf = 1;
+    #1;
+    if (!pf_row || !pf_hit || !pf_marked) $fatal(1, "PF relaunch lost tag");
+    @(negedge clk);
+    use_pf = 0;
+    $display("PASS unused and relaunched PF rows");
     for (int base = 0; base < 128; base += 8) begin
       push = '1;
       for (int k = 0; k < 8; k++) tokens[k] = 8'(base + k + 1);

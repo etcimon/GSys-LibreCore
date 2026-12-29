@@ -218,6 +218,21 @@ def lint_failed(rc, warnings):
                    for cls in ('USERERROR', 'IMPLICIT', 'PINMISSING', 'LATCH')))
 
 
+def pgo_evidence(out, stage, rc):
+    # An abort can flush every counter without producing a phase-two model.
+    profiles = sum(1 for _ in (out / 'model/pgo').rglob('*.gcda'))
+    log = (out / 'build-harness.log').read_text(errors='replace')
+    phase2 = log.rpartition('[hyp8-build] PGO phase 2:')[2]
+    return {
+        'simPgoProfiles': profiles,
+        'simPgoStage': stage,
+        'simPgoApplied': (rc == 0 and stage in ('full', 'use') and profiles > 0
+                          and '[hyp8-build] PGO phase 2 OK' in phase2
+                          and (out / 'model/Variane_testharness').is_file()),
+        'simPgoColdOverrides': re.findall(r'PGO cold override: (\S+)', phase2),
+    }
+
+
 def main():
     data = Path(os.environ['TH_DATA_DIR'])
     out = Path(os.environ['TH_OUT_DIR'])
@@ -545,18 +560,7 @@ def main():
             if (out / 'model' / 'build.log').is_file() else {},
             'harnessLog': 'build-harness.log',
             'buildLog': 'model/build.log',
-            # simulation PGO evidence: profiles applied by phase 2 (0 = none)
-            'simPgoProfiles': len(list((out / 'model' / 'pgo').rglob('*.gcda'))),
-            # 'instrumented' = phase 1 of the simulation PGO only: the model
-            # is functionally final but not yet rebuilt with its profile
-            'simPgoStage': build_env.get('HYP8_BUILD_PGO_STAGE', 'full'),
-            # simPgoApplied: a -fprofile-use rebuild actually consumed profiles.
-            # 'full'/'use' stages must leave .gcda; 'instrumented' is phase-1
-            # only (0 expected until runs write them); 'verilate' has no model.
-            'simPgoApplied': (
-                len(list((out / 'model' / 'pgo').rglob('*.gcda'))) > 0
-                if build_env.get('HYP8_BUILD_PGO_STAGE', 'full') in ('full', 'use')
-                else build_env.get('HYP8_BUILD_PGO_STAGE', 'full') == 'instrumented'),
+            **pgo_evidence(out, build_env.get('HYP8_BUILD_PGO_STAGE', 'full'), rc),
         }
         if rc == 0 and model.is_file() and build_env.get('HYP8_BUILD_PGO_STAGE') != 'verilate':
             receipt = out / 'model/hyp8-packed-tiled/manifest.json'

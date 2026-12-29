@@ -9,6 +9,10 @@
 
 - [ ] **Hyp8 MC8 qualification:** keep `hyp8-w16-part7v-mc8-sto` and
   `hyp8-w16-part7v-qualification` separate from peripheral leaf evidence.
+  Check `hyp8-w16-part8f-mc8-sto` training and phase-two completion before
+  counting qualification. `part7z` training aborted on the unused PF row
+  assertion; `part8b` predates that observer fix. See the `part8e-row`
+  negative test and compiler override in `verif/regress/remote/hyp8/AI_MC8.md`.
   Check all eight harts, L1/L2/L3 prefetch traffic, PMU deltas, Storamic
   boot and guest UART results. The MC file list lacks CAN, and the harness
   ties off USB connection and PCIe receive pins. Do not infer device traffic
