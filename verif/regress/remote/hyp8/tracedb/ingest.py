@@ -28,6 +28,7 @@ globs), HYP8_TRACEDB (persistent path; a copy lands in TH_OUT_DIR).
 """
 import argparse
 import glob
+import hashlib
 import json
 import os
 import re
@@ -78,6 +79,7 @@ CREATE TABLE IF NOT EXISTS pc_sample(
 CREATE INDEX IF NOT EXISTS pc_sample_run ON pc_sample(run_id, cycle);
 CREATE TABLE IF NOT EXISTS kv(
   run_id INTEGER, section TEXT, key TEXT, value TEXT);
+CREATE INDEX IF NOT EXISTS kv_run_key ON kv(run_id, section, key);
 CREATE TABLE IF NOT EXISTS thread(
   run_id INTEGER, core INTEGER, hart INTEGER, retired INTEGER, ipc REAL,
   last_cycle INTEGER, max_gap INTEGER, wfi INTEGER);
@@ -338,8 +340,22 @@ def parse_log(run):
                detail=d, raw=lines[0])
         hang = None
 
+    # Probes can precede or interrupt character records. Scan in the same
+    # pass, before the fast paths, rather than rereading a multi-GiB log.
+    uart_char = re.compile(rb'\[uart\] (?!uart_bytes=)(.)', re.S)
     with run.log.open('rb') as f:
         for line in f:
+            if b'[uart] ' in line:
+                for match in uart_char.finditer(line):
+                    ch = match[1]
+                    if ch in (b'\r', b'\n'):
+                        if ubuf:
+                            uart_line(bytes(ubuf), ucyc)
+                            ubuf.clear()
+                    else:
+                        if not ubuf:
+                            ucyc = run.cycle
+                        ubuf += ch
             # fast paths: the two volume classes
             if line.startswith(b'[l1 dcache'):
                 n_wb += 1
@@ -595,15 +611,7 @@ def parse_log(run):
                 run.verdict = 'stopped'
                 run.ev('verdict', 'verdict.sigterm', aux=run.verdict, raw=s)
             elif line.startswith(b'[uart] ') and b'uart_bytes=' not in line:
-                ch = line[7:-1]
-                if ch in (b'', bytes([13])):
-                    if ubuf:
-                        uart_line(bytes(ubuf), ucyc)
-                        ubuf = bytearray()
-                else:
-                    if not ubuf:
-                        ucyc = run.cycle
-                    ubuf += ch
+                continue
             elif s.startswith('[uart'):
                 n_other += 1
             else:
@@ -620,39 +628,6 @@ def parse_log(run):
     elif (run.kind in ('smoke', 'probe') and run.verdict == 'fail(tohost=125)' and
           run.peer_held and run.prog_exit is not None):
         run.verdict = 'pass' if run.prog_exit == 0 else f'fail(progExit={run.prog_exit})'
-
-    data = run.log.read_bytes()
-    cyc_marks = [(m.start(), int(m.group(1)))
-                 for m in re.finditer(rb'\[cycprog\][^\n]*cyc=(\d+)', data)]
-    scanned = []
-    ci = 0
-    ccyc = 0
-    u2 = bytearray()
-    u2cyc = 0
-
-    def scanned_line(raw, cyc):
-        t = raw.decode('utf-8', 'replace').strip()
-        if t:
-            m = RE_KTIME.match(t)
-            scanned.append((len(scanned) + 1, cyc, float(m.group(1)) if m else None, t))
-
-    for um in re.finditer(rb'\[uart\] (?!uart_bytes=)(.)', data, re.S):
-        while ci < len(cyc_marks) and cyc_marks[ci][0] <= um.start():
-            ccyc = cyc_marks[ci][1]
-            ci += 1
-        ch = um.group(1)
-        if ch in (bytes([10]), bytes([13])):
-            if u2:
-                scanned_line(bytes(u2), u2cyc)
-                u2 = bytearray()
-        else:
-            if not u2:
-                u2cyc = ccyc
-            u2 += ch
-    if u2:
-        scanned_line(bytes(u2), u2cyc)
-    if len(scanned) > len(run.uart):
-        run.uart = scanned
 
     run.counts = {'wbuffer_dropped': n_wb, 'boot_lines': n_boot, 'unclassified_lines': n_other}
 
@@ -941,12 +916,25 @@ def pick_anchors(db, run_id, per_type):
 def ingest_run(db, tag, test, kind, log, out_dir, meta, args):
     st = log.stat()
     offsets = getattr(args, 'rvfi_offsets', {})
-    row = db.execute('SELECT id, log_bytes, log_mtime FROM run WHERE tag=? AND test=?', (tag, test)).fetchone()
-    if row and row[1] == st.st_size and row[2] == st.st_mtime and not args.force:
+    uart_txt = out_dir / 'uart.txt'
+    inputs = None
+    if kind in ('witness', 'snapshot'):
+        # A worker can publish the final receipt or UART after the last log write.
+        uart_stat = uart_txt.stat() if uart_txt.is_file() else None
+        inputs = json.dumps([meta, (uart_stat.st_size, uart_stat.st_mtime_ns) if uart_stat else None],
+                            sort_keys=True)
+    row = db.execute('SELECT id, log_bytes, log_mtime, verdict, log_path FROM run WHERE tag=? AND test=?',
+                     (tag, test)).fetchone()
+    if row and row[1:3] == (st.st_size, st.st_mtime) and row[4] == str(log) and not args.force:
         if offsets:
             raise ValueError(f'{tag}/{test}: use --force to recalibrate an existing import')
-        print(f'  = {tag}/{test}: unchanged')
-        return
+        expired = (row[3] == 'running' and meta.get('snap_state') != 'running'
+                   and time.time() - st.st_mtime >= LIVE_LOG_FRESH_S)
+        if not expired and (inputs is None or db.execute(
+                "SELECT value FROM kv WHERE run_id=? AND section='import' AND key='inputs'",
+                (row[0],)).fetchone() == (inputs,)):
+            print(f'  = {tag}/{test}: unchanged')
+            return
     if row:
         for t in ('event_analysis', 'event', 'census', 'uart', 'rvfi', 'pc_sample', 'kv', 'thread'):
             db.execute(f'DELETE FROM {t} WHERE run_id=?', (row[0],))
@@ -994,8 +982,9 @@ def ingest_run(db, tag, test, kind, log, out_dir, meta, args):
     # but a degenerate scan (a stray match in a probe-dominated log, e.g. the
     # 11 GiB nobc-boot log yielding a single 'u') must not suppress it —
     # fall back whenever the scan holds under a quarter of uart.txt's lines.
-    uart_txt = out_dir / 'uart.txt'
     if kind in ('witness', 'snapshot'):
+        db.execute("INSERT INTO kv VALUES(?, 'import', 'inputs', ?)", (rid, inputs))
+        verdict_uart = run.uart
         if uart_txt.is_file():
             txt_rows = []
             for t in (l.strip() for l in uart_txt.read_text(errors='replace').splitlines()):
@@ -1003,8 +992,11 @@ def ingest_run(db, tag, test, kind, log, out_dir, meta, args):
                     m = RE_KTIME.match(t)
                     txt_rows.append((len(txt_rows) + 1, None,
                                      float(m.group(1)) if m else None, t))
+            if txt_rows:
+                verdict_uart = txt_rows
             if len(run.uart) * 4 < len(txt_rows):
                 run.uart = txt_rows
+        uart_text = '\n'.join(u[3] for u in verdict_uart)
         storamic_witness = ('storamic' in tag.lower() or
                             any('storamic' in str(a).lower() for a in (meta.get('argv') or [])))
         storamic_error = any(r[5] == 'storamic' and r[6] == 'storamic.ckpt.error'
@@ -1014,18 +1006,31 @@ def ingest_run(db, tag, test, kind, log, out_dir, meta, args):
         has_wedge = has_wedge_evidence(run.rows)
         if meta.get('snap_cycle') and meta['snap_cycle'] > run.max_cycle:
             run.set_cyc(int(meta['snap_cycle']))
-        if storamic_witness and storamic_error:
+        if (storamic_witness or meta.get('snap_state') == 'exported') and storamic_error:
             run.verdict = 'fail(storamic-checkpoint-error)'
-        elif any('Kernel panic' in u[3] or 'Oops' in u[3] or 'BUG:' in u[3] for u in run.uart):
+        elif any('Kernel panic' in u[3] or 'Oops' in u[3] or 'BUG:' in u[3] for u in run.uart + verdict_uart):
             run.verdict = 'kernel-error'
+        elif (kind == 'snapshot' and meta.get('export_verified') and run.peer_held
+              and not run.peer_failed and run.prog_exit == 0 and not has_wedge
+              and run.verdict == 'fail(tohost=125)'):
+            # The boot hart exported a sealed image, not an SMP boot pass.
+            run.verdict = 'exported'
         elif (run.peer_held or run.peer_failed or
               run.verdict in ('fail(tohost=125)', 'fail(tohost=126)', 'fail(tohost=127)')):
             # Neither a UART milestone nor a zero program-exit field clears
             # missing peers. Keep explicit failures, wedges and budget exits.
             if run.verdict in (None, 'pass'):
                 run.verdict = 'incomplete'
-        elif any('RESVAL_ALL_PASS' in u[3] or
-                 ('RESVAL_SUMMARY:' in u[3] and 'fail=0' in u[3]) for u in run.uart):
+        elif re.search(r'\bRESVAL_(?:\w+ FAIL\b|RUN_RC=[1-9]\d*\b|(?:END|SUMMARY:)[^\n]*\bfail=[1-9]\d*\b)', uart_text):
+            run.verdict = 'fail(resume-bun)'
+        elif (test == 'resume' and meta.get('snap_state') != 'error'
+              and run.verdict in (None, 'pass', 'stopped', 'incomplete')
+              and re.search(r'\bRESVAL_BEGIN .*?\bRESVAL_END pass=[1-9]\d* fail=0\b.*?\bRESVAL_RUN_RC=0\b',
+                            uart_text, re.S)):
+            run.verdict = 'pass'
+        elif (meta.get('snap_state') != 'error' and run.verdict in (None, 'pass', 'stopped', 'incomplete')
+              and any('RESVAL_ALL_PASS' in u[3] or
+                      ('RESVAL_SUMMARY:' in u[3] and 'fail=0' in u[3]) for u in verdict_uart)):
             run.verdict = 'pass'
         elif meta.get('snap_state') == 'saved' or run.verdict == 'saved':
             run.verdict = 'saved'
@@ -1034,11 +1039,11 @@ def ingest_run(db, tag, test, kind, log, out_dir, meta, args):
         elif any('G6LC_LINUX_SHELL' in u[3] or
                  'G6LC_OPENWRT_READY' in u[3] or
                  'Please press Enter to activate this console' in u[3] or
-                 "can't access tty" in u[3] for u in run.uart):
+                 "can't access tty" in u[3] for u in verdict_uart):
             run.verdict = 'shell'
         elif any(' as init process' in u[3] or
                  'init: Console is alive' in u[3] or
-                 'procd:' in u[3] for u in run.uart):
+                 'procd:' in u[3] for u in verdict_uart):
             run.verdict = 'userspace'
         elif (run.verdict and run.verdict.startswith('fail(tohost=') and
               any('Linux version' in u[3] for u in run.uart) and
@@ -1162,6 +1167,28 @@ def load_symbols(db, elf):
     print(f'  symbols: {len(rows)} from {image}')
 
 
+def verified_media_export(directory, state):
+    """Only a matching worker receipt and intact flash image qualify a held export."""
+    try:
+        receipt = json.loads((directory / 'media.json').read_text())
+        if (receipt['format'] != 'g6lc-storamic-flash-hex64-v1'
+                or not receipt['source_snapshot'] or receipt['generation'] <= 0
+                or not receipt['model_sha256'] or receipt['flash'] <= 0 or receipt['flash'] % 8
+                or any(receipt[k] != state[k] for k in
+                       ('generation', 'source_snapshot', 'source_cycle', 'model_sha256', 'firmware_sha256'))):
+            return False
+        image = directory / 'media.hex'
+        if image.stat().st_size != receipt['flash'] // 8 * 17:
+            return False
+        digest = hashlib.sha256()
+        with image.open('rb') as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+                digest.update(chunk)
+        return digest.hexdigest() == receipt['sha256']
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
 def discover(root, tag):
     """(test, kind, log, meta) for every model log of a run directory."""
     # Snapshot runs live directly at `<root>/hyp8-snapshots/<snap_tag>/run.log`
@@ -1193,6 +1220,8 @@ def discover(root, tag):
                 'snap_state': st_meta.get('state'),
                 'snap_error': st_meta.get('error'),
                 'snap_cycle': snap_cycle,
+                'export_verified': (st_meta.get('state') == 'exported'
+                                    and verified_media_export(snap_dir, st_meta)),
             }
             return snap_dir, [(test_name, 'snapshot', snap_log, meta)]
     out = root / tag / 'output'
@@ -1284,7 +1313,7 @@ def main():
     args.rvfi_offsets = dict(args.rvfi_offset)
     if len(args.rvfi_offsets) != len(args.rvfi_offset):
         ap.error('duplicate RVFI offset for a core')
-    root = Path(args.runs_root)
+    root = Path(args.runs_root).resolve()
     Path(args.db).parent.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(args.db)
     db.executescript(SCHEMA)
@@ -1293,6 +1322,11 @@ def main():
                    [(k, k.split('.')[0], v[0], v[1], v[2]) for k, v in ETYPES.items()])
     tags = []
     for t in args.tags:
+        if Path(t).is_absolute():
+            try:
+                t = Path(t).relative_to(root).as_posix()
+            except ValueError:
+                ap.error(f'absolute run path must be under --runs-root: {t}')
         if any(c in t for c in '*?['):
             tags += sorted(str(p.relative_to(root)).replace('\\', '/') for p in root.glob(t))
         else:

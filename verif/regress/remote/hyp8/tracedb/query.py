@@ -49,10 +49,22 @@ class Q:
     def __init__(self, path):
         self.db = sqlite3.connect(path)
         self._sym = None
+        # Older imports used absolute directory names as tags. Keep the raw
+        # history queryable, but count each physical log/test once in reports.
+        self.db.execute("""
+            CREATE TEMP VIEW report_run AS
+            SELECT * FROM run WHERE id IN (
+                SELECT id FROM (
+                    SELECT id, row_number() OVER (
+                        PARTITION BY coalesce(nullif(log_path,''), id), test
+                        ORDER BY log_mtime DESC, ingested_utc DESC, id DESC
+                    ) AS rank FROM run
+                ) WHERE rank=1
+            )""")
 
     def run_ids(self, tags):
         if not tags:
-            return [r[0] for r in self.db.execute('SELECT id FROM run ORDER BY rev, tag, test')]
+            return [r[0] for r in self.db.execute('SELECT id FROM report_run ORDER BY rev, tag, test')]
         ids = []
         for t in tags:
             # A full tag must win over stale absolute-path aliases and longer tags.
@@ -68,7 +80,7 @@ class Q:
                 if exact:
                     ids.extend(r[0] for r in exact)
                     continue
-            q = 'SELECT id FROM run WHERE (tag LIKE ? OR rev=?)' + test_filter
+            q = 'SELECT id FROM report_run WHERE (tag LIKE ? OR rev=?)' + test_filter
             ids += [r[0] for r in self.db.execute(q + ' ORDER BY tag, test', [f'%{tag}%', tag] + params)]
         if not ids:
             sys.exit(f'no run matches {tags}')
@@ -106,7 +118,7 @@ class Q:
             "FROM event e WHERE e.run_id=r.id AND e.class='verdict' AND e.etype='verdict.mc'), "
             "(SELECT COUNT(*) FROM event e WHERE e.run_id=r.id AND e.class NOT IN ('verdict','tlb','wbuf')), "
             "(SELECT COUNT(*) FROM event e WHERE e.run_id=r.id AND e.class='assert'), "
-            "ROUND(r.log_bytes/1048576.0,1) FROM run r ORDER BY r.rev, r.tag, r.test").fetchall()
+            "ROUND(r.log_bytes/1048576.0,1) FROM report_run r ORDER BY r.rev, r.tag, r.test").fetchall()
         return table(rows, ['rev', 'tag', 'test', 'kind', 'verdict', 'last_cycle', 'cores', 'harts',
                             'mc_peers', 'events', 'asserts', 'log_MiB'])
 

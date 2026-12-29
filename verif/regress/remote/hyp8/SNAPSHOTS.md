@@ -105,7 +105,10 @@ python3 /opt/testharness/tracedb/ingest.py \
 - **Events extracted:** `snapshot.saved` and `snapshot.restored` (`[snapshot] ...`),
   `progress.cycprog` (`[cycprog]`), `hang.*` (`[hang]`), `stall.lu_pub` (`[pubc]`),
   and `stall.lsq_rel` (`[relstall]`), plus symbol loading from pinned `firmware.elf`.
-- **Snapshot verdicts:** `saved` (sealed live checkpoint), `pass` (`RESVAL_ALL_PASS`,
+- **Snapshot verdicts:** `saved` (sealed live checkpoint), `exported` (a held-peer
+  snapshot-to-media run with program exit 0 and a verified flash receipt, **not**
+  an SMP pass), `pass` (ordered `RESVAL_BEGIN`, nonempty `RESVAL_END` with
+  `fail=0`, and `RESVAL_RUN_RC=0`, or legacy `RESVAL_ALL_PASS`,
   `RESVAL_SUMMARY: ... fail=0`, or Storamic `recovered`), `shell`
   (`G6LC_OPENWRT_READY` / `G6LC_LINUX_SHELL`), `wedged` (non-idle `hang` or RTL
   `assert`), `stopped` (`SIGTERM` / timeout exit `124`/`143`), or `running`.

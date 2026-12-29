@@ -480,7 +480,11 @@ if __name__ == "__main__":
         try:
             worker(json.loads(sys.argv[2]))
         except Exception as exc:
-            publish(Path("state.json"), dict(state="error", error=str(exc)))
+            # A failed save (including a boot panic) has no checkpoint.json.
+            # Keep the running worker's identity for trace attribution.
+            path = Path("state.json")
+            state = json.loads(path.read_text()) if path.is_file() else {}
+            publish(path, dict(state, state="error", error=str(exc)))
             raise
     else:
         main()

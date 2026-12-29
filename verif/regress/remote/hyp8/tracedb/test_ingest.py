@@ -1,12 +1,14 @@
 # Copyright 2026 Etienne Cimon
 # SPDX-License-Identifier: MIT
 """Regression witnesses for multi-core hang attribution and recovery."""
+import hashlib
 import json
 import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import ingest
 import query
@@ -18,6 +20,78 @@ class HangEvidence(unittest.TestCase):
         self.db = self.q.db
         self.addCleanup(self.db.close)
         self.db.executescript(ingest.SCHEMA)
+
+    def test_alias_does_not_double_count_stale_witness(self):
+        self.db.executemany("INSERT INTO run(id,tag,test,log_path,log_mtime,verdict) "
+                            "VALUES(?,?,'boot','/runs/mc/output/run-hyp8.log',?,?)",
+                            [(1, '/runs/mc', 10, 'running'), (2, 'mc', 20, 'no-shell')])
+        self.assertEqual(self.q.run_ids([]), [2])
+        self.assertEqual(self.q.run_ids(['m']), [2])
+        self.assertNotIn('running', self.q.runs(SimpleNamespace()))
+        self.assertEqual(self.q.run_ids(['/runs/mc']), [1])
+
+    def test_unchanged_log_rechecks_late_uart_and_receipt(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d)
+            log = out / 'run.log'
+            log.write_bytes(b'[snapshot] restored cycle=100\n'
+                            b'[probe] [uart] o[uart] k\n[uart] \n[uart] uart_bytes=2\n')
+            uart = out / 'uart.txt'
+            meta = {'snap_state': 'restored', 'snap_cycle': 100}
+
+            def verdict():
+                ingest.ingest_run(self.db, 'mc', 'resume', 'snapshot', log, out, meta,
+                                  SimpleNamespace(force=False, window=0))
+                return self.db.execute('SELECT verdict FROM run').fetchone()[0]
+
+            with patch.object(Path, 'read_bytes', side_effect=AssertionError('whole log read')):
+                verdict()
+            self.assertEqual(self.db.execute('SELECT text FROM uart').fetchall(), [('ok',)])
+            uart.write_text('RESVAL_BEGIN 1 cpus=8\nRESVAL_END pass=4 fail=0\n')
+            self.assertNotEqual(verdict(), 'pass')
+            with uart.open('a') as f:
+                f.write('RESVAL_RUN_RC=0\n')
+            self.assertEqual(verdict(), 'pass')
+            meta['snap_state'] = 'error'
+            self.assertNotEqual(verdict(), 'pass')
+            with uart.open('a') as f:
+                f.write('RESVAL_SYS_CPU FAIL offline\n')
+            self.assertEqual(verdict(), 'fail(resume-bun)')
+            with uart.open('a') as f:
+                f.write('Kernel panic - not syncing: Attempted to kill init!\n')
+            self.assertEqual(verdict(), 'kernel-error')
+
+    def test_quiet_witness_expires_without_log_growth(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d)
+            log = out / 'run-hyp8.log'
+            log.write_text('starting\n')
+            for age, expected in [(1, 'running'), (ingest.LIVE_LOG_FRESH_S + 1, 'no-shell')]:
+                with patch.object(ingest.time, 'time', return_value=log.stat().st_mtime + age):
+                    ingest.ingest_run(self.db, 'mc', 'boot', 'witness', log, out, {},
+                                      SimpleNamespace(force=False, window=0))
+                self.assertEqual(self.db.execute('SELECT verdict FROM run').fetchall(), [(expected,)])
+
+    def test_held_export_requires_matching_sealed_media(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d) / 'export'
+            out.mkdir()
+            (out / 'run.log').write_text('*** FAILED *** (tohost = 125) after 5000 cycles\n'
+                                         '*** [mc_verdict] HELD: still clock-held (exit code 125)\n'
+                                         '*** [mc_verdict] program exit code 0\n')
+            state = dict(state='exported', generation=1, source_snapshot='saved', source_cycle=20,
+                         model_sha256='ab' * 32, firmware_sha256='cd' * 32)
+            (out / 'state.json').write_text(json.dumps(state))
+            image = b'0000000000000001\n'
+            receipt = dict(state, format='g6lc-storamic-flash-hex64-v1', flash=8,
+                           sha256=hashlib.sha256(image).hexdigest())
+            (out / 'media.json').write_text(json.dumps(receipt))
+            for data, expected in [(image, 'exported'), (b'f' * 16 + b'\n', 'fail(tohost=125)')]:
+                (out / 'media.hex').write_bytes(data)
+                _, [(test, kind, log, meta)] = ingest.discover(out.parent, out.name)
+                ingest.ingest_run(self.db, out.name, test, kind, log, out, meta,
+                                  SimpleNamespace(force=False, window=0))
+                self.assertEqual(self.db.execute('SELECT verdict FROM run').fetchall(), [(expected,)])
 
     def test_rvfi_window_starts_at_first_header(self):
         with tempfile.TemporaryDirectory() as d:
