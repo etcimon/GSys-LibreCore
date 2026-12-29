@@ -48,7 +48,7 @@ module g6lc_ai_mul_seq #(
 
   // Carry-select 32-bit segmented `sum_w = acc_q + a_ext_q` (<10 FO4 even for PW=64..128!)
   logic [PW-1:0] sum_w;
-  logic [NS-1:0] sl_g, sl_p, sl_cin;
+  logic [NS-1:0] sl_g, sl_p;
   for (genvar s = 0; s < NS; s++) begin : gen_csa_s
     localparam int LO = s * 32;
     localparam int HI = ((LO + 31) < PW) ? (LO + 31) : (PW - 1);
@@ -57,12 +57,13 @@ module g6lc_ai_mul_seq #(
     wire [SW:0] s1 = {1'b0, acc_q[HI:LO]} + {1'b0, a_ext_q[HI:LO]} + (SW+1)'(1);
     assign sl_g[s] = s0[SW];
     assign sl_p[s] = s1[SW] & ~s0[SW];
-    if (s == 0) begin : g_c0
-      assign sl_cin[0] = 1'b0;
-    end else begin : g_cn
-      assign sl_cin[s] = sl_g[s-1] | (sl_p[s-1] & sl_cin[s-1]);
+    logic cin_s;
+    always_comb begin
+      cin_s = 1'b0;
+      for (int k = 0; k < s; k++)
+        cin_s = sl_g[k] | (sl_p[k] & cin_s);
     end
-    assign sum_w[HI:LO] = sl_cin[s] ? s1[SW-1:0] : s0[SW-1:0];
+    assign sum_w[HI:LO] = cin_s ? s1[SW-1:0] : s0[SW-1:0];
   end
 
   // Domain 1: narrow control FSM + A134 `last_step_q` companion

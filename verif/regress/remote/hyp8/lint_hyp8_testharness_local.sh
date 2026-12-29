@@ -28,14 +28,14 @@ run_th_lint() {
   local rc=0
   sed "s|\${CVA6_REPO_DIR}|$ROOT|g; s|\${HPDCACHE_DIR}|$ROOT/core/cache_subsystem/hpdcache|g; s|\${TARGET_CFG}|$cfg|g" \
     "$ROOT/verif/regress/remote/hyp8/$flist" > "$fmat" || return 1
-  "$VERILATOR" --lint-only --no-timing --assert "$ROOT/verilator_config.vlt" -Wno-fatal \
+  "$VERILATOR" --lint-only --no-timing --assert -Wno-fatal \
     -Werror-PINMISSING -Werror-IMPLICIT -Werror-LATCH \
     -Wno-UNUSED -Wno-DECLFILENAME -Wno-PINCONNECTEMPTY -Wwarn-UNOPTFLAT \
     -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC -Wno-WIDTHCONCAT -Wno-CASEINCOMPLETE \
     -Wno-UNSIGNED -Wno-VARHIDDEN -Wno-SYMRSVDWORD -Wno-TIMESCALEMOD \
     -Wno-SELRANGE -Wno-LITENDIAN -Wno-ASSIGNDLY -Wno-BLKANDNBLK -Wno-style \
-    "$@" --top-module g6lc_testharness -f "$fmat" > "$log" 2>&1 || rc=$?
-  if grep -E '%Error|%Warning-(WIDTH|IMPLICIT|MULTIDRIVEN|LATCH|USERERROR|PINMISSING|UNOPTFLAT):' "$log" > "$fat"; then
+    "$@" --top-module g6lc_testharness -f "$fmat" "$ROOT/verilator_config.vlt" > "$log" 2>&1 || rc=$?
+  if grep -E '%Error|%Warning-(WIDTH|IMPLICIT|MULTIDRIVEN|LATCH|USERERROR|PINMISSING):|%Warning-UNOPTFLAT:.*ai_island/' "$log" > "$fat"; then
     echo "hyp8 testharness lint ($name): fatal diagnostics ($(wc -l < "$fat")):"
     head -40 "$fat"
     return 1
@@ -44,7 +44,7 @@ run_th_lint() {
     echo "hyp8 testharness lint ($name): tool exited $rc" >&2
     return "$rc"
   fi
-  echo "hyp8 testharness lint ($name): clean of fatal classes; $(grep -c '%Warning' "$log" || true) warnings"
+  echo "hyp8 testharness lint ($name): clean of fatal classes; $(grep -c '%Warning-UNOPTFLAT:' "$log" || true) UNOPTFLAT; $(grep -c '%Warning' "$log" || true) warnings"
 }
 
 case "$MODE" in

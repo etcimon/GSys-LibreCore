@@ -1168,7 +1168,8 @@ module tb_g6lc_ai_gemm_concurrent
     expected_r = N_ENGINES * job_read_beats(JOB_M, JOB_N, JOB_K, numfmt, 1'b0, 1'b0);
     warm_expected_r = N_ENGINES * job_read_beats(JOB_M, JOB_N, JOB_K, numfmt, 1'b0, VA_TURBO);
     expected_w = N_ENGINES * job_write_beats(JOB_M, JOB_N);
-    for (int unsigned mode = 0; mode < 2; mode++) begin
+    for (int unsigned mode = 0; ; mode++) begin
+      if (mode == 2) break;
       base_cy[mode] = 0;
       base_r[mode] = 0;
       base_w[mode] = 0;
@@ -1177,7 +1178,8 @@ module tb_g6lc_ai_gemm_concurrent
       warm_w[mode] = 0;
       @(negedge clk);
       permission_v = '0;
-      for (int unsigned rep = 0; rep < REPEATS; rep++) begin
+      for (int unsigned rep = 0; ; rep++) begin
+        if (rep == REPEATS) break;
         measured_phase(mode != 0, 1'b0, numfmt, cy, rb, wb);
         assert (rb == expected_r && wb == expected_w)
           else $fatal(1, "baseline traffic fmt=%0d r=%0d/%0d w=%0d/%0d",
@@ -1195,7 +1197,8 @@ module tb_g6lc_ai_gemm_concurrent
       measured_phase(mode != 0, 1'b0, numfmt, cold_cy, cold_r, cold_w);
       assert (cold_r == expected_r && cold_w == expected_w)
         else $fatal(1, "cold prime traffic fmt=%0d", numfmt);
-      for (int unsigned rep = 0; rep < REPEATS; rep++) begin
+      for (int unsigned rep = 0; ; rep++) begin
+        if (rep == REPEATS) break;
         measured_phase(mode != 0, VA_TURBO, numfmt, cy, rb, wb);
         assert (rb == warm_expected_r && wb == expected_w)
           else $fatal(1, "warm traffic fmt=%0d r=%0d/%0d w=%0d", numfmt, rb,
@@ -1308,7 +1311,8 @@ module tb_g6lc_ai_gemm_concurrent
     opp_w = 0;
     opp_hit_count = 0;
     expected_w = job_write_beats(JOB_M, JOB_N);
-    for (int unsigned j = 0; j < JOBS_PER_SEQ; j++) begin
+    for (int unsigned j = 0; ; j++) begin
+      if (j == JOBS_PER_SEQ) break;
       want_hit = opp_want_hit(j, hits) && VA_TURBO;
       if (!opp_want_hit(j, hits)) begin
         @(negedge clk);
@@ -1637,7 +1641,8 @@ module tb_g6lc_ai_gemm_concurrent
     @(negedge clk);
     lease_v[0] = 1'b0;
     lease_a_v[0] = 1'b1;
-    for (int unsigned c = 0; c < A_CASES; c++) begin
+    for (int unsigned c = 0; ; c++) begin
+      if (c == A_CASES) break;
       @(negedge clk);
       case (a_case_op(c))
         1:  epoch_a_v[0]++;
@@ -1711,7 +1716,8 @@ module tb_g6lc_ai_gemm_concurrent
     invalidate_a_all();
     ref_cy = 0;
     expected_w = job_write_beats(JOB_M, JOB_N);
-    for (int unsigned p = 0; p < DUAL_POINTS; p++) begin
+    for (int unsigned p = 0; ; p++) begin
+      if (p == DUAL_POINTS) break;
       want_a = VA_TURBO && dual_reuse_a(p);
       want_b = VA_TURBO && dual_reuse_b(p);
       @(negedge clk);
@@ -1860,18 +1866,26 @@ module tb_g6lc_ai_gemm_concurrent
     expected_w = job_write_beats(JOB_M, JOB_N);
 
     configure_engine(0, src_fmt, 1'b0);
-    for (int unsigned r = 0; r < JOB_M; r++)
-      for (int unsigned t = 0; t < JOB_K; t++)
+    for (int unsigned r = 0; ; r++) begin
+      if (r == JOB_M) break;
+      for (int unsigned t = 0; ; t++) begin
+        if (t == JOB_K) break;
         assert (element_exact_in(a_value(0, r, t), dst_fmt) &&
                 element_exact_in(a_value(0, r, t), src_fmt))
           else $fatal(1, "A[%0d][%0d]=%0d is not exact in src=%0d dst=%0d",
                       r, t, a_value(0, r, t), src_fmt, dst_fmt);
-    for (int unsigned c = 0; c < JOB_N; c++)
-      for (int unsigned t = 0; t < JOB_K; t++)
+      end
+    end
+    for (int unsigned c = 0; ; c++) begin
+      if (c == JOB_N) break;
+      for (int unsigned t = 0; ; t++) begin
+        if (t == JOB_K) break;
         assert (element_exact_in(b_value(0, c, t, 0), dst_fmt) &&
                 element_exact_in(b_value(0, c, t, 0), src_fmt))
           else $fatal(1, "B[%0d][%0d]=%0d is not exact in src=%0d dst=%0d",
                       c, t, b_value(0, c, t, 0), src_fmt, dst_fmt);
+      end
+    end
 
     @(negedge clk);
     lease_v[0]   = 1'b0;
@@ -2067,7 +2081,8 @@ module tb_g6lc_ai_gemm_concurrent
     // The general C law, not the square tile's `m * n / 2`: at m = 1 the whole
     // tile is one row, so nothing about m*n being even is available to lean on.
     expected_w = job_write_beats(DECODE_M, JOB_N);
-    for (int unsigned p = 0; p < DUAL_POINTS; p++) begin
+    for (int unsigned p = 0; ; p++) begin
+      if (p == DUAL_POINTS) break;
       want_a = VA_TURBO && dual_reuse_a(p);
       want_b = VA_TURBO && dual_reuse_b(p);
       @(negedge clk);
@@ -2098,7 +2113,8 @@ module tb_g6lc_ai_gemm_concurrent
              point_cy[2], point_cy[3], point_rb[0], point_rb[2],
              point_rb[0] != 0 ? b_beats * 1000 / point_rb[0] : 0);
 
-    for (int unsigned p = 0; p < DUAL_POINTS; p++) begin
+    for (int unsigned p = 0; ; p++) begin
+      if (p == DUAL_POINTS) break;
       assert (point_diff[p] == 0)
         else $fatal(1, "decode fmt=%0d point%0d changed C in %0d elements -- residency is not arithmetically neutral",
                     numfmt, p, point_diff[p]);
@@ -2289,9 +2305,11 @@ module tb_g6lc_ai_gemm_concurrent
     // Four residency points per format on one engine: the A and B keys must
     // compose, not merely coexist.  Table-driven for the same compile-time
     // reason as the EXPERIMENTS loop above.
-    for (int unsigned d = 0; d < DUAL_FMTS; d++)
+    for (int unsigned d = 0; ; d++) begin
+      if (d == DUAL_FMTS) break;
       run_dual(dual_fmt(d), exp_pattern(dual_fmt(d)), exp_bpe(dual_fmt(d)),
                dual_fmt(d) == 3'd1);
+    end
 
     // Proven-exact narrowing pairs: the same logical matrix at both widths.
     // Table-driven for the same compile-time reason as the EXPERIMENTS loop --
@@ -2299,16 +2317,22 @@ module tb_g6lc_ai_gemm_concurrent
     // sequence, for that same reason.  Class 0 (small integer) runs first and in
     // the original order, so its three lines are byte-identical to what they
     // were before the wide-exponent class existed.
-    for (int unsigned dc = 0; dc < LOSSLESS_CLASSES; dc++)
-      for (int unsigned p = 0; p < LOSSLESS_PAIRS; p++)
+    for (int unsigned dc = 0; ; dc++) begin
+      if (dc == LOSSLESS_CLASSES) break;
+      for (int unsigned p = 0; ; p++) begin
+        if (p == LOSSLESS_PAIRS) break;
         run_lossless(lossless_src(p), lossless_dst(p), dc != 0);
+      end
+    end
 
     // The same four residency points on the DECODE shape (m = 1).  Runs last and
     // touches nothing above it, so every line printed before this point is
     // exactly the line it was.  Table-driven for the compile-time reason spelled
     // out at the EXPERIMENTS loop.
-    for (int unsigned d = 0; d < DECODE_FMTS; d++)
+    for (int unsigned d = 0; ; d++) begin
+      if (d == DECODE_FMTS) break;
       run_decode(decode_fmt(d));
+    end
 
     if (straddle) begin
       $error("an engine burst straddled a channel stripe");

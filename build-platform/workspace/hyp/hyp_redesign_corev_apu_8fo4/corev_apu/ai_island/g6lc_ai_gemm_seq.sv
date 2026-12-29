@@ -1941,12 +1941,24 @@ module g6lc_ai_gemm_seq #(
 
   logic span_valid, span_disjoint_a, span_disjoint_b;
   if (ReuseAEn || ReuseBEn) begin : gen_span_facts
+    wire span_fmt_i4  = (numfmt_i == 3'd1);
+    wire span_fmt_b16 = (numfmt_i == 3'd5) || (numfmt_i == 3'd6);
+    wire span_fmt_b32 = (numfmt_i == 3'd7);
+    wire [31:0] span_k_bytes_w  = span_fmt_i4  ? ((k_i + 32'd1) >> 1)
+                                : span_fmt_b16 ? (k_i << 1)
+                                : span_fmt_b32 ? (k_i << 2) : k_i;
+    wire [31:0] span_stride_a_w = span_fmt_i4  ? (({16'd0, lda_i} + 32'd1) >> 1)
+                                : span_fmt_b16 ? ({16'd0, lda_i} << 1)
+                                : span_fmt_b32 ? ({16'd0, lda_i} << 2) : {16'd0, lda_i};
+    wire [31:0] span_stride_b_w = span_fmt_i4  ? (({16'd0, ldb_i} + 32'd1) >> 1)
+                                : span_fmt_b16 ? ({16'd0, ldb_i} << 1)
+                                : span_fmt_b32 ? ({16'd0, ldb_i} << 2) : {16'd0, ldb_i};
     g6lc_ai_gemm_span #(.AddrWidth(AddrWidth)) i_span (
       .clk_i, .rst_ni, .start_i(state_q == ST_IDLE && start_i),
       .m_i, .n_i,
-      .k_bytes_i(g6lc_ai_island_cfg_pkg::ai_row_bytes(numfmt_i, k_i)),
-      .stride_a_i(g6lc_ai_island_cfg_pkg::ai_row_bytes(numfmt_i, {16'd0, lda_i})),
-      .stride_b_i(g6lc_ai_island_cfg_pkg::ai_row_bytes(numfmt_i, {16'd0, ldb_i})),
+      .k_bytes_i(span_k_bytes_w),
+      .stride_a_i(span_stride_a_w),
+      .stride_b_i(span_stride_b_w),
       .ldc_i(ldc_i == 0 ? n_i : 32'(ldc_i)),
       .pa_i(ptr_a_i), .pb_i(ptr_b_i), .pc_i(ptr_c_i),
       .valid_o(span_valid), .disjoint_a_o(span_disjoint_a), .disjoint_b_o(span_disjoint_b)

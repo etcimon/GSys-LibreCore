@@ -140,18 +140,22 @@ module g6lc_ai_pe_dot_float #(
   assign inf_sign      = has_neg_inf;  // irrelevant when both signs present (NaN)
 
   // Block exponent = minimum exponent over all valid, finite, non-zero lanes.
-  logic signed [15:0] exp_min [0:LEVELS][0:P2-1];
-  for (genvar gl = 0; gl < P2; gl++) begin : gen_exp_l0
-    assign exp_min[0][gl] = valid_arr[gl] ? exp_arr[gl] : NO_EXP;
-  end
-  for (genvar glev = 1; glev <= LEVELS; glev++) begin : gen_exp_tree
-    for (genvar gi = 0; gi < (P2 >> glev); gi++) begin : gen_exp_node
-      assign exp_min[glev][gi] =
-          (exp_min[glev-1][2*gi] < exp_min[glev-1][2*gi+1])
-            ? exp_min[glev-1][2*gi] : exp_min[glev-1][2*gi+1];
+  for (genvar glev = 0; glev <= LEVELS; glev++) begin : gen_exp_lvl
+    localparam int unsigned W = P2 >> glev;
+    logic signed [15:0] row [W];
+    if (glev == 0) begin : gen_l0
+      for (genvar gl = 0; gl < P2; gl++) begin : gen_exp_l0
+        assign row[gl] = valid_arr[gl] ? exp_arr[gl] : NO_EXP;
+      end
+    end else begin : gen_tree
+      for (genvar gi = 0; gi < W; gi++) begin : gen_exp_node
+        assign row[gi] =
+            (gen_exp_lvl[glev-1].row[2*gi] < gen_exp_lvl[glev-1].row[2*gi+1])
+              ? gen_exp_lvl[glev-1].row[2*gi] : gen_exp_lvl[glev-1].row[2*gi+1];
+      end
     end
   end
-  assign block_exp = exp_min[LEVELS][0];
+  assign block_exp = gen_exp_lvl[LEVELS].row[0];
 
   // Compress complete aligned rows, retaining carry separately until the
   // final pair. This removes serial carry propagation between tree levels.
@@ -171,7 +175,7 @@ module g6lc_ai_pe_dot_float #(
   // 8-lane fanout tree on `block_exp` ahead of `P2` aligners (<16 FO4 vs 26.50 at `Lanes = 64`!)
   logic signed [15:0] bexp_g [PDF_GRP];
   for (genvar pg = 0; pg < PDF_GRP; pg++) begin : gen_bexp_fan
-    assign bexp_g[pg] = exp_min[LEVELS][0];
+    assign bexp_g[pg] = gen_exp_lvl[LEVELS].row[0];
   end
 
   localparam int unsigned CsaLevels = compression_levels();

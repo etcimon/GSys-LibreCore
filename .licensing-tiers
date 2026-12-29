@@ -517,6 +517,12 @@ R   build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/ai_island
 R   build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/ai_island/g6lc_ai_gemm_store_plan.sv
 # r31-r39: retain existing declarations; align previously unmatched metadata.
 R   build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/ai_island/g6lc_ai_pe_dot_pipe.sv
+R   build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/ai_island/g6lc_ai_cluster_set.sv
+R   build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/ai_island/g6lc_ai_cluster_tile.sv
+R   build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/ai_island/g6lc_ai_fp_dot.sv
+R   build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/ai_island/g6lc_ai_gemm_arplan.sv
+R   build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/ai_island/g6lc_ai_mul_seq.sv
+R   build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/ai_island/g6lc_ai_policy_subcode.sv
 R   verif/tb/ai_island/tb_g6lc_ai_inval_queue.sv
 R   g6lc_storamic/rtl/**
 R   g6lc_storamic/Flist.*
