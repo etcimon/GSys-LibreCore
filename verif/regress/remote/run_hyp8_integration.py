@@ -163,8 +163,9 @@ TESTS = [
 LINK_LD = 'verif/tests/custom/common/link_verilator.ld'
 GCC_FLAGS = ['-march=rv64imafdc_zicsr_zifencei', '-mabi=lp64d',
              '-mcmodel=medany', '-O2', '-nostdlib', '-nostartfiles']
-# what a resume overlay may replace (never RTL, flists or the testbench)
+# Resume may replace C++ harness inputs, never RTL or flists.
 RESUME_OVERLAY_PREFIXES = ('verif/regress/remote/hyp8/hyp8-build-harness.sh',
+                           'verif/regress/remote/hyp8/hyp8_tb.cpp',
                            'verif/tests/custom/')
 GUARD_PATTERN = r'[/]Variane_testharness( |$)|[s]oft-ladder'
 

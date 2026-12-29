@@ -5,6 +5,48 @@ This is a checkpoint, not a system pass. Run Verilator through
 tags under `/opt/testharness/runs/`. The tags below share prefix
 `hyp8-w16-`. Do not reuse an old model based on a matching target name.
 
+## Follow-up evidence
+
+`part7z-ai-full` passed 52 benches and two expected failures, with no
+skips or build failures. Scalar, SMT2 and MC lints passed with 57, 54
+and 63 UNOPTFLAT warnings respectively, none in the island. The AI-only
+screen measured a 19.80 FO4 peak across 2,056 paths in 50 modules. This
+is not a full-chip timing result. The GEMM span inputs use explicit
+combinational widths because Verilator 5.008 scheduled the port function
+calls only at initialization. Separating exponent tree levels and computing
+each slice carry independently removes apparent scheduling cycles.
+
+`part8a-bounds` tests the later MC8 fixes, **not** the `part7z` PGO model.
+With the original RTL checkpoint 0 returned token 65; with only the
+checkpoint fix, demand fill slot 8 failed. Both fixes together passed
+128 token reads and 16 captures each for demand and prefetch. The test
+forces the allocation edge; it does not establish AXI or boot correctness.
+MC8 uses 16 L2 MSHRs and eight L3 MSHRs. The L2 change replicates the
+way selection per four slots; the checkpoint group compare grows from
+three to four bits at depth 128. Neither adds state, cycles, clock/reset
+domains or ISA, config or device-tree changes. Re-screen the wider decode
+for fanout and timing before claiming closure.
+
+Replay on the proxy in an isolated source tree with the pinned runtime,
+`CVA6_REPO_DIR` set to the tree root, and a fresh output directory:
+
+```sh
+verilator --binary --timing -j 3 -DG6LC_HYP8_MC -DL2TB_STATIC \
+  -Wno-fatal -Wno-PINMISSING --top-module tb_mc8_bounds --Mdir obj_bounds \
+  -f verif/regress/remote/hyp8/Flist.hyp8_mc_sim verif/tb/l2/tb_g6lc_l2.sv \
+  verif/regress/remote/hyp8/tb_mc8_bounds.sv verilator_config.vlt
+obj_bounds/Vtb_mc8_bounds
+```
+
+`build_mc8_openwrt_bun_asset.py --help` lists the firmware inputs.
+Stage `run_hyp8_mc8_qualify.py`, `run_hyp8_mc_directed.py`,
+`run_hyp8_storamic_ckpt.py`, `hyp8_snapshot.py`, `tracedb/ingest.py`
+(flat filenames) and `custom/{common,env,multicore,storamic}` in a fresh
+campaign directory under the remote runs root. Run
+`python3 run_hyp8_mc8_qualify.py BUILD ASSET` there. For a C++-only
+resume append `--resume-tag DRIVER`; the model and config remain under
+BUILD. Never resume an old Verilation to qualify RTL changes.
+
 ## Replay
 
 From the checkout root in WSL, with the generated LiteDRAM simulation
@@ -50,9 +92,12 @@ and profile counts for actual use. Do not overlap memory-heavy MC lints.
 All 1,245 inputs matched the checkout. The config probe reports four cores
 with two harts each, L1 hardware prefetch, L2/L3 and both prefetchers on,
 Storamic I/O and checkpoint on, and `AiCfg.IslandFpEn=0`. The old `part7u`
-MC lint ended on signal 9. The corrected `part7v` integration was still
-linting at this checkpoint. That invocation suppressed UNOPTFLAT; it cannot
-certify the stricter standalone gate, which now rejects those diagnostics.
+MC lint ended on signal 9. The corrected `part7v` integration passed `scalar`, `smt2` and
+`storamic-scalar` with zero errors and zero latches, but `mc` lint timed
+out at 2,400 s (`rc=124`) under concurrent load with `part7u` and
+`part7v-ai`. Both runners now enable `-Wwarn-UNOPTFLAT` before
+`verilator_config.vlt` so pre-existing core/vendor UNOPTFLAT counts stay
+visible while any `ai_island/` UNOPTFLAT fails the standalone lint gate.
 
 `part7v-qualification` waits for `build_complete` and a matching model
 SHA before `mc_all_harts_present`, `mc_l2_write_read`, `mc_l3_stride_scan`,

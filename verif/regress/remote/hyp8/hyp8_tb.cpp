@@ -1199,15 +1199,15 @@ done_processing:
 #endif
     if (metrics_sidecar) {
 #if (VERILATOR_VERSION_INTEGER >= 5000000)
-      unsigned cack0 = (unsigned)G6LC_CORE_ROOT(0)->G6LC_CVA6_C0(commit_ack);
+      unsigned cdec0 = (unsigned)G6LC_CORE_ROOT(0)->G6LC_CVA6_C0_PROBE(commit_stage_i__DOT__commit_dec);
       unsigned cdrop0 = (unsigned)G6LC_CORE_ROOT(0)->G6LC_CVA6_C0(commit_drop_id_commit);
-      metrics_retired[0] += (uint64_t)__builtin_popcount(cack0 & ~cdrop0);
-      metrics_dropped[0] += (uint64_t)__builtin_popcount(cack0 & cdrop0);
+      metrics_retired[0] += (uint64_t)__builtin_popcount(cdec0 & ~cdrop0);
+      metrics_dropped[0] += (uint64_t)__builtin_popcount(cdec0 & cdrop0);
 #if defined(G6LC_TB_CLUSTER)
-      unsigned cack1 = (unsigned)G6LC_CORE_ROOT(1)->G6LC_CVA6_C1(commit_ack);
+      unsigned cdec1 = (unsigned)G6LC_CORE_ROOT(1)->G6LC_CVA6_C1_PROBE(commit_stage_i__DOT__commit_dec);
       unsigned cdrop1 = (unsigned)G6LC_CORE_ROOT(1)->G6LC_CVA6_C1(commit_drop_id_commit);
-      metrics_retired[1] += (uint64_t)__builtin_popcount(cack1 & ~cdrop1);
-      metrics_dropped[1] += (uint64_t)__builtin_popcount(cack1 & cdrop1);
+      metrics_retired[1] += (uint64_t)__builtin_popcount(cdec1 & ~cdrop1);
+      metrics_dropped[1] += (uint64_t)__builtin_popcount(cdec1 & cdrop1);
 #endif
 #endif
     }
@@ -1349,8 +1349,8 @@ done_processing:
         // retire_ack_i == commit_stage commit_ack_o == `fire` (fires for BOTH
         // normal commits and commit_drop cancels). `commit_ack` is the MASKED
         // net (macro_ack & ~drop) and hides the drop acks — wrong signal here.
-        unsigned fire = (unsigned)rc->G6LC_CVA6_C0_PROBE(commit_stage_i__DOT__fire);
         unsigned cdec = (unsigned)rc->G6LC_CVA6_C0_PROBE(commit_stage_i__DOT__commit_dec);
+        unsigned fire = cdec;
         unsigned cdrop = (unsigned)rc->G6LC_CVA6_C0(commit_drop_id_commit);
         // cancelled_mask marks squashed tids; a drop-ack of a tid cancelled
         // before OoO dispatch legitimately has no ROB entry.
@@ -1515,8 +1515,8 @@ done_processing:
           };
           cpc = port_pc(0);
           cpc1 = port_pc(1);
-          cack = (unsigned)G6LC_CORE_ROOT(0)->G6LC_CVA6_C0(commit_ack);
           cdrop = (unsigned)G6LC_CORE_ROOT(0)->G6LC_CVA6_C0(commit_drop_id_commit);
+          cack = (unsigned)G6LC_CORE_ROOT(0)->G6LC_CVA6_C0_PROBE(commit_stage_i__DOT__commit_dec) & ~cdrop;
         }
         auto gpr = [&](unsigned hart, int n) -> uint64_t {
           if (hart == 0) {
@@ -1927,7 +1927,8 @@ done_processing:
       for (int i = 0; i < 64; i++)
         if ((ci_ev[(pc0_ev + i) / 32] >> ((pc0_ev + i) % 32)) & 1u)
           cpc_ev |= (uint64_t)1 << i;
-      auto cack_ev = G6LC_CORE_ROOT(0)->G6LC_CVA6_C0(commit_ack);
+      auto cack_ev = (unsigned)G6LC_CORE_ROOT(0)->G6LC_CVA6_C0_PROBE(commit_stage_i__DOT__commit_dec)
+                   & ~(unsigned)G6LC_CORE_ROOT(0)->G6LC_CVA6_C0(commit_drop_id_commit);
       // SMT banked RF: hart0 bank (gen_single_bank removed)
       const auto &rf_ev = G6LC_CORE_ROOT(0)
           ->G6LC_TB_RF(G6LC_CVA6_C0, 0);
@@ -2170,7 +2171,8 @@ done_processing:
       auto fence_ia = G6LC_CORE_ROOT(0)->G6LC_CVA6_C0(controller_i__DOT__fence_i_active_q);
       auto no_st = G6LC_CORE_ROOT(0)->G6LC_CVA6_C0(no_st_pending_commit);
       auto wbuf_e = G6LC_CORE_ROOT(0)->G6LC_CVA6_C0(dcache_commit_wbuffer_empty);
-      auto cack = G6LC_CORE_ROOT(0)->G6LC_CVA6_C0(commit_ack);
+      auto cack = (unsigned)G6LC_CORE_ROOT(0)->G6LC_CVA6_C0_PROBE(commit_stage_i__DOT__commit_dec)
+                & ~(unsigned)G6LC_CORE_ROOT(0)->G6LC_CVA6_C0(commit_drop_id_commit);
       auto iss_ptr = G6LC_CORE_ROOT(0)->G6LC_CVA6_C0(issue_stage_i__DOT__i_scoreboard__DOT__issue_pointer_q);
       auto cmt_ptr = G6LC_CORE_ROOT(0)->G6LC_CVA6_C0(issue_stage_i__DOT__i_scoreboard__DOT__commit_pointer_q);
       auto epc = G6LC_CORE_ROOT(0)->G6LC_CVA6_C0(epc_commit_pcgen);

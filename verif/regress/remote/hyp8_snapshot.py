@@ -267,7 +267,10 @@ def worker(job):
                         raise RuntimeError(f"restore not acknowledged; simulator exited {status}")
                     reader.seek(max(0, reader.tell() - len(ack)))
                     time.sleep(1)
-            publish(Path("state.json"), dict(state, state="restored", cycle=cycle))
+            # A UART-driven campaign may stop the worker immediately after
+            # its guest verdict. Preserve restore provenance before waiting.
+            publish(Path("state.json"), dict(state, state="restored", cycle=cycle,
+                                             restored_cycle=cycle))
         rc = proc.wait()
     if not parent:
         if rc != 75:
@@ -275,7 +278,7 @@ def worker(job):
         cycle = seal(run, identity, trigger)
         result = dict(state="saved", cycle=cycle)
     else:
-        result = dict(state="exited", restored_cycle=cycle, rc=rc)
+        result = dict(state="exited", restored_cycle=cycle, rc=rc, identity=identity)
     publish(Path("state.json"), result)
 
 
