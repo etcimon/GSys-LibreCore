@@ -21,6 +21,7 @@ Reports
   threads  [-r TAG]         per core / hart: retired, IPC, gap, events
   retirecheck -r TAG        paired heartbeat vs census counts by core and hart
   uart     -r TAG           boot phases: cycle, kernel time, text
+  panics   [-r TAG ...]     first kernel panic and preceding fault context per boot
   profile  -r TAG [-b N]    where the sampled PCs are (region x privilege)
   diff     A B              error types of two runs over their common cycles
   sql      "SELECT ..."     anything else (or `sql -f query.sql`)
@@ -31,9 +32,15 @@ string), output to stdout and TH_OUT_DIR/query.txt.
 import argparse
 import json
 import os
+import re
 import shlex
 import sqlite3
 import sys
+
+
+KERNEL_FAULT = re.compile(
+    r'Kernel panic|Oops|BUG:|WARNING: CPU:|Unable to handle|unhandled signal|'
+    r'\bepc\s*:|\bbadaddr:|do_page_fault\+|Failed to initialize percpu')
 
 
 def table(rows, head):
@@ -378,6 +385,23 @@ class Q:
                 rows.append([self.name(rid), core, hart, *stats])
         return table(rows, ['run', 'core', 'hart', 'pairs', 'mismatch', 'first_cycle', 'min_delta', 'max_delta'])
 
+    def panics(self, a):
+        ids = set(self.run_ids(a.run)) if a.run else None
+        rows = []
+        for rid, tag, test, sha in self.db.execute(
+                "SELECT id,tag,test,model_sha FROM report_run WHERE verdict='kernel-error' ORDER BY id DESC"):
+            if ids is not None and rid not in ids:
+                continue
+            faults = [(line, cycle, text) for line, cycle, text in self.db.execute(
+                'SELECT line_no,cycle,text FROM uart WHERE run_id=? ORDER BY line_no', (rid,))
+                if KERNEL_FAULT.search(text)]
+            panic = next((r for r in faults if 'Kernel panic' in r[2]), None)
+            line, cycle, text = panic or (faults[0] if faults else (None, None, 'missing UART evidence'))
+            first = faults[0][2] if faults and faults[0][0] != line else ''
+            rows.append([tag, test, (sha or '')[:12], line, cycle, text, first,
+                         any('do_page_fault+' in r[2] for r in faults)])
+        return table(rows, ['tag', 'test', 'model', 'line', 'sample_cycle', 'error', 'first_warning', 'page_fault_frame'])
+
     def uart(self, a):
         rid = self.run_ids(a.run)[0]
         rows = self.db.execute('SELECT line_no, cycle, ktime, text FROM uart WHERE run_id=? ORDER BY line_no',
@@ -385,8 +409,9 @@ class Q:
         keep, last = [], None
         for r in rows:           # one line per second of kernel time, plus every marker
             sec = int(r[2]) if r[2] is not None else None
-            if sec != last or r[2] is None or 'G6LC' in r[3] or 'Run /init' in r[3]:
-                keep.append([r[0], r[1], r[2], r[3][:110]])
+            fault = KERNEL_FAULT.search(r[3])
+            if sec != last or r[2] is None or 'G6LC' in r[3] or 'Run /init' in r[3] or fault:
+                keep.append([r[0], r[1], r[2], r[3] if fault else r[3][:110]])
                 last = sec
         return table(keep[-a.n * 8:] if a.n else keep, ['line', 'cycle', 'ktime', 'text'])
 

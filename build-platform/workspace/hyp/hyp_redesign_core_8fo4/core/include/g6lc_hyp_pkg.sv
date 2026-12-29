@@ -488,10 +488,9 @@ package g6lc_hyp_pkg;
     ok &= h.PtwDecodeStage <= 1;
     ok &= h.LsqReduceStages inside {1, 2};
     ok &= h.IqArbStages inside {1, 2};
-    // IqGrantWake fires the grant-time early writeback one cycle earlier
-    // than the iqi_take path; it needs the staged arbiter record
-    // (IqArbStages>=2) and the consumer-side wake enable (IqEarlyWake).
-    ok &= !h.IqGrantWake || (h.IqEarlyWake && (h.IqArbStages >= 2));
+    // A staged grant is not an IRO acceptance guarantee. Until a stalled
+    // producer can revoke its wake, a dependent can read a stale PRF value.
+    ok &= !h.IqGrantWake;
     ok &= !h.FeOverridePred || (h.FeEpochBits >= 2);
     ok &= h.LsqCamBanks >= 1;
     ok &= h.LoadPubStages inside {1, 2};

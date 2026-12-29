@@ -25,15 +25,31 @@ SAFE_DEST_RE = re.compile(r"/[A-Za-z0-9_./-]{1,120}")
 SAFE_FLAG_RE = re.compile(r"\+[A-Za-z0-9_.-]{1,64}(?:=[A-Za-z0-9_./:-]{1,120})?")
 
 
-def make_flags(tohost=0, extra_flags=None):
+def make_flags(tohost=0, extra_flags=None, cap=None):
     base = list(FLAGS) if not tohost else [
         f"+tohost_addr={tohost:#x}", "+debug_disable", "+rvfi_notrace", "+core_notrace"
     ]
+    window = {}
     for fl in extra_flags or ():
         if not SAFE_FLAG_RE.fullmatch(fl):
             raise ValueError(f"invalid simulator plusarg: {fl}")
+        key, _, value = fl.partition("=")
+        if key in ("+rvfi_trace_lo", "+rvfi_trace_hi"):
+            if key in window or not value.isdecimal():
+                raise ValueError(f"expected one decimal cycle for {key}")
+            window[key] = int(value)
         if fl not in base:
             base.append(fl)
+    if window:
+        if len(window) != 2 or not 0 <= window["+rvfi_trace_lo"] <= window["+rvfi_trace_hi"] < (
+                cap if cap is not None else 2**32):
+            raise ValueError("RVFI requires both bounds with 0 <= lo <= hi < cap")
+        if any(fl.startswith("+rvfi_notrace") for fl in extra_flags):
+            raise ValueError("explicit +rvfi_notrace conflicts with RVFI window")
+        # The RTL tests +rvfi_notrace before checking the cycle limits.
+        base.remove("+rvfi_notrace")
+        if "+rvfi_cycle_stamp" not in base:
+            base.append("+rvfi_cycle_stamp")
     return base
 
 
@@ -230,7 +246,7 @@ def worker(job):
         model = pin(job["model"], run / "model", executable=True)
         firmware = pin(job["firmware"], run / "firmware.elf")
         cap = job["cap"]
-        flags = make_flags(job.get("tohost", 0), job.get("extra_flags"))
+        flags = make_flags(job.get("tohost", 0), job.get("extra_flags"), cap)
     identity = dict(format=FORMAT, model=model, firmware=firmware, cap=cap,
                     model_sha256=digest(Path(model)), firmware_sha256=digest(Path(firmware)),
                     flags=flags, threads=2)
@@ -436,7 +452,7 @@ def main():
         parser.error("invalid tohost address")
     if args.action == "save":
         try:
-            make_flags(args.tohost, args.extra_flags)
+            make_flags(args.tohost, args.extra_flags, args.cap)
         except ValueError as exc:
             parser.error(str(exc))
         if args.cycle is not None:

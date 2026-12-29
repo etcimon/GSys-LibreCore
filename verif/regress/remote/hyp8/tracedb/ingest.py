@@ -119,6 +119,7 @@ MIN_HANG_ACK_GAP = 2000
 
 # error type -> (origin, rfix entry, description); matched by longest prefix
 ETYPES = {
+    'prf.raw': ('diagnostic', '', 'IRO accepted an integer operand before its physical register was written'),
     'axi.r.va-alias': ('stale-context', 'RFIX-131a-01/02',
                        'bus read of a truncated virtual address (load issued bare under MPRV)'),
     'axi.r.hole': ('wrong-path', 'RFIX-131a-01', 'bus read nothing decodes'),
@@ -352,6 +353,11 @@ def parse_log(run):
                         if ubuf:
                             uart_line(bytes(ubuf), ucyc)
                             ubuf.clear()
+                    elif not ubuf and ch == b'\x1b':
+                        # Standalone console escapes can precede the next Linux
+                        # line by hundreds of millions of cycles. Do not use
+                        # their timestamp for the subsequent panic.
+                        continue
                     else:
                         if not ubuf:
                             ucyc = run.cycle
@@ -406,7 +412,16 @@ def parse_log(run):
                 else:
                     run.ev('warn', 'warn.other', raw=s)
                 continue
-            if s.startswith('STORAMIC_CKPT_STATE'):
+            if s.startswith('[PRF_RAW] '):
+                kv = dict(RE_KV.findall(s))
+                if (all(kv.get(k, '').isdecimal() for k in ('cyc', 'port', 'tid', 'prs'))
+                        and re.fullmatch(r'0x[0-9a-fA-F]+', kv.get('pc', ''))
+                        and kv.get('src') in ('rs1', 'rs2')):
+                    run.set_cyc(int(kv['cyc']))
+                    run.ev('prf', 'prf.raw', core=core_of(s), pc=hx(kv['pc'][2:]),
+                           aux=f"{kv['src']} prs={kv['prs']} tid={kv['tid']} port={kv['port']}",
+                           detail=kv, raw=s)
+            elif s.startswith('STORAMIC_CKPT_STATE'):
                 # Native checkpoint observability from g6lc_testharness.sv.
                 # `t` is the model cycle/time value printed by the RTL; keep
                 # every state transition and additionally expose direct error
@@ -869,6 +884,8 @@ def analyze_run_events(db, run_id):
             bucket, evidence = 'context-noise', 'boot-baseline'
         elif cls == 'assert':
             bucket, evidence = 'primary-candidate', 'model-assert'
+        elif cls == 'prf':
+            bucket, evidence = 'primary-candidate', 'prf-read-before-write'
         elif cls == 'replay':
             bucket, evidence = 'context-noise', et
         elif cls == 'progress':
@@ -921,7 +938,7 @@ def ingest_run(db, tag, test, kind, log, out_dir, meta, args):
     if kind in ('witness', 'snapshot'):
         # A worker can publish the final receipt or UART after the last log write.
         uart_stat = uart_txt.stat() if uart_txt.is_file() else None
-        inputs = json.dumps([meta, (uart_stat.st_size, uart_stat.st_mtime_ns) if uart_stat else None],
+        inputs = json.dumps(['uart-v2', meta, (uart_stat.st_size, uart_stat.st_mtime_ns) if uart_stat else None],
                             sort_keys=True)
     row = db.execute('SELECT id, log_bytes, log_mtime, verdict, log_path FROM run WHERE tag=? AND test=?',
                      (tag, test)).fetchone()
@@ -1101,7 +1118,7 @@ def ingest_run(db, tag, test, kind, log, out_dir, meta, args):
         nh = max(1, len(harts))
         for (eid, cyc, cls, et, core) in pick_anchors(db, rid, args.anchors):
             # These clocks count local enabled edges, unlike model-time verdicts.
-            if (cls == 'hang' or et in ('progress.cycprog', 'replay.lu')) and core in offsets:
+            if (cls in ('hang', 'prf') or et in ('progress.cycprog', 'replay.lu')) and core in offsets:
                 cyc += offsets[core]
                 db.execute("UPDATE event SET detail=json_set(COALESCE(detail,'{}'),'$.rvfi_anchor_cycle',?) "
                            "WHERE id=? AND run_id=?", (cyc, eid, rid))

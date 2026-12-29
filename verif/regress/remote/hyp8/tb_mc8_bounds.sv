@@ -30,6 +30,15 @@ module tb_mc8_bounds;
   );
 
   initial begin
+    g6lc_hyp_pkg::g6lc_hyp_cfg_t unsafe_cfg;
+    if (!g6lc_hyp_pkg::hyp_cfg_ok(g6lc_hyp_pkg::Hyp8) ||
+        !g6lc_hyp_pkg::hyp_cfg_ok(g6lc_hyp_pkg::Hyp8Deep))
+      $fatal(1, "production wake profiles must remain legal");
+    unsafe_cfg = g6lc_hyp_pkg::Hyp8;
+    unsafe_cfg.IqGrantWake = 1'b1;
+    if (g6lc_hyp_pkg::hyp_cfg_ok(unsafe_cfg))
+      $fatal(1, "grant wake without a producer stall replay is unsafe");
+    $display("PASS wake profile legality");
     push = 0;
     lookup = 0;
     idx = 0;

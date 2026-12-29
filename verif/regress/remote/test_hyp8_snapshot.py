@@ -44,6 +44,19 @@ class SnapshotTest(unittest.TestCase):
         (self.run_dir / "run.log").write_bytes(b"[snapshot] saved cycle=23\n")
         (self.run_dir / "uart.txt").write_bytes(b"boot\nroot@OpenWrt:/# ")
 
+    def test_bounded_rvfi_not_silently_disabled(self):
+        window = ["+rvfi_trace_lo=10", "+rvfi_trace_hi=30"]
+        flags = snap.make_flags(0, window, 31)
+        self.assertNotIn("+rvfi_notrace", flags)
+        self.assertIn("+rvfi_cycle_stamp", flags)
+        self.assertIn("+rvfi_notrace", snap.make_flags(0))
+        for bad in (window[:1], window[1:], window + ["+rvfi_notrace"], window * 2,
+                    ["+rvfi_trace_lo=31", "+rvfi_trace_hi=30"]):
+            with self.assertRaises(ValueError):
+                snap.make_flags(0, bad, 100)
+        with self.assertRaises(ValueError):
+            snap.make_flags(0, window, 30)
+
     def test_reusable_and_bound(self):
         seal(self.run_dir, self.identity, {"marker": "root@OpenWrt:/# "})
         for _ in range(2):

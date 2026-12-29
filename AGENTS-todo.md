@@ -1,5 +1,12 @@
 # AGENTS workflow todo / pending-log
 
+- [ ] **Hyp8 scalar OpenWrt:** compare `hyp8-w16-part8d-kernel` against
+  the seven firmware-matched historical panics in
+  `verif/regress/remote/hyp8/SNAPSHOTS.md`. Check PRF_RAW and both RVFI
+  oracles through early allocation and PID 1, then require the ready
+  marker. A 20M no-panic control is not a successful boot. Keep scalar
+  results separate from the four-core MC8 campaign.
+
 - [ ] **Hyp8 MC8 qualification:** keep `hyp8-w16-part7v-mc8-sto` and
   `hyp8-w16-part7v-qualification` separate from peripheral leaf evidence.
   Check all eight harts, L1/L2/L3 prefetch traffic, PMU deltas, Storamic

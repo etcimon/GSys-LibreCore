@@ -21,6 +21,42 @@ class HangEvidence(unittest.TestCase):
         self.addCleanup(self.db.close)
         self.db.executescript(ingest.SCHEMA)
 
+    def test_prf_read_before_write_is_evidence_not_a_retired_fault(self):
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d) / 'run.log'
+            hit = '[PRF_RAW] cyc=1515819 port=0 pc=0x80f11740 tid=1 op=5 fu=3 src=rs2 prs=7'
+            log.write_text(hit + '\n' + hit + ' at=top.gen_core[2].i_dispatch\n'
+                           '[PRF_RAW] cyc=1400 port=0 pc=0x80\n')
+            ingest.ingest_run(self.db, 'early', 'boot', 'witness', log, log.parent, {},
+                              SimpleNamespace(force=False, window=0))
+            rows = self.db.execute("SELECT cycle,pc,core,bucket FROM v_event_ex WHERE etype='prf.raw' "
+                                   "ORDER BY seq").fetchall()
+            self.assertEqual(rows, [(1515819, '0000000080f11740', c, 'primary-candidate')
+                                    for c in (None, 2)])
+            self.assertEqual(self.db.execute('SELECT verdict FROM run').fetchone(), ('running',))
+
+    def test_idle_console_escape_does_not_backdate_kernel_panic(self):
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d) / 'run.log'
+            log.write_bytes(b'[cycprog] cyc=101500000 hart=0 retired=1 last_pc=80000000\n'
+                            b'[uart] \x1b\n[uart] \x1b\n'
+                            b'[cycprog] cyc=328000000 hart=0 retired=2 last_pc=80000004\n'
+                            + b''.join(b'[uart] ' + bytes([ch]) + b'\n'
+                                       for ch in b'[    6.329901] Kernel panic\n'))
+            run = ingest.Run('linux', 'boot', 'witness', log, {})
+            ingest.parse_log(run)
+            self.assertEqual(run.uart, [(1, 328000000, 6.329901, '[    6.329901] Kernel panic')])
+
+    def test_early_boot_panic_not_hidden_by_same_second_uart_sampling(self):
+        self.db.execute("INSERT INTO run(id,tag,test,verdict) VALUES(1,'early','boot','kernel-error')")
+        self.db.executemany('INSERT INTO uart VALUES(1,?,NULL,0.0,?)', [
+            (1, 'bootconsole'), (2, 'WARNING: CPU: 0 PID: 0 at pcpu_alloc'),
+            (3, 'Kernel panic - not syncing: Fatal exception in interrupt')])
+        args = SimpleNamespace(run=['early'], n=0)
+        for report in (self.q.uart(args), self.q.panics(args)):
+            self.assertIn('pcpu_alloc', report)
+            self.assertIn('Fatal exception in interrupt', report)
+
     def test_alias_does_not_double_count_stale_witness(self):
         self.db.executemany("INSERT INTO run(id,tag,test,log_path,log_mtime,verdict) "
                             "VALUES(?,?,'boot','/runs/mc/output/run-hyp8.log',?,?)",

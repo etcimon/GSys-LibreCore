@@ -33,6 +33,54 @@ checkpoint. A compatible model must reach the prompt once.
 
 ## Remote workflow (`--savable` live save / resume)
 
+For an instruction window, pass both `--extra-flag +rvfi_trace_lo=2000`
+and `--extra-flag +rvfi_trace_hi=6000` to `hyp8_snapshot.py save`. The
+inclusive limits must precede `--cap`. The worker removes the default
+`+rvfi_notrace` and adds `+rvfi_cycle_stamp` only for this explicit pair.
+Resume preserves the recorded flags; it cannot enable tracing on a saved
+notrace model. Check that the window contains retirements before applying
+the oracle. A late window lacks the earlier stores and page-table writes
+needed by `rvfi_memcheck.py` for a full memory comparison.
+
+### Scalar OpenWrt panic replay
+
+Use `query.py --db hyp8-trace.sqlite panics` for the first kernel error
+per failed boot and `primary -r hyp8-w16-part7b-owrt20m` for monitor
+evidence. UART cycles are samples, **not** exact fault cycles. A standalone
+ESC at 101.5M had backdated both `errred` and `nlunlearn`. The three PID 1
+backtraces include `do_page_fault`, but not the failing user instruction.
+
+The seven historical failures share `fw1cpu-snapready01` SHA-256
+`1a38d22017b4231b4820a968d0608f03ddfd6c3b7c47e196d2bbbf1030827244`.
+Tags below omit `hyp8-w16-` except for the snapshot. Use tags, not SQLite
+row IDs, which can change after reimport.
+
+| Run | Evidence | Remaining discriminator |
+| --- | --- | --- |
+| `part3b-owrt400m` | percpu initialization failed; grant wake enabled | No PRF monitor in this build. Check the first divergent allocation on a traced scalar boot. |
+| `part4d-owrt400m` | `pcpu_alloc` warning precedes the fatal interrupt; grant and upper-lane take wakes enabled | Distinguish producer stall from other changes; the interrupt message alone is not the cause. |
+| `part7-owrt400m`, `part7b-owrt20m` | `kmem_cache` size 208, reason -22, both with upper-lane and full-ALU take wake | `part7b` has 23 PRF read-before-write records; `part7c-owrt20m` has zero and no panic through 20M. Not a shell pass. |
+| `errred-owrt400m`, `nlunlearn-owrt400m`, `owrt-r132-ready04` | init SIGSEGV; first two panic lines near 297M and 328M; no cycle on the snapshot UART | Compare user faults with live `sepc`, `stval`, retiring operands and prior stores. Do not infer pointer truncation from the signal alone. |
+
+`part7b` and `part7c` differ in the Hyp RTL only in `g6lc_ooo_dispatch`.
+The latter restricts take wake to low-latency ALU instructions on lanes
+0-2. Later lanes can lose the three-lane ALU arbitration. `part7b` already
+disabled grant wake, so grant wake alone cannot explain its failure.
+The production profiles keep this restriction and `IqGrantWake=0`.
+`hyp_cfg_ok` now rejects grant wake even with a staged arbiter: the grant
+cannot ensure the producer reaches writeback before an awakened consumer.
+This is an elaboration check only, with no new synthesized path, state,
+clock, reset, or change to the ISA, device tree or production parameters.
+`part8d-wake` runs the negative and positive profile checks in `tb_mc8_bounds`.
+
+The historical r132 observer is not an opcode oracle: `part8d-rvfi-smoke`
+reported different opcodes at the same firmware PC in the boot loop.
+`part8d-r132-init` is a historical replay only. For the new scalar model,
+check `rvfi_alucheck.py` and `rvfi_memcheck.py` from reset, not just the
+shell marker. A printed mismatch is a diagnostic even if the script exits
+zero. Scope-less `[PRF_RAW]` reports must not be assigned to an arbitrary
+core, and need retirement evidence to prove architectural impact.
+
 Snapshot support is **on by default for every MC target**
 (`g6lc64_hyp8_mc`, `_mc_arb1`, `_mc_grpslow`, `_mc_sleep`): the harness adds
 `--savable -DG6LC_SIM_SNAPSHOT` unless `HYP8_BUILD_SNAPSHOT=0` is passed
