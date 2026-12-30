@@ -232,13 +232,11 @@ slib_input_filter #(.SIZE(2)) UART_IF_DSR (CLK,iRST,iBaudtick2x,iDSRNs,iDSRn); /
 slib_input_filter #(.SIZE(2)) UART_IF_DCD (CLK,iRST,iBaudtick2x,iDCDNs,iDCDn); // 879
 slib_input_filter #(.SIZE(2)) UART_IF_RI (CLK,iRST,iBaudtick2x,iRINs,iRIn); // 879
 
-always @(posedge CLK or posedge iRST)
+always_ff @(posedge CLK or posedge iRST)
   if ((iRST ==  1'b1))
     begin
-       /* block const 263 */
-       iDLL <= (0<<7)|(0<<6)|(0<<5)|(0<<4)|(0<<3)|(0<<2)|(0<<1)|(1<<0);
-       /* block const 263 */
-       iDLM <= (0<<7)|(0<<6)|(0<<5)|(0<<4)|(0<<3)|(0<<2)|(0<<1)|(0<<0);
+       iDLL <= 8'd1;
+       iDLM <= 8'd0;
     end
   else
     begin
@@ -252,7 +250,7 @@ always @(posedge CLK or posedge iRST)
          end
     end
 
-always @(posedge CLK or posedge iRST)
+always_ff @(posedge CLK or posedge iRST)
   if ((iRST ==  1'b1))
     begin
        iIER[3:0] <= 0;
@@ -290,7 +288,7 @@ slib_edge_detect UART_IIC_THRE_ED (
 	.RE(iLSR_THRERE),
         .FE()); // 879
 
-always @(posedge CLK or posedge iRST)
+always_ff @(posedge CLK or posedge iRST)
   if ((iRST ==  1'b1))
     begin
        iTHRInterrupt <=  1'b0; // 413
@@ -318,19 +316,17 @@ assign iIIR[5] = iFCR_FIFOEnable ? iFCR_FIFO64E : 1'b0;
 assign iIIR[6] = iFCR_FIFOEnable;
 assign iIIR[7] = iFCR_FIFOEnable;
    
-always @(posedge CLK or posedge iRST)
+always_ff @(posedge CLK or posedge iRST)
   if ((iRST ==  1'b1))
     begin
-       /* block const 263 */
-       iTimeoutCount <= (0<<5)|(0<<4)|(0<<3)|(0<<2)|(0<<1)|(0<<0);
+       iTimeoutCount <= 6'd0;
        iCharTimeout <=  1'b0; // 413
     end
   else
     begin
        if (((iRXFIFOEmpty ==  1'b1 | iRBRRead ==  1'b1) | iRXFIFOWrite ==  1'b1))
          begin
-            /* block const 263 */
-            iTimeoutCount <= (0<<5)|(0<<4)|(0<<3)|(0<<2)|(0<<1)|(0<<0);
+            iTimeoutCount <= 6'd0;
          end
        else if     (((iRXFIFOEmpty ==  1'b0 && iBaudtick2x ==  1'b1) && iTimeoutCount[5] ==  1'b0))
          begin
@@ -353,7 +349,7 @@ always @(posedge CLK or posedge iRST)
          end
     end
 
-always @(posedge CLK or posedge iRST)
+always_ff @(posedge CLK or posedge iRST)
   if ((iRST ==  1'b1))
     begin
        iFCR_FIFOEnable <=  1'b0; // 413
@@ -361,8 +357,7 @@ always @(posedge CLK or posedge iRST)
        iFCR_TXFIFOReset <=  1'b0; // 413
        iFCR_DMAMode <=  1'b0; // 413
        iFCR_FIFO64E <=  1'b0; // 413
-       /* block const 263 */
-       iFCR_RXTrigger <= (0<<1)|(0<<0);
+       iFCR_RXTrigger <= 2'd0;
     end
   else
     begin
@@ -398,11 +393,10 @@ assign    iFCR[4] = 1'b0;
 assign    iFCR[5] = iFCR_FIFO64E;
 assign    iFCR[7:6] = iFCR_RXTrigger;
 
-always @(posedge CLK or posedge iRST)
+always_ff @(posedge CLK or posedge iRST)
   if ((iRST ==  1'b1))
     begin
-       /* block const 263 */
-       iLCR <= (0<<7)|(0<<6)|(0<<5)|(0<<4)|(0<<3)|(0<<2)|(0<<1)|(0<<0);
+       iLCR <= 8'd0;
     end
   else
     begin
@@ -420,7 +414,7 @@ assign /*432*/ iLCR_SP = iLCR[5]; // 434
 assign /*432*/ iLCR_BC = iLCR[6]; // 434
 assign /*432*/ iLCR_DLAB = iLCR[7]; // 434
 
-always @(posedge CLK or posedge iRST)
+always_ff @(posedge CLK or posedge iRST)
   if ((iRST ==  1'b1))
     begin
        iMCR[5:0] <= 0;
@@ -441,7 +435,7 @@ assign /*432*/ iMCR_LOOP = iMCR[4]; // 434
 assign /*432*/ iMCR_AFE = iMCR[5]; // 434
 assign iMCR[7:6] = 0;
 
-always @(posedge CLK or posedge iRST)
+always_ff @(posedge CLK or posedge iRST)
   if ((iRST ==  1'b1))
     begin
        iLSR_OE <=  1'b0; // 413
@@ -559,7 +553,7 @@ slib_edge_detect UART_ED_DCD (
 	.RE(iDCDnRE),
 	.FE(iDCDnFE)); // 879
 
-always @(posedge CLK or posedge iRST)
+always_ff @(posedge CLK or posedge iRST)
   if ((iRST ==  1'b1))
     begin
        iMSR_dCTS <=  1'b0; // 413
@@ -612,11 +606,10 @@ assign    iMSR[5]     = iMSR_DSR;
 assign    iMSR[6]     = iMSR_RI;
 assign    iMSR[7]     = iMSR_DCD;
 
-always @(posedge CLK or posedge iRST)
+always_ff @(posedge CLK or posedge iRST)
   if ((iRST ==  1'b1))
     begin
-       /* block const 263 */
-       iSCR <= (0<<7)|(0<<6)|(0<<5)|(0<<4)|(0<<3)|(0<<2)|(0<<1)|(0<<0);
+       iSCR <= 8'd0;
     end
   else
     begin
@@ -722,7 +715,7 @@ assign /*903*/ iTXEnable = iTXFIFOEmpty ==  1'b0 && (iMCR_AFE ==  1'b0 | (iMCR_A
    tx_state_type tx_State;
    
     // Transmitter process
-    always @ (posedge CLK or posedge iRST)
+    always_ff @(posedge CLK or posedge iRST)
         if (iRST == 1'b1)
           begin
             tx_State    <= TXIDLE;
@@ -733,7 +726,6 @@ assign /*903*/ iTXEnable = iTXFIFOEmpty ==  1'b0 && (iMCR_AFE ==  1'b0 | (iMCR_A
           end
         else
           begin
-            // Defaults
             iTXStart    <= 1'b0;
             iTXFIFORead <= 1'b0;
             iTXRunning  <= 1'b0;
@@ -743,7 +735,7 @@ assign /*903*/ iTXEnable = iTXFIFOEmpty ==  1'b0 && (iMCR_AFE ==  1'b0 | (iMCR_A
                   begin
                      if (iTXEnable == 1'b1)
                        begin
-                          iTXStart <= 1'b1;            // Start transmitter
+                          iTXStart <= 1'b1;
                           tx_State <= TXSTART;
                        end
                      else
@@ -752,13 +744,13 @@ assign /*903*/ iTXEnable = iTXFIFOEmpty ==  1'b0 && (iMCR_AFE ==  1'b0 | (iMCR_A
                 TXSTART    :
                   begin
                      iTSR <= iTXFIFOQ;
-                     iTXStart <= 1'b1;                // Start transmitter
-                     iTXFIFORead <= 1'b1;             // Increment TX FIFO read counter
+                     iTXStart <= 1'b1;
+                     iTXFIFORead <= 1'b1;
                      tx_State <= TXRUN;
                   end
                 TXRUN      :
                   begin
-                     if (iTXFinished == 1'b1)     // TX finished
+                     if (iTXFinished == 1'b1)
                        tx_State <= TXEND;
                      else
                        tx_State <= TXRUN;
@@ -767,50 +759,32 @@ assign /*903*/ iTXEnable = iTXFIFOEmpty ==  1'b0 && (iMCR_AFE ==  1'b0 | (iMCR_A
                   end
                 TXEND      :  tx_State <= TXIDLE;
                 default    :  tx_State <= TXIDLE;
-            endcase;
+            endcase
     end
 
-    // Receiver process
-    always @(posedge CLK or posedge iRST)
-        if (iRST == 1'b1)
-          begin
-            rx_State        <= RXIDLE;
-            iRXFIFOWrite <= 1'b0;
-            iRXFIFOClear <= 1'b0;
-            iRXFIFOD     <= 0;
-          end
-        else
-          begin
-            // Defaults
-            iRXFIFOWrite <= 1'b0;
-            iRXFIFOClear <= iFCR_RXFIFOReset;
+    // Receiver control & payload registers split into independent 1-bit flops (< 10 FO4)
+    always_ff @(posedge CLK or posedge iRST)
+      if (iRST == 1'b1) begin
+        iRXFIFOD <= '0;
+      end else if ((rx_State == RXIDLE) && (iRXFinished == 1'b1)) begin
+        iRXFIFOD <= {iRXBI, iRXFE, iRXPE, iRXData};
+      end
 
-            case (rx_State)
-                RXIDLE       :
-                  begin
-                     if (iRXFinished == 1'b1)
-                       begin // Receive finished
-                          iRXFIFOD <= {iRXBI, iRXFE, iRXPE, iRXData};
-                          if (iFCR_FIFOEnable == 1'b0)
-                            iRXFIFOClear <= 1'b1;    // Non-FIFO mode
-                          rx_State <= RXSAVE;
-                       end
-                     else
-                       rx_State <= RXIDLE;
-                  end
-                RXSAVE    :
-                  begin
-                     if (iFCR_FIFOEnable == 1'b0)
-                       iRXFIFOWrite <= 1'b1;        // Non-FIFO mode: Overwrite
-                     else if (iRXFIFOFull == 1'b0)
-                       iRXFIFOWrite <= 1'b1;        // FIFO mode
-                     rx_State <= RXIDLE;
-                  end
-                default    :  rx_State <= RXIDLE;
-             endcase; // case rx_State
-          end
+    always_ff @(posedge CLK or posedge iRST)
+      if (iRST == 1'b1) rx_State <= RXIDLE;
+      else              rx_State <= ((rx_State == RXIDLE) && (iRXFinished == 1'b1)) ? RXSAVE : RXIDLE;
 
-always @(posedge CLK or posedge iRST)
+    always_ff @(posedge CLK or posedge iRST)
+      if (iRST == 1'b1) iRXFIFOClear <= 1'b0;
+      else              iRXFIFOClear <= (iFCR_RXFIFOReset == 1'b1) |
+                                        ((rx_State == RXIDLE) && (iRXFinished == 1'b1) && (iFCR_FIFOEnable == 1'b0));
+
+    always_ff @(posedge CLK or posedge iRST)
+      if (iRST == 1'b1) iRXFIFOWrite <= 1'b0;
+      else              iRXFIFOWrite <= (rx_State == RXSAVE) &&
+                                        ((iFCR_FIFOEnable == 1'b0) || (iRXFIFOFull == 1'b0));
+
+always_ff @(posedge CLK or posedge iRST)
   if ((iRST ==  1'b1))
     begin
        iRTS <=  1'b0; // 413
@@ -827,7 +801,7 @@ always @(posedge CLK or posedge iRST)
          end
     end
 
-always @(posedge CLK or posedge iRST)
+always_ff @(posedge CLK or posedge iRST)
   if ((iRST ==  1'b1))
     begin
        iBAUDOUTN <=  1'b1; // 413
@@ -839,107 +813,26 @@ always @(posedge CLK or posedge iRST)
     end
   else
     begin
-       iBAUDOUTN <=  1'b0; // 413
-       OUT1N <=  1'b0; // 413
-       OUT2N <=  1'b0; // 413
-       RTSN <=  1'b0; // 413
-       DTRN <=  1'b0; // 413
-       SOUT <=  1'b0; // 413
-       if ((iBaudtick16x ==  1'b0))
-         begin
-            iBAUDOUTN <=  1'b1; // 413
-         end
-       
-       if ((iMCR_LOOP ==  1'b1 | iMCR_OUT1 ==  1'b0))
-         begin
-            OUT1N <=  1'b1; // 413
-         end
-       
-       if ((iMCR_LOOP ==  1'b1 | iMCR_OUT2 ==  1'b0))
-         begin
-            OUT2N <=  1'b1; // 413
-         end
-       
-       if ((iMCR_LOOP ==  1'b1 | iRTS ==  1'b0))
-         begin
-            RTSN <=  1'b1; // 413
-         end
-       
-       if ((iMCR_LOOP ==  1'b1 | iMCR_DTR ==  1'b0))
-         begin
-            DTRN <=  1'b1; // 413
-         end
-       
-       if ((iMCR_LOOP ==  1'b1 | iSOUT ==  1'b1))
-         begin
-            SOUT <=  1'b1; // 413
-              end
+       iBAUDOUTN <= (iBaudtick16x == 1'b0);
+       OUT1N     <= (iMCR_LOOP == 1'b1) | (iMCR_OUT1 == 1'b0);
+       OUT2N     <= (iMCR_LOOP == 1'b1) | (iMCR_OUT2 == 1'b0);
+       RTSN      <= (iMCR_LOOP == 1'b1) | (iRTS == 1'b0);
+       DTRN      <= (iMCR_LOOP == 1'b1) | (iMCR_DTR == 1'b0);
+       SOUT      <= (iMCR_LOOP == 1'b1) | (iSOUT == 1'b1);
     end
 
-always @(PADDR or iLCR_DLAB or iRBR or iDLL or iDLM or iIER or iIIR or iLCR or iMCR or iLSR or iMSR or iSCR)
+always_comb
   begin
-     case (PADDR)
-       3'b000:
-         begin
-            if ((iLCR_DLAB ==  1'b0))
-              begin
-                 PRDATA[7:0] <= iRBR;
-              end
-            else
-              begin
-                 PRDATA[7:0] <= iDLL;
-              end
-         end
-       
-       3'b001:
-         begin
-            if ((iLCR_DLAB ==  1'b0))
-              begin
-                 PRDATA[7:0] <= iIER;
-              end
-            else
-              begin
-                 PRDATA[7:0] <= iDLM;
-              end
-         end
-       
-       3'b010:
-         begin
-            PRDATA[7:0] <= iIIR;
-         end
-       
-       3'b011:
-         begin
-            PRDATA[7:0] <= iLCR;
-         end
-       
-       3'b100:
-         begin
-            PRDATA[7:0] <= iMCR;
-         end
-       
-       3'b101:
-         begin
-            PRDATA[7:0] <= iLSR;
-         end
-       
-       3'b110:
-         begin
-            PRDATA[7:0] <= iMSR;
-         end
-       
-       3'b111:
-         begin
-            PRDATA[7:0] <= iSCR;
-         end
-       
-       default:
-         begin
-            PRDATA[7:0] <= iRBR;
-         end
-       
+     unique case (PADDR)
+       3'b000: PRDATA[7:0] = (iLCR_DLAB == 1'b0) ? iRBR : iDLL;
+       3'b001: PRDATA[7:0] = (iLCR_DLAB == 1'b0) ? iIER : iDLM;
+       3'b010: PRDATA[7:0] = iIIR;
+       3'b011: PRDATA[7:0] = iLCR;
+       3'b100: PRDATA[7:0] = iMCR;
+       3'b101: PRDATA[7:0] = iLSR;
+       3'b110: PRDATA[7:0] = iMSR;
+       default: PRDATA[7:0] = iSCR;
      endcase
-
   end
 
 assign PRDATA[31:8] = 24'b0;

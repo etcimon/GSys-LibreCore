@@ -55,102 +55,87 @@ reg [SIZE_E:0] init; // 605
 reg [SIZE_E - 1:0] iUSAGE; // 605
 reg [WIDTH-1:0] iFIFOMem [0:2**SIZE_E-1];
    
-assign /*903*/ iFULL = (iRDAddr[SIZE_E - 1:0]  == iWRAddr[SIZE_E - 1:0] ) && (iRDAddr[SIZE_E] != iWRAddr[SIZE_E]) ?  1'b1 :   1'b0; // 905
+localparam int unsigned DEPTH = 1 << SIZE_E;
+assign iFULL = (iRDAddr[SIZE_E - 1:0] == iWRAddr[SIZE_E - 1:0]) &&
+               (iRDAddr[SIZE_E] != iWRAddr[SIZE_E]);
 
-always @(posedge CLK or posedge RST)
-begin
-if ((RST ==  1'b1))
-  begin
-  /* block const 263 */
-iWRAddr <= 0;
-/* block const 263 */
-iRDAddr <= 0;
-iEMPTY <=  1'b1; // 413
-      end
-  else
-  begin
-  if ((WRITE ==  1'b1 && iFULL ==  1'b0))
-          begin
-      iWRAddr <= iWRAddr + 1; // 413
-              end
-      
-if ((READ ==  1'b1 && iEMPTY ==  1'b0))
-          begin
-      iRDAddr <= iRDAddr + 1; // 413
-              end
-      
-if ((CLEAR ==  1'b1))
-          begin
-      /* block const 263 */
-iWRAddr <= 0;
-/* block const 263 */
-iRDAddr <= 0;
-      end
-      
-if ((iRDAddr == iWRAddr))
-          begin
-      iEMPTY <=  1'b1; // 413
-              end
-       else
-      begin
-      iEMPTY <=  1'b0; // 413
-              end
-        end
-  
+wire do_wr = (WRITE == 1'b1) && !iFULL;
+wire do_rd = (READ  == 1'b1) && !iEMPTY;
+wire [SIZE_E:0] wr_next = (CLEAR == 1'b1) ? '0 : (do_wr ? (iWRAddr + 1'b1) : iWRAddr);
+wire [SIZE_E:0] rd_next = (CLEAR == 1'b1) ? '0 : (do_rd ? (iRDAddr + 1'b1) : iRDAddr);
+
+always_ff @(posedge CLK or posedge RST) begin
+  if (RST == 1'b1) iWRAddr <= '0;
+  else             iWRAddr <= wr_next;
 end
 
+always_ff @(posedge CLK or posedge RST) begin
+  if (RST == 1'b1) iRDAddr <= '0;
+  else             iRDAddr <= rd_next;
+end
 
-always @(posedge CLK or posedge RST)
-begin
-if ((RST ==  1'b1))
-  begin
-  /* block const 263 */
-     for (init = 0; init < 2**SIZE_E; init++)
-       iFIFOMem[init[SIZE_E-1:0]] <= 0;
-     Q <= (0<<0);
+always_ff @(posedge CLK or posedge RST) begin
+  if (RST == 1'b1) iEMPTY <= 1'b1;
+  else             iEMPTY <= (iRDAddr == iWRAddr);
+end
+
+for (genvar gi = 0; gi < DEPTH; gi++) begin : gen_fifo_mem
+  wire slot_we = do_wr && (iWRAddr[SIZE_E-1:0] == SIZE_E'(gi));
+  always_ff @(posedge CLK or posedge RST) begin
+    if (RST == 1'b1)    iFIFOMem[gi] <= '0;
+    else if (slot_we)   iFIFOMem[gi] <= D;
   end
-  else
-  begin
-  if ((WRITE ==  1'b1 && iFULL ==  1'b0))
-    begin
-       iFIFOMem[iWRAddr[SIZE_E-1:0]] <= D;
+end
+
+// 2-level read mux keeps 64-entry read cone < 10 FO4 (unpacked 1D array for Yosys/Verilog compatibility).
+logic [WIDTH-1:0] rd_mux_q;
+if (DEPTH == 64) begin : gen_rd_mux64
+  logic [WIDTH-1:0] grp_q [0:7];
+  for (genvar gg = 0; gg < 8; gg++) begin : gen_g
+    always_comb begin
+      unique case (iRDAddr[2:0])
+        3'd0: grp_q[gg] = iFIFOMem[gg*8 + 0];
+        3'd1: grp_q[gg] = iFIFOMem[gg*8 + 1];
+        3'd2: grp_q[gg] = iFIFOMem[gg*8 + 2];
+        3'd3: grp_q[gg] = iFIFOMem[gg*8 + 3];
+        3'd4: grp_q[gg] = iFIFOMem[gg*8 + 4];
+        3'd5: grp_q[gg] = iFIFOMem[gg*8 + 5];
+        3'd6: grp_q[gg] = iFIFOMem[gg*8 + 6];
+        default: grp_q[gg] = iFIFOMem[gg*8 + 7];
+      endcase
     end
-      
-Q <= iFIFOMem[iRDAddr[SIZE_E - 1:0]]; // 413
-      end
-  
+  end
+  always_comb begin
+    unique case (iRDAddr[5:3])
+      3'd0: rd_mux_q = grp_q[0];
+      3'd1: rd_mux_q = grp_q[1];
+      3'd2: rd_mux_q = grp_q[2];
+      3'd3: rd_mux_q = grp_q[3];
+      3'd4: rd_mux_q = grp_q[4];
+      3'd5: rd_mux_q = grp_q[5];
+      3'd6: rd_mux_q = grp_q[6];
+      default: rd_mux_q = grp_q[7];
+    endcase
+  end
+end else begin : gen_rd_mux_gen
+  assign rd_mux_q = iFIFOMem[iRDAddr[SIZE_E - 1:0]];
 end
 
+always_ff @(posedge CLK or posedge RST) begin
+  if (RST == 1'b1) Q <= '0;
+  else             Q <= rd_mux_q;
+end
 
-always @(posedge CLK or posedge RST)
-begin
-if ((RST ==  1'b1))
-  begin
-  /* block const 263 */
-iUSAGE <= 0;
-  end
-  else
-  begin
-  if ((CLEAR ==  1'b1))
-          begin
-      /* block const 263 */
-iUSAGE <= 0;
-      end
-       else
-      begin
-      if (((READ ==  1'b0 && WRITE ==  1'b1) && iFULL ==  1'b0))
-                  begin
-          iUSAGE <= iUSAGE + 1; // 413
-                      end
-          
-if (((WRITE ==  1'b0 && READ ==  1'b1) && iEMPTY ==  1'b0))
-                  begin
-          iUSAGE <= iUSAGE - 1; // 413
-                      end
-          
-      end
-        end
-  
+wire usage_inc = (READ == 1'b0) && do_wr;
+wire usage_dec = (WRITE == 1'b0) && do_rd;
+wire [SIZE_E-1:0] usage_p1 = iUSAGE + 1'b1;
+wire [SIZE_E-1:0] usage_m1 = iUSAGE - 1'b1;
+wire [SIZE_E-1:0] usage_delta = usage_inc ? usage_p1 : (usage_dec ? usage_m1 : iUSAGE);
+wire [SIZE_E-1:0] usage_next  = (CLEAR == 1'b1) ? '0 : usage_delta;
+
+always_ff @(posedge CLK or posedge RST) begin
+  if (RST == 1'b1) iUSAGE <= '0;
+  else             iUSAGE <= usage_next;
 end
 
 assign /*432*/ EMPTY = iEMPTY; // 434

@@ -181,176 +181,86 @@ module id_queue #(
         .empty_o (                      )
     );
 
+    // Run both input and output ID CAMs unconditionally off the request pins
+    // so `full` never sits in series ahead of the CAM lookup (PushSelect).
+    assign match_in_id        = inp_id_i;
+    assign match_in_id_valid  = inp_req_i;
+    assign match_out_id       = oup_id_i;
+    assign match_out_id_valid = oup_req_i;
+
     // The queue is full if and only if there are no free items in the linked data structure.
     assign full = !(|linked_data_free);
     // Data potentially freed by the output.
     assign oup_data_free_idx = head_tail_q[match_out_idx].head;
 
+    wire oup_active     = FULL_BW ? oup_req_i : (oup_req_i && !(inp_req_i && !full));
+    wire oup_hit        = oup_active && !no_out_id_match;
+    wire oup_single_id  = (head_tail_q[match_out_idx].head == head_tail_q[match_out_idx].tail);
+
+    assign oup_gnt_o        = oup_active;
+    assign oup_data_valid_o = oup_hit;
+    assign oup_data_o       = oup_hit ? data_t'(linked_data_q[oup_data_free_idx].data) : data_t'('0);
+    assign oup_data_popped  = FULL_BW ? (oup_hit && oup_pop_i) : 1'b0;
+    assign oup_ht_popped    = FULL_BW ? (oup_data_popped && oup_single_id) : 1'b0;
+
     // Data can be accepted if the linked list pool is not full, or some data is simultaneously.
     assign inp_gnt_o = ~full || (oup_data_popped && FULL_BW);
-    always_comb begin
-        match_in_id         = '0;
-        match_out_id        = '0;
-        match_in_id_valid   = 1'b0;
-        match_out_id_valid  = 1'b0;
-        head_tail_d         = head_tail_q;
-        linked_data_d       = linked_data_q;
-        oup_gnt_o           = 1'b0;
-        oup_data_o          = data_t'('0);
-        oup_data_valid_o    = 1'b0;
-        oup_data_popped     = 1'b0;
-        oup_ht_popped       = 1'b0;
 
-        if (!FULL_BW) begin
-            if (inp_req_i && !full) begin
-                match_in_id = inp_id_i;
-                match_in_id_valid = 1'b1;
-                // If the ID does not yet exist in the queue, add a new ID entry.
-                if (no_in_id_match) begin
-                    head_tail_d[head_tail_free_idx] = '{
-                        id: inp_id_i,
-                        head: linked_data_free_idx,
-                        tail: linked_data_free_idx,
-                        free: 1'b0
-                    };
-                // Otherwise append it to the existing ID subqueue.
+    wire inp_fire       = inp_req_i && (FULL_BW ? inp_gnt_o : !full);
+    wire oup_pop_fire   = oup_hit && oup_pop_i;
+    wire same_popped_id = FULL_BW && oup_ht_popped && (oup_id_i == inp_id_i);
+    wire inp_alloc_new_ht = inp_fire && (same_popped_id || no_in_id_match);
+    wire inp_append_ht    = inp_fire && !same_popped_id && !no_in_id_match;
+    wire ht_idx_t alloc_ht_idx = (FULL_BW && oup_ht_popped) ? match_out_idx : head_tail_free_idx;
+    wire ld_idx_t alloc_ld_idx = (FULL_BW && oup_data_popped) ? oup_data_free_idx : linked_data_free_idx;
+    wire ld_idx_t in_tail_idx  = head_tail_q[match_in_idx].tail;
+    wire ld_idx_t out_next_idx = linked_data_q[oup_data_free_idx].next;
+
+    for (genvar gi = 0; gi < HtCapacity; gi++) begin : gen_ht_next
+        wire is_out_slot   = (match_out_idx == ht_idx_t'(gi));
+        wire is_in_slot    = (match_in_idx == ht_idx_t'(gi));
+        wire is_alloc_slot = (alloc_ht_idx == ht_idx_t'(gi));
+        always_comb begin
+            head_tail_d[gi] = head_tail_q[gi];
+            if (oup_pop_fire && is_out_slot) begin
+                if (oup_single_id) begin
+                    head_tail_d[gi] = '{free: 1'b1, default: '0};
                 end else begin
-                    linked_data_d[head_tail_q[match_in_idx].tail].next = linked_data_free_idx;
-                    head_tail_d[match_in_idx].tail = linked_data_free_idx;
+                    head_tail_d[gi].head = out_next_idx;
                 end
-                linked_data_d[linked_data_free_idx] = '{
+            end
+            if (inp_alloc_new_ht && is_alloc_slot) begin
+                head_tail_d[gi] = '{
+                    id:   inp_id_i,
+                    head: alloc_ld_idx,
+                    tail: alloc_ld_idx,
+                    free: 1'b0
+                };
+            end else if (inp_append_ht && is_in_slot) begin
+                head_tail_d[gi].tail = alloc_ld_idx;
+            end
+        end
+    end
+
+    for (genvar gi = 0; gi < CAPACITY; gi++) begin : gen_ld_next
+        wire is_pop_slot   = (oup_data_free_idx == ld_idx_t'(gi));
+        wire is_tail_slot  = (in_tail_idx == ld_idx_t'(gi));
+        wire is_alloc_slot = (alloc_ld_idx == ld_idx_t'(gi));
+        always_comb begin
+            linked_data_d[gi] = linked_data_q[gi];
+            if (oup_pop_fire && is_pop_slot) begin
+                linked_data_d[gi]    = '0;
+                linked_data_d[gi][0] = 1'b1;
+            end
+            if (inp_append_ht && is_tail_slot) begin
+                linked_data_d[gi].next = alloc_ld_idx;
+            end
+            if (inp_fire && is_alloc_slot) begin
+                linked_data_d[gi] = '{
                     data: inp_data_i,
                     next: '0,
                     free: 1'b0
                 };
-            end else if (oup_req_i) begin
-                match_in_id = oup_id_i;
-                match_in_id_valid = 1'b1;
-                if (!no_in_id_match) begin
-                    oup_data_o = data_t'(linked_data_q[head_tail_q[match_in_idx].head].data);
-                    oup_data_valid_o = 1'b1;
-                    if (oup_pop_i) begin
-                        // Set free bit of linked data entry, all other bits are don't care.
-                        linked_data_d[head_tail_q[match_in_idx].head]      = '0;
-                        linked_data_d[head_tail_q[match_in_idx].head][0]   = 1'b1;
-                        if (head_tail_q[match_in_idx].head == head_tail_q[match_in_idx].tail) begin
-                            head_tail_d[match_in_idx] = '{free: 1'b1, default: '0};
-                        end else begin
-                            head_tail_d[match_in_idx].head =
-                                    linked_data_q[head_tail_q[match_in_idx].head].next;
-                        end
-                    end
-                end
-                // Always grant the output request.  If there was no match, the default, invalid entry
-                // will be returned.
-                oup_gnt_o = 1'b1;
-            end
-        end else begin
-            // FULL_BW
-            if (oup_req_i) begin
-                match_out_id = oup_id_i;
-                match_out_id_valid = 1'b1;
-                if (!no_out_id_match) begin
-                    oup_data_o = data_t'(linked_data_q[head_tail_q[match_out_idx].head].data);
-                    oup_data_valid_o = 1'b1;
-                    if (oup_pop_i) begin
-                        oup_data_popped = 1'b1;
-                        // Set free bit of linked data entry, all other bits are don't care.
-                        linked_data_d[head_tail_q[match_out_idx].head]      = '0;
-                        linked_data_d[head_tail_q[match_out_idx].head][0]   = 1'b1;
-                        if (head_tail_q[match_out_idx].head
-                                          == head_tail_q[match_out_idx].tail) begin
-                            oup_ht_popped = 1'b1;
-                            head_tail_d[match_out_idx] = '{free: 1'b1, default: '0};
-                        end else begin
-                            head_tail_d[match_out_idx].head =
-                                    linked_data_q[head_tail_q[match_out_idx].head].next;
-                        end
-                    end
-                end
-                // Always grant the output request.  If there was no match, the default, invalid entry
-                // will be returned.
-                oup_gnt_o = 1'b1;
-            end
-            if (inp_req_i && inp_gnt_o) begin
-                match_in_id = inp_id_i;
-                match_in_id_valid = 1'b1;
-                // If the ID does not yet exist in the queue or was just popped, add a new ID entry.
-                if (oup_ht_popped && (oup_id_i==inp_id_i)) begin
-                    // If output data was popped for this ID, which lead the head_tail to be popped,
-                    // then repopulate this head_tail immediately.
-                    head_tail_d[match_out_idx] = '{
-                        id: inp_id_i,
-                        head: oup_data_free_idx,
-                        tail: oup_data_free_idx,
-                        free: 1'b0
-                    };
-                    linked_data_d[oup_data_free_idx] = '{
-                        data: inp_data_i,
-                        next: '0,
-                        free: 1'b0
-                    };
-                end else if (no_in_id_match) begin
-                    // Else, if no head_tail corresponds to the input id.
-                    if (oup_ht_popped) begin
-                        head_tail_d[match_out_idx] = '{
-                            id: inp_id_i,
-                            head: oup_data_free_idx,
-                            tail: oup_data_free_idx,
-                            free: 1'b0
-                        };
-                        linked_data_d[oup_data_free_idx] = '{
-                            data: inp_data_i,
-                            next: '0,
-                            free: 1'b0
-                        };
-                    end else begin
-                        if (oup_data_popped) begin
-                          head_tail_d[head_tail_free_idx] = '{
-                            id: inp_id_i,
-                            head: oup_data_free_idx,
-                            tail: oup_data_free_idx,
-                            free: 1'b0
-                          };
-                          linked_data_d[oup_data_free_idx] = '{
-                              data: inp_data_i,
-                              next: '0,
-                              free: 1'b0
-                          };
-                        end else begin
-                            head_tail_d[head_tail_free_idx] = '{
-                              id: inp_id_i,
-                              head: linked_data_free_idx,
-                              tail: linked_data_free_idx,
-                              free: 1'b0
-                            };
-                            linked_data_d[linked_data_free_idx] = '{
-                                data: inp_data_i,
-                                next: '0,
-                                free: 1'b0
-                            };
-                        end
-                    end
-                end else begin
-                    // Otherwise append it to the existing ID subqueue.
-                    if (oup_data_popped) begin
-                        linked_data_d[head_tail_q[match_in_idx].tail].next = oup_data_free_idx;
-                        head_tail_d[match_in_idx].tail = oup_data_free_idx;
-                        linked_data_d[oup_data_free_idx] = '{
-                            data: inp_data_i,
-                            next: '0,
-                            free: 1'b0
-                        };
-                    end else begin
-                        linked_data_d[head_tail_q[match_in_idx].tail].next = linked_data_free_idx;
-                        head_tail_d[match_in_idx].tail = linked_data_free_idx;
-                        linked_data_d[linked_data_free_idx] = '{
-                            data: inp_data_i,
-                            next: '0,
-                            free: 1'b0
-                        };
-                    end
-                end
             end
         end
     end

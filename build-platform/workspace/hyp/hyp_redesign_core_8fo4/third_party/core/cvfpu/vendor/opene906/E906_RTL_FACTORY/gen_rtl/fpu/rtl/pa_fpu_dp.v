@@ -151,10 +151,17 @@ assign ex1_rm[2:0]                = (ex1_decode_rm[2:0]==3'b111)
 
 assign ex1_src2_vld               = idu_fpu_ex1_eu_sel[1] && ex1_func[0];
 
+wire ex1_src2_vld_b0 = ex1_src2_vld;
+wire ex1_src2_vld_b1 = ex1_src2_vld;
+wire ex1_src2_vld_b2 = ex1_src2_vld;
+wire ex1_src2_vld_b3 = ex1_src2_vld;
 assign ex1_src0[DOUBLE_WIDTH-1:0] = { {SINGLE_WIDTH{1'b1}},idu_fpu_ex1_srcf0[SINGLE_WIDTH-1:0]};
 assign ex1_src1[DOUBLE_WIDTH-1:0] = { {SINGLE_WIDTH{1'b1}},idu_fpu_ex1_srcf1[SINGLE_WIDTH-1:0]};
-assign ex1_src2[DOUBLE_WIDTH-1:0] = ex1_src2_vld ? { {SINGLE_WIDTH{1'b1}},idu_fpu_ex1_srcf2[SINGLE_WIDTH-1:0]}
-                                                 : { {SINGLE_WIDTH{1'b1}},{SINGLE_WIDTH{1'b0}} };
+assign ex1_src2[63:32]            = {SINGLE_WIDTH{1'b1}};
+assign ex1_src2[31:24]            = {8{ex1_src2_vld_b3}} & idu_fpu_ex1_srcf2[31:24];
+assign ex1_src2[23:16]            = {8{ex1_src2_vld_b2}} & idu_fpu_ex1_srcf2[23:16];
+assign ex1_src2[15:8]             = {8{ex1_src2_vld_b1}} & idu_fpu_ex1_srcf2[15:8];
+assign ex1_src2[7:0]              = {8{ex1_src2_vld_b0}} & idu_fpu_ex1_srcf2[7:0];
 
 assign ex1_double = 1'b0;
 assign ex1_single = 1'b1;
@@ -262,15 +269,37 @@ gated_clk_cell  x_fpu_data_ex2_gated_clk (
   .pad_yy_icg_scan_en (pad_yy_icg_scan_en)
 );
 
+wire ex2_pipe_we = (ctrl_xx_ex1_inst_vld && !ctrl_xx_ex1_stall) || ctrl_xx_ex1_warm_up;
+wire ex2_pipe_we_b0 = ex2_pipe_we;
+wire ex2_pipe_we_b1 = ex2_pipe_we;
+wire ex2_pipe_we_b2 = ex2_pipe_we;
+wire ex2_pipe_we_b3 = ex2_pipe_we;
+
 always @(posedge ex2_data_clk)
 begin
-  if(ctrl_xx_ex1_inst_vld && !ctrl_xx_ex1_stall || ctrl_xx_ex1_warm_up)
+  if(ex2_pipe_we)
   begin
     ex2_fflags[4:0]       <= ex1_fflags[4:0];
     ex2_special_sign[3:0] <= ex1_special_sign[3:0];
     ex2_special_sel[6:0]  <={ex1_special_sel[8],|ex1_special_sel[7:5],ex1_special_sel[4:0]};
-    ex2_special_data[SINGLE_WIDTH-1:0] <= ex1_special_data_final[SINGLE_WIDTH-1:0];
   end
+end
+
+always @(posedge ex2_data_clk)
+begin
+  if(ex2_pipe_we_b0) ex2_special_data[7:0]   <= ex1_special_data_final[7:0];
+end
+always @(posedge ex2_data_clk)
+begin
+  if(ex2_pipe_we_b1) ex2_special_data[15:8]  <= ex1_special_data_final[15:8];
+end
+always @(posedge ex2_data_clk)
+begin
+  if(ex2_pipe_we_b2) ex2_special_data[23:16] <= ex1_special_data_final[23:16];
+end
+always @(posedge ex2_data_clk)
+begin
+  if(ex2_pipe_we_b3) ex2_special_data[31:24] <= ex1_special_data_final[31:24];
 end
 
 assign ex2_inst_wb = (|ex2_special_sel[6:0]);

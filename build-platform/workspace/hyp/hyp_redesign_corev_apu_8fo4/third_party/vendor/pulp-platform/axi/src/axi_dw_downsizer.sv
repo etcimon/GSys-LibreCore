@@ -384,293 +384,306 @@ assign mst_req.r_ready = |mst_r_ready_tran;
     .exists_gnt_o    (/* Unused  */   )
   );
 
-  for (genvar t = 0; unsigned'(t) < AxiMaxReads; t++) begin: gen_read_downsizer
-    r_state_e r_state_d, r_state_q;
-    r_req_t r_req_d    , r_req_q  ;
+  // Open-wired downsize descriptor generator (decomposes align_adj, raw_blen,
+  // ar_len, ar_size, and burst mode into independent < 8-FO4 continuous wires
+  // instead of a monolithic struct-returning function).
+  typedef struct packed {
+    burst_len_t      burst_len;
+    axi_pkg::len_t   ar_len;
+    axi_pkg::size_t  ar_size;
+    axi_pkg::burst_t ar_burst;
+    logic            do_downsize;
+    logic            do_split;
+    logic            throw_err;
+  } ds_init_t;
 
-    // Are we idle?
-    assign idle_read_downsizer[t] = (r_state_q == R_IDLE) || (r_state_q == R_INJECT_AW);
+  ds_init_t slv_ar_ds, inj_ar_ds, slv_aw_ds;
+  for (genvar gd = 0; gd < 3; gd++) begin : gen_ds_init
+    addr_t           in_addr;
+    axi_pkg::size_t  in_sz;
+    axi_pkg::len_t   in_len;
+    axi_pkg::burst_t in_burst;
+    if (gd == 0) begin : gen_slv_ar
+      assign in_addr  = slv_req_i.ar.addr;
+      assign in_sz    = slv_req_i.ar.size;
+      assign in_len   = slv_req_i.ar.len;
+      assign in_burst = slv_req_i.ar.burst;
+    end else if (gd == 1) begin : gen_inj_ar
+      assign in_addr  = w_req_q.aw.addr;
+      assign in_sz    = w_req_q.orig_aw_size;
+      assign in_len   = w_req_q.orig_aw_len;
+      assign in_burst = w_req_q.orig_aw_burst;
+    end else begin : gen_slv_aw
+      assign in_addr  = slv_req_i.aw.addr;
+      assign in_sz    = slv_req_i.aw.size;
+      assign in_len   = slv_req_i.aw.len;
+      assign in_burst = slv_req_i.aw.burst;
+    end
 
-    // Byte-grouped data signal for the serialization step
-    slv_data_t r_data;
+    wire needs_conv = (unsigned'(in_sz) > AxiMstPortMaxSize);
+    wire [7:0] a_low8 = 8'(in_addr >> AxiMstPortMaxSize);
 
+    logic [7:0] align_adj8, adj_mask8;
+    burst_len_t shifted_blen;
     always_comb begin
-      // Maintain state
-      r_state_d = r_state_q;
-      r_req_d   = r_req_q  ;
-
-      // AR Channel
-      mst_ar_tran[t]       = r_req_q.ar      ;
-      mst_ar_id[t]         = r_req_q.ar.id   ;
-      mst_ar_valid_tran[t] = r_req_q.ar_valid;
-
-      // Throw an error
-      mst_req_ar_err[t] = r_req_q.ar_throw_error;
-
-      // R Channel
-      slv_r_tran[t]       = r_req_q.r      ;
-      slv_r_valid_tran[t] = r_req_q.r_valid;
-
-      idqueue_push[t] = '0;
-      idqueue_pop[t]  = '0;
-
-      arb_slv_ar_gnt_tran[t] = 1'b0;
-
-      mst_r_ready_tran[t] = 1'b0;
-
-      // Got a grant on the AR channel
-      if (mst_ar_valid_tran[t] && mst_ar_ready_tran[t]) begin
-        r_req_d.ar_valid       = 1'b0;
-        r_req_d.ar_throw_error = 1'b0;
-      end
-
-      // Initialize r_data
-      r_data = r_req_q.r.data;
-
-      case (r_state_q)
-        R_IDLE : begin
-          // Reset channels
-          r_req_d.ar = '0;
-          r_req_d.r  = '0;
-
-          // New read request
-          if (arb_slv_ar_req && (idx_ar_downsizer == t)) begin
-            arb_slv_ar_gnt_tran[t] = 1'b1;
-
-            // Push to ID queue
-            idqueue_push[t] = 1'b1;
-
-            // Must inject an AW request into this upsizer
-            if (inject_aw_into_ar) begin
-              r_state_d = R_INJECT_AW;
-            end else begin
-              // Default state
-              r_state_d = R_PASSTHROUGH;
-
-              // Save beat
-              r_req_d.ar           = slv_req_i.ar     ;
-              r_req_d.ar_valid     = 1'b1             ;
-              r_req_d.burst_len    = slv_req_i.ar.len ;
-              r_req_d.orig_ar_size = slv_req_i.ar.size;
-              r_req_d.injected_aw  = 1'b0             ;
-
-              case (r_req_d.ar.burst)
-                axi_pkg::BURST_INCR : begin
-                  // Evaluate downsize ratio
-                  automatic addr_t size_mask  = (1 << r_req_d.ar.size) - 1                                              ;
-                  automatic addr_t conv_ratio = ((1 << r_req_d.ar.size) + AxiMstPortStrbWidth - 1) / AxiMstPortStrbWidth;
-
-                  // Evaluate output burst length
-                  automatic addr_t align_adj = (r_req_d.ar.addr & size_mask & ~MstPortByteMask) / AxiMstPortStrbWidth;
-                  r_req_d.burst_len          = (r_req_d.ar.len + 1) * conv_ratio - align_adj - 1                     ;
-
-                  if (conv_ratio != 1) begin
-                    r_req_d.ar.size = AxiMstPortMaxSize;
-
-                    if (r_req_d.burst_len <= 255) begin
-                      r_state_d      = R_INCR_DOWNSIZE  ;
-                      r_req_d.ar.len = r_req_d.burst_len;
-                    end else begin
-                      r_state_d      = R_SPLIT_INCR_DOWNSIZE;
-                      r_req_d.ar.len = 255 - align_adj      ;
-                    end
-                  end
-                end
-
-                axi_pkg::BURST_FIXED: begin
-                  // Single transaction
-                  if (r_req_d.ar.len == '0) begin
-                    // Evaluate downsize ratio
-                    automatic addr_t size_mask  = (1 << r_req_d.ar.size) - 1                                              ;
-                    automatic addr_t conv_ratio = ((1 << r_req_d.ar.size) + AxiMstPortStrbWidth - 1) / AxiMstPortStrbWidth;
-
-                    // Evaluate output burst length
-                    automatic addr_t align_adj = (r_req_d.ar.addr & size_mask & ~MstPortByteMask) / AxiMstPortStrbWidth;
-                    r_req_d.burst_len          = (conv_ratio >= align_adj + 1) ? (conv_ratio - align_adj - 1) : 0;
-
-                    if (conv_ratio != 1) begin
-                      r_state_d        = R_INCR_DOWNSIZE    ;
-                      r_req_d.ar.len   = r_req_d.burst_len  ;
-                      r_req_d.ar.size  = AxiMstPortMaxSize  ;
-                      r_req_d.ar.burst = axi_pkg::BURST_INCR;
-                    end
-                  end else begin
-                    // The downsizer does not support fixed burts
-                    r_req_d.ar_throw_error = 1'b1;
-                  end
-                end
-
-                axi_pkg::BURST_WRAP: begin
-                  // The DW converter does not support this type of burst.
-                  r_state_d              = R_PASSTHROUGH;
-                  r_req_d.ar_throw_error = 1'b1         ;
-                end
-              endcase
-            end
-          end
+      align_adj8   = 8'd0;
+      adj_mask8    = 8'd0;
+      shifted_blen = burst_len_t'(in_len);
+      unique case (in_sz)
+        3'd0: if (0 > AxiMstPortMaxSize) begin
+          localparam int SH = (0 > AxiMstPortMaxSize) ? (0 - AxiMstPortMaxSize) : 0;
+          localparam logic [7:0] M = (8'd1 << SH) - 8'd1;
+          align_adj8   = a_low8 & M;
+          adj_mask8    = M;
+          shifted_blen = (burst_len_t'(in_len) << SH) | burst_len_t'(M);
         end
-
-        R_INJECT_AW : begin
-          // Save beat
-          r_req_d.ar.id        = w_req_q.aw.id        ;
-          r_req_d.ar.addr      = w_req_q.aw.addr      ;
-          r_req_d.ar.size      = w_req_q.orig_aw_size ;
-          r_req_d.ar.burst     = w_req_q.orig_aw_burst;
-          r_req_d.ar.len       = w_req_q.orig_aw_len  ;
-          r_req_d.ar.lock      = w_req_q.aw.lock      ;
-          r_req_d.ar.cache     = w_req_q.aw.cache     ;
-          r_req_d.ar.prot      = w_req_q.aw.prot      ;
-          r_req_d.ar.qos       = w_req_q.aw.qos       ;
-          r_req_d.ar.region    = w_req_q.aw.region    ;
-          r_req_d.ar.user      = w_req_q.aw.user      ;
-          r_req_d.ar_valid     = 1'b0                 ; // Injected "AR"s from AW are not valid.
-          r_req_d.burst_len    = w_req_q.orig_aw_len  ;
-          r_req_d.orig_ar_size = w_req_q.orig_aw_size ;
-          r_req_d.injected_aw  = 1'b1                 ;
-
-          // Default state
-          r_state_d = R_PASSTHROUGH;
-
-          case (r_req_d.ar.burst)
-            axi_pkg::BURST_INCR : begin
-              // Evaluate downsize ratio
-              automatic addr_t size_mask  = (1 << r_req_d.ar.size) - 1                                              ;
-              automatic addr_t conv_ratio = ((1 << r_req_d.ar.size) + AxiMstPortStrbWidth - 1) / AxiMstPortStrbWidth;
-
-              // Evaluate output burst length
-              automatic addr_t align_adj = (r_req_d.ar.addr & size_mask & ~MstPortByteMask) / AxiMstPortStrbWidth;
-              r_req_d.burst_len          = (r_req_d.ar.len + 1) * conv_ratio - align_adj - 1                     ;
-
-              if (conv_ratio != 1) begin
-                r_req_d.ar.size = AxiMstPortMaxSize;
-
-                if (r_req_d.burst_len <= 255) begin
-                  r_state_d      = R_INCR_DOWNSIZE  ;
-                  r_req_d.ar.len = r_req_d.burst_len;
-                end else begin
-                  r_state_d      = R_SPLIT_INCR_DOWNSIZE;
-                  r_req_d.ar.len = 255 - align_adj      ;
-                end
-              end
-            end
-
-            axi_pkg::BURST_FIXED: begin
-              // Single transaction
-              if (r_req_d.ar.len == '0) begin
-                // Evaluate downsize ratio
-                automatic addr_t size_mask  = (1 << r_req_d.ar.size) - 1                                              ;
-                automatic addr_t conv_ratio = ((1 << r_req_d.ar.size) + AxiMstPortStrbWidth - 1) / AxiMstPortStrbWidth;
-
-                // Evaluate output burst length
-                automatic addr_t align_adj = (r_req_d.ar.addr & size_mask & ~MstPortByteMask) / AxiMstPortStrbWidth;
-                r_req_d.burst_len          = (conv_ratio >= align_adj + 1) ? (conv_ratio - align_adj - 1) : 0;
-
-                if (conv_ratio != 1) begin
-                  r_state_d        = R_INCR_DOWNSIZE    ;
-                  r_req_d.ar.len   = r_req_d.burst_len  ;
-                  r_req_d.ar.size  = AxiMstPortMaxSize  ;
-                  r_req_d.ar.burst = axi_pkg::BURST_INCR;
-                end
-              end else begin
-                // The downsizer does not support fixed burts
-                r_req_d.ar_throw_error = 1'b1;
-              end
-            end
-
-            axi_pkg::BURST_WRAP: begin
-              // The DW converter does not support this type of burst.
-              r_state_d              = R_PASSTHROUGH;
-              r_req_d.ar_throw_error = 1'b1         ;
-            end
-          endcase
+        3'd1: if (1 > AxiMstPortMaxSize) begin
+          localparam int SH = (1 > AxiMstPortMaxSize) ? (1 - AxiMstPortMaxSize) : 0;
+          localparam logic [7:0] M = (8'd1 << SH) - 8'd1;
+          align_adj8   = a_low8 & M;
+          adj_mask8    = M;
+          shifted_blen = (burst_len_t'(in_len) << SH) | burst_len_t'(M);
         end
-
-        R_PASSTHROUGH, R_INCR_DOWNSIZE, R_SPLIT_INCR_DOWNSIZE: begin
-          // Got a grant on the R channel
-          if (slv_r_valid_tran[t] && slv_r_ready_tran[t]) begin
-            r_req_d.r       = '0  ;
-            r_req_d.r_valid = 1'b0;
-            r_data          = '0  ;
-          end
-
-          // Request was accepted
-          if (!r_req_q.ar_valid)
-            // Our turn
-            if ((idqueue_id == t) && idqueue_valid)
-              // Ready to accept more data
-              if (!slv_r_valid_tran[t] || (slv_r_valid_tran[t] && slv_r_ready_tran[t])) begin
-                mst_r_ready_tran[t] = 1'b1;
-
-                if (mst_resp.r_valid) begin
-                  automatic addr_t mst_port_offset = AxiMstPortStrbWidth == 1 ? '0 : r_req_q.ar.addr[idx_width(AxiMstPortStrbWidth)-1:0];
-                  automatic addr_t slv_port_offset = AxiSlvPortStrbWidth == 1 ? '0 : r_req_q.ar.addr[idx_width(AxiSlvPortStrbWidth)-1:0];
-
-                  // Serialization
-                  for (int b = 0; b < AxiSlvPortStrbWidth; b++)
-                    if ((b >= slv_port_offset) &&
-                        (b - slv_port_offset < (1 << r_req_q.orig_ar_size)) &&
-                        (b + mst_port_offset - slv_port_offset < AxiMstPortStrbWidth)) begin
-                      r_data[b] = mst_resp.r.data[8*(b + mst_port_offset - slv_port_offset) +: 8];
-                    end
-
-                  r_req_d.burst_len = r_req_q.burst_len - 1   ;
-                  r_req_d.ar.len    = r_req_q.ar.len - 1      ;
-                  r_req_d.r.data    = r_data                  ;
-                  r_req_d.r.last    = (r_req_q.burst_len == 0);
-                  r_req_d.r.id      = mst_resp.r.id           ;
-                  r_req_d.r.user    = mst_resp.r.user         ;
-
-                  // Merge response of this beat with prior one according to precedence rules.
-                  r_req_d.r.resp = axi_pkg::resp_precedence(r_req_q.r.resp, mst_resp.r.resp);
-
-                  case (r_req_d.ar.burst)
-                    axi_pkg::BURST_INCR: begin
-                      r_req_d.ar.addr = aligned_addr(r_req_q.ar.addr, r_req_q.ar.size) + (1 << r_req_q.ar.size);
-                    end
-                    axi_pkg::BURST_FIXED: begin
-                      r_req_d.ar.addr = r_req_q.ar.addr;
-                    end
-                  endcase
-
-                  if (r_req_q.burst_len == 0)
-                    idqueue_pop[t] = 1'b1;
-
-                  case (r_state_q)
-                    R_PASSTHROUGH :
-                      // Forward data as soon as we can
-                      r_req_d.r_valid = 1'b1;
-
-                    R_INCR_DOWNSIZE, R_SPLIT_INCR_DOWNSIZE:
-                      // Forward when the burst is finished, or after filling up a word
-                      if (r_req_q.burst_len == 0 || (aligned_addr(r_req_d.ar.addr, r_req_q.orig_ar_size) != aligned_addr(r_req_q.ar.addr, r_req_q.orig_ar_size)))
-                        r_req_d.r_valid = 1'b1;
-                  endcase
-
-                  // Trigger another burst request, if needed
-                  if (r_state_q == R_SPLIT_INCR_DOWNSIZE)
-                    // Finished current burst, but whole transaction hasn't finished
-                    if (r_req_q.ar.len == '0 && r_req_q.burst_len != '0) begin
-                      r_req_d.ar_valid = !r_req_q.injected_aw;
-                      r_req_d.ar.len   = (r_req_d.burst_len <= 255) ? r_req_d.burst_len : 255;
-                    end
-                end
-              end
-
-          if (slv_r_valid_tran[t] && slv_r_ready_tran[t])
-            if (r_req_q.burst_len == '1)
-              r_state_d = R_IDLE;
+        3'd2: if (2 > AxiMstPortMaxSize) begin
+          localparam int SH = (2 > AxiMstPortMaxSize) ? (2 - AxiMstPortMaxSize) : 0;
+          localparam logic [7:0] M = (8'd1 << SH) - 8'd1;
+          align_adj8   = a_low8 & M;
+          adj_mask8    = M;
+          shifted_blen = (burst_len_t'(in_len) << SH) | burst_len_t'(M);
+        end
+        3'd3: if (3 > AxiMstPortMaxSize) begin
+          localparam int SH = (3 > AxiMstPortMaxSize) ? (3 - AxiMstPortMaxSize) : 0;
+          localparam logic [7:0] M = (8'd1 << SH) - 8'd1;
+          align_adj8   = a_low8 & M;
+          adj_mask8    = M;
+          shifted_blen = (burst_len_t'(in_len) << SH) | burst_len_t'(M);
+        end
+        3'd4: if (4 > AxiMstPortMaxSize) begin
+          localparam int SH = (4 > AxiMstPortMaxSize) ? (4 - AxiMstPortMaxSize) : 0;
+          localparam logic [7:0] M = (8'd1 << SH) - 8'd1;
+          align_adj8   = a_low8 & M;
+          adj_mask8    = M;
+          shifted_blen = (burst_len_t'(in_len) << SH) | burst_len_t'(M);
+        end
+        3'd5: if (5 > AxiMstPortMaxSize) begin
+          localparam int SH = (5 > AxiMstPortMaxSize) ? (5 - AxiMstPortMaxSize) : 0;
+          localparam logic [7:0] M = (8'd1 << SH) - 8'd1;
+          align_adj8   = a_low8 & M;
+          adj_mask8    = M;
+          shifted_blen = (burst_len_t'(in_len) << SH) | burst_len_t'(M);
+        end
+        3'd6: if (6 > AxiMstPortMaxSize) begin
+          localparam int SH = (6 > AxiMstPortMaxSize) ? (6 - AxiMstPortMaxSize) : 0;
+          localparam logic [7:0] M = (8'd1 << SH) - 8'd1;
+          align_adj8   = a_low8 & M;
+          adj_mask8    = M;
+          shifted_blen = (burst_len_t'(in_len) << SH) | burst_len_t'(M);
+        end
+        default: if (7 > AxiMstPortMaxSize) begin
+          localparam int SH = (7 > AxiMstPortMaxSize) ? (7 - AxiMstPortMaxSize) : 0;
+          localparam logic [7:0] M = (8'd1 << SH) - 8'd1;
+          align_adj8   = a_low8 & M;
+          adj_mask8    = M;
+          shifted_blen = (burst_len_t'(in_len) << SH) | burst_len_t'(M);
         end
       endcase
     end
 
-    always_ff @(posedge clk_i or negedge rst_ni) begin
-      if (!rst_ni) begin
-        r_state_q <= R_IDLE;
-        r_req_q   <= '0    ;
-      end else begin
-        r_state_q <= r_state_d;
-        r_req_q   <= r_req_d  ;
+    wire burst_len_t raw_blen   = shifted_blen - burst_len_t'(align_adj8);
+    wire [7:0]       fixed_len8 = adj_mask8 & (~a_low8);
+    wire             is_incr    = (in_burst == axi_pkg::BURST_INCR);
+    wire             is_fixed   = (in_burst == axi_pkg::BURST_FIXED);
+    wire             is_wrap    = (in_burst == axi_pkg::BURST_WRAP);
+    wire             len_zero   = (in_len == '0);
+    wire             gt_255     = ($bits(burst_len_t) > 8) ? (|raw_blen[$bits(burst_len_t)-1:8]) : 1'b0;
+    wire [7:0]       split_len8 = ~align_adj8; // 8'd255 - align_adj8 === ~align_adj8!
+
+    ds_init_t out_ds;
+    assign out_ds.burst_len   = is_incr               ? raw_blen :
+                                (is_fixed & len_zero) ? burst_len_t'(fixed_len8) :
+                                                        burst_len_t'(in_len);
+    assign out_ds.do_downsize = needs_conv && (is_incr || (is_fixed && len_zero));
+    assign out_ds.do_split    = is_incr && needs_conv && gt_255;
+    assign out_ds.ar_size     = out_ds.do_downsize ? axi_pkg::size_t'(AxiMstPortMaxSize) : in_sz;
+    assign out_ds.ar_burst    = (is_fixed && len_zero && needs_conv) ? axi_pkg::BURST_INCR : in_burst;
+    assign out_ds.ar_len      = (is_incr && needs_conv) ? (gt_255 ? split_len8 : raw_blen[7:0]) :
+                                (is_fixed && len_zero && needs_conv) ? fixed_len8 : in_len;
+    assign out_ds.throw_err   = is_wrap || (is_fixed && !len_zero);
+
+    if (gd == 0) begin : gen_o0 assign slv_ar_ds = out_ds; end
+    else if (gd == 1) begin : gen_o1 assign inj_ar_ds = out_ds; end
+    else begin : gen_o2 assign slv_aw_ds = out_ds; end
+  end
+
+  function automatic addr_t ds_next_incr_addr(input addr_t addr, input axi_pkg::size_t sz);
+    unique case (sz)
+      3'd0: return addr + addr_t'(1);
+      3'd1: return {addr[AxiAddrWidth-1:1], 1'b0} + addr_t'(2);
+      3'd2: return {addr[AxiAddrWidth-1:2], 2'b0} + addr_t'(4);
+      3'd3: return {addr[AxiAddrWidth-1:3], 3'b0} + addr_t'(8);
+      3'd4: return {addr[AxiAddrWidth-1:4], 4'b0} + addr_t'(16);
+      3'd5: return {addr[AxiAddrWidth-1:5], 5'b0} + addr_t'(32);
+      3'd6: return {addr[AxiAddrWidth-1:6], 6'b0} + addr_t'(64);
+      default: return {addr[AxiAddrWidth-1:7], 7'b0} + addr_t'(128);
+    endcase
+  endfunction
+
+  function automatic logic ds_orig_word_cross(input addr_t a_next, input addr_t a_cur, input axi_pkg::size_t sz);
+    unique case (sz)
+      3'd0: return (a_next != a_cur);
+      3'd1: return (AxiAddrWidth <= 1) ? 1'b0 : (a_next[AxiAddrWidth-1:1] != a_cur[AxiAddrWidth-1:1]);
+      3'd2: return (AxiAddrWidth <= 2) ? 1'b0 : (a_next[AxiAddrWidth-1:2] != a_cur[AxiAddrWidth-1:2]);
+      3'd3: return (AxiAddrWidth <= 3) ? 1'b0 : (a_next[AxiAddrWidth-1:3] != a_cur[AxiAddrWidth-1:3]);
+      3'd4: return (AxiAddrWidth <= 4) ? 1'b0 : (a_next[AxiAddrWidth-1:4] != a_cur[AxiAddrWidth-1:4]);
+      3'd5: return (AxiAddrWidth <= 5) ? 1'b0 : (a_next[AxiAddrWidth-1:5] != a_cur[AxiAddrWidth-1:5]);
+      3'd6: return (AxiAddrWidth <= 6) ? 1'b0 : (a_next[AxiAddrWidth-1:6] != a_cur[AxiAddrWidth-1:6]);
+      default: return (AxiAddrWidth <= 7) ? 1'b0 : (a_next[AxiAddrWidth-1:7] != a_cur[AxiAddrWidth-1:7]);
+    endcase
+  endfunction
+
+  for (genvar t = 0; unsigned'(t) < AxiMaxReads; t++) begin: gen_read_downsizer
+    r_state_e r_state_d, r_state_q;
+    r_req_t r_req_d    , r_req_q  ;
+
+    assign idle_read_downsizer[t] = (r_state_q == R_IDLE) || (r_state_q == R_INJECT_AW);
+
+    assign mst_ar_tran[t]       = r_req_q.ar;
+    assign mst_ar_id[t]         = r_req_q.ar.id;
+    assign mst_ar_valid_tran[t] = r_req_q.ar_valid;
+    assign mst_req_ar_err[t]    = r_req_q.ar_throw_error;
+    assign slv_r_tran[t]        = r_req_q.r;
+    assign slv_r_valid_tran[t]  = r_req_q.r_valid;
+
+    wire r_idle_take = (r_state_q == R_IDLE) && arb_slv_ar_req && (idx_ar_downsizer == tran_id_t'(t));
+    wire r_in_data   = (r_state_q == R_PASSTHROUGH) || (r_state_q == R_INCR_DOWNSIZE) ||
+                       (r_state_q == R_SPLIT_INCR_DOWNSIZE);
+    wire r_slv_hs    = r_in_data && r_req_q.r_valid && slv_r_ready_tran[t];
+    wire r_turn_open = r_in_data && !r_req_q.ar_valid && (idqueue_id == tran_id_t'(t)) &&
+                       idqueue_valid && (!r_req_q.r_valid || slv_r_ready_tran[t]);
+    wire r_mst_hs    = r_turn_open && mst_resp.r_valid;
+
+    assign arb_slv_ar_gnt_tran[t] = r_idle_take;
+    assign idqueue_push[t]        = r_idle_take;
+    assign mst_r_ready_tran[t]    = r_turn_open;
+    assign idqueue_pop[t]         = r_mst_hs && (r_req_q.burst_len == '0);
+
+    wire addr_t r_next_addr = (r_req_q.ar.burst == axi_pkg::BURST_INCR)
+                              ? ds_next_incr_addr(r_req_q.ar.addr, r_req_q.ar.size)
+                              : r_req_q.ar.addr;
+    wire r_orig_cross = ds_orig_word_cross(r_next_addr, r_req_q.ar.addr, r_req_q.orig_ar_size);
+    wire burst_len_t r_blen_m1 = r_req_q.burst_len - 1'b1;
+
+    wire addr_t r_mst_port_offset = (AxiMstPortStrbWidth == 1) ? '0 : addr_t'(r_req_q.ar.addr[idx_width(AxiMstPortStrbWidth)-1:0]);
+    wire addr_t r_slv_port_offset = (AxiSlvPortStrbWidth == 1) ? '0 : addr_t'(r_req_q.ar.addr[idx_width(AxiSlvPortStrbWidth)-1:0]);
+    slv_data_t r_data;
+    always_comb begin
+      r_data = r_slv_hs ? '0 : r_req_q.r.data;
+      if (r_mst_hs) begin
+        for (int b = 0; b < AxiSlvPortStrbWidth; b++) begin
+          if ((b >= r_slv_port_offset) &&
+              (b - r_slv_port_offset < (1 << r_req_q.orig_ar_size)) &&
+              (b + r_mst_port_offset - r_slv_port_offset < AxiMstPortStrbWidth)) begin
+            r_data[b] = mst_resp.r.data[8*(b + r_mst_port_offset - r_slv_port_offset) +: 8];
+          end
+        end
       end
+    end
+
+    always_comb begin
+      r_state_d = r_state_q;
+      case (r_state_q)
+        R_IDLE: begin
+          if (r_idle_take) begin
+            r_state_d = inject_aw_into_ar     ? R_INJECT_AW :
+                        slv_ar_ds.do_split    ? R_SPLIT_INCR_DOWNSIZE :
+                        slv_ar_ds.do_downsize ? R_INCR_DOWNSIZE : R_PASSTHROUGH;
+          end
+        end
+        R_INJECT_AW: begin
+          r_state_d = inj_ar_ds.do_split    ? R_SPLIT_INCR_DOWNSIZE :
+                      inj_ar_ds.do_downsize ? R_INCR_DOWNSIZE : R_PASSTHROUGH;
+        end
+        R_PASSTHROUGH, R_INCR_DOWNSIZE, R_SPLIT_INCR_DOWNSIZE: begin
+          if (r_slv_hs && (r_req_q.burst_len == '1)) r_state_d = R_IDLE;
+        end
+        default: r_state_d = R_IDLE;
+      endcase
+    end
+
+    always_comb begin
+      r_req_d = r_req_q;
+      if (r_req_q.ar_valid && mst_ar_ready_tran[t]) begin
+        r_req_d.ar_valid       = 1'b0;
+        r_req_d.ar_throw_error = 1'b0;
+      end
+      case (r_state_q)
+        R_IDLE: begin
+          r_req_d.ar = '0;
+          r_req_d.r  = '0;
+          if (r_idle_take && !inject_aw_into_ar) begin
+            r_req_d.ar             = slv_req_i.ar;
+            r_req_d.ar.len         = slv_ar_ds.ar_len;
+            r_req_d.ar.size        = slv_ar_ds.ar_size;
+            r_req_d.ar.burst       = slv_ar_ds.ar_burst;
+            r_req_d.ar_valid       = 1'b1;
+            r_req_d.ar_throw_error = slv_ar_ds.throw_err;
+            r_req_d.burst_len      = slv_ar_ds.burst_len;
+            r_req_d.orig_ar_size   = slv_req_i.ar.size;
+            r_req_d.injected_aw    = 1'b0;
+          end
+        end
+        R_INJECT_AW: begin
+          r_req_d.ar.id          = w_req_q.aw.id;
+          r_req_d.ar.addr        = w_req_q.aw.addr;
+          r_req_d.ar.size        = inj_ar_ds.ar_size;
+          r_req_d.ar.burst       = inj_ar_ds.ar_burst;
+          r_req_d.ar.len         = inj_ar_ds.ar_len;
+          r_req_d.ar.lock        = w_req_q.aw.lock;
+          r_req_d.ar.cache       = w_req_q.aw.cache;
+          r_req_d.ar.prot        = w_req_q.aw.prot;
+          r_req_d.ar.qos         = w_req_q.aw.qos;
+          r_req_d.ar.region      = w_req_q.aw.region;
+          r_req_d.ar.user        = w_req_q.aw.user;
+          r_req_d.ar_valid       = 1'b0;
+          r_req_d.ar_throw_error = inj_ar_ds.throw_err;
+          r_req_d.burst_len      = inj_ar_ds.burst_len;
+          r_req_d.orig_ar_size   = w_req_q.orig_aw_size;
+          r_req_d.injected_aw    = 1'b1;
+        end
+        R_PASSTHROUGH, R_INCR_DOWNSIZE, R_SPLIT_INCR_DOWNSIZE: begin
+          if (r_slv_hs) begin
+            r_req_d.r       = '0;
+            r_req_d.r_valid = 1'b0;
+          end
+          if (r_mst_hs) begin
+            r_req_d.burst_len = r_blen_m1;
+            r_req_d.ar.len    = r_req_q.ar.len - 1'b1;
+            r_req_d.r.data    = r_data;
+            r_req_d.r.last    = (r_req_q.burst_len == '0);
+            r_req_d.r.id      = mst_resp.r.id;
+            r_req_d.r.user    = mst_resp.r.user;
+            r_req_d.r.resp    = axi_pkg::resp_precedence(r_slv_hs ? axi_pkg::RESP_OKAY : r_req_q.r.resp, mst_resp.r.resp);
+            r_req_d.ar.addr   = r_next_addr;
+            if ((r_state_q == R_PASSTHROUGH) || (r_req_q.burst_len == '0) || r_orig_cross) begin
+              r_req_d.r_valid = 1'b1;
+            end
+            if ((r_state_q == R_SPLIT_INCR_DOWNSIZE) && (r_req_q.ar.len == '0) && (r_req_q.burst_len != '0)) begin
+              r_req_d.ar_valid = !r_req_q.injected_aw;
+              r_req_d.ar.len   = (r_blen_m1 <= burst_len_t'(255)) ? axi_pkg::len_t'(r_blen_m1) : 8'd255;
+            end
+          end
+        end
+        default: ;
+      endcase
+    end
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) r_state_q <= R_IDLE;
+      else         r_state_q <= r_state_d;
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) r_req_q <= '0;
+      else         r_req_q <= r_req_d;
     end
   end : gen_read_downsizer
 
@@ -712,230 +725,131 @@ assign mst_req.r_ready = |mst_r_ready_tran;
     .usage_o   (/* Unused */        )
   );
 
-  // Byte-grouped data signal for the lane steering step
+  // Separate channel signals avoid false struct-whole dependency on mst_req.r_ready!
+  wire w_in_active   = (w_state_q == W_PASSTHROUGH) || (w_state_q == W_INCR_DOWNSIZE) ||
+                       (w_state_q == W_SPLIT_INCR_DOWNSIZE);
+  wire mst_w_valid_w = w_in_active && !w_req_q.aw_valid && slv_req_i.w_valid;
+  wire w_mst_hs      = mst_w_valid_w && mst_resp.w_ready;
+  wire w_fin_now     = w_mst_hs && (w_req_q.burst_len == '0) && !forward_b_beat_full;
+  wire w_enter_idle  = (w_state_q == W_IDLE) || w_fin_now;
+
+  assign mst_req.aw          = w_req_q.aw;
+  assign mst_req.aw_valid    = w_req_q.aw_valid;
+  assign mst_req_aw_err      = w_req_q.aw_throw_error;
+  assign mst_req.w_valid     = mst_w_valid_w;
+
+  wire axi_pkg::resp_t merged_b_resp = mst_resp.b_valid
+      ? axi_pkg::resp_precedence(w_req_q.burst_resp, mst_resp.b.resp)
+      : w_req_q.burst_resp;
+  always_comb begin
+    slv_resp_o.b      = mst_resp.b;
+    slv_resp_o.b.resp = merged_b_resp;
+  end
+  assign slv_resp_o.b_valid  = forward_b_beat_o ? mst_resp.b_valid : 1'b0;
+  assign mst_req.b_ready     = forward_b_beat_o ? slv_req_i.b_ready : 1'b1;
+  assign forward_b_beat_pop  = forward_b_beat_o ? (slv_req_i.b_ready && mst_resp.b_valid)
+                                                : mst_resp.b_valid;
+
+  wire addr_t w_mst_port_offset = (AxiMstPortStrbWidth == 1) ? '0 : addr_t'(w_req_q.aw.addr[idx_width(AxiMstPortStrbWidth)-1:0]);
+  wire addr_t w_slv_port_offset = (AxiSlvPortStrbWidth == 1) ? '0 : addr_t'(w_req_q.aw.addr[idx_width(AxiSlvPortStrbWidth)-1:0]);
   mst_data_t w_data;
+  logic [AxiMstPortStrbWidth-1:0] w_strb_out;
+  always_comb begin
+    w_data     = '0;
+    w_strb_out = '0;
+    if (mst_w_valid_w) begin
+      for (int b = 0; b < AxiSlvPortStrbWidth; b++) begin
+        if ((b >= w_slv_port_offset) &&
+            (b - w_slv_port_offset < (1 << w_req_q.orig_aw_size)) &&
+            (b + w_mst_port_offset - w_slv_port_offset < AxiMstPortStrbWidth)) begin
+          w_data[b + w_mst_port_offset - w_slv_port_offset]     = slv_req_i.w.data[8*b +: 8];
+          w_strb_out[b + w_mst_port_offset - w_slv_port_offset] = slv_req_i.w.strb[b];
+        end
+      end
+    end
+  end
+  always_comb begin
+    mst_req.w      = '0;
+    if (mst_w_valid_w) begin
+      mst_req.w.last = (w_req_q.aw.len == '0);
+      mst_req.w.user = slv_req_i.w.user;
+      mst_req.w.data = w_data;
+      mst_req.w.strb = w_strb_out;
+    end
+  end
+
+  wire addr_t w_next_addr = (w_req_q.aw.burst == axi_pkg::BURST_INCR)
+                            ? ds_next_incr_addr(w_req_q.aw.addr, w_req_q.aw.size)
+                            : w_req_q.aw.addr;
+  wire w_orig_cross = ds_orig_word_cross(w_next_addr, w_req_q.aw.addr, w_req_q.orig_aw_size);
+  wire burst_len_t w_blen_m1 = w_req_q.burst_len - 1'b1;
+
+  assign slv_resp_o.w_ready = w_mst_hs &&
+      ((w_state_q == W_PASSTHROUGH) || (w_req_q.burst_len == '0) || w_orig_cross);
+
+  wire w_split_next_burst = w_mst_hs && (w_state_q == W_SPLIT_INCR_DOWNSIZE) &&
+                            (w_req_q.aw.len == '0) && (w_req_q.burst_len != '0) &&
+                            !forward_b_beat_full;
+  assign forward_b_beat_push = w_fin_now || w_split_next_burst;
+  assign forward_b_beat_i    = w_fin_now;
+
+  wire w_can_accept_aw = w_enter_idle && !forward_b_beat_full;
+  wire slv_aw_atop_r   = slv_req_i.aw_valid && slv_req_i.aw.atop[5];
+  assign inject_aw_into_ar_req = w_can_accept_aw && slv_aw_atop_r;
+  assign slv_resp_o.aw_ready   = w_can_accept_aw ? (slv_aw_atop_r ? inject_aw_into_ar_gnt : 1'b1) : 1'b0;
+  wire w_aw_accept             = w_can_accept_aw && slv_req_i.aw_valid && slv_resp_o.aw_ready;
 
   always_comb begin
-    inject_aw_into_ar_req = 1'b0;
-
-    // i_num_b_beats default state
-    forward_b_beat_i    = '0  ;
-    forward_b_beat_push = 1'b0;
-    forward_b_beat_pop  = 1'b0;
-
-    // Maintain state
-    w_state_d = w_state_q;
-    w_req_d   = w_req_q  ;
-
-    // AW Channel
-    mst_req.aw          = w_req_q.aw      ;
-    mst_req.aw_valid    = w_req_q.aw_valid;
-    slv_resp_o.aw_ready = '0              ;
-
-    // Throw an error.
-    mst_req_aw_err = w_req_q.aw_throw_error;
-
-    // W Channel
-    mst_req.w          = '0;
-    mst_req.w_valid    = '0;
-    slv_resp_o.w_ready = '0;
-
-    // Initialize w_data
-    w_data = '0;
-
-    // B Channel (No latency)
-    if (mst_resp.b_valid) begin
-      // Merge response of this burst with prior one according to precedence rules.
-      w_req_d.burst_resp = axi_pkg::resp_precedence(w_req_q.burst_resp, mst_resp.b.resp);
+    w_state_d = w_enter_idle ? W_IDLE : w_state_q;
+    if (w_aw_accept) begin
+      w_state_d = slv_aw_ds.do_split    ? W_SPLIT_INCR_DOWNSIZE :
+                  slv_aw_ds.do_downsize ? W_INCR_DOWNSIZE : W_PASSTHROUGH;
     end
-    slv_resp_o.b      = mst_resp.b        ;
-    slv_resp_o.b.resp = w_req_d.burst_resp;
+  end
 
-    // Each write transaction might trigger several B beats on the master (narrow) side.
-    // Only forward the last B beat of each transaction.
-    if (forward_b_beat_o) begin
-      slv_resp_o.b_valid = mst_resp.b_valid ;
-      mst_req.b_ready    = slv_req_i.b_ready;
-
-      // Got an ack on the B channel. Pop transaction.
-      if (mst_req.b_ready && mst_resp.b_valid)
-        forward_b_beat_pop = 1'b1;
-    end else begin
-      // Otherwise, just acknowlegde the B beats
-      slv_resp_o.b_valid = 1'b0            ;
-      mst_req.b_ready    = 1'b1            ;
-      forward_b_beat_pop = mst_resp.b_valid;
-    end
-
-    // Got a grant on the AW channel
-    if (mst_req.aw_valid & mst_resp.aw_ready) begin
+  always_comb begin
+    w_req_d            = w_req_q;
+    w_req_d.burst_resp = merged_b_resp;
+    if (w_req_q.aw_valid && mst_resp.aw_ready) begin
       w_req_d.aw_valid       = 1'b0;
       w_req_d.aw_throw_error = 1'b0;
     end
-
-    case (w_state_q)
-      W_PASSTHROUGH, W_INCR_DOWNSIZE, W_SPLIT_INCR_DOWNSIZE: begin
-        // Request was accepted
-        if (!w_req_q.aw_valid)
-          if (slv_req_i.w_valid) begin
-            automatic addr_t mst_port_offset = AxiMstPortStrbWidth == 1 ? '0 : w_req_q.aw.addr[idx_width(AxiMstPortStrbWidth)-1:0];
-            automatic addr_t slv_port_offset = AxiSlvPortStrbWidth == 1 ? '0 : w_req_q.aw.addr[idx_width(AxiSlvPortStrbWidth)-1:0];
-
-            // Valid output
-            mst_req.w_valid = 1'b1               ;
-            mst_req.w.last  = w_req_q.aw.len == 0;
-            mst_req.w.user  = slv_req_i.w.user   ;
-
-            // Lane steering
-            for (int b = 0; b < AxiSlvPortStrbWidth; b++)
-              if ((b >= slv_port_offset) &&
-                  (b - slv_port_offset < (1 << w_req_q.orig_aw_size)) &&
-                  (b + mst_port_offset - slv_port_offset < AxiMstPortStrbWidth)) begin
-                w_data[b + mst_port_offset - slv_port_offset]         = slv_req_i.w.data[8*b +: 8];
-                mst_req.w.strb[b + mst_port_offset - slv_port_offset] = slv_req_i.w.strb[b]       ;
-              end
-            mst_req.w.data = w_data;
-          end
-
-        // Acknowledgment
-        if (mst_resp.w_ready && mst_req.w_valid) begin
-          w_req_d.burst_len = w_req_q.burst_len - 1;
-          w_req_d.aw.len    = w_req_q.aw.len - 1   ;
-
-          case (w_req_d.aw.burst)
-            axi_pkg::BURST_INCR: begin
-              w_req_d.aw.addr = aligned_addr(w_req_q.aw.addr, w_req_q.aw.size) + (1 << w_req_q.aw.size);
-            end
-            axi_pkg::BURST_FIXED: begin
-              w_req_d.aw.addr = w_req_q.aw.addr;
-            end
-          endcase
-
-          case (w_state_q)
-            W_PASSTHROUGH:
-              slv_resp_o.w_ready = 1'b1;
-
-            W_INCR_DOWNSIZE, W_SPLIT_INCR_DOWNSIZE:
-              if (w_req_q.burst_len == 0 || (aligned_addr(w_req_d.aw.addr, w_req_q.orig_aw_size) != aligned_addr(w_req_q.aw.addr, w_req_q.orig_aw_size)))
-                slv_resp_o.w_ready = 1'b1;
-          endcase
-
-          // Trigger another burst request, if needed
-          if (w_state_q == W_SPLIT_INCR_DOWNSIZE)
-            // Finished current burst, but whole transaction hasn't finished
-            if (w_req_q.aw.len == '0 && w_req_q.burst_len != '0 && !forward_b_beat_full) begin
-              w_req_d.aw_valid = 1'b1;
-              w_req_d.aw.len   = (w_req_d.burst_len <= 255) ? w_req_d.burst_len : 255;
-
-              // We will receive an extraneous B beat. Ignore it.
-              forward_b_beat_i    = 1'b0;
-              forward_b_beat_push = 1'b1;
-            end
-
-          if (w_req_q.burst_len == 0 && !forward_b_beat_full) begin
-            w_state_d = W_IDLE;
-
-            forward_b_beat_push = 1'b1;
-            forward_b_beat_i    = 1'b1;
-          end
-        end
+    if (w_mst_hs) begin
+      w_req_d.burst_len = w_blen_m1;
+      w_req_d.aw.len    = w_req_q.aw.len - 1'b1;
+      w_req_d.aw.addr   = w_next_addr;
+      if (w_split_next_burst) begin
+        w_req_d.aw_valid = 1'b1;
+        w_req_d.aw.len   = (w_blen_m1 <= burst_len_t'(255)) ? axi_pkg::len_t'(w_blen_m1) : 8'd255;
       end
-    endcase
-
-    // Can start a new request as soon as w_state_d is W_IDLE
-    if (w_state_d == W_IDLE) begin
-      // Reset channels
-      w_req_d.aw             = '0                ;
-      w_req_d.aw_valid       = 1'b0              ;
-      w_req_d.aw_throw_error = 1'b0              ;
+    end
+    if (w_enter_idle) begin
+      w_req_d.aw             = '0;
+      w_req_d.aw_valid       = 1'b0;
+      w_req_d.aw_throw_error = 1'b0;
       w_req_d.burst_resp     = axi_pkg::RESP_OKAY;
-
-      if (!forward_b_beat_full) begin
-        if (slv_req_i.aw_valid && slv_req_i.aw.atop[5]) begin // ATOP with an R response
-          inject_aw_into_ar_req = 1'b1                 ;
-          slv_resp_o.aw_ready   = inject_aw_into_ar_gnt;
-        end else begin // Regular AW
-          slv_resp_o.aw_ready = 1'b1;
-        end
-
-        // New write request
-        if (slv_req_i.aw_valid && slv_resp_o.aw_ready) begin
-          // Default state
-          w_state_d = W_PASSTHROUGH;
-
-          // Save beat
-          w_req_d.aw            = slv_req_i.aw      ;
-          w_req_d.aw_valid      = 1'b1              ;
-          w_req_d.burst_len     = slv_req_i.aw.len  ;
-          w_req_d.orig_aw_len   = slv_req_i.aw.len  ;
-          w_req_d.orig_aw_size  = slv_req_i.aw.size ;
-          w_req_d.orig_aw_burst = slv_req_i.aw.burst;
-
-          case (slv_req_i.aw.burst)
-            axi_pkg::BURST_INCR: begin
-              // Evaluate downsize ratio
-              automatic addr_t size_mask  = (1 << slv_req_i.aw.size) - 1                                              ;
-              automatic addr_t conv_ratio = ((1 << slv_req_i.aw.size) + AxiMstPortStrbWidth - 1) / AxiMstPortStrbWidth;
-
-              // Evaluate output burst length
-              automatic addr_t align_adj = (slv_req_i.aw.addr & size_mask & ~MstPortByteMask) / AxiMstPortStrbWidth;
-              w_req_d.burst_len          = (slv_req_i.aw.len + 1) * conv_ratio - align_adj - 1                     ;
-
-              if (conv_ratio != 1) begin
-                w_req_d.aw.size = AxiMstPortMaxSize;
-
-                if (w_req_d.burst_len <= 255) begin
-                  w_state_d      = W_INCR_DOWNSIZE  ;
-                  w_req_d.aw.len = w_req_d.burst_len;
-                end else begin
-                  w_state_d      = W_SPLIT_INCR_DOWNSIZE;
-                  w_req_d.aw.len = 255 - align_adj      ;
-                end
-              end
-            end
-
-            axi_pkg::BURST_FIXED: begin
-              // Single transaction
-              if (slv_req_i.aw.len == '0) begin
-                // Evaluate downsize ratio
-                automatic addr_t size_mask  = (1 << slv_req_i.aw.size) - 1                                              ;
-                automatic addr_t conv_ratio = ((1 << slv_req_i.aw.size) + AxiMstPortStrbWidth - 1) / AxiMstPortStrbWidth;
-
-                // Evaluate output burst length
-                automatic addr_t align_adj = (slv_req_i.aw.addr & size_mask & ~MstPortByteMask) / AxiMstPortStrbWidth;
-                w_req_d.burst_len          = (conv_ratio >= align_adj + 1) ? (conv_ratio - align_adj - 1) : 0;
-
-                if (conv_ratio != 1) begin
-                  w_state_d        = W_INCR_DOWNSIZE    ;
-                  w_req_d.aw.len   = w_req_d.burst_len  ;
-                  w_req_d.aw.size  = AxiMstPortMaxSize  ;
-                  w_req_d.aw.burst = axi_pkg::BURST_INCR;
-                end
-              end else begin
-                // The downsizer does not support fixed bursts
-                w_req_d.aw_throw_error = 1'b1;
-              end
-            end
-
-            axi_pkg::BURST_WRAP: begin
-              // The DW converter does not support this type of burst.
-              w_state_d              = W_PASSTHROUGH;
-              w_req_d.aw_throw_error = 1'b1         ;
-            end
-          endcase
-        end
+      if (w_aw_accept) begin
+        w_req_d.aw             = slv_req_i.aw;
+        w_req_d.aw.len         = slv_aw_ds.ar_len;
+        w_req_d.aw.size        = slv_aw_ds.ar_size;
+        w_req_d.aw.burst       = slv_aw_ds.ar_burst;
+        w_req_d.aw_valid       = 1'b1;
+        w_req_d.aw_throw_error = slv_aw_ds.throw_err;
+        w_req_d.burst_len      = slv_aw_ds.burst_len;
+        w_req_d.orig_aw_len    = slv_req_i.aw.len;
+        w_req_d.orig_aw_size   = slv_req_i.aw.size;
+        w_req_d.orig_aw_burst  = slv_req_i.aw.burst;
       end
     end
   end
 
   always_ff @(posedge clk_i or negedge rst_ni) begin
-    if (!rst_ni) begin
-      w_state_q <= W_IDLE;
-      w_req_q   <= '0    ;
-    end else begin
-      w_state_q <= w_state_d;
-      w_req_q   <= w_req_d  ;
-    end
+    if (!rst_ni) w_state_q <= W_IDLE;
+    else         w_state_q <= w_state_d;
+  end
+  always_ff @(posedge clk_i or negedge rst_ni) begin
+    if (!rst_ni) w_req_q <= '0;
+    else         w_req_q <= w_req_d;
   end
 
 endmodule : axi_dw_downsizer

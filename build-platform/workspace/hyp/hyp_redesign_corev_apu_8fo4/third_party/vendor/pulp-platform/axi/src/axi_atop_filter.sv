@@ -348,19 +348,34 @@ assign aw_without_complete_w_downstream = !w_cnt_q.underflow && (w_cnt_q.cnt > 0
   assign slv_resp_o.ar_ready = mst_resp_i.ar_ready;
 
   // Keep track of outstanding downstream write bursts and responses.
+  logic [$bits(w_cnt_q.cnt)-1:0] w_cnt_inc, w_cnt_dec;
+  logic                          w_uf_hold, w_uf_inc, w_uf_dec;
+  logic                          aw_hs, w_hs;
+  assign w_cnt_inc = w_cnt_q.cnt + 1'b1;
+  assign w_cnt_dec = w_cnt_q.cnt - 1'b1;
+  assign w_uf_hold = (w_cnt_q.underflow && (w_cnt_q.cnt == '0)) ? 1'b0 :
+                     ((w_cnt_q.cnt == '0) && (&w_cnt_q.cnt))     ? 1'b1 : w_cnt_q.underflow;
+  assign w_uf_inc  = (w_cnt_q.underflow && (w_cnt_inc == '0))    ? 1'b0 :
+                     ((w_cnt_q.cnt == '0) && (&w_cnt_inc))       ? 1'b1 : w_cnt_q.underflow;
+  assign w_uf_dec  = (w_cnt_q.underflow && (w_cnt_dec == '0))    ? 1'b0 :
+                     ((w_cnt_q.cnt == '0) && (&w_cnt_dec))       ? 1'b1 : w_cnt_q.underflow;
+  assign aw_hs     = mst_req_o.aw_valid && mst_resp_i.aw_ready;
+  assign w_hs      = mst_req_o.w_valid && mst_resp_i.w_ready && mst_req_o.w.last;
   always_comb begin
-    w_cnt_d = w_cnt_q;
-    if (mst_req_o.aw_valid && mst_resp_i.aw_ready) begin
-      w_cnt_d.cnt += 1;
-    end
-    if (mst_req_o.w_valid && mst_resp_i.w_ready && mst_req_o.w.last) begin
-      w_cnt_d.cnt -= 1;
-    end
-    if (w_cnt_q.underflow && (w_cnt_d.cnt == '0)) begin
-      w_cnt_d.underflow = 1'b0;
-    end else if (w_cnt_q.cnt == '0 && &(w_cnt_d.cnt)) begin
-      w_cnt_d.underflow = 1'b1;
-    end
+    unique case ({aw_hs, w_hs})
+      2'b10: begin
+        w_cnt_d.cnt       = w_cnt_inc;
+        w_cnt_d.underflow = w_uf_inc;
+      end
+      2'b01: begin
+        w_cnt_d.cnt       = w_cnt_dec;
+        w_cnt_d.underflow = w_uf_dec;
+      end
+      default: begin
+        w_cnt_d.cnt       = w_cnt_q.cnt;
+        w_cnt_d.underflow = w_uf_hold;
+      end
+    endcase
   end
 
   always_ff @(posedge clk_i, negedge rst_ni) begin
@@ -368,14 +383,20 @@ assign aw_without_complete_w_downstream = !w_cnt_q.underflow && (w_cnt_q.cnt > 0
       id_q <= '0;
       r_beats_q <= '0;
       r_state_q <= R_FEEDTHROUGH;
-      w_cnt_q <= '{default: '0};
       w_state_q <= W_FEEDTHROUGH;
     end else begin
       id_q <= id_d;
       r_beats_q <= r_beats_d;
       r_state_q <= r_state_d;
-      w_cnt_q <= w_cnt_d;
       w_state_q <= w_state_d;
+    end
+  end
+
+  always_ff @(posedge clk_i, negedge rst_ni) begin
+    if (!rst_ni) begin
+      w_cnt_q <= '{default: '0};
+    end else begin
+      w_cnt_q <= w_cnt_d;
     end
   end
 

@@ -37,49 +37,49 @@ module apb_timer
 
     assign slave_address_int = PADDR[$clog2(TIMER_CNT)+ `REGS_MAX_ADR + 1:`REGS_MAX_ADR + 2];
 
-    always_comb
-    begin
-        psel_int = '0;
-        psel_int[slave_address_int] = PSEL;
+    logic [TIMER_CNT-1:0] addr_oh;
+    for (genvar gk = 0; gk < TIMER_CNT; gk++) begin : gen_psel
+        assign addr_oh[gk]  = (slave_address_int == $clog2(TIMER_CNT)'(gk));
+        assign psel_int[gk] = PSEL & addr_oh[gk];
     end
 
-    // output mux
-    logic [31:0] prdata_mux;
-    logic        pready_mux, pslverr_mux;
-    always_comb
-    begin
-        if (psel_int != '0)
-        begin
-            prdata_mux  = prdata[slave_address_int];
-            pready_mux  = pready[slave_address_int];
-            pslverr_mux = pslverr[slave_address_int];
+    // Parallel one-hot gather ahead of PSEL gating (PushSelect A122 / H-PT2).
+    wire psel_any = PSEL & (|addr_oh);
+    logic [31:0] prdata_sel, prdata_mux;
+    logic        pready_sel, pslverr_sel, pready_mux, pslverr_mux;
+    for (genvar gb = 0; gb < 32; gb++) begin : gen_prd
+        logic [TIMER_CNT-1:0] term;
+        for (genvar gk = 0; gk < TIMER_CNT; gk++) begin : gen_k
+            assign term[gk] = addr_oh[gk] & prdata[gk][gb];
         end
-        else
-        begin
-            prdata_mux  = '0;
-            pready_mux  = 1'b1;
-            pslverr_mux = 1'b0;
-        end
+        assign prdata_sel[gb] = |term;
+        assign prdata_mux[gb] = psel_any & prdata_sel[gb];
     end
+    assign pready_sel  = |(addr_oh & pready);
+    assign pslverr_sel = |(addr_oh & pslverr);
+    assign pready_mux  = psel_any ? pready_sel  : 1'b1;
+    assign pslverr_mux = psel_any ? pslverr_sel : 1'b0;
 
     // hyp8: registered response + one APB wait state — splits the
     // paddr->prdata mux cone at the port boundary. Timer registers are
     // idempotent, so re-presenting the write for the second access cycle
     // is side-effect free.
     logic wait_q;
-    always_ff @(posedge HCLK or negedge HRESETn)
-    begin
-        if (~HRESETn) begin
-            wait_q   <= 1'b0;
-            PRDATA   <= '0;
-            PSLVERR  <= 1'b0;
-        end else begin
-            wait_q   <= PSEL & PENABLE;
-            if (PSEL & PENABLE)
-            begin
-                PRDATA  <= prdata_mux;
-                PSLVERR <= pslverr_mux;
-            end
+    wire apb_acc = PSEL & PENABLE;
+    always_ff @(posedge HCLK or negedge HRESETn) begin
+        if (~HRESETn) wait_q <= 1'b0;
+        else          wait_q <= apb_acc;
+    end
+    always_ff @(posedge HCLK or negedge HRESETn) begin
+        if (~HRESETn) PSLVERR <= 1'b0;
+        else if (apb_acc) PSLVERR <= pslverr_mux;
+    end
+    for (genvar gb = 0; gb < 4; gb++) begin : gen_prdata_ff
+        logic en_b;
+        assign en_b = apb_acc;
+        always_ff @(posedge HCLK or negedge HRESETn) begin
+            if (~HRESETn)   PRDATA[8*gb +: 8] <= '0;
+            else if (en_b)  PRDATA[8*gb +: 8] <= prdata_mux[8*gb +: 8];
         end
     end
 

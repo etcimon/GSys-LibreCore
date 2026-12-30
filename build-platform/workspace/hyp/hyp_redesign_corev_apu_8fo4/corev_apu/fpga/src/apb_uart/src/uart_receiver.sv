@@ -100,210 +100,103 @@ slib_input_filter #(.SIZE(4)) RX_IFSB (
 	.D(SIN),
 	.Q(iFStopBit)); // 879
 
-always @(posedge CLK or posedge RST)
-  begin
-     if ((RST ==  1'b1))
-       begin
-          iBaudStepD <=  1'b0; // 413
-       end
-     else
-       begin
-          iBaudStepD <= iBaudStep; // 413
-       end
-  end
-
-assign /*432*/ iFilterClear = iBaudStepD | iBaudCountClear; // 434
-
-always @(iDOUT or EPS)
-begin
-iParity <= (((((((iDOUT[7] ^ iDOUT[6]) ^ iDOUT[5]) ^ iDOUT[4]) ^ iDOUT[3]) ^ iDOUT[2]) ^ iDOUT[1]) ^ iDOUT[0]) ^  ~ EPS; // 413
-
+always_ff @(posedge CLK or posedge RST) begin
+  if (RST == 1'b1) iBaudStepD <= 1'b0;
+  else             iBaudStepD <= iBaudStep;
 end
 
+assign iFilterClear = iBaudStepD | iBaudCountClear;
+assign iParity      = (^iDOUT) ^ (~EPS);
 
-always @(posedge CLK or posedge RST)
-  if ((RST ==  1'b1))
-    begin
-       iDataCount <= 0; // 413
-       /* block const 263 */
-       iDOUT <= (0<<7)|(0<<6)|(0<<5)|(0<<4)|(0<<3)|(0<<2)|(0<<1)|(0<<0);
-    end
-  else
-    begin
-       if ((iDataCountInit ==  1'b1))
-         begin
-            iDataCount <= 0; // 413
-            /* block const 263 */
-            iDOUT <= (0<<7)|(0<<6)|(0<<5)|(0<<4)|(0<<3)|(0<<2)|(0<<1)|(0<<0);
-         end
-       else
-         begin
-            if ((iBaudStep ==  1'b1 && iDataCountFinish ==  1'b0))
-              begin
-                 iDOUT[iDataCount] <= iFSIN;
-                 iDataCount <= iDataCount + 1; // 413
-              end
-         end
-    end
-
-assign /*903*/ iDataCountFinish = (((WLS == 2'b00 && iDataCount == 5) | (WLS == 2'b01 && iDataCount == 6)) | (WLS == 2'b10 && iDataCount == 7)) | (WLS == 2'b11 && iDataCount == 8) ?  1'b1 :   1'b0; // 905
-
-always @(posedge CLK or posedge RST)
-  if ((RST ==  1'b1))
-    begin
-       CState <= IDLE; // 413
-    end
-  else
-    begin
-       CState <= NState; // 413
-    end
-
-always @(CState or SIN or iFSIN or iFStopBit or iBaudStep or iBaudCount or iDataCountFinish or PEN or WLS or STB)
-begin
-NState <= IDLE; // 413
-iBaudCountClear <=  1'b0; // 413
-iDataCountInit <=  1'b0; // 413
-iRXFinished <=  1'b0; // 413
-case (CState)
-  IDLE:
-    begin
-  if ((SIN ==  1'b0))
-          begin
-      NState <= START; // 413
-              end
-      
-iBaudCountClear <=  1'b1; // 413
-    iDataCountInit <=  1'b1; // 413
-      end
-  
-  START:
-    begin
-  iDataCountInit <=  1'b1; // 413
-    if ((iBaudStep ==  1'b1))
-          begin
-      if ((iFSIN ==  1'b0))
-                  begin
-          NState <= DATA; // 413
-                      end
-          
-      end
-       else
-      begin
-      NState <= START; // 413
-              end
-        end
-  
-  DATA:
-    begin
-  if ((iDataCountFinish ==  1'b1))
-          begin
-      if ((PEN ==  1'b1))
-                  begin
-          NState <= PAR; // 413
-                      end
-           else
-          begin
-          NState <= STOP; // 413
-                      end
-                end
-       else
-      begin
-      NState <= DATA; // 413
-              end
-        end
-  
-  PAR:
-    begin
-  if ((iBaudStep ==  1'b1))
-          begin
-      NState <= STOP; // 413
-              end
-       else
-      begin
-      NState <= PAR; // 413
-              end
-        end
-  
-  STOP:
-    begin
-  if ((iBaudCount[3] ==  1'b1))
-          begin
-      if ((iFStopBit ==  1'b0))
-                  begin
-          iRXFinished <=  1'b1; // 413
-            NState <= MWAIT; // 413
-                      end
-           else
-          begin
-          iRXFinished <=  1'b1; // 413
-            NState <= IDLE; // 413
-                      end
-                end
-       else
-      begin
-      NState <= STOP; // 413
-              end
-        end
-  
-  MWAIT:
-    begin
-  if ((SIN ==  1'b0))
-          begin
-      NState <= MWAIT; // 413
-              end
-      
+wire step_bit = (iBaudStep == 1'b1) && (iDataCountFinish == 1'b0);
+always_ff @(posedge CLK or posedge RST) begin
+  if (RST == 1'b1) begin
+    iDataCount <= '0;
+  end else if (iDataCountInit == 1'b1) begin
+    iDataCount <= '0;
+  end else if (step_bit) begin
+    iDataCount <= iDataCount + 4'd1;
   end
-  
-  default:
-    begin
-  begin end  end
-  
-endcase
-
 end
 
+for (genvar gb = 0; gb < 8; gb++) begin : gen_idout_bits
+  always_ff @(posedge CLK or posedge RST) begin
+    if (RST == 1'b1)                 iDOUT[gb] <= 1'b0;
+    else if (iDataCountInit == 1'b1) iDOUT[gb] <= 1'b0;
+    else if (step_bit && (iDataCount == 4'(gb))) iDOUT[gb] <= iFSIN;
+  end
+end
 
-always @(posedge CLK or posedge RST)
-begin
-if ((RST ==  1'b1))
-  begin
-  PE <=  1'b0; // 413
-    iParityReceived <=  1'b0; // 413
+assign iDataCountFinish =
+    ((WLS == 2'b00) && (iDataCount == 4'd5)) |
+    ((WLS == 2'b01) && (iDataCount == 4'd6)) |
+    ((WLS == 2'b10) && (iDataCount == 4'd7)) |
+    ((WLS == 2'b11) && (iDataCount == 4'd8));
+
+always_ff @(posedge CLK or posedge RST) begin
+  if (RST == 1'b1) CState <= IDLE;
+  else             CState <= NState;
+end
+
+always_comb begin
+  NState          = IDLE;
+  iBaudCountClear = 1'b0;
+  iDataCountInit  = 1'b0;
+  iRXFinished     = 1'b0;
+  case (CState)
+    IDLE: begin
+      if (SIN == 1'b0) NState = START;
+      iBaudCountClear = 1'b1;
+      iDataCountInit  = 1'b1;
+    end
+    START: begin
+      iDataCountInit = 1'b1;
+      if (iBaudStep == 1'b1) begin
+        if (iFSIN == 1'b0) NState = DATA;
+      end else begin
+        NState = START;
       end
-  else
-  begin
-  if ((CState == PAR && iBaudStep ==  1'b1))
-          begin
-      iParityReceived <= iFSIN; // 413
-              end
-      
-if ((PEN ==  1'b1))
-          begin
-      PE <=  1'b0; // 413
-        if ((SP ==  1'b1))
-                  begin
-          if (((EPS ^ iParityReceived) ==  1'b0))
-                          begin
-              PE <=  1'b1; // 413
-                              end
-              
-          end
-           else
-          begin
-          if ((iParity != iParityReceived))
-                          begin
-              PE <=  1'b1; // 413
-                              end
-              
-          end
-                end
-       else
-      begin
-      PE <=  1'b0; // 413
-        iParityReceived <=  1'b0; // 413
-              end
-        end
-  
+    end
+    DATA: begin
+      if (iDataCountFinish == 1'b1) begin
+        NState = (PEN == 1'b1) ? PAR : STOP;
+      end else begin
+        NState = DATA;
+      end
+    end
+    PAR: begin
+      NState = (iBaudStep == 1'b1) ? STOP : PAR;
+    end
+    STOP: begin
+      if (iBaudCount[3] == 1'b1) begin
+        iRXFinished = 1'b1;
+        NState      = (iFStopBit == 1'b0) ? MWAIT : IDLE;
+      end else begin
+        NState = STOP;
+      end
+    end
+    MWAIT: begin
+      if (SIN == 1'b0) NState = MWAIT;
+    end
+    default: ;
+  endcase
+end
+
+always_ff @(posedge CLK or posedge RST) begin
+  if (RST == 1'b1) begin
+    PE              <= 1'b0;
+    iParityReceived <= 1'b0;
+  end else begin
+    if ((CState == PAR) && (iBaudStep == 1'b1)) begin
+      iParityReceived <= iFSIN;
+    end
+    if (PEN == 1'b1) begin
+      PE <= (SP == 1'b1) ? ((EPS ^ iParityReceived) == 1'b0) : (iParity != iParityReceived);
+    end else begin
+      PE              <= 1'b0;
+      iParityReceived <= 1'b0;
+    end
+  end
 end
 
 assign /*903*/ iNoStopReceived = iFStopBit ==  1'b0 && (CState == STOP) ?  1'b1 :   1'b0; // 905

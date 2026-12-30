@@ -564,44 +564,36 @@ assign rd_prio[k] = 1'b1;
     // see data_req). A killed request's dummy data_rvalid bypasses ld_rp_v_q
     // in the same cycle so load_unit's rkill_q / ex_pub observe data_rvalid
     // while kill_req is high; normal completions drain one per cycle.
-    always_comb begin
-      ld_rsp_o.data_gnt = ld_req_o[0].data_gnt | ld_req_o[1].data_gnt;
-      if (ld_kill_rv[0]) begin
-        ld_rsp_o.data_rvalid = 1'b1;
-        ld_rsp_o.data_rid    = ld_req_o[0].data_rid;
-        ld_rsp_o.data_rdata  = ld_req_o[0].data_rdata;
-        ld_rsp_o.data_ruser  = ld_req_o[0].data_ruser;
-      end else if (ld_kill_rv[1]) begin
-        ld_rsp_o.data_rvalid = 1'b1;
-        ld_rsp_o.data_rid    = ld_req_o[1].data_rid;
-        ld_rsp_o.data_rdata  = ld_req_o[1].data_rdata;
-        ld_rsp_o.data_ruser  = ld_req_o[1].data_ruser;
-      end else if (ld_rp_v_q[0]) begin
-        ld_rsp_o.data_rvalid = 1'b1;
-        ld_rsp_o.data_rid    = ld_rp_rid_q[0];
-        ld_rsp_o.data_rdata  = ld_rp_rdata_q[0];
-        ld_rsp_o.data_ruser  = ld_rp_ruser_q[0];
-      end else if (ld_rp_v_q[1]) begin
-        ld_rsp_o.data_rvalid = 1'b1;
-        ld_rsp_o.data_rid    = ld_rp_rid_q[1];
-        ld_rsp_o.data_rdata  = ld_rp_rdata_q[1];
-        ld_rsp_o.data_ruser  = ld_rp_ruser_q[1];
-      end else if (ld_byp0) begin
-        ld_rsp_o.data_rvalid = 1'b1;
-        ld_rsp_o.data_rid    = ld_req_o[0].data_rid;
-        ld_rsp_o.data_rdata  = ld_req_o[0].data_rdata;
-        ld_rsp_o.data_ruser  = ld_req_o[0].data_ruser;
-      end else if (ld_byp1) begin
-        ld_rsp_o.data_rvalid = 1'b1;
-        ld_rsp_o.data_rid    = ld_req_o[1].data_rid;
-        ld_rsp_o.data_rdata  = ld_req_o[1].data_rdata;
-        ld_rsp_o.data_ruser  = ld_req_o[1].data_ruser;
-      end else begin
-        ld_rsp_o.data_rvalid = 1'b0;
-        ld_rsp_o.data_rid    = '0;
-        ld_rsp_o.data_rdata  = '0;
-        ld_rsp_o.data_ruser  = '0;
-      end
+    wire ld_sel_k0  = ld_kill_rv[0];
+    wire ld_sel_k1  = !ld_kill_rv[0] && ld_kill_rv[1];
+    wire ld_sel_rp0 = !ld_kill_any && ld_rp_v_q[0];
+    wire ld_sel_rp1 = !ld_kill_any && !ld_rp_v_q[0] && ld_rp_v_q[1];
+    wire ld_sel_b0  = ld_byp0;
+    wire ld_sel_b1  = ld_byp1;
+    wire ld_take_o0 = ld_sel_k0 | ld_sel_b0;
+    wire ld_take_o1 = ld_sel_k1 | ld_sel_b1;
+
+    assign ld_rsp_o.data_gnt    = ld_req_o[0].data_gnt | ld_req_o[1].data_gnt;
+    assign ld_rsp_o.data_rvalid = ld_kill_any | ld_rp_v_q[0] | ld_rp_v_q[1] | ld_byp0 | ld_byp1;
+    assign ld_rsp_o.data_rid    = ({$bits(ld_rsp_o.data_rid){ld_take_o0}} & ld_req_o[0].data_rid) |
+                                  ({$bits(ld_rsp_o.data_rid){ld_take_o1}} & ld_req_o[1].data_rid) |
+                                  ({$bits(ld_rsp_o.data_rid){ld_sel_rp0}} & ld_rp_rid_q[0]) |
+                                  ({$bits(ld_rsp_o.data_rid){ld_sel_rp1}} & ld_rp_rid_q[1]);
+    assign ld_rsp_o.data_ruser  = ({$bits(ld_rsp_o.data_ruser){ld_take_o0}} & ld_req_o[0].data_ruser) |
+                                  ({$bits(ld_rsp_o.data_ruser){ld_take_o1}} & ld_req_o[1].data_ruser) |
+                                  ({$bits(ld_rsp_o.data_ruser){ld_sel_rp0}} & ld_rp_ruser_q[0]) |
+                                  ({$bits(ld_rsp_o.data_ruser){ld_sel_rp1}} & ld_rp_ruser_q[1]);
+    for (genvar gb = 0; gb < G6LCCfg.XLEN / 8; gb++) begin : gen_ld_rsp_byte
+      logic s_o0, s_o1, s_r0, s_r1;
+      assign s_o0 = ld_take_o0;
+      assign s_o1 = ld_take_o1;
+      assign s_r0 = ld_sel_rp0;
+      assign s_r1 = ld_sel_rp1;
+      assign ld_rsp_o.data_rdata[8*gb +: 8] =
+          ({8{s_o0}} & ld_req_o[0].data_rdata[8*gb +: 8]) |
+          ({8{s_o1}} & ld_req_o[1].data_rdata[8*gb +: 8]) |
+          ({8{s_r0}} & ld_rp_rdata_q[0][8*gb +: 8]) |
+          ({8{s_r1}} & ld_rp_rdata_q[1][8*gb +: 8]);
     end
 
     always_ff @(posedge clk_i or negedge rst_ni) begin

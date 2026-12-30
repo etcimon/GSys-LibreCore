@@ -48,15 +48,17 @@ run_th_lint() {
 }
 
 case "$MODE" in
-  --scalar) run_th_lint scalar Flist.hyp8_sim g6lc64_hyp8 ;;
-  --smt2)   run_th_lint smt2   Flist.hyp8_sim g6lc64_hyp8 -DG6LC_HYP8_SMT2 ;;
-  --mc)     run_th_lint mc     Flist.hyp8_mc_sim g6lc64_hyp8_mc -DG6LC_HYP8_MC ;;
+  --scalar)   run_th_lint scalar   Flist.hyp8_sim    g6lc64_hyp8 ;;
+  --smt2)     run_th_lint smt2     Flist.hyp8_sim    g6lc64_hyp8 -DG6LC_HYP8_SMT2 ;;
+  --storamic) run_th_lint storamic Flist.hyp8_sim    g6lc64_hyp8 -DG6LC_STORAMIC_MODEL -DG6LC_STORAMIC_CKPT -DG6LC_STORAMIC_CKPT_NO_BOOT_CLEAR -DG6LC_STORAMIC_CKPT_WORDS=33554432 ;;
+  --mc)       run_th_lint mc       Flist.hyp8_mc_sim g6lc64_hyp8_mc -DG6LC_HYP8_MC ;;
   --all)
     status=0
-    run_th_lint scalar Flist.hyp8_sim g6lc64_hyp8 || status=1
-    run_th_lint smt2   Flist.hyp8_sim g6lc64_hyp8 -DG6LC_HYP8_SMT2 || status=1
-    run_th_lint mc     Flist.hyp8_mc_sim g6lc64_hyp8_mc -DG6LC_HYP8_MC || status=1
+    run_th_lint scalar   Flist.hyp8_sim    g6lc64_hyp8 || status=1
+    run_th_lint smt2     Flist.hyp8_sim    g6lc64_hyp8 -DG6LC_HYP8_SMT2 || status=1
+    run_th_lint storamic Flist.hyp8_sim    g6lc64_hyp8 -DG6LC_STORAMIC_MODEL -DG6LC_STORAMIC_CKPT -DG6LC_STORAMIC_CKPT_NO_BOOT_CLEAR -DG6LC_STORAMIC_CKPT_WORDS=33554432 || status=1
+    run_th_lint mc       Flist.hyp8_mc_sim g6lc64_hyp8_mc -DG6LC_HYP8_MC || status=1
     exit "$status"
     ;;
-  *) echo "Usage: $0 [--scalar|--smt2|--mc|--all]" >&2; exit 2 ;;
+  *) echo "Usage: $0 [--scalar|--smt2|--storamic|--mc|--all]" >&2; exit 2 ;;
 esac

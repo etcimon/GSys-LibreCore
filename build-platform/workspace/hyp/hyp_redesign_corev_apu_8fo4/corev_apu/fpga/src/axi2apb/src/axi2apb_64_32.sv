@@ -409,397 +409,292 @@ assign PENABLE = write_req | read_req;
         .master_ready_i ( BREADY_i  )
     );
 
+    assign BID    = AWID;
+    assign BUSER  = AWUSER;
+    assign BRESP  = `OKAY;
+    assign RID    = ARID;
+    assign RUSER  = ARUSER;
+    assign RRESP  = `OKAY;
+
+    wire is_rd_data_st = (CS == BURST_RD) || (CS == SINGLE_RD);
+    for (genvar gb = 0; gb < 4; gb++) begin : gen_rdata_out
+      logic rd_en_b;
+      assign rd_en_b = is_rd_data_st;
+      assign RDATA[0][8*gb +: 8] = rd_en_b ? RDATA_Q_0[8*gb +: 8] : 8'h0;
+      assign RDATA[1][8*gb +: 8] = rd_en_b ? RDATA_Q_1[8*gb +: 8] : 8'h0;
+    end
+    assign RVALID = is_rd_data_st;
+    assign RLAST  = (CS == SINGLE_RD) || ((CS == BURST_RD) && (ARLEN_Q == '0));
+    assign BVALID = (CS == SINGLE_WR) || ((CS == BURST_WR) && (AWLEN_Q == '0));
+
+    // Dedicated APB address & word-select decode (H-PT1: decoupled from NS FSM).
+    wire [APB_ADDR_WIDTH-1:0] aw_plus4 = AWADDR[APB_ADDR_WIDTH-1:0] + APB_ADDR_WIDTH'(4);
+    wire [APB_ADDR_WIDTH-1:0] ar_plus4 = ARADDR[APB_ADDR_WIDTH-1:0] + APB_ADDR_WIDTH'(4);
     always_comb begin
-        read_req   = 1'b0;
-        write_req  = 1'b0;
-        W_word_sel = 1'b0; // Write Word Selector
+      address = '0;
+      case (CS)
+        WAIT_R_PREADY: address = ARADDR[APB_ADDR_WIDTH-1:0];
+        WAIT_W_PREADY: address = AWADDR[APB_ADDR_WIDTH-1:0];
+        IDLE: begin
+          if (ARVALID)                 address = ARADDR[APB_ADDR_WIDTH-1:0];
+          else if (AWVALID && WVALID)  address = AWADDR[APB_ADDR_WIDTH-1:0];
+        end
+        SINGLE_WR_64: address = aw_plus4;
+        BURST_WR_64,
+        BURST_WR:     address = AWADDR_Q[APB_ADDR_WIDTH-1:0];
+        BURST_RD_64,
+        BURST_RD,
+        BURST_RD_1:   address = ARADDR_Q[APB_ADDR_WIDTH-1:0];
+        SINGLE_RD_64: address = ar_plus4;
+        default:      address = '0;
+      endcase
+    end
 
-        sample_AW  = 1'b0;
-        decr_AWLEN = 1'b0;
-        sample_AR  = 1'b0;
-        decr_ARLEN = 1'b0;
+    assign W_word_sel = (CS == SINGLE_WR_64) || (CS == BURST_WR_64) ||
+                        ((CS == WAIT_W_PREADY) && (AWADDR[2:0] == 3'h4)) ||
+                        ((CS == IDLE) && !ARVALID && AWVALID && WVALID && (AWADDR[2:0] == 3'h4));
 
-        incr_AWADDR = 1'b0;
-        incr_ARADDR = 1'b0;
+    assign read_req = (CS == WAIT_R_PREADY) ||
+                      ((CS == IDLE) && ARVALID) ||
+                      (CS == BURST_RD_64) ||
+                      ((CS == BURST_RD) && RREADY && (ARLEN_Q != '0)) ||
+                      (CS == BURST_RD_1) ||
+                      (CS == SINGLE_RD_64);
 
+    assign write_req = (CS == WAIT_W_PREADY) ||
+                       ((CS == IDLE) && !ARVALID && AWVALID && WVALID) ||
+                       ((CS == SINGLE_WR_64) && WVALID) ||
+                       ((CS == BURST_WR_64) && WVALID && (|WSTRB[7:4])) ||
+                       ((CS == BURST_WR) && (AWLEN_Q != '0) && WVALID && (&WSTRB[3:0]));
+
+    always_comb begin
+        sample_AW      = 1'b0;
+        decr_AWLEN     = 1'b0;
+        sample_AR      = 1'b0;
+        decr_ARLEN     = 1'b0;
+        incr_AWADDR    = 1'b0;
+        incr_ARADDR    = 1'b0;
         sample_RDATA_0 = 1'b0;
         sample_RDATA_1 = 1'b0;
+        ARREADY        = 1'b0;
+        AWREADY        = 1'b0;
+        WREADY         = 1'b0;
+        NS             = CS;
 
-        ARREADY = 1'b0;
-        AWREADY = 1'b0;
-        WREADY  = 1'b0;
-        RDATA   = '0;
-
-        BVALID = 1'b0;
-        BRESP  = `OKAY;
-        BID    = AWID;
-        BUSER  = AWUSER;
-
-        RVALID = 1'b0;
-        RLAST  = 1'b0;
-        RID    = ARID;
-        RUSER  = ARUSER;
-        RRESP  = `OKAY;
-
-        case(CS)
-
+        case (CS)
             WAIT_R_PREADY: begin
-                sample_AR = 1'b0;
-                read_req  = 1'b1;
-                address   = ARADDR;
-
-                if (PREADY == 1'b1) begin// APB is READY --> RDATA is AVAILABLE
-                    if (ARLEN == 0) begin
-                        case (ARSIZE)
-                            3'h3: begin
-                                NS = SINGLE_RD_64;
-                                if (ARADDR[2:0] == 3'h4)
-                                    sample_RDATA_1 = 1'b1;
-                                else  sample_RDATA_0 = 1'b1;
-                            end
-
-                            default: begin
-                                NS = SINGLE_RD;
-                                if (ARADDR[2:0] == 3'h4)
-                                    sample_RDATA_1 = 1'b1;
-                                else
-                                    sample_RDATA_0 = 1'b1;
-                                end
-                            endcase
-                    end else begin // ARLEN > 0 --> BURST
-                       NS             = BURST_RD_64;
-                       sample_RDATA_0 = 1'b1;
-                       decr_ARLEN     = 1'b1;
-                       incr_ARADDR    = 1'b1;
+                if (PREADY) begin
+                    if (ARLEN == '0) begin
+                        NS = (ARSIZE == 3'h3) ? SINGLE_RD_64 : SINGLE_RD;
+                        if (ARADDR[2:0] == 3'h4) sample_RDATA_1 = 1'b1;
+                        else                     sample_RDATA_0 = 1'b1;
+                    end else begin
+                        NS             = BURST_RD_64;
+                        sample_RDATA_0 = 1'b1;
+                        decr_ARLEN     = 1'b1;
+                        incr_ARADDR    = 1'b1;
                     end
-                end else begin // APB not ready
-                    NS = WAIT_R_PREADY;
                 end
             end
 
             WAIT_W_PREADY: begin
-                address   = AWADDR;
-                write_req = 1'b1;
-
-                if (AWADDR[2:0] == 3'h4)
-                    W_word_sel = 1'b1;
-                else
-                    W_word_sel = 1'b0;
-
-                // There is a Pending WRITE!!
-                if (PREADY == 1'b1) begin // APB is READY --> WDATA is LAtched
-                    if (AWLEN == 0) begin // single write
-                        case (AWSIZE)
-                            3'h3: NS = SINGLE_WR_64;
-                            default: NS = SINGLE_WR;
-                        endcase
-                    end else begin // BURST WRITE
+                if (PREADY) begin
+                    if (AWLEN == '0) begin
+                        NS = (AWSIZE == 3'h3) ? SINGLE_WR_64 : SINGLE_WR;
+                    end else begin
                         sample_AW = 1'b1;
                         NS        = BURST_WR_64;
                     end
-                end else begin // APB not READY
-                    NS = WAIT_W_PREADY;
                 end
             end
 
             IDLE: begin
-                if (ARVALID == 1'b1)  begin
+                if (ARVALID) begin
                     sample_AR = 1'b1;
-                    read_req  = 1'b1;
-                    address   = ARADDR;
-
-                    if (PREADY == 1'b1) begin // APB is READY --> RDATA is AVAILABLE
-                        if (ARLEN == 0) begin
-                            case (ARSIZE)
-                                3'h3: begin
-                                    NS = SINGLE_RD_64;
-                                    if (ARADDR[2:0] == 4)
-                                        sample_RDATA_1 = 1'b1;
-                                    else
-                                        sample_RDATA_0 = 1'b1;
-                                end
-                                default: begin
-                                    NS = SINGLE_RD;
-                                    if (ARADDR[2:0] == 4)
-                                        sample_RDATA_1 = 1'b1;
-                                    else
-                                        sample_RDATA_0 = 1'b1;
-                                    end
-                            endcase end else begin //ARLEN > 0 --> BURST
+                    if (PREADY) begin
+                        if (ARLEN == '0) begin
+                            NS = (ARSIZE == 3'h3) ? SINGLE_RD_64 : SINGLE_RD;
+                            if (ARADDR[2:0] == 3'h4) sample_RDATA_1 = 1'b1;
+                            else                     sample_RDATA_0 = 1'b1;
+                        end else begin
                             NS             = BURST_RD_64;
                             sample_RDATA_0 = 1'b1;
                         end
-                    end else begin // APB not ready
+                    end else begin
                         NS = WAIT_R_PREADY;
                     end
-                end else begin
-
-                    if (AWVALID) begin //: _VALID_AW_REQ_
-                        if (WVALID) begin // : _VALID_W_REQ_
-                            write_req = 1'b1;
-                            address   = AWADDR;
-
-                            if (AWADDR[2:0] == 3'h4)
-                                W_word_sel = 1'b1;
-                            else
-                                W_word_sel = 1'b0;
-
-                          // There is a Pending WRITE!!
-                            if (PREADY == 1'b1) begin// APB is READY --> WDATA is LAtched _APB_SLAVE_READY_
-                                  if(AWLEN == 0) begin //: _SINGLE_WRITE_
-                                        case(AWSIZE)
-                                            3'h3: NS = SINGLE_WR_64;
-                                            default: NS = SINGLE_WR;
-                                        endcase
-                                  end else begin // BURST WRITE
-                                        sample_AW   = 1'b1;
-                                        if ((AWADDR[2:0] == 3'h4) && (WSTRB[7:4] == 0))
-                                          incr_AWADDR = 1'b0;
-                                        else
-                                          incr_AWADDR = 1'b1;
-                                        NS = BURST_WR_64;
-                                  end
-                            end else begin// APB not READY
-                                NS = WAIT_W_PREADY;
-                            end
-                        end else begin // GOT ADDRESS WRITE, not DATA
-                            write_req = 1'b0;
-                            address   = '0;
-                            NS        = IDLE;
+                end else if (AWVALID && WVALID) begin
+                    if (PREADY) begin
+                        if (AWLEN == '0) begin
+                            NS = (AWSIZE == 3'h3) ? SINGLE_WR_64 : SINGLE_WR;
+                        end else begin
+                            sample_AW   = 1'b1;
+                            incr_AWADDR = !((AWADDR[2:0] == 3'h4) && (WSTRB[7:4] == 4'h0));
+                            NS          = BURST_WR_64;
                         end
-                    end else begin// No requests
-                        NS = IDLE;
-                        address =  '0;
+                    end else begin
+                        NS = WAIT_W_PREADY;
                     end
                 end
             end
 
             SINGLE_WR_64: begin
-                address    = AWADDR + 4;
-                W_word_sel = 1'b1; // write the Second data chunk
-                write_req  = WVALID;
-                if (WVALID) begin
-                    if (PREADY == 1'b1)
-                        NS = SINGLE_WR;
-                    else
-                        NS = SINGLE_WR_64;
-                end else begin
-                    NS = SINGLE_WR_64;
-                end
+                if (WVALID && PREADY) NS = SINGLE_WR;
             end
 
-            SINGLE_WR:  begin
-                BVALID   = 1'b1;
-                address  = '0;
-                if (BREADY)  begin
+            SINGLE_WR: begin
+                if (BREADY) begin
                     NS      = IDLE;
                     AWREADY = 1'b1;
                     WREADY  = 1'b1;
-                end else begin
-                    NS = SINGLE_WR;
                 end
             end
 
             BURST_WR_64: begin
-                W_word_sel = 1'b1; // write the Second data chunk first
-                write_req  = WVALID & (|WSTRB[7:4]);
-                address    = AWADDR_Q; // second Chunk, Fixzed Burst
-
-                if (WVALID) begin
-                    if (&WSTRB[7:4]) begin
-                        if(PREADY == 1'b1) begin
-                            NS          = BURST_WR;
-                            WREADY      = 1'b1; // pop onother data from the WDATA fifo
-                            decr_AWLEN  = 1'b1; // decrement the remaining BURST beat
-                            incr_AWADDR = 1'b1; // increment address
-                        end else begin
-                            NS = BURST_WR_64;
-                        end
-                    end else begin
-                        NS = BURST_WR;
-                        WREADY      = 1'b1; // pop onother data from the WDATA fifo
-                        decr_AWLEN  = 1'b1; // decrement the remaining BURST beat
-                        incr_AWADDR = 1'b1; // increment address
-                    end
-                end else begin
-                    NS = BURST_WR_64;
+                if (WVALID && (!(&WSTRB[7:4]) || PREADY)) begin
+                    NS          = BURST_WR;
+                    WREADY      = 1'b1;
+                    decr_AWLEN  = 1'b1;
+                    incr_AWADDR = 1'b1;
                 end
             end
 
             BURST_WR: begin
-                address = AWADDR_Q; // second Chunk, Fixzed Burst
-                if (AWLEN_Q == 0) begin // last : _BURST_COMPLETED_
-                    BVALID = 1'b1;
+                if (AWLEN_Q == '0) begin
                     if (BREADY) begin
-                      NS      = IDLE;
-                      AWREADY = 1'b1;
-                    end else
-                      NS = BURST_WR;
-                end else begin //: _BUSRST_NOT_COMPLETED_
-                    W_word_sel = 1'b0; // write the Second data chunk first
-                    write_req  = WVALID & (&WSTRB[3:0]);
-                    if (WVALID) begin
-                        if (PREADY == 1'b1) begin
-                            NS          = BURST_WR_64;
-                            incr_AWADDR = 1'b1;
-                            decr_AWLEN  = 1'b1; //decrement the remaining BURST beat
-                          end else
-                            NS = BURST_WR;
-                    end else begin
-                        NS = BURST_WR_64;
+                        NS      = IDLE;
+                        AWREADY = 1'b1;
                     end
-              end
+                end else if (!WVALID) begin
+                    NS = BURST_WR_64;
+                end else if (PREADY) begin
+                    NS          = BURST_WR_64;
+                    incr_AWADDR = 1'b1;
+                    decr_AWLEN  = 1'b1;
+                end
             end
 
             BURST_RD_64: begin
-               read_req = 1'b1;
-               address  = ARADDR_Q;
-
-                if (ARLEN_Q == 0) begin // burst completed
+                if (ARLEN_Q == '0) begin
                     NS      = IDLE;
                     ARREADY = 1'b1;
-                end else begin
-                    if (PREADY == 1'b1) begin // APB is READY --> RDATA is AVAILABLE
-                        decr_ARLEN     = 1'b1;
-                        sample_RDATA_1 = 1'b1;
-                        NS = BURST_RD;
-
-                        if (ARADDR_Q[2:0] == 3'h4)
-                          incr_ARADDR = 1'b1;
-                        else
-                          incr_ARADDR = 1'b0;
-                      end
-                    else  begin
-                        NS = BURST_RD_64;
-                    end
-                 end
+                end else if (PREADY) begin
+                    decr_ARLEN     = 1'b1;
+                    sample_RDATA_1 = 1'b1;
+                    NS             = BURST_RD;
+                    incr_ARADDR    = (ARADDR_Q[2:0] == 3'h4);
+                end
             end
 
             BURST_RD: begin
-                RVALID   = 1'b1;
-                RDATA[0] = RDATA_Q_0;
-                RDATA[1] = RDATA_Q_1;
-                RLAST    = (ARLEN_Q == 0) ? 1'b1 : 1'b0;
-                address  = ARADDR_Q;
-
-                if (RREADY) begin // ready to send back the rdata
-                    if (ARLEN_Q == 0) begin // burst completed
+                if (RREADY) begin
+                    if (ARLEN_Q == '0) begin
                         NS      = IDLE;
                         ARREADY = 1'b1;
-                    end else begin //: _READ_BUSRST_NOT_COMPLETED_
-                        read_req = 1'b1;
-                        if (PREADY == 1'b1) begin // APB is READY --> RDATA is AVAILABLE
-                            sample_RDATA_0 = 1'b1;
-                            NS             = BURST_RD_64;
-                            incr_ARADDR    = 1'b1;
-                            decr_ARLEN     = 1'b1;
-                        end else begin
-                            NS = BURST_RD_1;
-                        end
+                    end else if (PREADY) begin
+                        sample_RDATA_0 = 1'b1;
+                        NS             = BURST_RD_64;
+                        incr_ARADDR    = 1'b1;
+                        decr_ARLEN     = 1'b1;
+                    end else begin
+                        NS = BURST_RD_1;
                     end
-                end else begin // NOT ready to send back the rdata
-                    NS = BURST_RD;
                 end
             end
 
             BURST_RD_1: begin
-                read_req = 1'b1;
-                address  = ARADDR_Q;
-
-                if (PREADY == 1'b1) begin // APB is READY --> RDATA is AVAILABLE
+                if (PREADY) begin
                     sample_RDATA_0 = 1'b1;
                     NS             = BURST_RD_64;
                     incr_ARADDR    = 1'b1;
                     decr_ARLEN     = 1'b1;
-                end else begin
-                    NS = BURST_RD_1;
                 end
             end
 
             SINGLE_RD: begin
-                RVALID   = 1'b1;
-                RDATA[0] = RDATA_Q_0;
-                RDATA[1] = RDATA_Q_1;
-                RLAST    = 1;
-                address  = '0;
-
-                if (RREADY) begin // ready to send back the rdata
+                if (RREADY) begin
                     NS      = IDLE;
                     ARREADY = 1'b1;
-                end else begin // NOT ready to send back the rdata
-                    NS = SINGLE_RD;
                 end
             end
 
             SINGLE_RD_64: begin
-                read_req       = 1'b1;
-                address        = ARADDR + 4;
-                if (PREADY == 1'b1) begin // APB is READY --> RDATA is AVAILABLE
+                if (PREADY) begin
                     NS = SINGLE_RD;
-                    if(ARADDR[2:0] == 3'h4)
-                        sample_RDATA_0 = 1'b1;
-                    else
-                        sample_RDATA_1 = 1'b1;
-                end else begin
-                  NS = SINGLE_RD_64;
+                    if (ARADDR[2:0] == 3'h4) sample_RDATA_0 = 1'b1;
+                    else                     sample_RDATA_1 = 1'b1;
                 end
             end
 
-            default: begin
-                NS      = IDLE;
-                address = '0;
-            end
+            default: NS = IDLE;
         endcase
     end
 
     // -----------
-    // Registers
+    // Registers (partitioned by lifecycle, M27 aligned field insert on +4)
     // -----------
     always_ff @(posedge ACLK, negedge ARESETn) begin
-        if (ARESETn == 1'b0) begin
-            CS        <= IDLE;
-            //Read Channel
-            ARLEN_Q   <= '0;
-            AWADDR_Q  <= '0;
-            //Write Channel
-            AWLEN_Q   <= '0;
-            RDATA_Q_0 <= '0;
-            RDATA_Q_1 <= '0;
-            ARADDR_Q  <= '0;
-        end else  begin
-            CS <= NS;
+        if (!ARESETn) CS <= IDLE;
+        else          CS <= NS;
+    end
 
-            if (sample_AR) begin
-                ARLEN_Q <= {ARLEN,1'b0} + 2;
-            end else if (decr_ARLEN) begin
-                ARLEN_Q <= ARLEN_Q - 1;
-            end
+    wire [8:0] arlen_init = {1'b0, ARLEN} << 1;
+    wire [8:0] arlen_p2   = arlen_init + 9'd2;
+    wire [8:0] arlen_m1   = ARLEN_Q - 9'd1;
+    always_ff @(posedge ACLK, negedge ARESETn) begin
+        if (!ARESETn)        ARLEN_Q <= '0;
+        else if (sample_AR)  ARLEN_Q <= arlen_p2;
+        else if (decr_ARLEN) ARLEN_Q <= arlen_m1;
+    end
 
-            if (sample_RDATA_0)
-                RDATA_Q_0 <= PRDATA;
-
-            if (sample_RDATA_1)
-                RDATA_Q_1 <= PRDATA;
-
-            case ({sample_AW, decr_AWLEN})
-                2'b00: AWLEN_Q <= AWLEN_Q;
-                2'b01: AWLEN_Q <= AWLEN_Q - 1;
-                2'b10: AWLEN_Q <= {AWLEN, 1'b0} + 1;
-                2'b11: AWLEN_Q <= {AWLEN, 1'b0};
+    wire [8:0] awlen_m1 = AWLEN_Q - 9'd1;
+    always_ff @(posedge ACLK, negedge ARESETn) begin
+        if (!ARESETn) begin
+            AWLEN_Q <= '0;
+        end else begin
+            unique case ({sample_AW, decr_AWLEN})
+                2'b01:   AWLEN_Q <= awlen_m1;
+                2'b10:   AWLEN_Q <= {AWLEN, 1'b1};
+                2'b11:   AWLEN_Q <= {AWLEN, 1'b0};
+                default: AWLEN_Q <= AWLEN_Q;
             endcase
+        end
+    end
 
-            case ({sample_AW, incr_AWADDR})
-                2'b00: AWADDR_Q <= AWADDR_Q;
-                2'b01: AWADDR_Q <= AWADDR_Q + 4;
-                2'b10: AWADDR_Q <= {AWADDR[AXI4_ADDRESS_WIDTH-1:3], 3'b000};
-                2'b11: AWADDR_Q <= {AWADDR[AXI4_ADDRESS_WIDTH-1:3], 3'b000} + 4;
+    always_ff @(posedge ACLK, negedge ARESETn) begin
+        if (!ARESETn)            RDATA_Q_0 <= '0;
+        else if (sample_RDATA_0) RDATA_Q_0 <= PRDATA;
+    end
+
+    always_ff @(posedge ACLK, negedge ARESETn) begin
+        if (!ARESETn)            RDATA_Q_1 <= '0;
+        else if (sample_RDATA_1) RDATA_Q_1 <= PRDATA;
+    end
+
+    wire [AXI4_ADDRESS_WIDTH-1:0] awaddr_step = AWADDR_Q + AXI4_ADDRESS_WIDTH'(4);
+    always_ff @(posedge ACLK, negedge ARESETn) begin
+        if (!ARESETn) begin
+            AWADDR_Q <= '0;
+        end else begin
+            unique case ({sample_AW, incr_AWADDR})
+                2'b01:   AWADDR_Q <= awaddr_step;
+                2'b10:   AWADDR_Q <= {AWADDR[AXI4_ADDRESS_WIDTH-1:3], 3'b000};
+                2'b11:   AWADDR_Q <= {AWADDR[AXI4_ADDRESS_WIDTH-1:3], 3'b100};
+                default: AWADDR_Q <= AWADDR_Q;
             endcase
+        end
+    end
 
-            case({sample_AR, incr_ARADDR})
-                2'b00: ARADDR_Q <= ARADDR_Q;
-                2'b01: ARADDR_Q <= ARADDR_Q + 4;
-                2'b10: ARADDR_Q <= {ARADDR[AXI4_ADDRESS_WIDTH-1:3], 3'b000};
-                2'b11: ARADDR_Q <= {ARADDR[AXI4_ADDRESS_WIDTH-1:3], 3'b000} + 4;
+    wire [AXI4_ADDRESS_WIDTH-1:0] araddr_step = ARADDR_Q + AXI4_ADDRESS_WIDTH'(4);
+    always_ff @(posedge ACLK, negedge ARESETn) begin
+        if (!ARESETn) begin
+            ARADDR_Q <= '0;
+        end else begin
+            unique case ({sample_AR, incr_ARADDR})
+                2'b01:   ARADDR_Q <= araddr_step;
+                2'b10:   ARADDR_Q <= {ARADDR[AXI4_ADDRESS_WIDTH-1:3], 3'b000};
+                2'b11:   ARADDR_Q <= {ARADDR[AXI4_ADDRESS_WIDTH-1:3], 3'b100};
+                default: ARADDR_Q <= ARADDR_Q;
             endcase
         end
     end

@@ -165,338 +165,272 @@ module miss_handler
   logic                [                                  31:0]       halfword;
   logic                [ $clog2(G6LCCfg.DCACHE_LINE_WIDTH)-1:0]       cl_offset;
 
-  // ------------------------------
-  // Cache Management
-  // ------------------------------
-  always_comb begin : cache_management
-    automatic logic [G6LCCfg.DCACHE_SET_ASSOC-1:0] evict_way, valid_way;
+  wire [31:0] amo_rsp_word32 = (amo_req_i.operand_a[2:0] == '0) ? amo_bypass_rsp.rdata[31:0]
+                                                                : amo_bypass_rsp.rdata[63:32];
+  wire [63:0] amo_rsp_sext32 = {{32{amo_rsp_word32[31]}}, amo_rsp_word32};
+  wire [63:0] amo_rsp_formed = ((state_q == AMO_WAIT_RESP) && (amo_req_i.size == 2'b10))
+                               ? amo_rsp_sext32 : amo_bypass_rsp.rdata;
+  wire amo_rsp_fire = ((state_q == AMO_REQ) && amo_bypass_rsp.gnt && amo_bypass_rsp.valid) ||
+                      ((state_q == AMO_WAIT_RESP) && amo_bypass_rsp.valid);
+  for (genvar gb = 0; gb < 8; gb++) begin : gen_amo_res_out
+    logic af;
+    assign af = amo_rsp_fire;
+    assign amo_resp_o.result[8*gb +: 8] = af ? amo_rsp_formed[8*gb +: 8] : 8'h0;
+  end
+  assign amo_resp_o.result_hi = '0;
+  assign amo_resp_o.dual_we   = 1'b0;
 
-    for (int unsigned i = 0; i < G6LCCfg.DCACHE_SET_ASSOC; i++) begin
-      evict_way[i] = data_i[i].valid & data_i[i].dirty;
-      valid_way[i] = data_i[i].valid;
+  logic [G6LCCfg.DCACHE_SET_ASSOC-1:0] evict_way_w, valid_way_w;
+  for (genvar gw = 0; gw < G6LCCfg.DCACHE_SET_ASSOC; gw++) begin : gen_way_flags
+    assign evict_way_w[gw] = data_i[gw].valid & data_i[gw].dirty;
+    assign valid_way_w[gw] = data_i[gw].valid;
+  end
+
+  wire any_dirty_way = |evict_way_w;
+  wire all_valid_way = &valid_way_w;
+  wire flush_last_cnt =
+      (cnt_q[G6LCCfg.DCACHE_INDEX_WIDTH-1:G6LCCfg.DCACHE_OFFSET_WIDTH] == G6LCCfg.DCACHE_NUM_WORDS - 1);
+  wire [G6LCCfg.DCACHE_INDEX_WIDTH-1:0] cnt_next_line =
+      cnt_q + (G6LCCfg.DCACHE_INDEX_WIDTH'(1) << G6LCCfg.DCACHE_OFFSET_WIDTH);
+
+  logic [NR_PORTS-1:0] idle_refill_req, idle_refill_oh;
+  for (genvar gp = 0; gp < NR_PORTS; gp++) begin : gen_idle_refill
+    assign idle_refill_req[gp] = miss_req_valid[gp] & ~miss_req_bypass[gp];
+    if (gp == 0) begin : gen_r0
+      assign idle_refill_oh[0] = idle_refill_req[0];
+    end else begin : gen_rn
+      assign idle_refill_oh[gp] = idle_refill_req[gp] & ~(|idle_refill_req[gp-1:0]);
     end
-    // ----------------------
-    // Default Assignments
-    // ----------------------
-    // memory array
-    req_o                       = '0;
-    addr_o                      = '0;
-    data_o                      = '0;
-    be_o                        = '0;
-    we_o                        = '0;
-    // Cache controller
-    miss_gnt_o                  = '0;
-    active_serving_o            = '0;
-    // LFSR replacement unit
-    lfsr_enable                 = 1'b0;
-    // to AXI refill
-    req_fsm_miss_valid          = 1'b0;
-    req_fsm_miss_addr           = '0;
-    req_fsm_miss_wdata          = '0;
-    req_fsm_miss_we             = 1'b0;
-    req_fsm_miss_be             = '0;
-    req_fsm_miss_req            = g6lc_core_pkg::CACHE_LINE_REQ;
-    req_fsm_miss_size           = 2'b11;
-    // to AXI bypass
-    amo_bypass_req.req          = 1'b0;
-    amo_bypass_req.reqtype      = g6lc_core_pkg::SINGLE_REQ;
-    amo_bypass_req.amo          = g6lc_core_pkg::AMO_NONE;
-    amo_bypass_req.addr         = '0;
-    amo_bypass_req.we           = 1'b0;
-    amo_bypass_req.wdata        = '0;
-    amo_bypass_req.be           = '0;
-    amo_bypass_req.size         = 2'b11;
-    amo_bypass_req.id           = 4'b1000 | 4'(NR_PORTS);  // map AMO id to the first non-MSHR id
-    // core
-    flush_ack_o                 = 1'b0;
-    miss_o                      = 1'b0;  // to performance counter
-    serve_amo_d                 = serve_amo_q;
-    // --------------------------------
-    // Flush and Miss operation
-    // --------------------------------
-    state_d                     = state_q;
-    cnt_d                       = cnt_q;
-    evict_way_d                 = evict_way_q;
-    evict_cl_d                  = evict_cl_q;
-    mshr_d                      = mshr_q;
-    // communicate to the requester which unit we are currently serving
-    active_serving_o[mshr_q.id] = mshr_q.valid;
-    // AMOs
-    amo_resp_o.ack              = 1'b0;
-    amo_resp_o.result           = '0;
-    amo_resp_o.result_hi        = '0;
-    amo_resp_o.dual_we          = 1'b0;
-    amo_operand_b               = '0;
+  end
+  wire any_idle_refill = |idle_refill_req;
 
-    halfword                    = '0;
-    cl_offset                   = '0;
+  // Isolate MSHR, evict-way, evict-cl, SRAM write data, AXI refill/AMO buses from state_d (H-PT1).
+  always_comb begin : p_mshr_evict_next
+    mshr_d      = mshr_q;
+    evict_way_d = evict_way_q;
+    evict_cl_d  = evict_cl_q;
+    if ((state_q == IDLE) && any_idle_refill) begin
+      for (int unsigned i = 0; i < NR_PORTS; i++) begin
+        if (idle_refill_oh[i]) begin
+          mshr_d.valid = 1'b1;
+          mshr_d.we    = miss_req_we[i];
+          mshr_d.id    = i;
+          mshr_d.addr  = miss_req_addr[i][G6LCCfg.DCACHE_TAG_WIDTH+G6LCCfg.DCACHE_INDEX_WIDTH-1:0];
+          mshr_d.wdata = miss_req_wdata[i];
+          mshr_d.be    = miss_req_be[i];
+        end
+      end
+    end else if ((state_q == SAVE_CACHELINE) && valid_miss_fsm) begin
+      mshr_d.valid = 1'b0;
+    end
 
+    if (state_q == MISS_REPL) begin
+      if (all_valid_way) begin
+        evict_way_d = lfsr_oh;
+        if (data_i[lfsr_bin].dirty) begin
+          evict_cl_d.tag  = data_i[lfsr_bin].tag;
+          evict_cl_d.data = data_i[lfsr_bin].data;
+        end
+      end else begin
+        evict_way_d = get_victim_cl(~valid_way_w);
+      end
+    end else if ((state_q == FLUSHING) && any_dirty_way) begin
+      evict_way_d = get_victim_cl(evict_way_w);
+      evict_cl_d  = data_i[one_hot_to_bin(evict_way_w)];
+    end
+  end
+
+  assign lfsr_enable = (state_q == MISS_REPL) && all_valid_way;
+  assign miss_o      = (state_q == MISS);
+  assign flush_ack_o = (state_q == FLUSHING) && !any_dirty_way && flush_last_cnt && !serve_amo_q;
+
+  for (genvar gp = 0; gp < NR_PORTS; gp++) begin : gen_miss_ctrl_out
+    assign active_serving_o[gp] = mshr_q.valid & (mshr_q.id == gp[$bits(mshr_q.id)-1:0]);
+    assign miss_gnt_o[gp]       = (state_q == REQ_CACHELINE) & gnt_miss_fsm &
+                                  (mshr_q.id == gp[$bits(mshr_q.id)-1:0]);
+  end
+
+  wire in_wb_cl = (state_q == WB_CACHELINE_FLUSH) || (state_q == WB_CACHELINE_MISS);
+  assign req_fsm_miss_valid = (state_q == REQ_CACHELINE) || in_wb_cl;
+  assign req_fsm_miss_addr  = (state_q == REQ_CACHELINE) ? 64'(mshr_q.addr) :
+                              in_wb_cl ? 64'({evict_cl_q.tag,
+                                              cnt_q[G6LCCfg.DCACHE_INDEX_WIDTH-1:G6LCCfg.DCACHE_OFFSET_WIDTH],
+                                              {{G6LCCfg.DCACHE_OFFSET_WIDTH}{1'b0}}}) : '0;
+  assign req_fsm_miss_wdata = in_wb_cl ? evict_cl_q.data : '0;
+  assign req_fsm_miss_we    = in_wb_cl;
+  assign req_fsm_miss_be    = in_wb_cl ? '1 : '0;
+  assign req_fsm_miss_req   = g6lc_core_pkg::CACHE_LINE_REQ;
+  assign req_fsm_miss_size  = 2'b11;
+
+  always_comb begin : p_amo_req_pack
+    amo_bypass_req.req     = (state_q == AMO_REQ);
+    amo_bypass_req.reqtype = g6lc_core_pkg::SINGLE_REQ;
+    amo_bypass_req.amo     = (state_q == AMO_REQ) ? amo_req_i.amo_op : g6lc_core_pkg::AMO_NONE;
+    amo_bypass_req.addr    = (state_q == AMO_REQ) ? amo_req_i.operand_a : '0;
+    amo_bypass_req.we      = (state_q == AMO_REQ) && (amo_req_i.amo_op != AMO_LR);
+    amo_bypass_req.size    = (state_q == AMO_REQ) ? amo_req_i.size : 2'b11;
+    amo_bypass_req.id      = 4'b1000 | 4'(NR_PORTS);
+    amo_operand_b          = (amo_req_i.amo_op == AMO_AND) ? ~amo_req_i.operand_b : amo_req_i.operand_b;
+    amo_bypass_req.wdata   = '0;
+    amo_bypass_req.be      = '0;
+    if (state_q == AMO_REQ) begin
+      amo_bypass_req.wdata = amo_operand_b;
+      if (amo_req_i.size == 2'b11) begin
+        amo_bypass_req.be = 8'b11111111;
+      end else if (amo_req_i.operand_a[2:0] == '0) begin
+        amo_bypass_req.be = 8'b00001111;
+      end else begin
+        amo_bypass_req.be    = 8'b11110000;
+        amo_bypass_req.wdata = amo_operand_b[31:0] << 32;
+      end
+    end
+  end
+
+  always_comb begin : p_sram_ports
+    req_o     = '0;
+    addr_o    = '0;
+    data_o    = '0;
+    be_o      = '0;
+    we_o      = 1'b0;
+    cl_offset = mshr_q.addr[G6LCCfg.DCACHE_OFFSET_WIDTH-1:3] << 6;
     case (state_q)
-
-      IDLE: begin
-        // lowest priority are AMOs, wait until everything else is served before going for the AMOs
-        if (amo_req_i.req && !busy_i) begin
-          // 1. Flush the cache
-          state_d = FLUSH_REQ_STATUS;
-          serve_amo_d = 1'b1;
-          cnt_d = '0;
-        end
-        // check if we want to flush and can flush e.g.: we are not busy anymore
-        // TODO: Check that the busy flag is indeed needed
-        if (flush_i && !busy_i) begin
-          state_d = FLUSH_REQ_STATUS;
-          cnt_d   = '0;
-        end
-
-        // check if one of the state machines missed
-        for (int unsigned i = 0; i < NR_PORTS; i++) begin
-          // here comes the refill portion of code
-          if (miss_req_valid[i] && !miss_req_bypass[i]) begin
-            state_d = MISS;
-            // we are taking another request so don't take the AMO
-            serve_amo_d = 1'b0;
-            // save to MSHR
-            mshr_d.valid = 1'b1;
-            mshr_d.we = miss_req_we[i];
-            mshr_d.id = i;
-            mshr_d.addr = miss_req_addr[i][G6LCCfg.DCACHE_TAG_WIDTH+G6LCCfg.DCACHE_INDEX_WIDTH-1:0];
-            mshr_d.wdata = miss_req_wdata[i];
-            mshr_d.be = miss_req_be[i];
-            break;
-          end
-        end
-      end
-
-      //  ~> we missed on the cache
       MISS: begin
-        // 1. Check if there is an empty cache-line
-        // 2. If not -> evict one
-        req_o   = '1;
-        addr_o  = mshr_q.addr[G6LCCfg.DCACHE_INDEX_WIDTH-1:0];
-        state_d = MISS_REPL;
-        miss_o  = 1'b1;
+        req_o  = '1;
+        addr_o = mshr_q.addr[G6LCCfg.DCACHE_INDEX_WIDTH-1:0];
       end
-
-      // ~> second miss cycle
-      MISS_REPL: begin
-        // if all are valid we need to evict one, pseudo random from LFSR
-        if (&valid_way) begin
-          lfsr_enable = 1'b1;
-          evict_way_d = lfsr_oh;
-          // do we need to write back the cache line?
-          if (data_i[lfsr_bin].dirty) begin
-            state_d = WB_CACHELINE_MISS;
-            evict_cl_d.tag = data_i[lfsr_bin].tag;
-            evict_cl_d.data = data_i[lfsr_bin].data;
-            cnt_d = mshr_q.addr[G6LCCfg.DCACHE_INDEX_WIDTH-1:0];
-            // no - we can request a cache line now
-          end else state_d = REQ_CACHELINE;
-          // we have at least one free way
-        end else begin
-          // get victim cache-line by looking for the first non-valid bit
-          evict_way_d = get_victim_cl(~valid_way);
-          state_d = REQ_CACHELINE;
-        end
-      end
-
-      // ~> we can just load the cache-line, the way is store in evict_way_q
-      REQ_CACHELINE: begin
-        req_fsm_miss_valid = 1'b1;
-        req_fsm_miss_addr  = mshr_q.addr;
-
-        if (gnt_miss_fsm) begin
-          state_d = SAVE_CACHELINE;
-          miss_gnt_o[mshr_q.id] = 1'b1;
-        end
-      end
-
-      // ~> replace the cacheline
       SAVE_CACHELINE: begin
-        // calculate cacheline offset
-        cl_offset = mshr_q.addr[G6LCCfg.DCACHE_OFFSET_WIDTH-1:3] << 6;
-        // we've got a valid response from refill unit
         if (valid_miss_fsm) begin
-
-          addr_o = mshr_q.addr[G6LCCfg.DCACHE_INDEX_WIDTH-1:0];
-          req_o = evict_way_q;
-          we_o = 1'b1;
-          be_o = '1;
+          addr_o      = mshr_q.addr[G6LCCfg.DCACHE_INDEX_WIDTH-1:0];
+          req_o       = evict_way_q;
+          we_o        = 1'b1;
+          be_o        = '1;
           be_o.vldrty = evict_way_q;
-          data_o.tag   = mshr_q.addr[G6LCCfg.DCACHE_TAG_WIDTH+G6LCCfg.DCACHE_INDEX_WIDTH-1:G6LCCfg.DCACHE_INDEX_WIDTH];
+          data_o.tag  = mshr_q.addr[G6LCCfg.DCACHE_TAG_WIDTH+G6LCCfg.DCACHE_INDEX_WIDTH-1:G6LCCfg.DCACHE_INDEX_WIDTH];
           data_o.data = data_miss_fsm;
           data_o.valid = 1'b1;
-          data_o.dirty = 1'b0;
-
-          // is this a write?
+          data_o.dirty = mshr_q.we;
           if (mshr_q.we) begin
-            // Yes, so safe the updated data now
             for (int i = 0; i < 8; i++) begin
-              // check if we really want to write the corresponding byte
               if (mshr_q.be[i]) data_o.data[(cl_offset+i*8)+:8] = mshr_q.wdata[i];
             end
-            // its immediately dirty if we write
-            data_o.dirty = 1'b1;
           end
-          // reset MSHR
-          mshr_d.valid = 1'b0;
-          // go back to idle
-          state_d = IDLE;
         end
       end
-
-      // ------------------------------
-      // Write Back Operation
-      // ------------------------------
-      // ~> evict a cache line from way saved in evict_way_q
       WB_CACHELINE_FLUSH, WB_CACHELINE_MISS: begin
-
-        req_fsm_miss_valid = 1'b1;
-        req_fsm_miss_addr = {
-          evict_cl_q.tag,
-          cnt_q[G6LCCfg.DCACHE_INDEX_WIDTH-1:G6LCCfg.DCACHE_OFFSET_WIDTH],
-          {{G6LCCfg.DCACHE_OFFSET_WIDTH} {1'b0}}
-        };
-        req_fsm_miss_be = '1;
-        req_fsm_miss_we = 1'b1;
-        req_fsm_miss_wdata = evict_cl_q.data;
-
-        // we've got a grant --> this is timing critical, think about it
         if (gnt_miss_fsm) begin
-          // write status array
           addr_o       = cnt_q;
           req_o        = 1'b1;
           we_o         = 1'b1;
           data_o.valid = INVALIDATE_ON_FLUSH ? 1'b0 : 1'b1;
-          // invalidate
           be_o.vldrty  = evict_way_q;
-          // go back to handling the miss or flushing, depending on where we came from
-          state_d      = (state_q == WB_CACHELINE_MISS) ? MISS : FLUSH_REQ_STATUS;
         end
       end
-
-      // ------------------------------
-      // Flushing & Initialization
-      // ------------------------------
-      // ~> make another request to check the same cache-line if there are still some valid entries
       FLUSH_REQ_STATUS: begin
-        req_o   = '1;
-        addr_o  = cnt_q;
-        state_d = FLUSHING;
+        req_o  = '1;
+        addr_o = cnt_q;
       end
-
       FLUSHING: begin
-        // this has priority
-        // at least one of the cache lines is dirty
-        if (|evict_way) begin
-          // evict cache line, look for the first cache-line which is dirty
-          evict_way_d = get_victim_cl(evict_way);
-          evict_cl_d  = data_i[one_hot_to_bin(evict_way)];
-          state_d     = WB_CACHELINE_FLUSH;
-          // not dirty ~> increment and continue
-        end else begin
-          // increment and re-request
-          cnt_d       = cnt_q + (1'b1 << G6LCCfg.DCACHE_OFFSET_WIDTH);
-          state_d     = FLUSH_REQ_STATUS;
+        if (!any_dirty_way) begin
           addr_o      = cnt_q;
           req_o       = 1'b1;
           be_o.vldrty = INVALIDATE_ON_FLUSH ? '1 : '0;
           we_o        = 1'b1;
-          // finished with flushing operation, go back to idle
-          if (cnt_q[G6LCCfg.DCACHE_INDEX_WIDTH-1:G6LCCfg.DCACHE_OFFSET_WIDTH] == G6LCCfg.DCACHE_NUM_WORDS - 1) begin
-            // only acknowledge if the flush wasn't triggered by an atomic
-            flush_ack_o = ~serve_amo_q;
-            // if we are flushing because of an AMO go to serve it
+        end
+      end
+      INIT: begin
+        addr_o      = cnt_q;
+        req_o       = 1'b1;
+        we_o        = 1'b1;
+        be_o.vldrty = '1;
+      end
+      default: ;
+    endcase
+  end
+
+  assign amo_resp_o.ack = amo_rsp_fire;
+
+  // ------------------------------
+  // Cache Management (narrow control FSM)
+  // ------------------------------
+  always_comb begin : cache_management
+    state_d     = state_q;
+    cnt_d       = cnt_q;
+    serve_amo_d = serve_amo_q;
+
+    case (state_q)
+      IDLE: begin
+        if (any_idle_refill) begin
+          state_d     = MISS;
+          serve_amo_d = 1'b0;
+        end else if (flush_i && !busy_i) begin
+          state_d     = FLUSH_REQ_STATUS;
+          cnt_d       = '0;
+          if (amo_req_i.req) serve_amo_d = 1'b1;
+        end else if (amo_req_i.req && !busy_i) begin
+          state_d     = FLUSH_REQ_STATUS;
+          serve_amo_d = 1'b1;
+          cnt_d       = '0;
+        end
+      end
+
+      MISS: state_d = MISS_REPL;
+
+      MISS_REPL: begin
+        if (all_valid_way && data_i[lfsr_bin].dirty) begin
+          state_d = WB_CACHELINE_MISS;
+          cnt_d   = mshr_q.addr[G6LCCfg.DCACHE_INDEX_WIDTH-1:0];
+        end else begin
+          state_d = REQ_CACHELINE;
+        end
+      end
+
+      REQ_CACHELINE: begin
+        if (gnt_miss_fsm) state_d = SAVE_CACHELINE;
+      end
+
+      SAVE_CACHELINE: begin
+        if (valid_miss_fsm) state_d = IDLE;
+      end
+
+      WB_CACHELINE_FLUSH, WB_CACHELINE_MISS: begin
+        if (gnt_miss_fsm) begin
+          state_d = (state_q == WB_CACHELINE_MISS) ? MISS : FLUSH_REQ_STATUS;
+        end
+      end
+
+      FLUSH_REQ_STATUS: state_d = FLUSHING;
+
+      FLUSHING: begin
+        if (any_dirty_way) begin
+          state_d = WB_CACHELINE_FLUSH;
+        end else begin
+          cnt_d = cnt_next_line;
+          if (flush_last_cnt) begin
             if (serve_amo_q) begin
-              state_d = AMO_REQ;
+              state_d     = AMO_REQ;
               serve_amo_d = 1'b0;
             end else begin
               state_d = IDLE;
             end
+          end else begin
+            state_d = FLUSH_REQ_STATUS;
           end
         end
       end
 
-      // ~> only called after reset
       INIT: begin
-        // initialize status array
-        addr_o      = cnt_q;
-        req_o       = 1'b1;
-        we_o        = 1'b1;
-        // only write the dirty array
-        be_o.vldrty = '1;
-        cnt_d       = cnt_q + (1'b1 << G6LCCfg.DCACHE_OFFSET_WIDTH);
-        // finished initialization
-        if (cnt_q[G6LCCfg.DCACHE_INDEX_WIDTH-1:G6LCCfg.DCACHE_OFFSET_WIDTH] == G6LCCfg.DCACHE_NUM_WORDS - 1)
-          state_d = IDLE;
+        cnt_d = cnt_next_line;
+        if (flush_last_cnt) state_d = IDLE;
       end
-      // ----------------------
-      // AMOs
-      // ----------------------
-      // ~> we are here because we need to do the AMO, the cache is clean at this point
-      AMO_REQ: begin
-        amo_bypass_req.req     = 1'b1;
-        amo_bypass_req.reqtype = g6lc_core_pkg::SINGLE_REQ;
-        amo_bypass_req.amo     = amo_req_i.amo_op;
-        // address is in operand a
-        amo_bypass_req.addr    = amo_req_i.operand_a;
-        if (amo_req_i.amo_op != AMO_LR) begin
-          amo_bypass_req.we = 1'b1;
-        end
-        amo_bypass_req.size = amo_req_i.size;
-        // AXI implements CLR op instead of AND, negate operand
-        if (amo_req_i.amo_op == AMO_AND) begin
-          amo_operand_b = ~amo_req_i.operand_b;
-        end else begin
-          amo_operand_b = amo_req_i.operand_b;
-        end
-        // align data and byte-enable to correct byte lanes
-        amo_bypass_req.wdata = amo_operand_b;
-        if (amo_req_i.size == 2'b11) begin
-          // 64b transfer
-          amo_bypass_req.be = 8'b11111111;
-        end else begin
-          // 32b transfer
-          if (amo_req_i.operand_a[2:0] == '0) begin
-            // 64b aligned -> activate lower 4 byte lanes
-            amo_bypass_req.be = 8'b00001111;
-          end else begin
-            // 64b unaligned -> activate upper 4 byte lanes
-            amo_bypass_req.be = 8'b11110000;
-            amo_bypass_req.wdata = amo_operand_b[31:0] << 32;
-          end
-        end
 
-        // when request is accepted, wait for response
+      AMO_REQ: begin
         if (amo_bypass_rsp.gnt) begin
-          if (amo_bypass_rsp.valid) begin
-            state_d = IDLE;
-            amo_resp_o.ack = 1'b1;
-            amo_resp_o.result = amo_bypass_rsp.rdata;
-          end else begin
-            state_d = AMO_WAIT_RESP;
-          end
+          state_d = amo_bypass_rsp.valid ? IDLE : AMO_WAIT_RESP;
         end
       end
+
       AMO_WAIT_RESP: begin
-        if (amo_bypass_rsp.valid) begin
-          state_d = IDLE;
-          amo_resp_o.ack = 1'b1;
-          // Request is assumed to be still valid (ack not granted yet)
-          if (amo_req_i.size == 2'b10) begin
-            if (amo_req_i.operand_a[2:0] == '0) begin
-              // 64b aligned -> activate lower 4 byte lanes
-              halfword = amo_bypass_rsp.rdata[31:0];
-            end else begin
-              // 64b unaligned -> activate upper 4 byte lanes
-              halfword = amo_bypass_rsp.rdata[63:32];
-            end
-            // Sign-extend 32b requests as per RISC-V spec
-            amo_resp_o.result = {{32{halfword[31]}}, halfword};
-          end else begin
-            // 64b request
-            amo_resp_o.result = amo_bypass_rsp.rdata;
-          end
-        end
+        if (amo_bypass_rsp.valid) state_d = IDLE;
       end
 
       default: ;
@@ -526,19 +460,25 @@ module miss_handler
   // --------------------
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (~rst_ni) begin
-      mshr_q      <= '0;
       state_q     <= INIT;
       cnt_q       <= '0;
       evict_way_q <= '0;
-      evict_cl_q  <= '0;
       serve_amo_q <= 1'b0;
     end else begin
-      mshr_q      <= mshr_d;
       state_q     <= state_d;
       cnt_q       <= cnt_d;
       evict_way_q <= evict_way_d;
-      evict_cl_q  <= evict_cl_d;
       serve_amo_q <= serve_amo_d;
+    end
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin
+    if (~rst_ni) begin
+      mshr_q     <= '0;
+      evict_cl_q <= '0;
+    end else begin
+      mshr_q     <= mshr_d;
+      evict_cl_q <= evict_cl_d;
     end
   end
 
@@ -553,30 +493,24 @@ module miss_handler
   // ----------------------
   // Pack bypass ports
   // ----------------------
-  always_comb begin
-    logic [$clog2(NR_BYPASS_PORTS)-1:0] id;
+  for (genvar gid = 0; gid < NR_PORTS; gid++) begin : gen_pack_bypass
+    assign bypass_ports_req[gid].req     = miss_req_valid[gid] & miss_req_bypass[gid];
+    assign bypass_ports_req[gid].reqtype = g6lc_core_pkg::SINGLE_REQ;
+    assign bypass_ports_req[gid].amo     = AMO_NONE;
+    assign bypass_ports_req[gid].id      = 4'b1000 | 4'(gid);
+    assign bypass_ports_req[gid].addr    = miss_req_addr[gid];
+    assign bypass_ports_req[gid].wdata   = miss_req_wdata[gid];
+    assign bypass_ports_req[gid].we      = miss_req_we[gid];
+    assign bypass_ports_req[gid].be      = miss_req_be[gid];
+    assign bypass_ports_req[gid].size    = miss_req_size[gid];
 
-    // Pack MHSR ports first
-    for (id = 0; id < NR_PORTS; id++) begin
-      bypass_ports_req[id].req     = miss_req_valid[id] & miss_req_bypass[id];
-      bypass_ports_req[id].reqtype = g6lc_core_pkg::SINGLE_REQ;
-      bypass_ports_req[id].amo     = AMO_NONE;
-      bypass_ports_req[id].id      = 4'b1000 | 4'(id);
-      bypass_ports_req[id].addr    = miss_req_addr[id];
-      bypass_ports_req[id].wdata   = miss_req_wdata[id];
-      bypass_ports_req[id].we      = miss_req_we[id];
-      bypass_ports_req[id].be      = miss_req_be[id];
-      bypass_ports_req[id].size    = miss_req_size[id];
-
-      bypass_gnt_o[id]             = bypass_ports_rsp[id].gnt;
-      bypass_valid_o[id]           = bypass_ports_rsp[id].valid;
-      bypass_data_o[id]            = bypass_ports_rsp[id].rdata;
-    end
-
-    // AMO port has lowest priority
-    bypass_ports_req[id] = amo_bypass_req;
-    amo_bypass_rsp       = bypass_ports_rsp[id];
+    assign bypass_gnt_o[gid]             = bypass_ports_rsp[gid].gnt;
+    assign bypass_valid_o[gid]           = bypass_ports_rsp[gid].valid;
+    assign bypass_data_o[gid]            = bypass_ports_rsp[gid].rdata;
   end
+  // AMO port has lowest priority
+  assign bypass_ports_req[NR_PORTS] = amo_bypass_req;
+  assign amo_bypass_rsp             = bypass_ports_rsp[NR_PORTS];
 
   // ----------------------
   // Arbitrate bypass ports
@@ -739,94 +673,108 @@ module axi_adapter_arbiter #(
   logic [NR_PORTS-1:0] sel_d, sel_q;
   outstanding_cnt_t outstanding_cnt_d, outstanding_cnt_q;
 
-  logic [NR_PORTS-1:0] req_flat;
+  logic [NR_PORTS-1:0] req_flat, idle_first_oh, sel_q_oh;
   logic any_unselected_port_valid;
 
   for (genvar i = 0; i < NR_PORTS; i++) begin : gen_req_flat
     assign req_flat[i] = req_i[i].req;
+    assign sel_q_oh[i] = (sel_q == i[$bits(sel_q)-1:0]);
+    if (i == 0) begin : gen_f0
+      assign idle_first_oh[0] = req_flat[0];
+    end else begin : gen_fn
+      assign idle_first_oh[i] = req_flat[i] & ~(|req_flat[i-1:0]);
+    end
   end
-  assign any_unselected_port_valid = |(req_flat & ~(1 << sel_q));
+  assign any_unselected_port_valid = |(req_flat & ~sel_q_oh);
 
+  logic [$bits(sel_d)-1:0] idle_sel_idx;
+  always_comb begin
+    idle_sel_idx = sel_q;
+    for (int unsigned i = 0; i < NR_PORTS; i++) begin
+      if (idle_first_oh[i]) idle_sel_idx = i[$bits(sel_d)-1:0];
+    end
+  end
+
+  req_t idle_pick_req, serv_pick_req;
+  for (genvar gb = 0; gb < $bits(req_t); gb++) begin : gen_pick_bits
+    logic [NR_PORTS-1:0] ib, sb;
+    for (genvar gp = 0; gp < NR_PORTS; gp++) begin : gen_p
+      wire req_t rp = req_i[gp];
+      assign ib[gp] = (|req_flat ? idle_first_oh[gp] : sel_q_oh[gp]) & rp[gb];
+      assign sb[gp] = sel_q_oh[gp] & rp[gb];
+    end
+    assign idle_pick_req[gb] = |ib;
+    assign serv_pick_req[gb] = |sb;
+  end
+
+  wire serv_reaccept = (state_q == SERVING) && !req_q.req && !any_unselected_port_valid &&
+                       (outstanding_cnt_q != outstanding_cnt_t'(MAX_OUTSTANDING_REQ - 1)) &&
+                       serv_pick_req.req;
+  wire use_idle_req = (state_q == IDLE);
+  for (genvar gc = 0; gc < ($bits(req_t) + 7) / 8; gc++) begin : gen_req_out
+    localparam int unsigned LO = gc * 8;
+    localparam int unsigned HI = ((LO + 7) < $bits(req_t)) ? (LO + 7) : ($bits(req_t) - 1);
+    logic si, sr;
+    assign si = use_idle_req;
+    assign sr = serv_reaccept;
+    assign req_o[HI:LO] = si ? idle_pick_req[HI:LO] :
+                          sr ? serv_pick_req[HI:LO] : req_q[HI:LO];
+  end
 
   always_comb begin
-    sel_d = sel_q;
-    outstanding_cnt_d = outstanding_cnt_q;
+    req_d = req_o;
+    if (req_o.req && rsp_i.gnt) req_d.req = 1'b0;
+  end
 
-    state_d = state_q;
-    req_d = req_q;
+  assign sel_d = (state_q == IDLE) ? idle_sel_idx : sel_q;
 
-    req_o = req_q;
-
-    rsp_o = '0;
-    rsp_o[sel_q].rdata = rsp_i.rdata;
-
-    case (state_q)
-
-      IDLE: begin
-        // wait for incoming requests
-        for (int unsigned i = 0; i < NR_PORTS; i++) begin
-          if (req_i[i].req == 1'b1) begin
-            sel_d   = i[$bits(sel_d)-1:0];
-            state_d = SERVING;
-            break;
-          end
-        end
-
-        req_d = req_i[sel_d];
-        req_o = req_i[sel_d];
-        rsp_o[sel_d].gnt = req_i[sel_d].req;
-
-        // Count outstanding transactions, i.e. requests which have been
-        // granted but response hasn't arrived yet
-        if (req_o.req && rsp_i.gnt) begin
-          req_d.req = 1'b0;
-          outstanding_cnt_d += 1;
-        end
-      end
-
-      SERVING: begin
-        // We can accept multiple outstanding transactions from same port.
-        // To ensure fairness, we allow this only if all other ports are idle
-        if ((!req_o.req) && !any_unselected_port_valid &&
-          (outstanding_cnt_q != (MAX_OUTSTANDING_REQ - 1))) begin
-          if (req_i[sel_q].req) begin
-            req_d = req_i[sel_q];
-            req_o = req_i[sel_q];
-            rsp_o[sel_q].gnt = 1'b1;
-            state_d = SERVING;
-          end
-        end
-
-        // Count outstanding transactions, i.e. requests which have been
-        // granted but response hasn't arrived yet
-        if (req_o.req && rsp_i.gnt) begin
-          req_d.req = 1'b0;
-          outstanding_cnt_d += 1;
-        end
-        if (rsp_i.valid) begin
-          outstanding_cnt_d -= 1;
-          rsp_o[sel_q].valid = 1'b1;
-
-          if ((outstanding_cnt_d == 0) && (!req_o.req || rsp_i.gnt)) state_d = IDLE;
-        end
-      end
-
-      default:  /* default */;
+  wire cnt_inc = req_o.req && rsp_i.gnt;
+  wire cnt_dec = (state_q == SERVING) && rsp_i.valid;
+  wire outstanding_cnt_t cnt_plus1  = outstanding_cnt_q + 1'b1;
+  wire outstanding_cnt_t cnt_minus1 = outstanding_cnt_q - 1'b1;
+  always_comb begin
+    unique case ({cnt_inc, cnt_dec})
+      2'b10:   outstanding_cnt_d = cnt_plus1;
+      2'b01:   outstanding_cnt_d = cnt_minus1;
+      default: outstanding_cnt_d = outstanding_cnt_q;
     endcase
+  end
+
+  wire cnt_zero_after_dec = cnt_inc ? (outstanding_cnt_q == '0)
+                                    : (outstanding_cnt_q == outstanding_cnt_t'(1));
+  always_comb begin
+    state_d = state_q;
+    if (state_q == IDLE) begin
+      if (|req_flat) state_d = SERVING;
+    end else begin
+      if (rsp_i.valid && cnt_zero_after_dec && (!req_o.req || rsp_i.gnt))
+        state_d = IDLE;
+    end
+  end
+
+  for (genvar gp = 0; gp < NR_PORTS; gp++) begin : gen_rsp_ports
+    assign rsp_o[gp].gnt = (state_q == IDLE)
+        ? ((|req_flat ? idle_first_oh[gp] : sel_q_oh[gp]) & req_i[gp].req)
+        : (serv_reaccept & sel_q_oh[gp]);
+    assign rsp_o[gp].valid = (state_q == SERVING) & rsp_i.valid & sel_q_oh[gp];
+    assign rsp_o[gp].rdata = sel_q_oh[gp] ? rsp_i.rdata : '0;
   end
 
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (~rst_ni) begin
       state_q           <= IDLE;
       sel_q             <= '0;
-      req_q             <= '0;
       outstanding_cnt_q <= '0;
     end else begin
       state_q           <= state_d;
       sel_q             <= sel_d;
-      req_q             <= req_d;
       outstanding_cnt_q <= outstanding_cnt_d;
     end
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin
+    if (~rst_ni) req_q <= '0;
+    else         req_q <= req_d;
   end
   // ------------
   // Assertions

@@ -99,232 +99,201 @@ module cache_ctrl
   assign busy_o = (state_q != IDLE);
   assign tag_o  = mem_req_d.tag;
 
+  localparam int unsigned EFF_XLEN   = (G6LCCfg.XLEN > 0) ? G6LCCfg.XLEN : 64;
+  localparam int unsigned XLEN_BYTES = EFF_XLEN / 8;
+  localparam int unsigned CL_WORDS   = (G6LCCfg.DCACHE_LINE_WIDTH >= EFF_XLEN) ? (G6LCCfg.DCACHE_LINE_WIDTH / EFF_XLEN) : 1;
+  localparam int unsigned AXI_WORDS  = (G6LCCfg.AxiDataWidth >= EFF_XLEN) ? (G6LCCfg.AxiDataWidth / EFF_XLEN) : 1;
+  localparam int unsigned CL_WIDX_W  = (CL_WORDS > 1) ? $clog2(CL_WORDS) : 1;
+  localparam int unsigned AXI_WIDX_W = (AXI_WORDS > 1) ? $clog2(AXI_WORDS) : 1;
+  localparam int unsigned CL_OFF_HI  = (CL_WORDS > 1) ? (G6LCCfg.DCACHE_OFFSET_WIDTH - 1) : $clog2(XLEN_BYTES);
+  localparam int unsigned AXI_OFF_HI = (AXI_WORDS > 1) ? ($clog2(G6LCCfg.AxiDataWidth / 8) - 1) : $clog2(XLEN_BYTES);
+
+  wire [CL_WIDX_W-1:0] cl_widx =
+      (CL_WORDS > 1) ? mem_req_q.index[CL_OFF_HI:$clog2(XLEN_BYTES)] : '0;
+  wire [AXI_WIDX_W-1:0] axi_widx =
+      (AXI_WORDS > 1) ? mem_req_q.index[AXI_OFF_HI:$clog2(XLEN_BYTES)] : '0;
+
   logic [G6LCCfg.DCACHE_LINE_WIDTH-1:0] cl_i;
+  for (genvar gb = 0; gb < G6LCCfg.DCACHE_LINE_WIDTH; gb++) begin : gen_way_or
+    logic [G6LCCfg.DCACHE_SET_ASSOC-1:0] way_bits;
+    for (genvar gw = 0; gw < G6LCCfg.DCACHE_SET_ASSOC; gw++) begin : gen_w
+      assign way_bits[gw] = hit_way_i[gw] & data_i[gw].data[gb];
+    end
+    assign cl_i[gb] = |way_bits;
+  end
 
-  always_comb begin : way_select
-    cl_i = '0;
-    for (int unsigned i = 0; i < G6LCCfg.DCACHE_SET_ASSOC; i++)
-    if (hit_way_i[i]) cl_i = data_i[i].data;
+  wire [G6LCCfg.XLEN-1:0] cl_word_sel = cl_i[cl_widx * G6LCCfg.XLEN +: G6LCCfg.XLEN];
+  wire [G6LCCfg.XLEN-1:0] crit_word_sel = critical_word_i[axi_widx * G6LCCfg.XLEN +: G6LCCfg.XLEN];
+  wire [G6LCCfg.XLEN-1:0] byp_word_sel  = bypass_data_i[axi_widx * G6LCCfg.XLEN +: G6LCCfg.XLEN];
 
-    // cl_i = data_i[one_hot_to_bin(hit_way_i)].data;
+  wire in_wait_tag = (state_q == WAIT_TAG) || (state_q == WAIT_TAG_SAVED);
+  wire wait_tag_ready = !req_port_i.kill_req &&
+                        (req_port_i.tag_valid || (state_q == WAIT_TAG_SAVED) || mem_req_q.we);
+  wire any_hit_way = |hit_way_i;
+  wire is_cacheable_tag = config_pkg::is_inside_cacheable_regions(
+      G6LCCfg, {{{64 - G6LCCfg.PLEN}{1'b0}}, tag_o, {G6LCCfg.DCACHE_INDEX_WIDTH{1'b0}}});
+  wire mshr_conflict = (mshr_index_matches_i && mem_req_q.we) || mshr_addr_matches_i;
+
+  logic take_new_req, save_new_tag, set_bypass_on_nc, clr_bypass_on_take, set_bypass_idle;
+  logic req_all_ways, req_hit_ways;
+  logic rdata_sel_hit, rdata_sel_crit, rdata_sel_byp;
+
+  assign take_new_req =
+      ((state_q == IDLE) && req_port_i.data_req && !flush_i) ||
+      (in_wait_tag && wait_tag_ready && any_hit_way && req_port_i.data_req && !mem_req_q.we && !flush_i) ||
+      ((state_q == WAIT_CRITICAL_WORD) && critical_word_valid_i && req_port_i.data_req && !flush_i);
+
+  assign save_new_tag =
+      ((state_q == WAIT_TAG) && wait_tag_ready) ||
+      (((state_q == WAIT_GNT) || (state_q == WAIT_GNT_SAVED)) && req_port_i.tag_valid) ||
+      ((state_q == WAIT_TAG_BYPASSED) && !req_port_i.kill_req && (req_port_i.tag_valid || mem_req_q.we));
+
+  assign set_bypass_idle    = (state_q == IDLE) && req_port_i.data_req && !flush_i && bypass_i;
+  assign clr_bypass_on_take =
+      ((state_q == IDLE) && req_port_i.data_req && !flush_i && !bypass_i && gnt_i) ||
+      (in_wait_tag && wait_tag_ready && any_hit_way && req_port_i.data_req && !mem_req_q.we && !flush_i) ||
+      ((state_q == WAIT_CRITICAL_WORD) && critical_word_valid_i && req_port_i.data_req && !flush_i && gnt_i);
+  assign set_bypass_on_nc   = in_wait_tag && wait_tag_ready && !is_cacheable_tag;
+
+  assign mem_req_d.tag    = save_new_tag ? req_port_i.address_tag : mem_req_q.tag;
+  assign mem_req_d.index  = take_new_req ? req_port_i.address_index : mem_req_q.index;
+  assign mem_req_d.id     = take_new_req ? req_port_i.data_id       : mem_req_q.id;
+  assign mem_req_d.be     = take_new_req ? req_port_i.data_be       : mem_req_q.be;
+  assign mem_req_d.size   = take_new_req ? req_port_i.data_size     : mem_req_q.size;
+  assign mem_req_d.we     = take_new_req ? req_port_i.data_we       : mem_req_q.we;
+  assign mem_req_d.wdata  = take_new_req ? req_port_i.data_wdata    : mem_req_q.wdata;
+  assign mem_req_d.killed = (take_new_req ? req_port_i.kill_req : mem_req_q.killed) | req_port_i.kill_req;
+  assign mem_req_d.bypass = set_bypass_on_nc   ? 1'b1 :
+                            set_bypass_idle    ? 1'b1 :
+                            clr_bypass_on_take ? 1'b0 : mem_req_q.bypass;
+
+  assign hit_way_d = (in_wait_tag && wait_tag_ready && any_hit_way && mem_req_q.we)
+                     ? hit_way_i : hit_way_q;
+
+  assign rdata_sel_hit  = in_wait_tag && wait_tag_ready && any_hit_way;
+  assign rdata_sel_crit = (state_q == WAIT_CRITICAL_WORD) && critical_word_valid_i;
+  assign rdata_sel_byp  = (state_q == WAIT_REFILL_VALID) && bypass_valid_i;
+
+  for (genvar gkb = 0; gkb < XLEN_BYTES; gkb++) begin : gen_rdata_out
+    logic sh, sc, sb;
+    assign sh = rdata_sel_hit;
+    assign sc = rdata_sel_crit;
+    assign sb = rdata_sel_byp;
+    assign req_port_o.data_rdata[8*gkb +: 8] =
+        ({8{sh}} & cl_word_sel[8*gkb +: 8]) |
+        ({8{sc}} & crit_word_sel[8*gkb +: 8]) |
+        ({8{sb}} & byp_word_sel[8*gkb +: 8]);
+  end
+  assign req_port_o.data_rid   = mem_req_q.id;
+  assign req_port_o.data_ruser = '0;
+
+  wire store_req_go = (state_q == STORE_REQ) && !mshr_index_matches_i;
+  assign we_o       = store_req_go;
+  assign be_o.vldrty = store_req_go ? hit_way_q : '0;
+  for (genvar gw = 0; gw < CL_WORDS; gw++) begin : gen_store_cl
+    wire w_hit = store_req_go && (cl_widx == CL_WIDX_W'(gw));
+    assign be_o.data[gw * XLEN_BYTES +: XLEN_BYTES]     = w_hit ? mem_req_q.be    : '0;
+    assign data_o.data[gw * G6LCCfg.XLEN +: G6LCCfg.XLEN] = w_hit ? mem_req_q.wdata : '0;
+  end
+  assign data_o.tag   = store_req_go ? mem_req_d.tag : '0;
+  assign data_o.dirty = store_req_go;
+  assign data_o.valid = store_req_go;
+
+  wire refill_gnt_st = (state_q == WAIT_REFILL_GNT);
+  assign miss_req_o.valid  = refill_gnt_st;
+  assign miss_req_o.bypass = refill_gnt_st ? mem_req_q.bypass : 1'b0;
+  assign miss_req_o.addr   = refill_gnt_st ? {mem_req_q.tag, mem_req_q.index} : '0;
+  assign miss_req_o.size   = refill_gnt_st ? mem_req_q.size : '0;
+  assign miss_req_o.we     = refill_gnt_st ? mem_req_q.we   : 1'b0;
+  for (genvar gw = 0; gw < AXI_WORDS; gw++) begin : gen_miss_w
+    wire mw_hit = refill_gnt_st && (axi_widx == AXI_WIDX_W'(gw));
+    assign miss_req_o.be[gw * XLEN_BYTES +: XLEN_BYTES]      = mw_hit ? mem_req_q.be    : '0;
+    assign miss_req_o.wdata[gw * G6LCCfg.XLEN +: G6LCCfg.XLEN] = mw_hit ? mem_req_q.wdata : '0;
+  end
+
+  wire mshr_addr_saved = (state_q inside {STORE_REQ, WAIT_MSHR, WAIT_REFILL_GNT});
+  wire mshr_addr_live  = in_wait_tag && wait_tag_ready;
+  assign mshr_addr_o = mshr_addr_live  ? {tag_o, mem_req_q.index} :
+                       mshr_addr_saved ? {mem_req_q.tag, mem_req_q.index} : '0;
+
+  wire addr_use_saved = (in_wait_tag && !wait_tag_ready) ||
+                        (state_q inside {WAIT_GNT, WAIT_GNT_SAVED}) ||
+                        store_req_go ||
+                        ((state_q == WAIT_MSHR) && !mshr_index_matches_i);
+  assign addr_o = addr_use_saved ? mem_req_q.index : req_port_i.address_index;
+
+  assign req_all_ways =
+      ((state_q == IDLE) && req_port_i.data_req && !flush_i) ||
+      (in_wait_tag && (wait_tag_ready ? (req_port_i.data_req && !flush_i) : 1'b1)) ||
+      (state_q inside {WAIT_GNT, WAIT_GNT_SAVED}) ||
+      ((state_q == WAIT_MSHR) && !mshr_index_matches_i) ||
+      ((state_q == WAIT_CRITICAL_WORD) && req_port_i.data_req);
+  assign req_hit_ways = store_req_go;
+
+  for (genvar gw = 0; gw < G6LCCfg.DCACHE_SET_ASSOC; gw++) begin : gen_req_way
+    assign req_o[gw] = req_all_ways | (req_hit_ways & hit_way_q[gw]);
   end
 
   // --------------
-  // Cache FSM
+  // Cache FSM (narrow control only)
   // --------------
   always_comb begin : cache_ctrl_fsm
-    automatic logic [$clog2(G6LCCfg.DCACHE_LINE_WIDTH)-1:0] cl_offset;
-    automatic logic [$clog2(G6LCCfg.AxiDataWidth)-1:0] axi_offset;
-    // incoming cache-line -> this is needed as synthesis is not supporting +: indexing in a multi-dimensional array
-    // cache-line offset -> multiple of XLEN
-    cl_offset = mem_req_q.index[G6LCCfg.DCACHE_OFFSET_WIDTH-1:$clog2(G6LCCfg.XLEN/8)] <<
-        $clog2(G6LCCfg.XLEN);  // shift by log2(XLEN) to the left
-    // XLEN offset within AXI request
-    axi_offset = (mem_req_q.index >> $clog2(G6LCCfg.XLEN / 8)) << $clog2(G6LCCfg.XLEN);
-    // default assignments
     state_d = state_q;
-    mem_req_d = mem_req_q;
-    hit_way_d = hit_way_q;
-    // output assignments
     req_port_o.data_gnt = 1'b0;
     req_port_o.data_rvalid = 1'b0;
-    req_port_o.data_rdata = '0;
-    req_port_o.data_rid = mem_req_q.id;
-    req_port_o.data_ruser = '0;
-    miss_req_o = '0;
-    mshr_addr_o = '0;
-    // Memory array communication
-    req_o = '0;
-    addr_o = req_port_i.address_index;
-    data_o = '0;
-    be_o = '0;
-    we_o = '0;
-
-    mem_req_d.killed |= req_port_i.kill_req;
 
     case (state_q)
-
       IDLE: begin
-        // a new request arrived
         if (req_port_i.data_req && !flush_i) begin
-          // request the cache line - we can do this speculatively
-          req_o = '1;
-
-          // save index, be and we
-          mem_req_d.index = req_port_i.address_index;
-          mem_req_d.id    = req_port_i.data_id;
-          mem_req_d.be    = req_port_i.data_be;
-          mem_req_d.size  = req_port_i.data_size;
-          mem_req_d.we    = req_port_i.data_we;
-          mem_req_d.wdata = req_port_i.data_wdata;
-          mem_req_d.killed = req_port_i.kill_req;
-
-          // Bypass mode, check for uncacheable address here as well
           if (bypass_i) begin
             state_d = WAIT_TAG_BYPASSED;
-            // grant this access only if it was a load
-            req_port_o.data_gnt = (req_port_i.data_we) ? 1'b0 : 1'b1;
-            mem_req_d.bypass = 1'b1;
-            // ------------------
-            // Cache is enabled
-            // ------------------
-          end else begin
-            // Wait that we have access on the memory array
-            if (gnt_i) begin
-              state_d = WAIT_TAG;
-              mem_req_d.bypass = 1'b0;
-              // only for a read
-              if (!req_port_i.data_we) req_port_o.data_gnt = 1'b1;
-            end
+            req_port_o.data_gnt = ~req_port_i.data_we;
+          end else if (gnt_i) begin
+            state_d = WAIT_TAG;
+            if (!req_port_i.data_we) req_port_o.data_gnt = 1'b1;
           end
         end
       end
 
-      // cache enabled and waiting for tag
       WAIT_TAG, WAIT_TAG_SAVED: begin
-        // check that the client really wants to do the request and that we have a valid tag
-        if (!req_port_i.kill_req && (req_port_i.tag_valid || state_q == WAIT_TAG_SAVED || mem_req_q.we)) begin
-          // save tag if we didn't already save it
-          if (state_q != WAIT_TAG_SAVED) begin
-            mem_req_d.tag = req_port_i.address_tag;
-          end
-          // we speculatively request another transfer
-          if (req_port_i.data_req && !flush_i) begin
-            req_o = '1;
-          end
-          // ------------
-          // HIT CASE
-          // ------------
-          if (|hit_way_i) begin
-            // we can request another cache-line if this was a load
-            if (req_port_i.data_req && !mem_req_q.we && !flush_i) begin
-              state_d             = WAIT_TAG;  // switch back to WAIT_TAG
-              mem_req_d.index     = req_port_i.address_index;
-              mem_req_d.id        = req_port_i.data_id;
-              mem_req_d.be        = req_port_i.data_be;
-              mem_req_d.size      = req_port_i.data_size;
-              mem_req_d.we        = req_port_i.data_we;
-              mem_req_d.wdata     = req_port_i.data_wdata;
-              mem_req_d.killed    = req_port_i.kill_req;
-              mem_req_d.bypass    = 1'b0;
-
-              req_port_o.data_gnt = gnt_i;
-
-              if (!gnt_i) begin
+        if (wait_tag_ready) begin
+          if (any_hit_way) begin
+            if (!mem_req_q.we) begin
+              req_port_o.data_rvalid = ~mem_req_q.killed;
+              if (req_port_i.data_req && !flush_i) begin
+                req_port_o.data_gnt = gnt_i;
+                state_d = gnt_i ? WAIT_TAG : IDLE;
+              end else begin
                 state_d = IDLE;
               end
             end else begin
-              state_d = IDLE;
+              state_d = STORE_REQ;
             end
-
-            // this is timing critical
-            req_port_o.data_rdata = cl_i[cl_offset+:G6LCCfg.XLEN];
-
-            // report data for a read
-            if (!mem_req_q.we) begin
-              req_port_o.data_rvalid = ~mem_req_q.killed;
-              // else this was a store so we need an extra step to handle it
-            end else begin
-              state_d   = STORE_REQ;
-              hit_way_d = hit_way_i;
-            end
-            // ------------
-            // MISS CASE
-            // ------------
           end else begin
-            // make a miss request
             state_d = WAIT_REFILL_GNT;
           end
-          // ----------------------------------------------
-          // Check MSHR - Miss Status Handling Register
-          // ----------------------------------------------
-          mshr_addr_o = {tag_o, mem_req_q.index};
-          // 1. We've got a match on MSHR and while are going down the
-          //    store path. This means that the miss controller is
-          //    currently evicting our cache-line. As the store is
-          //    non-atomic we need to constantly check whether we are
-          //    matching the address the miss handler is serving.
-          //    Furthermore we need to check for the whole index
-          //    because a completely different memory line could alias
-          //    with the cache-line we are evicting.
-          // 2. The second case is where we are currently loading and
-          //    the address matches the exact CL the miss controller
-          //    is currently serving. That means we need to wait for
-          //    the miss controller to finish its request before we
-          //    can continue to serve this CL. Otherwise we will fetch
-          //    the cache-line again and potentially loosing any
-          //    content we've written so far. This as a consequence
-          //    means we can't have hit on the CL which mean the
-          //    req_port_o.data_rvalid will be de-asserted.
-          if ((mshr_index_matches_i && mem_req_q.we) || mshr_addr_matches_i) begin
+          if (mshr_conflict) begin
             state_d = WAIT_MSHR;
           end
-
-          // -------------------------
-          // Check for cache-ability
-          // -------------------------
-          if (!config_pkg::is_inside_cacheable_regions(
-                  G6LCCfg, {{{64 - G6LCCfg.PLEN} {1'b0}}, tag_o, {G6LCCfg.DCACHE_INDEX_WIDTH{1'b0}}}
-              )) begin
-            mem_req_d.bypass = 1'b1;
+          if (!is_cacheable_tag) begin
             state_d = WAIT_REFILL_GNT;
           end
-
-          // we are still waiting for a valid tag
-        end else begin
-          // request cache line for saved index
-          addr_o = mem_req_q.index;
-          req_o  = '1;
-
-          // check that we still have a memory grant
-          if (!gnt_i) begin
-            state_d = WAIT_GNT;
-          end
+        end else if (!gnt_i) begin
+          state_d = WAIT_GNT;
         end
       end
 
-      // ~> we already granted the request but lost the memory grant while waiting for the tag
       WAIT_GNT, WAIT_GNT_SAVED: begin
-        // request cache line for saved index
-        addr_o = mem_req_q.index;
-        req_o  = '1;
-
-        // if we get a valid tag while waiting for the memory grant, save it
         if (req_port_i.tag_valid) begin
-          mem_req_d.tag = req_port_i.address_tag;
           state_d = WAIT_GNT_SAVED;
         end
-
-        // we have a memory grant again ~> go back to WAIT_TAG
         if (gnt_i) begin
           state_d = (state_d == WAIT_GNT) ? WAIT_TAG : WAIT_TAG_SAVED;
         end
       end
 
-      // ~> we are here as we need a second round of memory access for a store
       STORE_REQ: begin
-        // check if the MSHR still doesn't match
-        mshr_addr_o = {mem_req_q.tag, mem_req_q.index};
-
-        // We need to re-check for MSHR aliasing here as the store requires at least
-        // two memory look-ups on a single-ported SRAM and therefore is non-atomic
         if (!mshr_index_matches_i) begin
-          // store data, write dirty bit
-          req_o                                   = hit_way_q;
-          addr_o                                  = mem_req_q.index;
-          we_o                                    = 1'b1;
-
-          be_o.vldrty                             = hit_way_q;
-
-          // set the correct byte enable
-          be_o.data[cl_offset>>3+:G6LCCfg.XLEN/8] = mem_req_q.be;
-          data_o.data[cl_offset+:G6LCCfg.XLEN]    = mem_req_q.wdata;
-          data_o.tag                              = mem_req_d.tag;
-          // ~> change the state
-          data_o.dirty                            = 1'b1;
-          data_o.valid                            = 1'b1;
-
-          // got a grant ~> this is finished now
           if (gnt_i) begin
             req_port_o.data_gnt = 1'b1;
             state_d = IDLE;
@@ -332,123 +301,59 @@ module cache_ctrl
         end else begin
           state_d = WAIT_MSHR;
         end
-      end  // case: STORE_REQ
-
-      // we've got a match on MSHR ~> miss unit is currently serving a request
-      WAIT_MSHR: begin
-        mshr_addr_o = {mem_req_q.tag, mem_req_q.index};
-        // we can start a new request
-        if (!mshr_index_matches_i) begin
-          req_o  = '1;
-
-          addr_o = mem_req_q.index;
-
-          if (gnt_i) state_d = WAIT_TAG_SAVED;
-        end
       end
 
-      // its for sure a miss
+      WAIT_MSHR: begin
+        if (!mshr_index_matches_i && gnt_i) state_d = WAIT_TAG_SAVED;
+      end
+
       WAIT_TAG_BYPASSED: begin
-        // check that the client really wants to do the request and that we have a valid tag
         if (!req_port_i.kill_req && (req_port_i.tag_valid || mem_req_q.we)) begin
-          // save tag
-          mem_req_d.tag = req_port_i.address_tag;
           state_d = WAIT_REFILL_GNT;
         end
       end
 
-      // ~> wait for grant from miss unit
       WAIT_REFILL_GNT: begin
-
-        mshr_addr_o = {mem_req_q.tag, mem_req_q.index};
-
-        miss_req_o.valid = 1'b1;
-        miss_req_o.bypass = mem_req_q.bypass;
-        miss_req_o.addr = {mem_req_q.tag, mem_req_q.index};
-        miss_req_o.be[axi_offset>>3+:G6LCCfg.XLEN/8] = mem_req_q.be;
-        miss_req_o.size = mem_req_q.size;
-        miss_req_o.we = mem_req_q.we;
-        miss_req_o.wdata[axi_offset+:G6LCCfg.XLEN] = mem_req_q.wdata;
-
-        // got a grant so go to valid
         if (bypass_gnt_i) begin
-          state_d = WAIT_REFILL_VALID;
-          // if this was a write we still need to give a grant to the store unit.
-          // We can also avoid waiting for the response valid, this signal is
-          // currently not used by the store unit
           if (mem_req_q.we) begin
             req_port_o.data_gnt = 1'b1;
             state_d = IDLE;
+          end else begin
+            state_d = WAIT_REFILL_VALID;
           end
         end
-
         if (miss_gnt_i && !mem_req_q.we) state_d = WAIT_CRITICAL_WORD;
         else if (miss_gnt_i) begin
           state_d = IDLE;
           req_port_o.data_gnt = 1'b1;
         end
-
-        // it can be the case that the miss unit is currently serving a
-        // request which matches ours
-        // so we need to check the MSHR for matching continuously
-        // if the MSHR matches we need to go to a different state -> we should never get a matching MSHR and a high miss_gnt_i
         if (mshr_addr_matches_i && !active_serving_i) begin
           state_d = WAIT_MSHR;
         end
       end
 
-      // ~> wait for critical word to arrive
       WAIT_CRITICAL_WORD: begin
-        // speculatively request another word
-        if (req_port_i.data_req) begin
-          // request the cache line
-          req_o = '1;
-        end
-
         if (critical_word_valid_i) begin
           req_port_o.data_rvalid = ~mem_req_q.killed;
-          req_port_o.data_rdata  = critical_word_i[axi_offset+:G6LCCfg.XLEN];
-          // we can make another request
-          if (req_port_i.data_req && !flush_i) begin
-            // save index, be and we
-            mem_req_d.index = req_port_i.address_index;
-            mem_req_d.id    = req_port_i.data_id;
-            mem_req_d.be    = req_port_i.data_be;
-            mem_req_d.size  = req_port_i.data_size;
-            mem_req_d.we    = req_port_i.data_we;
-            mem_req_d.wdata = req_port_i.data_wdata;
-            mem_req_d.killed = req_port_i.kill_req;
-
-            state_d = IDLE;
-
-            // Wait until we have access on the memory array
-            if (gnt_i) begin
-              state_d = WAIT_TAG;
-              mem_req_d.bypass = 1'b0;
-              req_port_o.data_gnt = 1'b1;
-            end
+          if (req_port_i.data_req && !flush_i && gnt_i) begin
+            state_d = WAIT_TAG;
+            req_port_o.data_gnt = 1'b1;
           end else begin
             state_d = IDLE;
           end
         end
       end
-      // ~> wait until the bypass request is valid
+
       WAIT_REFILL_VALID: begin
-        // got a valid answer
         if (bypass_valid_i) begin
-          req_port_o.data_rdata = bypass_data_i[axi_offset+:G6LCCfg.XLEN];
           req_port_o.data_rvalid = ~mem_req_q.killed;
           state_d = IDLE;
         end
       end
 
       default: ;
-
     endcase
 
-    // A killed request still pulses data_rvalid: the requester's handshake is
-    // outstanding either way, and dropping it would strand the arbiter. The
-    // load unit discards the payload for slots it has marked flushed/killed.
     if (req_port_i.kill_req) begin
       req_port_o.data_rvalid = 1'b1;
       if (!(state_q inside {WAIT_REFILL_GNT, WAIT_REFILL_VALID, WAIT_CRITICAL_WORD})) begin
@@ -463,12 +368,18 @@ module cache_ctrl
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (~rst_ni) begin
       state_q   <= IDLE;
-      mem_req_q <= '0;
       hit_way_q <= '0;
     end else begin
       state_q   <= state_d;
-      mem_req_q <= mem_req_d;
       hit_way_q <= hit_way_d;
+    end
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin
+    if (~rst_ni) begin
+      mem_req_q <= '0;
+    end else begin
+      mem_req_q <= mem_req_d;
     end
   end
 

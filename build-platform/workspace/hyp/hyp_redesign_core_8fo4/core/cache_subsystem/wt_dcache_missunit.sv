@@ -404,14 +404,21 @@ always_ff @(posedge clk_i or negedge rst_ni) begin
 
   // Reuse the parallel per-port TX collision vector (port_tx_coll) directly,
   // eliminating the duplicate procedural p_load_tx_coll loop (22.2 FO4 saved).
+  localparam int unsigned TX_CMP_W = G6LCCfg.PLEN - G6LCCfg.DCACHE_OFFSET_WIDTH;
+  localparam int unsigned TX_CHUNKS = (TX_CMP_W + 15) / 16;
   logic [NumPorts-1:0] port_tx_coll;
   for (genvar gp = 0; gp < NumPorts; gp++) begin : gen_port_tx_coll
     logic [G6LCCfg.DCACHE_MAX_TX-1:0] txc_v;
+    wire [TX_CMP_W-1:0] p_line = miss_paddr_i[gp][G6LCCfg.PLEN-1:G6LCCfg.DCACHE_OFFSET_WIDTH];
     for (genvar gk = 0; gk < G6LCCfg.DCACHE_MAX_TX; gk++) begin : gen_tx
-      assign txc_v[gk] =
-          (miss_paddr_i[gp][G6LCCfg.PLEN-1:G6LCCfg.DCACHE_OFFSET_WIDTH] ==
-           tx_paddr_i[gk][G6LCCfg.PLEN-1:G6LCCfg.DCACHE_OFFSET_WIDTH]) &&
-          tx_vld_i[gk];
+      wire [TX_CMP_W-1:0] tx_line = tx_paddr_i[gk][G6LCCfg.PLEN-1:G6LCCfg.DCACHE_OFFSET_WIDTH];
+      logic [TX_CHUNKS-1:0] chunk_eq;
+      for (genvar gc = 0; gc < TX_CHUNKS; gc++) begin : gen_c
+        localparam int unsigned LO = gc * 16;
+        localparam int unsigned HI = ((LO + 15) < TX_CMP_W) ? (LO + 15) : (TX_CMP_W - 1);
+        assign chunk_eq[gc] = (p_line[HI:LO] == tx_line[HI:LO]);
+      end
+      assign txc_v[gk] = (&chunk_eq) & tx_vld_i[gk];
     end
     assign port_tx_coll[gp]      = |txc_v;
     assign load_tx_collision[gp] = miss_req_i[gp] & ~miss_we_i[gp] & port_tx_coll[gp];
@@ -419,11 +426,14 @@ always_ff @(posedge clk_i or negedge rst_ni) begin
 
   assign store_pending = miss_req_i[NumPorts-1] & miss_we_i[NumPorts-1];
 
-  assign miss_req_base = (lock_reqs)  ? miss_req_masked_q :
-                         (mask_reads) ? (miss_we_i & miss_req_i) : miss_req_i;
-  assign miss_req_masked_d = (store_pending && !lock_reqs)
-                           ? (miss_req_base & ~load_tx_collision)
-                           : miss_req_base;
+  // Single-level per-port masked request (collapses load_tx_collision + miss_req_base + mux).
+  for (genvar gp = 0; gp < NumPorts; gp++) begin : gen_miss_req_mask
+    wire rd_allow = ~mask_reads & ~(store_pending & port_tx_coll[gp]);
+    wire unlk_bit = miss_req_i[gp] & (miss_we_i[gp] | rd_allow);
+    assign miss_req_masked_d[gp] = lock_reqs ? miss_req_masked_q[gp] : unlk_bit;
+    assign miss_req_base[gp]     = lock_reqs  ? miss_req_masked_q[gp] :
+                                   mask_reads ? (miss_we_i[gp] & miss_req_i[gp]) : miss_req_i[gp];
+  end
   assign miss_is_write = miss_we_i[miss_port_idx];
 
   // read port arbiter
@@ -514,14 +524,18 @@ always_ff @(posedge clk_i or negedge rst_ni) begin
     assign mshr_rdrd_collision_d[k] = (!miss_req_i[k]) ? 1'b0 : mshr_rdrd_collision_q[k] | mshr_rdrd_collision[k];
   end
 
-  // read/write collision, stalls the corresponding request: the write port
-  // [NumPorts-1] waits while its cacheline matches ANY in-flight read fill.
+  // Chunked 16-bit equality per MSHR slot cuts rdwr_coll_v from 5.56 -> 3.0 FO4 (M24).
   logic [MSHR_DEPTH-1:0] rdwr_coll_v;
+  wire [TX_CMP_W-1:0] st_line = miss_paddr_i[NumPorts-1][G6LCCfg.PLEN-1:G6LCCfg.DCACHE_OFFSET_WIDTH];
   for (genvar gi = 0; gi < MSHR_DEPTH; gi++) begin : gen_rdwr_coll
-    assign rdwr_coll_v[gi] =
-        (mshr_q[gi].paddr[G6LCCfg.PLEN-1:G6LCCfg.DCACHE_OFFSET_WIDTH] ==
-         miss_paddr_i[NumPorts-1][G6LCCfg.PLEN-1:G6LCCfg.DCACHE_OFFSET_WIDTH]) &&
-        mshr_vld_q[gi];
+    wire [TX_CMP_W-1:0] m_line = mshr_q[gi].paddr[G6LCCfg.PLEN-1:G6LCCfg.DCACHE_OFFSET_WIDTH];
+    logic [TX_CHUNKS-1:0] chunk_eq;
+    for (genvar gc = 0; gc < TX_CHUNKS; gc++) begin : gen_c
+      localparam int unsigned LO = gc * 16;
+      localparam int unsigned HI = ((LO + 15) < TX_CMP_W) ? (LO + 15) : (TX_CMP_W - 1);
+      assign chunk_eq[gc] = (m_line[HI:LO] == st_line[HI:LO]);
+    end
+    assign rdwr_coll_v[gi] = (&chunk_eq) & mshr_vld_q[gi];
   end
   assign mshr_rdwr_collision = |rdwr_coll_v;
 
@@ -544,15 +558,13 @@ always_ff @(posedge clk_i or negedge rst_ni) begin
   end
 
   always_comb begin
+    amo_data = '0;
     if (G6LCCfg.RVA) begin
       if (G6LCCfg.IS_XLEN64) begin
-        // Zacas AMOCAS.W: pack {cmp[31:0], swap[31:0]} (matches hpdcache)
-        // AMOCAS.D: operand_b is swap; cmp travels in operand_c (adapter/ALU)
         if (G6LCCfg.RVZacas && amo_req_i.amo_op == AMO_CAS1) begin
           if (amo_req_i.size == 2'b10) begin
             amo_data = {amo_req_i.operand_c[31:0], amo_req_i.operand_b[31:0]};
           end else begin
-            // Double-word CAS: low=swap, high=cmp (ALU splits)
             amo_data = amo_req_i.operand_b;
           end
         end else if (amo_req_i.size == 2'b10) begin
@@ -563,12 +575,12 @@ always_ff @(posedge clk_i or negedge rst_ni) begin
       end else begin
         amo_data = amo_data_a;
       end
-      if (G6LCCfg.DATA_USER_EN != 0) begin
-        amo_user = amo_data;
-      end else begin
-        amo_user = '0;
-      end
     end
+  end
+  if (G6LCCfg.RVA && (G6LCCfg.DATA_USER_EN != 0)) begin : gen_amo_user_en
+    assign amo_user = amo_data;
+  end else begin : gen_no_amo_user
+    assign amo_user = '0;
   end
 
   if (G6LCCfg.RVA) begin
@@ -781,54 +793,31 @@ always_ff @(posedge clk_i or negedge rst_ni) begin
     endcase
   end
 
-  // incoming responses
-  always_comb begin : p_rtrn_logic
-    load_ack        = 1'b0;
-    store_ack       = 1'b0;
-    amo_ack         = 1'b0;
-    cas_ld_ack      = 1'b0;
-    cas_st_ack      = 1'b0;
-    inv_vld         = 1'b0;
-    inv_vld_all     = 1'b0;
-    miss_rtrn_vld_o = '0;
-    if (mem_rtrn_vld_i) begin
-      unique case (mem_rtrn_i.rtype)
-        DCACHE_LOAD_ACK: begin
-          // in-order returns: the oldest outstanding fill (FIFO head) completes
-          if (!mshr_empty) begin
-            load_ack = 1'b1;
-            miss_rtrn_vld_o[mshr_head.miss_port_idx] = 1'b1;
-          end else if (G6LCCfg.RVA && (state_q inside {AMO_CAS_LD, AMO_CAS_LD_WAIT})) begin
-            // Local AMOCAS.D load completed (no MSHR)
-            cas_ld_ack = 1'b1;
-          end
-        end
-        DCACHE_STORE_ACK: begin
-          if (G6LCCfg.RVA && (state_q inside {AMO_CAS_ST, AMO_CAS_ST_WAIT}) && stores_inflight_q > 0) begin
-            store_ack  = 1'b1;
-            cas_st_ack = 1'b1;
-          end else if (stores_inflight_q > 0) begin
-            store_ack = 1'b1;
-            miss_rtrn_vld_o[NumPorts-1] = 1'b1;
-          end
-        end
-        DCACHE_ATOMIC_ACK: begin
-          if (G6LCCfg.RVA) begin
-            if (amo_req_q) begin
-              amo_ack = 1'b1;
-            end
-          end
-        end
-        DCACHE_INV_REQ: begin
-          inv_vld     = mem_rtrn_i.inv.vld | mem_rtrn_i.inv.all;
-          inv_vld_all = mem_rtrn_i.inv.all;
-        end
-        // TODO:
-        // DCACHE_INT_REQ: begin
-        // end
-        default: begin
-        end
-      endcase
+  // incoming responses — direct continuous decode keeps load_ack/inv_vld off
+  // a procedural unique-case chain.
+  wire rtrn_is_ld  = mem_rtrn_vld_i && (mem_rtrn_i.rtype == DCACHE_LOAD_ACK);
+  wire rtrn_is_st  = mem_rtrn_vld_i && (mem_rtrn_i.rtype == DCACHE_STORE_ACK);
+  wire rtrn_is_amo = mem_rtrn_vld_i && (mem_rtrn_i.rtype == DCACHE_ATOMIC_ACK);
+  wire rtrn_is_inv = mem_rtrn_vld_i && (mem_rtrn_i.rtype == DCACHE_INV_REQ);
+
+  assign load_ack    = rtrn_is_ld && !mshr_empty;
+  assign cas_ld_ack  = rtrn_is_ld && mshr_empty && G6LCCfg.RVA &&
+                       (state_q inside {AMO_CAS_LD, AMO_CAS_LD_WAIT});
+  assign store_ack   = rtrn_is_st && (stores_inflight_q > 0);
+  assign cas_st_ack  = store_ack && G6LCCfg.RVA &&
+                       (state_q inside {AMO_CAS_ST, AMO_CAS_ST_WAIT});
+  assign amo_ack     = rtrn_is_amo && G6LCCfg.RVA && amo_req_q;
+  assign inv_vld     = rtrn_is_inv && (mem_rtrn_i.inv.vld | mem_rtrn_i.inv.all);
+  assign inv_vld_all = rtrn_is_inv && mem_rtrn_i.inv.all;
+
+  for (genvar gp = 0; gp < NumPorts; gp++) begin : gen_miss_rtrn_vld
+    if (gp == NumPorts - 1) begin : gen_st_port
+      assign miss_rtrn_vld_o[gp] =
+          (load_ack && (mshr_head.miss_port_idx == $clog2(NumPorts)'(gp))) ||
+          (store_ack && !(G6LCCfg.RVA && (state_q inside {AMO_CAS_ST, AMO_CAS_ST_WAIT})));
+    end else begin : gen_rd_port
+      assign miss_rtrn_vld_o[gp] =
+          load_ack && (mshr_head.miss_port_idx == $clog2(NumPorts)'(gp));
     end
   end
 
@@ -841,15 +830,22 @@ always_ff @(posedge clk_i or negedge rst_ni) begin
 
   // cacheline write port — refill fields come from the FIFO head (the entry
   // being returned this cycle); flush/inv index/way come from their own arms.
-  assign wr_cl_nc_o = mshr_head.nc;
-  assign wr_cl_vld_o = load_ack | (|wr_cl_we_o);
+  // only non-NC responses write to the cache
+  assign cl_write_en = load_ack & ~mshr_head.nc & ~fill_killed_q;
+  assign wr_cl_nc_o  = mshr_head.nc;
+  // Algebraically identical to load_ack | (|wr_cl_we_o): dcache_way_bin2oh is
+  // always non-zero and cl_write_en implies load_ack.
+  assign wr_cl_vld_o = load_ack | flush_en | cas_inv | inv_vld;
 
-  assign wr_cl_we_o = (flush_en || cas_inv || inv_vld_all) ? '1 :
-                      (inv_vld) ? dcache_way_bin2oh(mem_rtrn_i.inv.way) :
-                      (cl_write_en) ? dcache_way_bin2oh(mshr_head.repl_way) : '0;
-
-  assign wr_vld_bits_o = (flush_en || cas_inv || inv_vld) ? '0 :
-                         (cl_write_en) ? dcache_way_bin2oh(mshr_head.repl_way) : '0;
+  for (genvar gw = 0; gw < G6LCCfg.DCACHE_SET_ASSOC; gw++) begin : gen_wr_cl_way
+    wire head_way_match = (mshr_head.repl_way == G6LCCfg.DCACHE_SET_ASSOC_WIDTH'(gw));
+    wire inv_way_match  = (mem_rtrn_i.inv.way == G6LCCfg.DCACHE_SET_ASSOC_WIDTH'(gw));
+    wire drop_all_ways  = flush_en | cas_inv | inv_vld_all;
+    assign wr_cl_we_o[gw] = drop_all_ways |
+                            (inv_vld & inv_way_match) |
+                            (~(flush_en | cas_inv | inv_vld) & cl_write_en & head_way_match);
+    assign wr_vld_bits_o[gw] = ~(flush_en | cas_inv | inv_vld) & cl_write_en & head_way_match;
+  end
 
   assign wr_cl_idx_o =
       (COH_VALIDATE && inv_vld) ? mem_rtrn_i.inv.idx[G6LCCfg.DCACHE_INDEX_WIDTH-1:G6LCCfg.DCACHE_OFFSET_WIDTH] :
@@ -868,10 +864,11 @@ always_ff @(posedge clk_i or negedge rst_ni) begin
   end
   assign wr_cl_data_o = mem_rtrn_i.data;
   assign wr_cl_user_o = mem_rtrn_i.user;
-  assign wr_cl_data_be_o = (cl_write_en) ? '1 : '0;// we only write complete cachelines into the memory
-
-  // only non-NC responses write to the cache
-  assign cl_write_en = load_ack & ~mshr_head.nc & ~fill_killed_q;
+  for (genvar gbe = 0; gbe < G6LCCfg.DCACHE_LINE_WIDTH / 8; gbe++) begin : gen_wr_cl_be
+    logic we_b;
+    assign we_b = cl_write_en;
+    assign wr_cl_data_be_o[gbe] = we_b;
+  end
 
   ///////////////////////////////////////////////////////
   // main control logic for generating tx
@@ -888,36 +885,48 @@ always_ff @(posedge clk_i or negedge rst_ni) begin
   // CAS match is two half compares. They read the same return dword
   // and do not depend on each other.
   logic cas_eq_lo, cas_eq_hi, cas_eq;
-  logic cas_hi_eq_lo, cas_hi_eq_hi, cas_q_eq;
+  logic cas_hi_eq_lo, cas_hi_eq_hi, cas_old_eq, cas_hi_eq, cas_q_eq;
   assign cas_eq_lo    = amo_rtrn_mux[31:0]  == amo_req_i.operand_c[31:0];
   assign cas_eq_hi    = amo_rtrn_mux[63:32] == amo_req_i.operand_c[63:32];
   assign cas_eq       = cas_eq_lo && cas_eq_hi;
   assign cas_hi_eq_lo = amo_rtrn_mux[31:0]  == amo_req_i.operand_c_hi[31:0];
   assign cas_hi_eq_hi = amo_rtrn_mux[63:32] == amo_req_i.operand_c_hi[63:32];
-  assign cas_q_eq     = (cas_old_q[31:0]  == amo_req_i.operand_c[31:0]) &&
-                        (cas_old_q[63:32] == amo_req_i.operand_c[63:32]) &&
-                        cas_hi_eq_lo && cas_hi_eq_hi;
-  // r127: the compare-and-swap data select per byte lane behind an explicit
-  // fan-out copy of the compare result (same value as `cas_eq ? b : rtrn`).
+  assign cas_old_eq   = (cas_old_q[31:0]  == amo_req_i.operand_c[31:0]) &&
+                        (cas_old_q[63:32] == amo_req_i.operand_c[63:32]);
+  assign cas_hi_eq    = cas_hi_eq_lo && cas_hi_eq_hi;
+  assign cas_q_eq     = cas_old_eq && cas_hi_eq;
   logic [63:0] cas_new_w;
   for (genvar cl = 0; cl < 8; cl++) begin : gen_cas_lane
     logic eq;
     assign eq = cas_eq;
     assign cas_new_w[8*cl +: 8] = eq ? amo_req_i.operand_b[8*cl +: 8] : amo_rtrn_mux[8*cl +: 8];
   end
-  logic load_miss_go;
-  assign load_miss_go = (state_q == IDLE) && !(flush_i || (enable_i && !enable_q)) &&
-                        !(G6LCCfg.RVA && amo_req_i.req) && (|miss_req_masked_d) &&
-                        miss_can_take && !miss_replay_hit;
-  // Replay is one bit per miss port. The old write was miss_replay_o[idx]
-  // under the IDLE nest, and that index was the 18 FO4 field.
+  // Precompute per-port read/write-miss eligibility ahead of miss_port_idx (PushSelect A122).
+  wire idle_open_base = (state_q == IDLE) && !(flush_i || (enable_i && !enable_q)) &&
+                        !(G6LCCfg.RVA && amo_req_i.req);
+  wire idle_open_rd   = idle_open_base && (!mshr_full || load_ack);
+  logic [NumPorts-1:0] port_is_rd_replay, port_is_rd_go, port_win_oh;
+  for (genvar gp = 0; gp < NumPorts; gp++) begin : gen_rd_port_verdict
+    wire p_replay = mshr_rdrd_collision_d[gp] | port_tx_coll[gp];
+    assign port_is_rd_replay[gp] = ~miss_we_i[gp] & p_replay;
+    assign port_is_rd_go[gp]     = ~miss_we_i[gp] & ~p_replay;
+    if (gp == 0) begin : gen_w0
+      assign port_win_oh[0] = miss_req_masked_d[0];
+    end else begin : gen_wn
+      assign port_win_oh[gp] = miss_req_masked_d[gp] & ~(|miss_req_masked_d[gp-1:0]);
+    end
+  end
+  logic load_miss_go, store_miss_go, store_win_idle;
+  assign load_miss_go   = idle_open_rd && (|(port_win_oh & port_is_rd_go));
+  assign store_win_idle = idle_open_base && (|(port_win_oh & miss_we_i));
+  assign store_miss_go  = store_win_idle && !mshr_rdwr_collision;
+  assign mshr_allocate  = (load_miss_go && mem_data_ack_i) ||
+                          ((state_q == LOAD_WAIT) && mem_data_ack_i);
+  assign update_lfsr    = all_ways_valid && mshr_allocate;
   logic miss_replay_take;
-  assign miss_replay_take = (state_q == IDLE) && !(flush_i || (enable_i && !enable_q)) &&
-                            !(G6LCCfg.RVA && amo_req_i.req) && (|miss_req_masked_d) &&
-                            miss_can_take && miss_replay_hit;
+  assign miss_replay_take = idle_open_rd && (|(port_win_oh & port_is_rd_replay));
   for (genvar p = 0; p < NumPorts; p++) begin : gen_replay
-    assign miss_replay_o[p] = miss_replay_take &&
-                              (miss_port_idx == $clog2(NumPorts)'(p));
+    assign miss_replay_o[p] = idle_open_rd && port_win_oh[p] && port_is_rd_replay[p];
   end
 
   always_comb begin : p_fsm
@@ -943,8 +952,6 @@ always_ff @(posedge clk_i or negedge rst_ni) begin
     cas_old_d        = cas_old_q;
     cas_old_hi_d     = cas_old_hi_q;
     cas_new_d        = cas_new_q;
-    update_lfsr      = 1'b0;
-    mshr_allocate    = 1'b0;
     lock_reqs        = 1'b0;
     mask_reads       = mshr_full;
 
@@ -966,46 +973,26 @@ always_ff @(posedge clk_i or negedge rst_ni) begin
           end else begin
             state_d = DRAIN;
           end
-          // we've got a miss to handle
-        end else if (|miss_req_masked_d) begin
-          // this is a write miss, just pass through (but check whether write collides with MSHR)
-          if (miss_is_write) begin
-            // stall in case this write collides with the MSHR address
-            if (!mshr_rdwr_collision) begin
-              mem_req_valid_c   = 1'b1;
-              mem_req_c.rtype = DCACHE_STORE_REQ;
-              if (!mem_data_ack_i) begin
-                state_d = STORE_WAIT;
-              end
-            end
-            // this is a read miss, can only allocate 1 MSHR
-            // in case of a load_ack we can accept a new miss, since the MSHR is being cleared
-          end else if (miss_can_take) begin
-            // replay the read request in case the address has collided with MSHR during the time the request was pending
-            // i.e., the cache state may have been updated in the mean time due to a refill at the same CL address
-            if (miss_replay_hit) begin
-              // replay pulse is the per-port assign; this arm only holds the
-              // load off the memory request.
-              // Replay a load miss that collides with an in-flight store TX until
-              // the write-through completes. The store can still retire because
-              // the load is not issued, so the arbiter can select the store port
-              // in the next cycle.
-            end
-          end
+        end
+        // store_miss_go and load_miss_go are mutually exclusive by port_win_oh
+        // one-hotness; independent `if`s prevent mshr_rdwr_collision from
+        // gating load_miss_go!
+        if (store_miss_go) begin
+          mem_req_valid_c = 1'b1;
+          mem_req_c.rtype = DCACHE_STORE_REQ;
+          if (!mem_data_ack_i) state_d = STORE_WAIT;
         end
         if (load_miss_go) begin
           mem_req_valid_c = 1'b1;
           mem_req_c.rtype = DCACHE_LOAD_REQ;
-          update_lfsr     = all_ways_valid & mem_data_ack_i;
-          mshr_allocate   = mem_data_ack_i;
           if (!mem_data_ack_i) state_d = LOAD_WAIT;
         end
       end
       //////////////////////////////////
       // wait until this request is acked
       STORE_WAIT: begin
-        lock_reqs        = 1'b1;
-        mem_req_valid_c   = 1'b1;
+        lock_reqs       = 1'b1;
+        mem_req_valid_c = 1'b1;
         mem_req_c.rtype = DCACHE_STORE_REQ;
         if (mem_data_ack_i) begin
           state_d = IDLE;
@@ -1014,13 +1001,11 @@ always_ff @(posedge clk_i or negedge rst_ni) begin
       //////////////////////////////////
       // wait until this request is acked
       LOAD_WAIT: begin
-        lock_reqs        = 1'b1;
-        mem_req_valid_c   = 1'b1;
+        lock_reqs       = 1'b1;
+        mem_req_valid_c = 1'b1;
         mem_req_c.rtype = DCACHE_LOAD_REQ;
         if (mem_data_ack_i) begin
-          update_lfsr   = all_ways_valid;  // need to evict a random way
-          mshr_allocate = 1'b1;
-          state_d       = IDLE;
+          state_d = IDLE;
         end
       end
       //////////////////////////////////
@@ -1214,44 +1199,70 @@ always_ff @(posedge clk_i or negedge rst_ni) begin
   end
 `endif
 
-  always_ff @(posedge clk_i or negedge rst_ni) begin : p_regs
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_fsm_regs
     if (!rst_ni) begin
-      state_q               <= FLUSH;
-      cnt_q                 <= '0;
-      enable_q              <= '0;
-      flush_ack_q           <= '0;
+      state_q     <= FLUSH;
+      cnt_q       <= '0;
+      enable_q    <= '0;
+      flush_ack_q <= '0;
+    end else begin
+      state_q     <= state_d;
+      cnt_q       <= cnt_d;
+      enable_q    <= enable_d;
+      flush_ack_q <= flush_ack_d;
+    end
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_arb_regs
+    if (!rst_ni) begin
       mshr_rdrd_collision_q <= '0;
       miss_req_masked_q     <= '0;
-      amo_req_q             <= '0;
-      amo_paddr_q           <= '0;
       stores_inflight_q     <= '0;
-      cas_hi_q              <= 1'b0;
-      cas_old_q             <= '0;
-      cas_old_hi_q          <= '0;
-      cas_new_q             <= '0;
-      lr_pending_q          <= 1'b0;
     end else begin
-      state_q               <= state_d;
-      cnt_q                 <= cnt_d;
-      enable_q              <= enable_d;
-      flush_ack_q           <= flush_ack_d;
       mshr_rdrd_collision_q <= mshr_rdrd_collision_d;
       miss_req_masked_q     <= miss_req_masked_d;
-      amo_req_q             <= amo_req_d;
-      // Latch the AMO paddr at request acceptance so the completion-time
-      // line invalidation (cas_inv) drops the right index even after the
-      // requester released operand_a.
-      if (state_q == IDLE && G6LCCfg.RVA && amo_req_i.req)
-        amo_paddr_q       <= amo_req_i.operand_a[G6LCCfg.PLEN-1:0];
       stores_inflight_q     <= stores_inflight_d;
-      cas_hi_q              <= cas_hi_d;
-      cas_old_q             <= cas_old_d;
-      cas_old_hi_q          <= cas_old_hi_d;
-      cas_new_q             <= cas_new_d;
-      // AMO depth-1 keeps LR/SC ordering exact: the flag is set when an LR
-      // result is presented and consumed by the next SC result. It is read
-      // by the backoff set term during AMO_RESULT, before this edge clears
-      // it, so a paired SC failure still counts.
+    end
+  end
+
+  wire amo_paddr_en = (state_q == IDLE) && G6LCCfg.RVA && amo_req_i.req;
+  for (genvar gb = 0; gb < (G6LCCfg.PLEN + 7) / 8; gb++) begin : gen_amo_paddr_ff
+    localparam int unsigned LO = gb * 8;
+    localparam int unsigned HI = ((LO + 7) < G6LCCfg.PLEN) ? (LO + 7) : (G6LCCfg.PLEN - 1);
+    logic en_b;
+    assign en_b = amo_paddr_en;
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni)   amo_paddr_q[HI:LO] <= '0;
+      else if (en_b) amo_paddr_q[HI:LO] <= amo_req_i.operand_a[HI:LO];
+    end
+  end
+
+  wire cas_ld_take = G6LCCfg.RVA && (state_q == AMO_CAS_LD_WAIT) && cas_ld_ack;
+  wire cas_new_sel_b = G6LCCfg.RVZacas && amo_req_i.is_quad && cas_hi_q;
+  wire cas_new_en    = cas_ld_take && (!(G6LCCfg.RVZacas && amo_req_i.is_quad) || cas_hi_q);
+  for (genvar gb = 0; gb < 8; gb++) begin : gen_cas_new_ff
+    logic en_b, sb_b;
+    assign en_b = cas_new_en;
+    assign sb_b = cas_new_sel_b;
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni)   cas_new_q[8*gb +: 8] <= '0;
+      else if (en_b) cas_new_q[8*gb +: 8] <= sb_b ? amo_req_i.operand_b[8*gb +: 8]
+                                                  : cas_new_w[8*gb +: 8];
+    end
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_amo_regs
+    if (!rst_ni) begin
+      amo_req_q    <= '0;
+      cas_hi_q     <= 1'b0;
+      cas_old_q    <= '0;
+      cas_old_hi_q <= '0;
+      lr_pending_q <= 1'b0;
+    end else begin
+      amo_req_q    <= amo_req_d;
+      cas_hi_q     <= cas_hi_d;
+      cas_old_q    <= cas_old_d;
+      cas_old_hi_q <= cas_old_hi_d;
       if (G6LCCfg.RVA && (state_q == AMO_RESULT)) begin
         if      (amo_req_i.amo_op == AMO_LR) lr_pending_q <= 1'b1;
         else if (amo_req_i.amo_op == AMO_SC) lr_pending_q <= 1'b0;

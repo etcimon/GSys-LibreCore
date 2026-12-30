@@ -688,77 +688,163 @@ assign icache_data_ack_o = icache_data_req_i & ~icache_data_full;
   logic self_inval_pend_q, self_inval_pend_d;
   logic [G6LCCfg.PLEN-1:0] self_inval_addr_q, self_inval_addr_d;
 
-  always_comb begin : p_axi_rtrn_shift
-    // output directly from regs
-    icache_rtrn_o          = '0;
-    icache_rtrn_o.rtype    = wt_cache_pkg::ICACHE_IFILL_ACK;
-    icache_rtrn_o.tid      = icache_rtrn_tid_q;
-    icache_rtrn_o.data     = icache_rd_shift_q;
-    icache_rtrn_o.user     = icache_rd_shift_user_q;
-    icache_rtrn_vld_o      = icache_rtrn_vld_q;
+  assign icache_rtrn_o.rtype = wt_cache_pkg::ICACHE_IFILL_ACK;
+  assign icache_rtrn_o.tid   = icache_rtrn_tid_q;
+  assign icache_rtrn_o.data  = icache_rd_shift_q;
+  assign icache_rtrn_o.user  = icache_rd_shift_user_q;
+  assign icache_rtrn_o.inv   = '0;
+  assign icache_rtrn_vld_o   = icache_rtrn_vld_q;
 
-    dcache_rtrn_o          = '0;
-    dcache_rtrn_o.rtype    = dcache_rtrn_type_q;
-    dcache_rtrn_o.inv      = dcache_rtrn_inv_q;
-    dcache_rtrn_o.tid      = dcache_rtrn_tid_q;
-    dcache_rtrn_o.data     = dcache_rd_shift_q;
-    dcache_rtrn_o.user     = dcache_rd_shift_user_q;
-    dcache_rtrn_vld_o      = dcache_rtrn_vld_q;
+  assign dcache_rtrn_o.rtype = dcache_rtrn_type_q;
+  assign dcache_rtrn_o.inv   = dcache_rtrn_inv_q;
+  assign dcache_rtrn_o.tid   = dcache_rtrn_tid_q;
+  assign dcache_rtrn_o.data  = dcache_rd_shift_q;
+  assign dcache_rtrn_o.user  = dcache_rd_shift_user_q;
+  assign dcache_rtrn_vld_o   = dcache_rtrn_vld_q;
 
-    // read shift registers
-    icache_rd_shift_d      = icache_rd_shift_q;
-    icache_rd_shift_user_d = icache_rd_shift_user_q;
-    dcache_rd_shift_d      = dcache_rd_shift_q;
-    dcache_rd_shift_user_d = dcache_rd_shift_user_q;
-    icache_first_d         = icache_first_q;
-    dcache_first_d         = dcache_first_q;
+  assign icache_first_d = icache_rtrn_rd_en ? axi_rd_last : icache_first_q;
+  assign dcache_first_d = dcache_rtrn_rd_en ? axi_rd_last : dcache_first_q;
 
-    // r42-T item 23 classify: the ~25-FO4 cone at this arm is the wide
-    // line-assemble shift ({axi_rd_data, shift_q[...]}) — a data-path
-    // pack, not an exclusive-arm dependency chain; no A22 applies, the
-    // shifter is the floor. Recorded, no RTL spent.
-    if (icache_rtrn_rd_en) begin
-      icache_first_d = axi_rd_last;
-      if (G6LCCfg.ICACHE_LINE_WIDTH == G6LCCfg.AxiDataWidth) begin
-        icache_rd_shift_d[0] = axi_rd_data;
-      end else begin
-        icache_rd_shift_d = {
-          axi_rd_data, icache_rd_shift_q[G6LCCfg.ICACHE_LINE_WIDTH/G6LCCfg.AxiDataWidth-1:1]
-        };
-      end
-      icache_rd_shift_user_d = {
-        axi_rd_user, icache_rd_shift_user_q[G6LCCfg.ICACHE_USER_LINE_WIDTH/G6LCCfg.AxiUserWidth-1:1]
-      };
-      // if this is a single word transaction, we need to make sure that word is placed at offset 0
-      if (icache_first_q) begin
-        icache_rd_shift_d[0] = axi_rd_data;
-        icache_rd_shift_user_d[0] = axi_rd_user;
+  localparam int unsigned IC_WORDS = G6LCCfg.ICACHE_LINE_WIDTH / G6LCCfg.AxiDataWidth;
+  localparam int unsigned DC_WORDS = G6LCCfg.DCACHE_LINE_WIDTH / G6LCCfg.AxiDataWidth;
+  localparam int unsigned IC_UWORDS = G6LCCfg.ICACHE_USER_LINE_WIDTH / G6LCCfg.AxiUserWidth;
+  localparam int unsigned DC_UWORDS = G6LCCfg.DCACHE_USER_LINE_WIDTH / G6LCCfg.AxiUserWidth;
+
+  // 2-level fanout tree (fanout <= 4 at every node -> 0 fanout penalty in load.rs A146).
+  logic [IC_WORDS-1:0] ic_en_w;
+  for (genvar gw = 0; gw < IC_WORDS; gw++) begin : gen_ic_shift
+    assign ic_en_w[gw] = icache_rtrn_rd_en;
+    wire ic_load_in = (IC_WORDS == 1) ? 1'b1 : ((gw == IC_WORDS - 1) || (gw == 0 && icache_first_q));
+    localparam int unsigned B_CNT = G6LCCfg.AxiDataWidth / 8;
+    localparam int unsigned GRP_CNT = (B_CNT + 3) / 4;
+    logic [GRP_CNT-1:0] ic_en_grp;
+    for (genvar gg = 0; gg < GRP_CNT; gg++) begin : gen_g
+      assign ic_en_grp[gg] = ic_en_w[gw];
+    end
+    for (genvar gb = 0; gb < B_CNT; gb++) begin : gen_b
+      wire en_b = ic_en_grp[gb / 4];
+      if (gw == IC_WORDS - 1) begin : gen_top
+        assign icache_rd_shift_d[gw][8*gb +: 8] = en_b ? axi_rd_data[8*gb +: 8]
+                                                       : icache_rd_shift_q[gw][8*gb +: 8];
+      end else if (gw == 0) begin : gen_w0
+        assign icache_rd_shift_d[0][8*gb +: 8] = en_b
+            ? (ic_load_in ? axi_rd_data[8*gb +: 8] : icache_rd_shift_q[1][8*gb +: 8])
+            : icache_rd_shift_q[0][8*gb +: 8];
+      end else begin : gen_mid
+        assign icache_rd_shift_d[gw][8*gb +: 8] = en_b ? icache_rd_shift_q[gw+1][8*gb +: 8]
+                                                       : icache_rd_shift_q[gw][8*gb +: 8];
       end
     end
+  end
 
-    if (dcache_rtrn_rd_en) begin
-      dcache_first_d = axi_rd_last;
-      if (G6LCCfg.DCACHE_LINE_WIDTH == G6LCCfg.AxiDataWidth) begin
-        dcache_rd_shift_d[0] = axi_rd_data;
-      end else begin
-        dcache_rd_shift_d = {
-          axi_rd_data, dcache_rd_shift_q[G6LCCfg.DCACHE_LINE_WIDTH/G6LCCfg.AxiDataWidth-1:1]
-        };
+  logic [IC_UWORDS-1:0] icu_en_w;
+  for (genvar gu = 0; gu < IC_UWORDS; gu++) begin : gen_ic_ushift
+    assign icu_en_w[gu] = icache_rtrn_rd_en;
+    localparam int unsigned UB_CNT   = (G6LCCfg.AxiUserWidth + 7) / 8;
+    localparam int unsigned UGRP_CNT = (UB_CNT + 3) / 4;
+    logic [UGRP_CNT-1:0] icu_en_grp;
+    for (genvar gg = 0; gg < UGRP_CNT; gg++) begin : gen_ug
+      assign icu_en_grp[gg] = icu_en_w[gu];
+    end
+    for (genvar gub = 0; gub < UB_CNT; gub++) begin : gen_ub
+      localparam int unsigned LO = gub * 8;
+      localparam int unsigned HI = ((LO + 7) < G6LCCfg.AxiUserWidth) ? (LO + 7) : (G6LCCfg.AxiUserWidth - 1);
+      wire en_ub = icu_en_grp[gub / 4];
+      if (gu == IC_UWORDS - 1) begin : gen_utop
+        assign icache_rd_shift_user_d[gu][HI:LO] = en_ub ? axi_rd_user[HI:LO] : icache_rd_shift_user_q[gu][HI:LO];
+      end else if (gu == 0) begin : gen_uw0
+        wire [HI:LO] nu = icache_first_q ? axi_rd_user[HI:LO] : icache_rd_shift_user_q[1][HI:LO];
+        assign icache_rd_shift_user_d[0][HI:LO] = en_ub ? nu : icache_rd_shift_user_q[0][HI:LO];
+      end else begin : gen_umid
+        assign icache_rd_shift_user_d[gu][HI:LO] = en_ub ? icache_rd_shift_user_q[gu+1][HI:LO]
+                                                         : icache_rd_shift_user_q[gu][HI:LO];
       end
-      dcache_rd_shift_user_d = {
-        axi_rd_user, dcache_rd_shift_user_q[G6LCCfg.DCACHE_USER_LINE_WIDTH/G6LCCfg.AxiUserWidth-1:1]
-      };
-      // if this is a single word transaction, we need to make sure that word is placed at offset 0
-      if (dcache_first_q) begin
-        dcache_rd_shift_d[0] = axi_rd_data;
-        dcache_rd_shift_user_d[0] = axi_rd_user;
+    end
+  end
+
+  logic [DC_WORDS-1:0] dc_en_w;
+  for (genvar gw = 0; gw < DC_WORDS; gw++) begin : gen_dc_shift
+    assign dc_en_w[gw] = dcache_rtrn_rd_en;
+    localparam int unsigned B_CNT = G6LCCfg.AxiDataWidth / 8;
+    localparam int unsigned GRP_CNT = (B_CNT + 3) / 4;
+    logic [GRP_CNT-1:0] dc_en_grp, sc_en_grp;
+    for (genvar gg = 0; gg < GRP_CNT; gg++) begin : gen_g
+      assign dc_en_grp[gg] = dc_en_w[gw];
+      assign sc_en_grp[gg] = G6LCCfg.RVA && dcache_sc_rtrn;
+    end
+    if (gw == 0) begin : gen_w0
+      wire dc_load_in = (DC_WORDS == 1) || dcache_first_q;
+      for (genvar gb = 0; gb < B_CNT; gb++) begin : gen_b
+        wire rd_en_b  = dc_en_grp[gb / 4];
+        wire sc_en_b  = sc_en_grp[gb / 4];
+        wire sc_bit_b = !wr_exokay && (amo_off_q == $bits(amo_off_q)'(gb));
+        wire [7:0] next_shift_b = dc_load_in ? axi_rd_data[8*gb +: 8]
+                                             : dcache_rd_shift_q[(DC_WORDS > 1 ? 1 : 0)][8*gb +: 8];
+        assign dcache_rd_shift_d[0][8*gb +: 8] = rd_en_b ? next_shift_b :
+                                                 sc_en_b ? {7'b0, sc_bit_b} :
+                                                           dcache_rd_shift_q[0][8*gb +: 8];
       end
-    end else if (G6LCCfg.RVA && dcache_sc_rtrn) begin
-      // encode lr/sc success
-      dcache_rd_shift_d[0] = '0;
-      dcache_rd_shift_user_d[0] = '0;
-      dcache_rd_shift_d[0][amo_off_q*8] = (wr_exokay) ? '0 : 1'b1;
-      dcache_rd_shift_user_d[0][amo_off_q*8] = (wr_exokay) ? '0 : 1'b1;
+    end else if (gw == DC_WORDS - 1) begin : gen_top
+      for (genvar gb = 0; gb < B_CNT; gb++) begin : gen_b
+        wire rd_en_b = dc_en_grp[gb / 4];
+        assign dcache_rd_shift_d[gw][8*gb +: 8] = rd_en_b ? axi_rd_data[8*gb +: 8]
+                                                          : dcache_rd_shift_q[gw][8*gb +: 8];
+      end
+    end else begin : gen_mid
+      for (genvar gb = 0; gb < B_CNT; gb++) begin : gen_b
+        wire rd_en_b = dc_en_grp[gb / 4];
+        assign dcache_rd_shift_d[gw][8*gb +: 8] = rd_en_b ? dcache_rd_shift_q[gw+1][8*gb +: 8]
+                                                          : dcache_rd_shift_q[gw][8*gb +: 8];
+      end
+    end
+  end
+
+  logic [DC_UWORDS-1:0] dcu_en_w;
+  for (genvar gu = 0; gu < DC_UWORDS; gu++) begin : gen_dc_ushift
+    assign dcu_en_w[gu] = dcache_rtrn_rd_en;
+    localparam int unsigned UB_CNT  = (G6LCCfg.AxiUserWidth + 7) / 8;
+    localparam int unsigned UGRP_CNT = (UB_CNT + 3) / 4;
+    logic [UGRP_CNT-1:0] dcu_en_grp, scu_en_grp;
+    for (genvar gg = 0; gg < UGRP_CNT; gg++) begin : gen_ug
+      assign dcu_en_grp[gg] = dcu_en_w[gu];
+      assign scu_en_grp[gg] = G6LCCfg.RVA && dcache_sc_rtrn;
+    end
+    if (gu == 0) begin : gen_uw0
+      wire [G6LCCfg.AxiUserWidth-1:0] next_ushift =
+          (DC_UWORDS == 1 || dcache_first_q) ? axi_rd_user
+                                             : dcache_rd_shift_user_q[(DC_UWORDS > 1 ? 1 : 0)];
+      logic [G6LCCfg.AxiUserWidth-1:0] sc_uword;
+      for (genvar gub = 0; gub < G6LCCfg.AxiUserWidth; gub++) begin : gen_sc_ubit
+        if ((gub % 8) == 0) begin : gen_b0
+          assign sc_uword[gub] = !wr_exokay && (amo_off_q == $bits(amo_off_q)'(gub / 8));
+        end else begin : gen_bhi
+          assign sc_uword[gub] = 1'b0;
+        end
+      end
+      for (genvar gub = 0; gub < UB_CNT; gub++) begin : gen_ub
+        localparam int unsigned LO = gub * 8;
+        localparam int unsigned HI = ((LO + 7) < G6LCCfg.AxiUserWidth) ? (LO + 7) : (G6LCCfg.AxiUserWidth - 1);
+        wire rd_en_ub = dcu_en_grp[gub / 4];
+        wire sc_en_ub = scu_en_grp[gub / 4];
+        assign dcache_rd_shift_user_d[0][HI:LO] = rd_en_ub ? next_ushift[HI:LO] :
+                                                  sc_en_ub ? sc_uword[HI:LO] :
+                                                             dcache_rd_shift_user_q[0][HI:LO];
+      end
+    end else if (gu == DC_UWORDS - 1) begin : gen_utop
+      for (genvar gub = 0; gub < UB_CNT; gub++) begin : gen_ub
+        localparam int unsigned LO = gub * 8;
+        localparam int unsigned HI = ((LO + 7) < G6LCCfg.AxiUserWidth) ? (LO + 7) : (G6LCCfg.AxiUserWidth - 1);
+        wire rd_en_ub = dcu_en_grp[gub / 4];
+        assign dcache_rd_shift_user_d[gu][HI:LO] = rd_en_ub ? axi_rd_user[HI:LO] : dcache_rd_shift_user_q[gu][HI:LO];
+      end
+    end else begin : gen_umid
+      for (genvar gub = 0; gub < UB_CNT; gub++) begin : gen_ub
+        localparam int unsigned LO = gub * 8;
+        localparam int unsigned HI = ((LO + 7) < G6LCCfg.AxiUserWidth) ? (LO + 7) : (G6LCCfg.AxiUserWidth - 1);
+        wire rd_en_ub = dcu_en_grp[gub / 4];
+        assign dcache_rd_shift_user_d[gu][HI:LO] = rd_en_ub ? dcache_rd_shift_user_q[gu+1][HI:LO]
+                                                            : dcache_rd_shift_user_q[gu][HI:LO];
+      end
     end
   end
 
@@ -770,21 +856,19 @@ assign icache_data_ack_o = icache_data_req_i & ~icache_data_full;
   // r127: each grant masks the raw requests ahead of it instead of the
   // grants ahead of it. Same five values (a grant ahead is its request
   // minus the requests ahead of that one), without the serial chain.
-  logic rq_self, rq_ext, rq_inv, rq_rd;
-  // A118 exact boolean simplification: under !rq_self && !rq_ext && !rq_inv,
-  // axi_rd_rdy is identically 1, so !rq_rd simplifies to !(axi_rd_valid &&
-  // axi_rd_id_out[0]) without waiting on invalidate -> axi_rd_rdy -> rq_rd.
-  logic rq_rd_raw;
-  assign rq_rd_raw = axi_rd_valid && axi_rd_id_out[0];
-  assign rq_self   = G6LCCfg.RVA && self_inval_pend_q;
-  assign rq_ext    = inval_valid_i;
-  assign rq_inv    = G6LCCfg.RVA && invalidate;
-  assign rq_rd     = rq_rd_raw && axi_rd_rdy;
-  assign rtrn_self = rq_self;
-  assign rtrn_ext  = rq_ext && !rq_self;
-  assign rtrn_inv  = rq_inv && !rq_self && !rq_ext;
-  assign rtrn_rd   = rq_rd_raw && !rq_self && !rq_ext && !rq_inv;
-  assign rtrn_b    = !b_empty && !rq_rd_raw && !rq_inv && !rq_ext && !rq_self;
+  logic rq_self, rq_ext, rq_inv, rq_rd, rq_rd_raw, no_hi_rtrn, b_cand;
+  assign rq_rd_raw  = axi_rd_valid && axi_rd_id_out[0];
+  assign rq_self    = G6LCCfg.RVA && self_inval_pend_q;
+  assign rq_ext     = inval_valid_i;
+  assign no_hi_rtrn = !rq_self && !rq_ext;
+  assign b_cand     = !b_empty && !rq_rd_raw && no_hi_rtrn;
+  assign rq_inv     = invalidate;
+  assign rq_rd      = rq_rd_raw && axi_rd_rdy;
+  assign rtrn_self  = rq_self;
+  assign rtrn_ext   = rq_ext && !rq_self;
+  assign rtrn_inv   = invalidate && no_hi_rtrn;
+  assign rtrn_rd    = rq_rd_raw && no_hi_rtrn && !invalidate;
+  assign rtrn_b     = b_cand && !invalidate;
   //pragma translate_off
   // r127 equivalence: the pre-r127 chained form, every cycle.
   logic rf_self, rf_ext, rf_inv, rf_rd, rf_b;
@@ -802,9 +886,9 @@ assign icache_data_ack_o = icache_data_req_i & ~icache_data_full;
     end
   end
   //pragma translate_on
-  // AMO arm of p_axi_req: grant pulse, dcache selected, atomic opcode.
-  assign invalidate = G6LCCfg.RVA && arb_gnt && (|arb_req) && arb_idx &&
-                      (dcache_data.rtype == wt_cache_pkg::DCACHE_ATOMIC_REQ);
+  // Note: arb_idx == 1 implies arb_req[1] == 1 (|arb_req == 1), saving the |arb_req cone!
+  wire dc_is_amo = G6LCCfg.RVA && arb_idx && (dcache_data.rtype == wt_cache_pkg::DCACHE_ATOMIC_REQ);
+  assign invalidate = (arb_gnt && arb_req[1]) && dc_is_amo;
   // Displaced AMO invalidate. Same condition as the capture below.
   // The address mux is 14-bit groups so the select does not fan out
   // across PLEN.
@@ -833,117 +917,52 @@ assign icache_data_ack_o = icache_data_req_i & ~icache_data_full;
   initial assert (G6LCCfg.PLEN == 56);
   // pragma translate_on
 
-  // Icache return is independent of the dcache decode below. Its own
-  // process keeps that 1-bit result off the dcache return chain.
+  // Under axi_rd_id_out == '0, axi_rd_id_out[0] is 0, so axi_rd_rdy reduces to
+  // ~invalidate && !self_inval_pend_q (saves the axi_rd_rdy + p_icache_rtrn hops).
   logic ic_rtrn_go;
-  assign ic_rtrn_go = axi_rd_valid && (axi_rd_id_out == '0) && axi_rd_rdy;
-  always_comb begin : p_icache_rtrn
-    icache_rtrn_rd_en = ic_rtrn_go;
-    icache_rtrn_vld_d = ic_rtrn_go && axi_rd_last;
-  end
+  wire ic_rtrn_cand = axi_rd_valid && (axi_rd_id_out == '0) && !self_inval_pend_q;
+  assign ic_rtrn_go        = ic_rtrn_cand && !invalidate;
+  assign icache_rtrn_rd_en = ic_rtrn_cand && !invalidate;
+  assign icache_rtrn_vld_d = ic_rtrn_cand && axi_rd_last && !invalidate;
 
-  // decode virtual read channels of dcache
-  always_comb begin : p_axi_rtrn_decode
-    dcache_rtrn_rd_en  = 1'b0;
-    dcache_rtrn_vld_d  = 1'b0;
-    dcache_rd_pop      = 1'b0;
-    dcache_wr_pop      = 1'b0;
-    dcache_rtrn_inv_d  = '0;
-    dcache_rtrn_type_d = wt_cache_pkg::DCACHE_LOAD_ACK;
-    b_pop              = 1'b0;
-    dcache_sc_rtrn     = 1'b0;
-    self_inval_pend_d  = self_inval_pend_q;
+  assign dcache_rtrn_rd_en = rtrn_rd;
+  assign dcache_sc_rtrn    = G6LCCfg.RVA && rtrn_b && wr_id_out[1] && !amo_gen_r_q;
 
-    // External invalidation requests (from coprocessor). This is safe as
-    // there are no other transactions when a coprocessor has pending stores.
-    inval_ready_o      = 1'b0;
-    // Priority is the 1-bit selects above. Each arm is a bare ident so the
-    // wide return fields do not accumulate the earlier predicates.
+  // Standalone 1-bit return decodes avoid procedural bundle serialization (H-PT1).
+  wire rtrn_any_inv  = rtrn_self | rtrn_ext | rtrn_inv;
+  wire rtrn_rd_amo   = G6LCCfg.RVA && axi_rd_id_out[1];
+  wire rtrn_b_amo    = G6LCCfg.RVA && wr_id_out[1];
+  wire rtrn_b_store  = rtrn_b && !rtrn_b_amo;
+  wire rtrn_b_amo_go = rtrn_b && rtrn_b_amo && !amo_gen_r_q;
+
+  assign inval_ready_o     = rtrn_ext;
+  assign b_pop             = rtrn_b;
+  assign dcache_rd_pop     = rtrn_rd && axi_rd_last && (!rtrn_rd_amo || dcache_wr_empty);
+  assign dcache_wr_pop     = (rtrn_rd && rtrn_rd_amo && !dcache_wr_empty && axi_rd_last) ||
+                             rtrn_b_amo_go || rtrn_b_store;
+  assign dcache_rtrn_vld_d = rtrn_any_inv || (rtrn_rd && axi_rd_last) || rtrn_b_amo_go || rtrn_b_store;
+  assign dcache_rtrn_type_d =
+      rtrn_any_inv             ? wt_cache_pkg::DCACHE_INV_REQ :
+      (rtrn_rd && rtrn_rd_amo) ? wt_cache_pkg::DCACHE_ATOMIC_ACK :
+      (rtrn_b  && rtrn_b_amo)  ? wt_cache_pkg::DCACHE_ATOMIC_ACK :
+      rtrn_b_store             ? wt_cache_pkg::DCACHE_STORE_ACK :
+                                 wt_cache_pkg::DCACHE_LOAD_ACK;
+
+  always_comb begin : p_axi_rtrn_inv_self
+    dcache_rtrn_inv_d = '0;
     if (rtrn_self) begin
-      // Retained self-invalidation: emit the displaced DCACHE_INV_REQ now.
-      // Ordinary read/write response consumption stays blocked this cycle.
-      dcache_rtrn_type_d    = wt_cache_pkg::DCACHE_INV_REQ;
-      dcache_rtrn_vld_d     = 1'b1;
       dcache_rtrn_inv_d.all = 1'b1;
       dcache_rtrn_inv_d.idx = self_inval_addr_q[G6LCCfg.DCACHE_INDEX_WIDTH-1:0];
-      self_inval_pend_d     = 1'b0;
-    end
-    if (rtrn_ext) begin
-      inval_ready_o         = 1'b1;
-      dcache_rtrn_type_d    = wt_cache_pkg::DCACHE_INV_REQ;
-      dcache_rtrn_vld_d     = 1'b1;
+    end else if (rtrn_ext) begin
       dcache_rtrn_inv_d.all = 1'b1;
       dcache_rtrn_inv_d.idx = inval_addr_i[G6LCCfg.DCACHE_INDEX_WIDTH-1:0];
-      //////////////////////////////////////
-      // dcache needs some special treatment
-      // for arbitration and decoding of atomics
-      //////////////////////////////////////
-      // this is safe, there is no other read tx in flight than this atomic.
-      // note that this self invalidation is handled in this way due to the
-      // write-through cache architecture, which is aligned with the openpiton
-      // cache subsystem.
-    end
-    if (rtrn_inv) begin
-      dcache_rtrn_type_d = wt_cache_pkg::DCACHE_INV_REQ;
-      dcache_rtrn_vld_d = 1'b1;
-
+    end else if (rtrn_inv) begin
       dcache_rtrn_inv_d.all = 1'b1;
       dcache_rtrn_inv_d.idx = dcache_data.paddr[G6LCCfg.DCACHE_INDEX_WIDTH-1:0];
-      //////////////////////////////////////
-      // read responses
-      // note that in case of atomics, the dcache sequentializes requests and
-      // guarantees that there are no other pending transactions in flight
-    end
-    if (rtrn_rd) begin
-      dcache_rtrn_rd_en = 1'b1;
-      dcache_rtrn_vld_d = axi_rd_last;
-
-      // if this was an atomic op
-      if (G6LCCfg.RVA && axi_rd_id_out[1]) begin
-        dcache_rtrn_type_d = wt_cache_pkg::DCACHE_ATOMIC_ACK;
-
-        // check if transaction was issued over write channel and pop that ID
-        if (!dcache_wr_empty) begin
-          dcache_wr_pop = axi_rd_last;
-          // if this is not the case, there MUST be an id in the read channel (LR)
-        end else begin
-          dcache_rd_pop = axi_rd_last;
-        end
-      end else begin
-        dcache_rd_pop = axi_rd_last;
-      end
-      //////////////////////////////////////
-      // write responses, check b fifo
-    end
-    if (rtrn_b) begin
-      b_pop = 1'b1;
-
-      // this was an atomic
-      if (G6LCCfg.RVA && wr_id_out[1]) begin
-        dcache_rtrn_type_d = wt_cache_pkg::DCACHE_ATOMIC_ACK;
-
-        // silently discard b response if we already popped the fifo
-        // with a R beat (iff the amo transaction generated an R beat)
-        if (!amo_gen_r_q) begin
-          dcache_rtrn_vld_d = 1'b1;
-          dcache_wr_pop     = 1'b1;
-          dcache_sc_rtrn    = 1'b1;
-        end
-      end else begin
-        // regular response
-        dcache_rtrn_type_d = wt_cache_pkg::DCACHE_STORE_ACK;
-        dcache_rtrn_vld_d  = 1'b1;
-        dcache_wr_pop      = 1'b1;
-      end
-    end
-    //////////////////////////////////////
-    // An AMO invalidate pulse displaced by a pending self-invalidation or an
-    // external request is not lost: it is retained and emitted on a later
-    // cycle by the first branch above.
-    if (self_inval_take) begin
-      self_inval_pend_d = 1'b1;
     end
   end
+
+  assign self_inval_pend_d = self_inval_take ? 1'b1 : (rtrn_self ? 1'b0 : self_inval_pend_q);
 
   // Same-cycle invalidate pulse. The address mux is four 16-bit unique
   // cases; the valid bit is the type compare, not a wide ternary.
@@ -973,66 +992,65 @@ assign icache_data_ack_o = icache_data_req_i & ~icache_data_full;
 
   if (G6LCCfg.CohPolicy == config_pkg::COH_OOO) begin : gen_inval_apply
     always_ff @(posedge clk_i or negedge rst_ni) begin
-      if (!rst_ni) begin
-        inval_apply_valid_o <= 1'b0;
-        inval_apply_addr_o <= '0;
-      end else begin
-        inval_apply_valid_o <= inv_apply_vld;
-        inval_apply_addr_o   <= inv_apply_addr;
-      end
+      if (!rst_ni) inval_apply_valid_o <= 1'b0;
+      else         inval_apply_valid_o <= inv_apply_vld;
+    end
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) inval_apply_addr_o <= '0;
+      else         inval_apply_addr_o <= inv_apply_addr;
     end
   end else begin : gen_no_inval_apply
     assign inval_apply_valid_o = 1'b0;
     assign inval_apply_addr_o = '0;
   end
 
-  // remote invalidations are not supported yet (this needs a cache coherence protocol)
-  // note that the atomic transactions would also need a "master exclusive monitor" in that case
-  // assign icache_rtrn_o.inv.idx  = '0;
-  // assign icache_rtrn_o.inv.way  = '0;
-  // assign icache_rtrn_o.inv.vld  = '0;
-  // assign icache_rtrn_o.inv.all  = '0;
-
-  // assign dcache_rtrn_o.inv.idx  = '0;
-  // assign dcache_rtrn_o.inv.way  = '0;
-  // assign dcache_rtrn_o.inv.vld  = '0;
-  // assign dcache_rtrn_o.inv.all  = '0;
-
-  always_ff @(posedge clk_i or negedge rst_ni) begin : p_rd_buf
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_ic_rd_buf
     if (!rst_ni) begin
       icache_first_q         <= 1'b1;
-      dcache_first_q         <= 1'b1;
       icache_rd_shift_q      <= '0;
       icache_rd_shift_user_q <= '0;
-      dcache_rd_shift_q      <= '0;
-      dcache_rd_shift_user_q <= '0;
       icache_rtrn_vld_q      <= '0;
-      dcache_rtrn_vld_q      <= '0;
       icache_rtrn_tid_q      <= '0;
-      dcache_rtrn_tid_q      <= '0;
-      dcache_rtrn_type_q     <= wt_cache_pkg::DCACHE_LOAD_ACK;
-      dcache_rtrn_inv_q      <= '0;
-      amo_off_q              <= '0;
-      amo_gen_r_q            <= 1'b0;
-      self_inval_pend_q      <= 1'b0;
-      self_inval_addr_q      <= '0;
     end else begin
       icache_first_q         <= icache_first_d;
-      dcache_first_q         <= dcache_first_d;
       icache_rd_shift_q      <= icache_rd_shift_d;
       icache_rd_shift_user_q <= icache_rd_shift_user_d;
+      icache_rtrn_vld_q      <= icache_rtrn_vld_d;
+      icache_rtrn_tid_q      <= icache_rtrn_tid_d;
+    end
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_dc_rd_buf
+    if (!rst_ni) begin
+      dcache_first_q         <= 1'b1;
+      dcache_rd_shift_q      <= '0;
+      dcache_rd_shift_user_q <= '0;
+    end else begin
+      dcache_first_q         <= dcache_first_d;
       dcache_rd_shift_q      <= dcache_rd_shift_d;
       dcache_rd_shift_user_q <= dcache_rd_shift_user_d;
-      icache_rtrn_vld_q      <= icache_rtrn_vld_d;
-      dcache_rtrn_vld_q      <= dcache_rtrn_vld_d;
-      icache_rtrn_tid_q      <= icache_rtrn_tid_d;
-      dcache_rtrn_tid_q      <= dcache_rtrn_tid_d;
-      dcache_rtrn_type_q     <= dcache_rtrn_type_d;
-      dcache_rtrn_inv_q      <= dcache_rtrn_inv_d;
-      amo_off_q              <= amo_off_d;
-      amo_gen_r_q            <= amo_gen_r_d;
-      self_inval_pend_q      <= self_inval_pend_d;
-      self_inval_addr_q      <= self_inval_addr_d;
+    end
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_dc_meta_buf
+    if (!rst_ni) begin
+      dcache_rtrn_vld_q  <= '0;
+      dcache_rtrn_tid_q  <= '0;
+      dcache_rtrn_type_q <= wt_cache_pkg::DCACHE_LOAD_ACK;
+      dcache_rtrn_inv_q  <= '0;
+      amo_off_q          <= '0;
+      amo_gen_r_q        <= 1'b0;
+      self_inval_pend_q  <= 1'b0;
+      self_inval_addr_q  <= '0;
+    end else begin
+      dcache_rtrn_vld_q  <= dcache_rtrn_vld_d;
+      dcache_rtrn_tid_q  <= dcache_rtrn_tid_d;
+      dcache_rtrn_type_q <= dcache_rtrn_type_d;
+      dcache_rtrn_inv_q  <= dcache_rtrn_inv_d;
+      amo_off_q          <= amo_off_d;
+      amo_gen_r_q        <= amo_gen_r_d;
+      self_inval_pend_q  <= self_inval_pend_d;
+      self_inval_addr_q  <= self_inval_addr_d;
     end
   end
 

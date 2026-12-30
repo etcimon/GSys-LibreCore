@@ -45,35 +45,28 @@ module uart_baudgen(
 typedef enum {FALSE,TRUE} bool_t; // 527
 reg [15:0] iCounter; // 605
 
-always @(posedge CLK or posedge RST)
-begin
-if ((RST ==  1'b1))
-  begin
-  /* block const 263 */
-iCounter <= (0<<15)|(0<<14)|(0<<13)|(0<<12)|(0<<11)|(0<<10)|(0<<9)|(0<<8)|(0<<7)|(0<<6)|(0<<5)|(0<<4)|(0<<3)|(0<<2)|(0<<1)|(0<<0);
-BAUDTICK <=  1'b0; // 413
-      end
-  else
-  begin
-  if ((CLEAR ==  1'b1))
-          begin
-      /* block const 263 */
-iCounter <= (0<<15)|(0<<14)|(0<<13)|(0<<12)|(0<<11)|(0<<10)|(0<<9)|(0<<8)|(0<<7)|(0<<6)|(0<<5)|(0<<4)|(0<<3)|(0<<2)|(0<<1)|(0<<0);
-      end
-          else if     ((CE ==  1'b1))
-          begin
-      iCounter <= iCounter - 1; // 413
-              end
-      BAUDTICK <=  1'b0; // 413
-    if (iCounter == '0)
-          begin
-      /* block const 263 */
-iCounter <= $unsigned(DIVIDER) - 1;
-BAUDTICK <=  1'b1; // 413
-              end
-      
-  end
-  
+wire [15:0] div_m1 = $unsigned(DIVIDER) - 16'd1;
+wire [15:0] cnt_m1 = iCounter - 16'd1;
+wire        cnt_z  = (iCounter == 16'd0);
+logic [15:0] cnt_next;
+
+for (genvar gb = 0; gb < 2; gb++) begin : gen_cnt_next
+  logic cz_b, clr_b, ce_b;
+  assign cz_b  = cnt_z;
+  assign clr_b = (CLEAR == 1'b1);
+  assign ce_b  = (CE == 1'b1);
+  wire [7:0] active_b = clr_b ? 8'd0 : (ce_b ? cnt_m1[8*gb +: 8] : iCounter[8*gb +: 8]);
+  assign cnt_next[8*gb +: 8] = cz_b ? div_m1[8*gb +: 8] : active_b;
+end
+
+always_ff @(posedge CLK or posedge RST) begin
+  if (RST == 1'b1) BAUDTICK <= 1'b0;
+  else             BAUDTICK <= cnt_z;
+end
+
+always_ff @(posedge CLK or posedge RST) begin
+  if (RST == 1'b1) iCounter <= 16'd0;
+  else             iCounter <= cnt_next;
 end
 
 endmodule // uart_baudgen

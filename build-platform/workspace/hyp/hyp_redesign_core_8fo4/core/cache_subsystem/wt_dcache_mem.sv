@@ -471,7 +471,9 @@ assign wbuffer_all[k] = wbuffer_data_i[k];
   logic [                   $clog2(WbufferAllDepth)-1:0] wbuffer_hit_idx;
   logic [                    $clog2(G6LCCfg.DCACHE_SET_ASSOC)-1:0] rd_hit_idx;
 
-  assign cmp_en_d = (|vld_req) & ~vld_we;
+  // When ~vld_we holds, wr_cl_vld_i, inv_req_i and wr_denied are all 0,
+  // so (|vld_req) & ~vld_we reduces identically to rd_acked & ~vld_we.
+  assign cmp_en_d = rd_acked & ~vld_we;
 
   // word tag comparison in write buffer
   assign wbuffer_cmp_addr = (wr_cl_vld_i) ? {wr_cl_tag_i, wr_cl_idx_i, wr_cl_off_i} :
@@ -563,9 +565,9 @@ assign wbuffer_all[k] = wbuffer_data_i[k];
       end
     end
     assign fwd_be_c[k]         = node[FWD_LVL][0].v;
-    assign fwd_data_c[8*k+:8]  = node[FWD_LVL][0].v ? node[FWD_LVL][0].d : 8'h0;
+    assign fwd_data_c[8*k+:8]  = node[FWD_LVL][0].d;
     if (k < FWD_USER_BYTES) begin : gen_user_out
-      assign fwd_user_c[8*k+:8] = node[FWD_LVL][0].v ? node[FWD_LVL][0].u : 8'h0;
+      assign fwd_user_c[8*k+:8] = node[FWD_LVL][0].u;
     end
   end
   if (G6LCCfg.DCACHE_USER_WIDTH > FWD_USER_BYTES * 8) begin : gen_user_tail

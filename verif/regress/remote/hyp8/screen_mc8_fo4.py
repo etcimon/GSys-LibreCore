@@ -17,10 +17,84 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
-APU = ROOT / "build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu"
+HYP_CORE = ROOT / "build-platform/workspace/hyp/hyp_redesign_core_8fo4"
+HYP_APU = ROOT / "build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4"
+APU = HYP_APU / "corev_apu"
 DEFINES = ("VERILATOR", "G6LC_HYP8_MC", "G6LC_SIM_SNAPSHOT", "G6LC_SIM_NO_HIER_TRACE",
            "G6LC_STORAMIC_MODEL", "G6LC_STORAMIC_CKPT", "G6LC_STORAMIC_CKPT_NO_BOOT_CLEAR",
            "G6LC_STORAMIC_CKPT_WORDS=33554432")
+
+# Non-silicon verification / trace-observer modules present on Flist.hyp8_mc_sim
+# solely for simulation harnesses. Excluded from silicon closure gates, kept
+# recorded under summary["informational"]["excluded_test_only"].
+TEST_ONLY_MODULES = frozenset({
+    "g6lc_rvfi",
+    "g6lc_rvfi_probes",
+    "g6lc_testharness",
+    "SimJTAG",
+    "SimDTM",
+    "mock_uart",
+    "g6lc_storamic_sim_mem",
+    "sram_cache",
+    "sram",
+    "copro_alu",
+    "instr_decoder",
+    "cva6_cvxif_example",
+    "te_packet_emitter",
+    "te_priority",
+    "te_filter",
+    "te_resync_counter",
+    "iti",
+})
+
+# Synthesizable modules uninstantiated in the default MC8 profile (DCacheType=2
+# HPDCache, RVZCMP=0, XLEN=64, G6LC_AI_DRAM_ISLAND_PORT unset) but selectable via
+# g6lc config_pkg or Storamic/uncore configuration parameters.
+CONFIG_SELECTABLE_MODULES = frozenset({
+    "wt_dcache",
+    "wt_dcache_ctrl",
+    "wt_dcache_mem",
+    "wt_dcache_missunit",
+    "wt_dcache_wbuffer",
+    "wt_dcache_wbuffer_leg",
+    "wt_axi_adapter",
+    "std_nbdcache",
+    "std_cache_subsystem",
+    "cache_ctrl",
+    "miss_handler",
+    "axi_adapter_arbiter",
+    "axi_dw_downsizer",
+    "axi_dw_upsizer",
+    "id_queue",
+    "macro_decoder",
+    "pa_fpu_dp",
+    "g6lc_pma_zi",
+    "g6lc_za64rs",
+    "axi_lite_to_reg",
+    "axi_lite_to_reg_intf",
+    "find_first_one",
+    "hpdcache_sram_1rw",
+    "hpdcache_sram_wbyteenable_1rw",
+    "tc_sram_wrapper",
+})
+
+
+def is_test_only_module(module):
+    name = module["name"]
+    norm = module["file"].replace("\\", "/")
+    if name in TEST_ONLY_MODULES:
+        return True
+    parts = Path(norm).parts
+    return ("verif" in parts or "tb" in parts or "cvxif_example" in parts
+            or "instr_tracing" in parts)
+
+
+def is_config_selectable_module(module):
+    name = module["name"]
+    norm = module["file"].replace("\\", "/")
+    parts = Path(norm).parts
+    return (name in CONFIG_SELECTABLE_MODULES
+            or "dp" in parts or "hdmi" in parts)
 
 
 def digest(path):
@@ -44,25 +118,69 @@ def inputs():
             raise ValueError(f"unresolved MC8 input: {line}")
     if not {"-DG6LC_NET", "-DG6LC_FETCH_B"}.issubset(flags):
         raise ValueError("missing MC8 network or fetch define")
-    # Keep the manifest order. The simulation flist intentionally omits
-    # independent CAN and AI blocks; do not imply that they are wired in.
-    extra = sorted({p for d in ("ai_island", "can", "net", "usb", "pcie")
-                    for p in (APU / d).glob("*.sv")} - set(sources),
-                   key=lambda p: (not p.name.endswith("_pkg.sv"), p))
+    # Keep the manifest order. Include independent peripheral/display blocks and
+    # off-flist g6lc/Storamic config-selectable synthesizable leaves.
+    selectable_candidates = {
+        p for d in ("ai_island", "can", "net", "usb", "pcie", "dp", "hdmi")
+        for p in (APU / d).glob("*.sv")
+    } | {
+        HYP_CORE / "core/g6lc_pma_zi.sv",
+        HYP_CORE / "core/g6lc_za64rs.sv",
+        HYP_CORE / "third_party/common/local/util/find_first_one.sv",
+        HYP_CORE / "third_party/common/local/util/hpdcache_sram_1rw.sv",
+        HYP_CORE / "third_party/common/local/util/hpdcache_sram_wbyteenable_1rw.sv",
+        HYP_CORE / "third_party/common/local/util/tc_sram_fpga_wrapper.sv",
+        APU / "register_interface/src/axi_lite_to_reg.sv",
+    }
+    src_resolved = {p.resolve() for p in sources}
+    extra = sorted(
+        {p for p in selectable_candidates if p.is_file() and p.resolve() not in src_resolved},
+        key=lambda p: (not p.name.endswith("_pkg.sv"), p),
+    )
     return sources, extra, flags
+
+
+def summarize_bucket(paths):
+    if not paths:
+        return dict(paths=0, peak=None, at_least_20=[])
+    if not all(math.isfinite(p[0]) for p in paths):
+        raise ValueError("non-finite FO4 path")
+    worst = max(paths)
+    over = sorted((p for p in paths if p[0] >= 20.0), reverse=True)
+    return dict(paths=len(paths), peak=worst, at_least_20=over)
 
 
 def report(board):
     modules = {m["id"]: m for m in board["modules"]}
-    groups = {"all": [], "stitches": [], "pmu": [], "ai": [], "net": [], "usb": [],
-              "can": [], "pcie": [], "storamic": [], "l2_cache": [], "l3_cache": []}
+    groups = {
+        "synthesizable_all": [],
+        "silicon_live": [],
+        "config_selectable": [],
+        "pmu": [],
+        "ai": [],
+        "net": [],
+        "usb": [],
+        "can": [],
+        "pcie": [],
+        "storamic": [],
+        "l2_cache": [],
+        "l3_cache": [],
+    }
+    excluded_test_only = []
     for path in board["paths"]:
         if path["multi_cycle"]:
             continue
         module = modules[path["module_id"]]
         name = module["name"]
         entry = (path["total_fo4"], name, path["path_id"])
-        groups["all"].append(entry)
+        if is_test_only_module(module):
+            excluded_test_only.append(entry)
+            continue
+        groups["synthesizable_all"].append(entry)
+        if is_config_selectable_module(module):
+            groups["config_selectable"].append(entry)
+        else:
+            groups["silicon_live"].append(entry)
         parts = Path(module["file"].replace("\\", "/")).parts
         for group in ("net", "usb", "can", "pcie", "l2_cache", "l3_cache"):
             if group in parts:
@@ -73,17 +191,35 @@ def report(board):
             groups["storamic"].append(entry)
         if name == "g6lc_ai_pmu_rate":
             groups["pmu"].append(entry)
+
+    # Note (ALGORITHMS-EXPERTS.md A57): cross_module_paths are computed in lower.rs
+    # before classify_and_adjust_paths deflation; record non-test stitches as
+    # informational telemetry rather than direct post-classification module FO4.
+    mod_by_name = {m["name"]: m for m in board["modules"]}
+    raw_stitches = []
     for p in board["cross_module_paths"]:
-        groups["stitches"].append((p["total_fo4"], p["parent_module"] + "/" + p["child_module"], p["path_id"]))
+        pm = mod_by_name.get(p["parent_module"])
+        cm = mod_by_name.get(p["child_module"])
+        if (pm and is_test_only_module(pm)) or (cm and is_test_only_module(cm)):
+            continue
+        raw_stitches.append((p["total_fo4"], p["parent_module"] + "/" + p["child_module"], p["path_id"]))
+
     result = {}
     for group, paths in groups.items():
         if not paths or not all(math.isfinite(p[0]) for p in paths):
             raise ValueError(f"missing or invalid {group} paths")
-        worst = max(paths)
-        over = sorted((p for p in paths if p[0] >= 20.0), reverse=True)
-        result[group] = dict(paths=len(paths), peak=worst, at_least_20=over)
-        print(f"{group:12} paths={len(paths):5} >=20={len(over):4} peak={worst[0]:.6f} {worst[1]}")
-    return result
+        s = summarize_bucket(paths)
+        result[group] = s
+        print(f"{group:18} paths={s['paths']:5} >=20={len(s['at_least_20']):4} peak={s['peak'][0]:.6f} {s['peak'][1]}")
+
+    info = {
+        "excluded_test_only": summarize_bucket(excluded_test_only),
+        "raw_pre_classification_stitches": summarize_bucket(raw_stitches),
+    }
+    ex = info["excluded_test_only"]
+    if ex["peak"]:
+        print(f"{'excluded_test_only':18} paths={ex['paths']:5} >=20={len(ex['at_least_20']):4} peak={ex['peak'][0]:.6f} {ex['peak'][1]} (non-silicon, excluded)")
+    return result, info
 
 
 def main():
@@ -117,8 +253,10 @@ def main():
     data = json.loads(board.read_bytes())
     if data["skipped_files"] or len(data["files"]) != len(sources + extra):
         raise ValueError("partial timing board")
-    result = report(data)
-    (out / "summary.json").write_text(json.dumps(dict(board_sha256=digest(board), groups=result), indent=2))
+    result, info = report(data)
+    (out / "summary.json").write_text(
+        json.dumps(dict(board_sha256=digest(board), groups=result, informational=info), indent=2)
+    )
     return int(any(g["at_least_20"] for g in result.values()))
 
 

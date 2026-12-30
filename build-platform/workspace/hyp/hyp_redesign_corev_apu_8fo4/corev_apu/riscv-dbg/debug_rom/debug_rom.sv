@@ -73,12 +73,49 @@ assign mem = {
     end
   end
 
-  // this prevents spurious Xes from propagating into
-  // the speculative fetch stage of the core
-  always_comb begin : p_outmux
-    rdata_o = '0;
-    if (addr_q < $clog2(RomSize)'(RomSize)) begin
-        rdata_o = mem[addr_q];
+  // Banked 32-entry constant LUT (entries 0..18 match packed [18:0] mem[addr_q];
+  // entries 19..31 return 64'h0, eliminating the < 19 comparator + dynamic mux).
+  logic [63:0] bank0, bank1, bank2;
+  always_comb begin
+    unique case (addr_q[2:0])
+      3'd0: bank0 = 64'h07c0006f_00c0006f;
+      3'd1: bank0 = 64'h0ff0000f_04c0006f;
+      3'd2: bank0 = 64'h7b351073_7b241073;
+      3'd3: bank0 = 64'h00c55513_00000517;
+      3'd4: bank0 = 64'hf1402473_00c51513;
+      3'd5: bank0 = 64'h00a40433_10852023;
+      3'd6: bank0 = 64'h00147413_40044403;
+      default: bank0 = 64'hf1402473_02041c63;
+    endcase
+  end
+  always_comb begin
+    unique case (addr_q[2:0])
+      3'd0: bank1 = 64'h40044403_00a40433;
+      3'd1: bank1 = 64'hfa041ce3_00247413;
+      3'd2: bank1 = 64'h00000517_fd5ff06f;
+      3'd3: bank1 = 64'h00c51513_00c55513;
+      3'd4: bank1 = 64'h7b302573_10052623;
+      3'd5: bank1 = 64'h00100073_7b202473;
+      3'd6: bank1 = 64'h7b302573_10052223;
+      default: bank1 = 64'ha85ff06f_7b202473;
+    endcase
+  end
+  always_comb begin
+    unique case (addr_q[2:0])
+      3'd0: bank2 = 64'h10852423_f1402473;
+      3'd1: bank2 = 64'h7b202473_7b302573;
+      3'd2: bank2 = 64'h00000000_7b200073;
+      default: bank2 = 64'h0;
+    endcase
+  end
+  for (genvar gb = 0; gb < 8; gb++) begin : gen_rom_out
+    always_comb begin
+      unique case (addr_q[4:3])
+        2'd0:    rdata_o[8*gb +: 8] = bank0[8*gb +: 8];
+        2'd1:    rdata_o[8*gb +: 8] = bank1[8*gb +: 8];
+        2'd2:    rdata_o[8*gb +: 8] = bank2[8*gb +: 8];
+        default: rdata_o[8*gb +: 8] = 8'h0;
+      endcase
     end
   end
 

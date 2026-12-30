@@ -1656,27 +1656,15 @@ import hpdcache_pkg::*;
     hpdcache_set_t cmo_valid_max_set_q, cmo_valid_max_set_d;
     logic cmo_valid_set_en_q, cmo_valid_set_en_d;
 
-    always_comb
-    begin : cmo_valid_min_max_set_comb
-        automatic hpdcache_uint32 v_min;
-        automatic hpdcache_uint32 v_max;
-        unique if (refill_write_dir_i && refill_dir_entry_i.valid) begin
-            if (cmo_valid_set_en_q) begin
-                v_min = hpdcache_min(hpdcache_uint32'(refill_set_i),
-                    hpdcache_uint32'(cmo_valid_min_set_q));
-                v_max = hpdcache_max(hpdcache_uint32'(refill_set_i),
-                    hpdcache_uint32'(cmo_valid_max_set_q));
-            end else begin
-                v_min = hpdcache_uint32'(refill_set_i);
-                v_max = hpdcache_uint32'(refill_set_i);
-            end
-        end else begin
-            v_min = hpdcache_uint32'(cmo_valid_min_set_q);
-            v_max = hpdcache_uint32'(cmo_valid_max_set_q);
-        end
-        cmo_valid_min_set_d = hpdcache_set_t'(v_min);
-        cmo_valid_max_set_d = hpdcache_set_t'(v_max);
-    end
+    wire refill_valid_hit = refill_write_dir_i & refill_dir_entry_i.valid;
+    wire hpdcache_set_t cmo_v_cmp_min =
+        (refill_set_i < cmo_valid_min_set_q) ? refill_set_i : cmo_valid_min_set_q;
+    wire hpdcache_set_t cmo_v_cmp_max =
+        (refill_set_i > cmo_valid_max_set_q) ? refill_set_i : cmo_valid_max_set_q;
+    wire hpdcache_set_t cmo_v_next_min = cmo_valid_set_en_q ? cmo_v_cmp_min : refill_set_i;
+    wire hpdcache_set_t cmo_v_next_max = cmo_valid_set_en_q ? cmo_v_cmp_max : refill_set_i;
+    assign cmo_valid_min_set_d = refill_valid_hit ? cmo_v_next_min : cmo_valid_min_set_q;
+    assign cmo_valid_max_set_d = refill_valid_hit ? cmo_v_next_max : cmo_valid_max_set_q;
 
     // A valid refill takes priority over a simultaneous invalidate-all.
     assign cmo_valid_set_en_d = (refill_write_dir_i && refill_dir_entry_i.valid) ? 1'b1 :

@@ -217,56 +217,49 @@ assign dmi_tdi_o = td_i;
 
   assign dmi_reset_o = dtmcs_q.dmireset;
 
-  always_comb begin
-    idcode_d = idcode_q;
-    bypass_d = bypass_q;
-    dtmcs_d  = dtmcs_q;
+  // ----------------
+  // Data reg select (standalone 1-bit decodes avoid procedural bundle broadcast)
+  // ----------------
+  assign idcode_select  = (jtag_ir_q == IDCODE);
+  assign dtmcs_select_o = (jtag_ir_q == DTMCSR);
+  assign dmi_access_o   = (jtag_ir_q == DMIACCESS);
+  assign bypass_select  = !(jtag_ir_q inside {IDCODE, DTMCSR, DMIACCESS});
 
-    if (capture_dr_o) begin
-      if (idcode_select) idcode_d = IdcodeValue;
-      if (bypass_select) bypass_d = 1'b0;
-      if (dtmcs_select_o) begin
-        dtmcs_d  = '{
-                      zero1        : '0,
-                      dmihardreset : 1'b0,
-                      dmireset     : 1'b0,
-                      zero0        : '0,
-                      idle         : 3'd1, // 1: Enter Run-Test/Idle and leave it immediately
-                      dmistat      : dmi_error_i, // 0: No error, 2: Op failed, 3: too fast
-                      abits        : 6'd7, // The size of address in dmi
-                      version      : 4'd1  // Version described in spec version 0.13 (and later?)
-                    };
-      end
-    end
+  wire [31:0] idcode_shr = {td_i, 31'(idcode_q >> 1)};
+  wire [31:0] dtmcs_shr  = {td_i, 31'(dtmcs_q >> 1)};
+  wire dtmcs_t dtmcs_cap = '{
+      zero1        : '0,
+      dmihardreset : 1'b0,
+      dmireset     : 1'b0,
+      zero0        : '0,
+      idle         : 3'd1,
+      dmistat      : dmi_error_i,
+      abits        : 6'd7,
+      version      : 4'd1
+  };
+  wire [31:0] dtmcs_cap_bits = dtmcs_cap;
+  logic [31:0] dtmcs_next_bits;
 
-    if (shift_dr_o) begin
-      if (idcode_select)  idcode_d = {td_i, 31'(idcode_q >> 1)};
-      if (bypass_select)  bypass_d = td_i;
-      if (dtmcs_select_o) dtmcs_d  = {td_i, 31'(dtmcs_q >> 1)};
-    end
-
-    if (test_logic_reset_o) begin
-      idcode_d = IdcodeValue;
-      bypass_d = 1'b0;
-    end
+  for (genvar gb = 0; gb < 4; gb++) begin : gen_tap_dr_slices
+    logic id_cap_b, id_shf_b, dtm_cap_b, dtm_shf_b;
+    assign id_cap_b  = test_logic_reset_o || (capture_dr_o && idcode_select);
+    assign id_shf_b  = !test_logic_reset_o && shift_dr_o && idcode_select;
+    assign dtm_cap_b = capture_dr_o && !shift_dr_o && dtmcs_select_o;
+    assign dtm_shf_b = shift_dr_o && dtmcs_select_o;
+    assign idcode_d[8*gb +: 8] = id_cap_b ? IdcodeValue[8*gb +: 8] :
+                                 id_shf_b ? idcode_shr[8*gb +: 8]  :
+                                            idcode_q[8*gb +: 8];
+    assign dtmcs_next_bits[8*gb +: 8] = dtm_shf_b ? dtmcs_shr[8*gb +: 8] :
+                                        dtm_cap_b ? dtmcs_cap_bits[8*gb +: 8] :
+                                                    dtmcs_q[8*gb +: 8];
   end
+  assign dtmcs_d = dtmcs_t'(dtmcs_next_bits);
 
-  // ----------------
-  // Data reg select
-  // ----------------
-  always_comb begin : p_data_reg_sel
-    dmi_access_o   = 1'b0;
-    dtmcs_select_o = 1'b0;
-    idcode_select  = 1'b0;
-    bypass_select  = 1'b0;
-    unique case (jtag_ir_q)
-      BYPASS0:   bypass_select  = 1'b1;
-      IDCODE:    idcode_select  = 1'b1;
-      DTMCSR:    dtmcs_select_o = 1'b1;
-      DMIACCESS: dmi_access_o   = 1'b1;
-      BYPASS1:   bypass_select  = 1'b1;
-      default:   bypass_select  = 1'b1;
-    endcase
+  always_comb begin
+    bypass_d = bypass_q;
+    if (capture_dr_o && bypass_select) bypass_d = 1'b0;
+    if (shift_dr_o && bypass_select)   bypass_d = td_i;
+    if (test_logic_reset_o)            bypass_d = 1'b0;
   end
 
   // ----------------
@@ -408,18 +401,21 @@ assign dmi_tdi_o = td_i;
     endcase
   end
 
-  always_ff @(posedge tck_i or negedge trst_ni) begin : p_regs
-    if (!trst_ni) begin
-      tap_state_q <= RunTestIdle;
-      idcode_q    <= IdcodeValue;
-      bypass_q    <= 1'b0;
-      dtmcs_q     <= '0;
-    end else begin
-      tap_state_q <= tap_state_d;
-      idcode_q    <= idcode_d;
-      bypass_q    <= bypass_d;
-      dtmcs_q     <= dtmcs_d;
-    end
+  always_ff @(posedge tck_i or negedge trst_ni) begin : p_tap_state_ff
+    if (!trst_ni) tap_state_q <= RunTestIdle;
+    else          tap_state_q <= tap_state_d;
+  end
+  always_ff @(posedge tck_i or negedge trst_ni) begin : p_idcode_ff
+    if (!trst_ni) idcode_q <= IdcodeValue;
+    else          idcode_q <= idcode_d;
+  end
+  always_ff @(posedge tck_i or negedge trst_ni) begin : p_bypass_ff
+    if (!trst_ni) bypass_q <= 1'b0;
+    else          bypass_q <= bypass_d;
+  end
+  always_ff @(posedge tck_i or negedge trst_ni) begin : p_dtmcs_ff
+    if (!trst_ni) dtmcs_q <= '0;
+    else          dtmcs_q <= dtmcs_d;
   end
 
 endmodule : dmi_jtag_tap

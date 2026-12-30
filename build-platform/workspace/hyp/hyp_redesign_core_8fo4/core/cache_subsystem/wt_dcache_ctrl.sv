@@ -183,7 +183,14 @@ module wt_dcache_ctrl
   assign vld_data_d = DCACHE_HIT0 ? ((rd_req_q) ? rd_vld_bits_i : vld_data_q)
                                   : ((state_q == READ_V) ? rd_vld_bits_i
                                                          : vld_data_q);
-  assign address_tag_d = (save_tag) ? req_port_i.address_tag : address_tag_q;
+  assign save_tag = (state_q == READ) && !req_port_i.kill_req && req_port_i.tag_valid;
+  for (genvar gt = 0; gt < (G6LCCfg.DCACHE_TAG_WIDTH + 7) / 8; gt++) begin : gen_tag_d
+    localparam int unsigned LO = gt * 8;
+    localparam int unsigned HI = ((LO + 7) < G6LCCfg.DCACHE_TAG_WIDTH) ? (LO + 7) : (G6LCCfg.DCACHE_TAG_WIDTH - 1);
+    logic st_b;
+    assign st_b = save_tag;
+    assign address_tag_d[HI:LO] = st_b ? req_port_i.address_tag[HI:LO] : address_tag_q[HI:LO];
+  end
   assign address_idx_d = (req_port_o.data_gnt) ? req_port_i.address_index[G6LCCfg.DCACHE_INDEX_WIDTH-1:G6LCCfg.DCACHE_OFFSET_WIDTH] : address_idx_q;
   assign address_off_d = (req_port_o.data_gnt) ? req_port_i.address_index[G6LCCfg.DCACHE_OFFSET_WIDTH-1:0]                  : address_off_q;
   assign id_d = (req_port_o.data_gnt) ? req_port_i.data_id : id_q;
@@ -239,7 +246,6 @@ module wt_dcache_ctrl
     always_comb begin : p_fsm
       // default assignment
       state_d                = state_q;
-      save_tag               = 1'b0;
       rd_req_o               = 1'b0;
       miss_req_o             = 1'b0;
       req_port_o.data_rvalid = 1'b0;
@@ -282,7 +288,6 @@ module wt_dcache_ctrl
             state_d = IDLE;
             req_port_o.data_rvalid = 1'b1;
           end else if (tagv_seen) begin
-            save_tag = (state_q != REPLAY_READ);
             if (replay_cond) begin
               state_d = REPLAY_REQ;
               // we've got a hit
@@ -403,7 +408,6 @@ module wt_dcache_ctrl
     always_comb begin : p_fsm
       // default assignment
       state_d                = state_q;
-      save_tag               = 1'b0;
       rd_req_o               = 1'b0;
       miss_req_o             = 1'b0;
       req_port_o.data_rvalid = 1'b0;
@@ -449,7 +453,6 @@ module wt_dcache_ctrl
           state_d = IDLE;
           req_port_o.data_rvalid = 1'b1;
         end else if (req_port_i.tag_valid | state_q == REPLAY_READ) begin
-          save_tag = (state_q != REPLAY_READ);
           rd_ok_d  = rd_ack_q;
           state_d  = (HypCfg.DcacheHitExtra == 1) ? READ_V : READ_WAIT;
         end

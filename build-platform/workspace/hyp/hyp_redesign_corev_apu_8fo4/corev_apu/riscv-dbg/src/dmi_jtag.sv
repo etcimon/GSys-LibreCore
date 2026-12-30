@@ -126,134 +126,93 @@ assign       dmi_rst_no = rst_ni;
   logic error_dmi_busy;
   dmi_error_e error_d, error_q;
 
+  wire idle_take = (state_q == Idle) && dmi_access && update_dr && (error_q == DMINoError);
+  wire rvalid_take = (state_q == WaitReadValid) && dmi_resp_valid;
+
+  assign address_d     = idle_take ? dmi.address : address_q;
+  assign dmi_req_valid = (state_q == Read) || (state_q == Write);
+
+  for (genvar gb = 0; gb < 4; gb++) begin : gen_data_slices
+    logic it_b, rv_b;
+    assign it_b = idle_take;
+    assign rv_b = rvalid_take;
+    assign data_d[8*gb +: 8] = it_b ? dmi.data[8*gb +: 8] :
+                               rv_b ? dmi_resp.data[8*gb +: 8] :
+                                      data_q[8*gb +: 8];
+  end
+
   always_comb begin : p_fsm
-    error_dmi_busy = 1'b0;
-    // default assignments
-    state_d   = state_q;
-    address_d = address_q;
-    data_d    = data_q;
-    error_d   = error_q;
-
-    dmi_req_valid = 1'b0;
-
+    state_d = state_q;
     unique case (state_q)
       Idle: begin
-        // make sure that no error is sticky
-        if (dmi_access && update_dr && (error_q == DMINoError)) begin
-          // save address and value
-          address_d = dmi.address;
-          data_d = dmi.data;
-          if (dm::dtm_op_e'(dmi.op) == dm::DTM_READ) begin
-            state_d = Read;
-          end else if (dm::dtm_op_e'(dmi.op) == dm::DTM_WRITE) begin
-            state_d = Write;
-          end
-          // else this is a nop and we can stay here
+        if (idle_take) begin
+          if (dm::dtm_op_e'(dmi.op) == dm::DTM_READ)       state_d = Read;
+          else if (dm::dtm_op_e'(dmi.op) == dm::DTM_WRITE) state_d = Write;
         end
       end
-
-      Read: begin
-        dmi_req_valid = 1'b1;
-        if (dmi_req_ready) begin
-          state_d = WaitReadValid;
-        end
-      end
-
-      WaitReadValid: begin
-        // load data into register and shift out
-        if (dmi_resp_valid) begin
-          data_d = dmi_resp.data;
-          state_d = Idle;
-        end
-      end
-
-      Write: begin
-        dmi_req_valid = 1'b1;
-        // request sent, wait for response before going back to idle
-        if (dmi_req_ready) begin
-          state_d = WaitWriteValid;
-        end
-      end
-
-      WaitWriteValid: begin
-        // got a valid answer go back to idle
-        if (dmi_resp_valid) begin
-          state_d = Idle;
-        end
-      end
-
-      default: begin
-        // just wait for idle here
-        if (dmi_resp_valid) begin
-          state_d = Idle;
-        end
-      end
+      Read:           if (dmi_req_ready)  state_d = WaitReadValid;
+      WaitReadValid:  if (dmi_resp_valid) state_d = Idle;
+      Write:          if (dmi_req_ready)  state_d = WaitWriteValid;
+      WaitWriteValid: if (dmi_resp_valid) state_d = Idle;
+      default:        if (dmi_resp_valid) state_d = Idle;
     endcase
+  end
 
-    // update_dr means we got another request but we didn't finish
-    // the one in progress, this state is sticky
-    if (update_dr && state_q != Idle) begin
-      error_dmi_busy = 1'b1;
-    end
-
-    // if capture_dr goes high while we are in the read state
-    // or in the corresponding wait state we are not giving back a valid word
-    // -> throw an error
-    if (capture_dr && state_q inside {Read, WaitReadValid}) begin
-      error_dmi_busy = 1'b1;
-    end
-
-    if (error_dmi_busy) begin
-      error_d = DMIBusy;
-    end
-    // clear sticky error flag
-    if (update_dr && dmi_reset && dtmcs_select) begin
-      error_d = DMINoError;
-    end
+  assign error_dmi_busy = (update_dr && (state_q != Idle)) ||
+                          (capture_dr && (state_q inside {Read, WaitReadValid}));
+  always_comb begin : p_err
+    error_d = error_q;
+    if (error_dmi_busy)                        error_d = DMIBusy;
+    if (update_dr && dmi_reset && dtmcs_select) error_d = DMINoError;
   end
 
   // shift register
   assign dmi_tdo = dr_q[0];
 
-  always_comb begin : p_shift
-    dr_d    = dr_q;
+  wire dr_cap_noerr = capture_dr && dmi_access && !shift_dr && !test_logic_reset &&
+                      (error_q == DMINoError) && !error_dmi_busy;
+  wire dr_cap_busy  = capture_dr && dmi_access && !shift_dr && !test_logic_reset &&
+                      ((error_q == DMIBusy) || error_dmi_busy);
+  wire dr_do_shift  = shift_dr && dmi_access && !test_logic_reset;
+  wire [$bits(dmi_t)-1:0] dr_cap_val_ok   = {address_q, data_q, DMINoError};
+  wire [$bits(dmi_t)-1:0] dr_cap_val_busy = {address_q, data_q, DMIBusy};
+  wire [$bits(dmi_t)-1:0] dr_shift_val    = {dmi_tdi, dr_q[$bits(dr_q)-1:1]};
 
-    if (capture_dr) begin
-      if (dmi_access) begin
-        if (error_q == DMINoError && !error_dmi_busy) begin
-          dr_d = {address_q, data_q, DMINoError};
-        // DMI was busy, report an error
-        end else if (error_q == DMIBusy || error_dmi_busy) begin
-          dr_d = {address_q, data_q, DMIBusy};
-        end
-      end
-    end
+  for (genvar gc = 0; gc < ($bits(dmi_t) + 7) / 8; gc++) begin : gen_dr_slices
+    localparam int unsigned LO = gc * 8;
+    localparam int unsigned HI = ((LO + 7) < $bits(dmi_t)) ? (LO + 7) : ($bits(dmi_t) - 1);
+    logic rst_b, sh_b, co_b, cb_b;
+    assign rst_b = test_logic_reset;
+    assign sh_b  = dr_do_shift;
+    assign co_b  = dr_cap_noerr;
+    assign cb_b  = dr_cap_busy;
+    assign dr_d[HI:LO] = rst_b ? '0 :
+                         sh_b  ? dr_shift_val[HI:LO] :
+                         co_b  ? dr_cap_val_ok[HI:LO] :
+                         cb_b  ? dr_cap_val_busy[HI:LO] :
+                                 dr_q[HI:LO];
+  end
 
-    if (shift_dr) begin
-      if (dmi_access) begin
-        dr_d = {dmi_tdi, dr_q[$bits(dr_q)-1:1]};
-      end
-    end
-
-    if (test_logic_reset) begin
-      dr_d = '0;
+  always_ff @(posedge tck_i or negedge trst_ni) begin : p_ctrl_regs
+    if (!trst_ni) begin
+      state_q   <= Idle;
+      address_q <= '0;
+      error_q   <= DMINoError;
+    end else begin
+      state_q   <= state_d;
+      address_q <= address_d;
+      error_q   <= error_d;
     end
   end
 
-  always_ff @(posedge tck_i or negedge trst_ni) begin : p_regs
-    if (!trst_ni) begin
-      dr_q      <= '0;
-      state_q   <= Idle;
-      address_q <= '0;
-      data_q    <= '0;
-      error_q   <= DMINoError;
-    end else begin
-      dr_q      <= dr_d;
-      state_q   <= state_d;
-      address_q <= address_d;
-      data_q    <= data_d;
-      error_q   <= error_d;
-    end
+  always_ff @(posedge tck_i or negedge trst_ni) begin : p_data_regs
+    if (!trst_ni) data_q <= '0;
+    else          data_q <= data_d;
+  end
+
+  always_ff @(posedge tck_i or negedge trst_ni) begin : p_dr_regs
+    if (!trst_ni) dr_q <= '0;
+    else          dr_q <= dr_d;
   end
 
   // ---------

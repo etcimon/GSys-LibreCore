@@ -21,70 +21,64 @@ module axi_riscv_amos_alu # (
     output logic [DATA_WIDTH-1:0]   amo_result_o
 );
 
-    logic [DATA_WIDTH:0] adder_sum;
-    logic [DATA_WIDTH:0] adder_operand_a, adder_operand_b;
+    logic [DATA_WIDTH-1:0] add_res, clr_res, set_res, eor_res, cas_res;
+    logic                  lt_signed, lt_unsigned;
+    logic                  is_swap, is_cmp, is_ld_st;
+    logic                  pick_b_minmax;
 
-    assign adder_sum = adder_operand_a + adder_operand_b;
+    assign add_res     = amo_operand_a_i + amo_operand_b_i;
+    assign clr_res     = amo_operand_a_i & (~amo_operand_b_i);
+    assign set_res     = amo_operand_a_i | amo_operand_b_i;
+    assign eor_res     = amo_operand_a_i ^ amo_operand_b_i;
+    assign lt_signed   = $signed(amo_operand_a_i) < $signed(amo_operand_b_i);
+    assign lt_unsigned = amo_operand_a_i < amo_operand_b_i;
+
+    if (DATA_WIDTH >= 64) begin : gen_cas64
+        wire cas_match = (amo_operand_a_i[31:0] == amo_operand_b_i[63:32]);
+        assign cas_res = cas_match ? {amo_operand_a_i[DATA_WIDTH-1:32], amo_operand_b_i[31:0]}
+                                   : amo_operand_a_i;
+    end else begin : gen_cas32
+        wire cas_match = (amo_operand_a_i == amo_operand_b_i);
+        assign cas_res = cas_match ? amo_operand_b_i : amo_operand_a_i;
+    end
+
+    assign is_swap  = (amo_op_i == axi_pkg::ATOP_ATOMICSWAP);
+    assign is_cmp   = (amo_op_i == axi_pkg::ATOP_ATOMICCMP);
+    assign is_ld_st = (amo_op_i[5:4] == axi_pkg::ATOP_ATOMICLOAD) ||
+                      (amo_op_i[5:4] == axi_pkg::ATOP_ATOMICSTORE);
 
     always_comb begin
+        unique case (amo_op_i[2:0])
+            axi_pkg::ATOP_SMAX: pick_b_minmax = lt_signed;
+            axi_pkg::ATOP_SMIN: pick_b_minmax = ~lt_signed;
+            axi_pkg::ATOP_UMAX: pick_b_minmax = lt_unsigned;
+            axi_pkg::ATOP_UMIN: pick_b_minmax = ~lt_unsigned;
+            default:            pick_b_minmax = 1'b0;
+        endcase
+    end
 
-        adder_operand_a = $signed(amo_operand_a_i);
-        adder_operand_b = $signed(amo_operand_b_i);
-
-        amo_result_o = amo_operand_a_i;
-
-        if (amo_op_i == axi_pkg::ATOP_ATOMICSWAP) begin
-            // Swap operation
-            amo_result_o = amo_operand_b_i;
-        end else if (amo_op_i == axi_pkg::ATOP_ATOMICCMP) begin
-            // Zacas AMOCAS via AXI AtomicCompare.
-            // W data layout (from G6LC missunit / hpdcache): {cmp[31:0], swap[31:0]}
-            // for word CAS on a 64-bit data path. For pure 32-bit DATA_WIDTH, treat
-            // b as swap and compare a==b (limited). Double-word: compare full a to
-            // high/low n/a — word path is the Verilator smoke target.
-            if (DATA_WIDTH >= 64) begin
-                // Preserve upper half of the 64-bit lane; CAS the low word.
-                // (Word AMOs are issued at natural alignment; high-half word CAS
-                //  still works if the adapter places the pack in the active lane.)
-                if (amo_operand_a_i[31:0] == amo_operand_b_i[63:32]) begin
-                    amo_result_o = {amo_operand_a_i[DATA_WIDTH-1:32], amo_operand_b_i[31:0]};
-                end else begin
-                    amo_result_o = amo_operand_a_i;
-                end
-            end else begin
-                // 32-bit datapath: b is swap only; keep if a != b (degenerate)
-                amo_result_o = (amo_operand_a_i == amo_operand_b_i) ? amo_operand_b_i
-                                                                   : amo_operand_a_i;
-            end
-        end else if ((amo_op_i[5:4] == axi_pkg::ATOP_ATOMICLOAD) | (amo_op_i[5:4] == axi_pkg::ATOP_ATOMICSTORE)) begin
-            // Load operation
+    for (genvar gb = 0; gb < (DATA_WIDTH + 7) / 8; gb++) begin : gen_out_byte
+        localparam int unsigned LO = gb * 8;
+        localparam int unsigned HI = ((LO + 7) < DATA_WIDTH) ? (LO + 7) : (DATA_WIDTH - 1);
+        logic [HI:LO] ld_st_byte;
+        always_comb begin
             unique case (amo_op_i[2:0])
-                // the default is to output operand_a
-                axi_pkg::ATOP_ADD: amo_result_o = adder_sum[DATA_WIDTH-1:0];
-                axi_pkg::ATOP_CLR: amo_result_o = amo_operand_a_i & (~amo_operand_b_i);
-                axi_pkg::ATOP_SET: amo_result_o = amo_operand_a_i | amo_operand_b_i;
-                axi_pkg::ATOP_EOR: amo_result_o = amo_operand_a_i ^ amo_operand_b_i;
-                axi_pkg::ATOP_SMAX: begin
-                    adder_operand_b = -$signed(amo_operand_b_i);
-                    amo_result_o = adder_sum[DATA_WIDTH] ? amo_operand_b_i : amo_operand_a_i;
-                end
-                axi_pkg::ATOP_SMIN: begin
-                    adder_operand_b = -$signed(amo_operand_b_i);
-                    amo_result_o = adder_sum[DATA_WIDTH] ? amo_operand_a_i : amo_operand_b_i;
-                end
-                axi_pkg::ATOP_UMAX: begin
-                    adder_operand_a = $unsigned(amo_operand_a_i);
-                    adder_operand_b = -$unsigned(amo_operand_b_i);
-                    amo_result_o = adder_sum[DATA_WIDTH] ? amo_operand_b_i : amo_operand_a_i;
-                end
-                axi_pkg::ATOP_UMIN: begin
-                    adder_operand_a = $unsigned(amo_operand_a_i);
-                    adder_operand_b = -$unsigned(amo_operand_b_i);
-                    amo_result_o = adder_sum[DATA_WIDTH] ? amo_operand_a_i : amo_operand_b_i;
-                end
-                default: amo_result_o = '0;
+                axi_pkg::ATOP_ADD: ld_st_byte = add_res[HI:LO];
+                axi_pkg::ATOP_CLR: ld_st_byte = clr_res[HI:LO];
+                axi_pkg::ATOP_SET: ld_st_byte = set_res[HI:LO];
+                axi_pkg::ATOP_EOR: ld_st_byte = eor_res[HI:LO];
+                axi_pkg::ATOP_SMAX,
+                axi_pkg::ATOP_SMIN,
+                axi_pkg::ATOP_UMAX,
+                axi_pkg::ATOP_UMIN: ld_st_byte = pick_b_minmax ? amo_operand_b_i[HI:LO]
+                                                               : amo_operand_a_i[HI:LO];
+                default:           ld_st_byte = '0;
             endcase
         end
+        assign amo_result_o[HI:LO] = is_swap  ? amo_operand_b_i[HI:LO] :
+                                     is_cmp   ? cas_res[HI:LO] :
+                                     is_ld_st ? ld_st_byte :
+                                                amo_operand_a_i[HI:LO];
     end
 
     // Validate parameters.

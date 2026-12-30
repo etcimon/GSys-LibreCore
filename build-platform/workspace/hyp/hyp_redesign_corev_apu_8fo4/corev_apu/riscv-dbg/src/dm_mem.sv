@@ -260,9 +260,13 @@ assign hartsel       = hartsel_i[HartSelLen-1:0];
     end
   end
 
-  // word mux for 32bit and 64bit buses
+  // word mux for 32bit and 64bit buses (byte-sliced to avoid 64b select broadcast)
   logic [63:0] word_mux;
-  assign word_mux = (fwd_rom_q) ? rom_rdata : rdata_q;
+  for (genvar gb = 0; gb < 8; gb++) begin : gen_word_mux_b
+    logic fw_b;
+    assign fw_b = fwd_rom_q;
+    assign word_mux[8*gb +: 8] = fw_b ? rom_rdata[8*gb +: 8] : rdata_q[8*gb +: 8];
+  end
 
   if (BusWidth == 64) begin : gen_word_mux64
     assign rdata_o = word_mux;
@@ -273,280 +277,216 @@ assign hartsel       = hartsel_i[HartSelLen-1:0];
   // read/write logic
   logic [63:0] data_bits;
   logic [7:0][7:0] rdata;
-  // hyp8: registered request boundary — the window access
-  // (req/we/addr/wdata/be) is captured before the read/write decode, so
-  // the decode and everything downstream (rdata_d, halted/going writes,
-  // data_valid_o, the abstract-command rom address) is fed by the
-  // registered bundle. Responses are therefore one cycle later; the
-  // registered bridge outside this module (g6lc_axi2mem_reg, RD_LAT=4)
-  // accounts for it, so the protocol is unchanged.
   logic                req_q;
   logic                we_q;
   logic [BusWidth-1:0] addr_q;
   logic [BusWidth-1:0] wdata_q;
   logic [BusWidth/8-1:0] be_q;
-  always_ff @(posedge clk_i or negedge rst_ni) begin : p_req_regs
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_req_ctrl_regs
     if (!rst_ni) begin
-      req_q   <= 1'b0;
-      we_q    <= 1'b0;
-      addr_q  <= '0;
-      wdata_q <= '0;
-      be_q    <= '0;
+      req_q  <= 1'b0;
+      we_q   <= 1'b0;
+      addr_q <= '0;
+      be_q   <= '0;
     end else begin
-      req_q   <= req_i;
-      we_q    <= we_i;
-      addr_q  <= addr_i;
-      wdata_q <= wdata_i;
-      be_q    <= be_i;
+      req_q  <= req_i;
+      we_q   <= we_i;
+      addr_q <= addr_i;
+      be_q   <= be_i;
     end
   end
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_req_wdata_regs
+    if (!rst_ni) wdata_q <= '0;
+    else         wdata_q <= wdata_i;
+  end
 
-  always_comb begin : p_rw_logic
+  // Isolated write-side decode & outputs (H-PT1: decoupled from 64b rdata_d mux).
+  wire dm_wr_go = req_q && we_q;
+  wire [DbgAddressBits-1:0] dbg_addr = addr_q[DbgAddressBits-1:0];
+  wire wr_halted   = dm_wr_go && (dbg_addr == HaltedAddr);
+  wire wr_going    = dm_wr_go && (dbg_addr == GoingAddr);
+  wire wr_resuming = dm_wr_go && (dbg_addr == ResumingAddr);
+  wire wr_exc      = dm_wr_go && (dbg_addr == ExceptionAddr);
+  wire wr_data_win = dm_wr_go && (dbg_addr inside {[DataBaseAddr:DataEndAddr]});
 
-    halted_d_aligned   = NrHartsAligned'(halted_q);
-    resuming_d_aligned = NrHartsAligned'(resuming_q);
-    rdata_d        = rdata_q;
-    // convert the data in bits representation
-    data_bits      = data_i;
-    rdata          = '0;
+  assign going        = wr_going;
+  assign exception    = wr_exc;
+  assign data_valid_o = wr_data_win;
 
-    // write data in csr register
-    data_valid_o   = 1'b0;
-    exception      = 1'b0;
-    halted_aligned     = '0;
-    going          = 1'b0;
+  for (genvar gh = 0; gh < NrHartsAligned; gh++) begin : gen_hart_flags
+    wire match_w = (wdata_hartsel == HartSelLen'(gh));
+    wire match_s = (hartsel       == HartSelLen'(gh));
+    assign halted_aligned[gh]   = wr_halted & match_w;
+    assign halted_d_aligned[gh] = (wr_halted & match_w) ? 1'b1 :
+                                  (wr_resuming & match_w) ? 1'b0 :
+                                  ((gh < NrHarts) ? halted_q[gh] : 1'b0);
+    wire clr_res = clear_resumeack_i & match_s;
+    assign resuming_d_aligned[gh] = (wr_resuming & match_w) ? 1'b1 :
+                                    clr_res                 ? 1'b0 :
+                                    ((gh < NrHarts) ? resuming_q[gh] : 1'b0);
+  end
 
-    // The resume ack signal is lowered when the resume request is deasserted
-    if (clear_resumeack_i) begin
-      resuming_d_aligned[hartsel] = 1'b0;
+  wire [63:0] data_i_64 = 64'(data_i);
+  for (genvar gb = 0; gb < 8; gb++) begin : gen_data_out_b
+    if (gb < $bits(be_q)) begin : gen_be
+      wire b_we = wr_data_win & be_q[gb];
+      assign data_bits[8*gb +: 8] = b_we ? wdata_q[8*gb +: 8] : data_i_64[8*gb +: 8];
+    end else begin : gen_hi
+      assign data_bits[8*gb +: 8] = data_i_64[8*gb +: 8];
     end
-    // we've got a new request
-    if (req_q) begin
-      // this is a write
-      if (we_q) begin
-        unique case (addr_q[DbgAddressBits-1:0]) inside
-          HaltedAddr: begin
-            halted_aligned[wdata_hartsel] = 1'b1;
-            halted_d_aligned[wdata_hartsel] = 1'b1;
-          end
-          GoingAddr: begin
-            going = 1'b1;
-          end
-          ResumingAddr: begin
-            // clear the halted flag as the hart resumed execution
-            halted_d_aligned[wdata_hartsel] = 1'b0;
-            // set the resuming flag which needs to be cleared by the debugger
-            resuming_d_aligned[wdata_hartsel] = 1'b1;
-          end
-          // an exception occurred during execution
-          ExceptionAddr: exception = 1'b1;
-          // core can write data registers
-          [DataBaseAddr:DataEndAddr]: begin
-            data_valid_o = 1'b1;
-            for (int i = 0; i < $bits(be_q); i++) begin
-              if (be_q[i]) begin
-                data_bits[i*8+:8] = wdata_q[i*8+:8];
-              end
-            end
-          end
-          default ;
-        endcase
+  end
+  assign data_o = data_bits;
 
-      // this is a read
-      end else begin
-        unique case (addr_q[DbgAddressBits-1:0]) inside
-          // variable ROM content
-          WhereToAddr: begin
-            // variable jump to abstract cmd, program_buffer or resume
-            if (resumereq_wdata_aligned[wdata_hartsel]) begin
-              rdata_d = {32'b0, dm::jal('0, 21'(dm::ResumeAddress[11:0])-21'(WhereToAddr))};
-            end
+  // Isolated parallel one-hot read-side gathers (H-PT2: zero address subtractors,
+  // zero dynamic array indexing).
+  wire dm_rd_go = req_q && !we_q;
+  wire [DbgAddressBits-4:0] dw_addr = dbg_addr[DbgAddressBits-1:3];
 
-            // there is a command active so jump there
-            if (cmdbusy_o) begin
-              // transfer not set is shortcut to the program buffer if postexec is set
-              // keep this statement narrow to not catch invalid commands
-              if (cmd_i.cmdtype == dm::AccessRegister &&
-                  !ac_ar.transfer && ac_ar.postexec) begin
-                rdata_d = {32'b0, dm::jal('0, 21'(ProgBufBaseAddr)-21'(WhereToAddr))};
-              // this is a legit abstract cmd -> execute it
-              end else begin
-                rdata_d = {32'b0, dm::jal('0, 21'(AbstractCmdBaseAddr)-21'(WhereToAddr))};
-              end
-            end
-          end
+  localparam int unsigned DW_ADDR_W   = DbgAddressBits - 3;
+  localparam int unsigned DATA_DWORDS = (dm::DataCount + 1) / 2;
+  localparam int unsigned PBUF_DWORDS = dm::ProgBufSize / 2;
 
-          [DataBaseAddr:DataEndAddr]: begin
-            rdata_d = {
-                      data_i[$clog2(dm::ProgBufSize)'(addr_q[DbgAddressBits-1:3] -
-                          DataBaseAddr[DbgAddressBits-1:3] + 1'b1)],
-                      data_i[$clog2(dm::ProgBufSize)'(addr_q[DbgAddressBits-1:3] -
-                          DataBaseAddr[DbgAddressBits-1:3])]
-                      };
-          end
+  wire rd_whereto = dm_rd_go && (dbg_addr == WhereToAddr);
+  logic [DATA_DWORDS-1:0] rd_data_oh;
+  logic [PBUF_DWORDS-1:0] rd_pbuf_oh;
+  logic [7:0]             rd_acmd_oh;
 
-          [ProgBufBaseAddr:ProgBufEndAddr]: begin
-            rdata_d = progbuf[$clog2(dm::ProgBufSize)'(addr_q[DbgAddressBits-1:3] -
-                          ProgBufBaseAddr[DbgAddressBits-1:3])];
-          end
+  for (genvar gk = 0; gk < DATA_DWORDS; gk++) begin : gen_rd_data_oh
+    localparam logic [DbgAddressBits-4:0] D_ADDR = DataBaseAddr[DbgAddressBits-1:3] + DW_ADDR_W'(gk);
+    assign rd_data_oh[gk] = dm_rd_go && (dw_addr == D_ADDR);
+  end
+  for (genvar gk = 0; gk < PBUF_DWORDS; gk++) begin : gen_rd_pbuf_oh
+    localparam logic [DbgAddressBits-4:0] P_ADDR = ProgBufBaseAddr[DbgAddressBits-1:3] + DW_ADDR_W'(gk);
+    assign rd_pbuf_oh[gk] = dm_rd_go && (dw_addr == P_ADDR);
+  end
+  for (genvar gk = 0; gk < 8; gk++) begin : gen_rd_acmd_oh
+    localparam logic [DbgAddressBits-4:0] A_ADDR = AbstractCmdBaseAddr[DbgAddressBits-1:3] + DW_ADDR_W'(gk);
+    assign rd_acmd_oh[gk] = dm_rd_go && (dw_addr == A_ADDR) &&
+                            (dbg_addr inside {[AbstractCmdBaseAddr:AbstractCmdEndAddr]});
+  end
 
-          // two slots for abstract command
-          [AbstractCmdBaseAddr:AbstractCmdEndAddr]: begin
-            // return the correct address index
-            rdata_d = abstract_cmd[3'(addr_q[DbgAddressBits-1:3] -
-                           AbstractCmdBaseAddr[DbgAddressBits-1:3])];
-          end
-          // harts are polling for flags here
-          [FlagsBaseAddr:FlagsEndAddr]: begin
-            // release the corresponding hart
-            if (({addr_q[DbgAddressBits-1:3], 3'b0} - FlagsBaseAddr[DbgAddressBits-1:0]) ==
-              (DbgAddressBits'(hartsel) & {{(DbgAddressBits-3){1'b1}}, 3'b0})) begin
-              rdata[DbgAddressBits'(hartsel) & DbgAddressBits'(3'b111)] = {6'b0, resume, go};
-            end
-            rdata_d = rdata;
-          end
-          default: ;
-        endcase
+  // FlagsBaseAddr is 12'h400..12'h7FF: {dbg_addr[11:3],3'b0} - 12'h400 === {2'b00, dbg_addr[9:3], 3'b0}.
+  wire rd_flags = dm_rd_go && (dbg_addr[11:10] == 2'b01);
+  wire flags_word_match = (dbg_addr[9:3] == 7'(DbgAddressBits'(hartsel) >> 3));
+  for (genvar gb = 0; gb < 8; gb++) begin : gen_flags_rdata
+    wire lane_hit = flags_word_match && (3'(DbgAddressBits'(hartsel)) == 3'(gb));
+    assign rdata[gb] = lane_hit ? {6'b0, resume, go} : 8'h0;
+  end
+
+  wire ac_shortcut = (cmd_i.cmdtype == dm::AccessRegister) && !ac_ar.transfer && ac_ar.postexec;
+  wire [63:0] whereto_word = cmdbusy_o
+      ? (ac_shortcut ? {32'b0, dm::jal('0, 21'(ProgBufBaseAddr) - 21'(WhereToAddr))}
+                     : {32'b0, dm::jal('0, 21'(AbstractCmdBaseAddr) - 21'(WhereToAddr))})
+      : (resumereq_wdata_aligned[wdata_hartsel]
+            ? {32'b0, dm::jal('0, 21'(dm::ResumeAddress[11:0]) - 21'(WhereToAddr))}
+            : rdata_q);
+
+  wire rd_hit_any = rd_whereto | (|rd_data_oh) | (|rd_pbuf_oh) | (|rd_acmd_oh) | rd_flags;
+
+  for (genvar gb = 0; gb < 8; gb++) begin : gen_rdata_d_byte
+    logic [7:0] mux_b;
+    for (genvar gbit = 0; gbit < 8; gbit++) begin : gen_bit
+      localparam int unsigned BIT_IDX = 8 * gb + gbit;
+      logic [DATA_DWORDS-1:0] d_terms;
+      logic [PBUF_DWORDS-1:0] p_terms;
+      logic [7:0]             a_terms;
+      for (genvar gk = 0; gk < DATA_DWORDS; gk++) begin : gen_dt
+        wire [63:0] dw = {((2*gk + 1) < dm::DataCount) ? data_i[2*gk + 1] : 32'h0, data_i[2*gk]};
+        assign d_terms[gk] = rd_data_oh[gk] & dw[BIT_IDX];
       end
+      for (genvar gk = 0; gk < PBUF_DWORDS; gk++) begin : gen_pt
+        assign p_terms[gk] = rd_pbuf_oh[gk] & progbuf[gk][BIT_IDX];
+      end
+      for (genvar gk = 0; gk < 8; gk++) begin : gen_at
+        assign a_terms[gk] = rd_acmd_oh[gk] & abstract_cmd[gk][BIT_IDX];
+      end
+      wire lo_or = (rd_whereto & whereto_word[BIT_IDX]) | (|d_terms) | (rd_flags & rdata[gb][gbit]);
+      wire hi_or = (|p_terms) | (|a_terms);
+      assign mux_b[gbit] = lo_or | hi_or;
     end
-
-    data_o = data_bits;
+    logic hit_b;
+    assign hit_b = rd_hit_any;
+    assign rdata_d[8*gb +: 8] = hit_b ? mux_b : rdata_q[8*gb +: 8];
   end
 
-  always_comb begin : p_abstract_cmd_rom
-    // this abstract command is currently unsupported
-    unsupported_command = 1'b0;
-    // default memory
-    // if ac_ar.transfer is not set then we can take a shortcut to the program buffer
-    abstract_cmd[0][31:0]  = dm::illegal();
-    // load debug module base address into a0, this is shared among all commands
-    abstract_cmd[0][63:32] = HasSndScratch ? dm::auipc(5'd10, '0) : dm::nop();
-    // clr lowest 12b -> DM base offset
-    abstract_cmd[1][31:0]  = HasSndScratch ? dm::srli(5'd10, 5'd10, 6'd12) : dm::nop();
-    abstract_cmd[1][63:32] = HasSndScratch ? dm::slli(5'd10, 5'd10, 6'd12) : dm::nop();
+  // Split abstract_cmd per word so ac_ar decode is narrow and parallel (H-PT1).
+  wire is_acc_reg = (cmd_i.cmdtype == dm::AccessRegister);
+  wire aar_lt_max = (32'(ac_ar.aarsize) < MaxAar);
+  wire aar_bad    = !aar_lt_max || ac_ar.aarpostincrement;
+  wire regno_rsvd = (ac_ar.regno[15:14] != '0);
+  wire is_a0_gpr  = HasSndScratch && ac_ar.regno[12] && !ac_ar.regno[5] && (ac_ar.regno[4:0] == 5'd10);
+  wire is_gpr_fpr = ac_ar.regno[12] && !is_a0_gpr;
+
+  assign unsupported_command = !is_acc_reg ||
+      (ac_ar.transfer ? (aar_lt_max ? regno_rsvd : 1'b1) : aar_bad);
+
+  localparam logic [31:0] ACMD0_EBREAK  = dm::ebreak();
+  localparam logic [31:0] ACMD0_ILLEGAL = dm::illegal();
+  localparam logic [31:0] ACMD0_WR      = HasSndScratch ? dm::csrw(dm::CSR_DSCRATCH1, 5'd10) : dm::nop();
+  localparam logic [31:0] ACMD0_RD      = HasSndScratch ? dm::csrw(dm::CSR_DSCRATCH1, LoadBaseAddr) : dm::nop();
+  wire acmd0_sel_ebrk = !is_acc_reg || (ac_ar.transfer ? (!aar_lt_max || regno_rsvd) : aar_bad);
+  wire acmd0_sel_wr   = is_acc_reg && aar_lt_max && ac_ar.transfer && !regno_rsvd && ac_ar.write;
+  wire acmd0_sel_rd   = is_acc_reg && aar_lt_max && ac_ar.transfer && !regno_rsvd && !ac_ar.write;
+  for (genvar gb = 0; gb < 4; gb++) begin : gen_acmd0_b
+    logic se, sw, sr;
+    assign se = acmd0_sel_ebrk;
+    assign sw = acmd0_sel_wr;
+    assign sr = acmd0_sel_rd;
+    assign abstract_cmd[0][8*gb +: 8] = se ? ACMD0_EBREAK[8*gb +: 8] :
+                                        sw ? ACMD0_WR[8*gb +: 8] :
+                                        sr ? ACMD0_RD[8*gb +: 8] :
+                                             ACMD0_ILLEGAL[8*gb +: 8];
+  end
+  assign abstract_cmd[0][63:32] = HasSndScratch ? dm::auipc(5'd10, '0) : dm::nop();
+  assign abstract_cmd[1][31:0]  = HasSndScratch ? dm::srli(5'd10, 5'd10, 6'd12) : dm::nop();
+  assign abstract_cmd[1][63:32] = HasSndScratch ? dm::slli(5'd10, 5'd10, 6'd12) : dm::nop();
+
+  always_comb begin : p_acmd_w2
     abstract_cmd[2][31:0]  = dm::nop();
     abstract_cmd[2][63:32] = dm::nop();
+    if (is_acc_reg && aar_lt_max && ac_ar.transfer && !regno_rsvd) begin
+      if (ac_ar.write) begin
+        if (is_gpr_fpr) begin
+          abstract_cmd[2][31:0] = ac_ar.regno[5]
+              ? dm::float_load(ac_ar.aarsize, ac_ar.regno[4:0], LoadBaseAddr, dm::DataAddr)
+              : dm::load(ac_ar.aarsize, ac_ar.regno[4:0], LoadBaseAddr, dm::DataAddr);
+        end else begin
+          abstract_cmd[2][31:0]  = dm::csrw(dm::CSR_DSCRATCH0, 5'd8);
+          abstract_cmd[2][63:32] = dm::load(ac_ar.aarsize, 5'd8, LoadBaseAddr, dm::DataAddr);
+        end
+      end else begin
+        if (is_gpr_fpr) begin
+          abstract_cmd[2][31:0] = ac_ar.regno[5]
+              ? dm::float_store(ac_ar.aarsize, ac_ar.regno[4:0], LoadBaseAddr, dm::DataAddr)
+              : dm::store(ac_ar.aarsize, ac_ar.regno[4:0], LoadBaseAddr, dm::DataAddr);
+        end else begin
+          abstract_cmd[2][31:0]  = dm::csrw(dm::CSR_DSCRATCH0, 5'd8);
+          abstract_cmd[2][63:32] = is_a0_gpr
+              ? dm::csrr(dm::CSR_DSCRATCH1, 5'd8)
+              : dm::csrr(dm::csr_reg_t'(ac_ar.regno[11:0]), 5'd8);
+        end
+      end
+    end
+  end
+
+  always_comb begin : p_acmd_w34
     abstract_cmd[3][31:0]  = dm::nop();
     abstract_cmd[3][63:32] = dm::nop();
     abstract_cmd[4][31:0]  = HasSndScratch ? dm::csrr(dm::CSR_DSCRATCH1, 5'd10) : dm::nop();
-    abstract_cmd[4][63:32] = dm::ebreak();
+    abstract_cmd[4][63:32] = (is_acc_reg && ac_ar.postexec && !unsupported_command)
+                             ? dm::nop() : dm::ebreak();
     abstract_cmd[7:5]      = '0;
-
-    // this depends on the command being executed
-    unique case (cmd_i.cmdtype)
-      // --------------------
-      // Access Register
-      // --------------------
-      dm::AccessRegister: begin
-        if (32'(ac_ar.aarsize) < MaxAar && ac_ar.transfer && ac_ar.write) begin
-          // store a0 in dscratch1
-          abstract_cmd[0][31:0] = HasSndScratch ? dm::csrw(dm::CSR_DSCRATCH1, 5'd10) : dm::nop();
-          // this range is reserved
-          if (ac_ar.regno[15:14] != '0) begin
-            abstract_cmd[0][31:0] = dm::ebreak(); // we leave asap
-            unsupported_command = 1'b1;
-          // A0 access needs to be handled separately, as we use A0 to load
-          // the DM address offset need to access DSCRATCH1 in this case
-          end else if (HasSndScratch && ac_ar.regno[12] && (!ac_ar.regno[5]) &&
-                      (ac_ar.regno[4:0] == 5'd10)) begin
-            // store s0 in dscratch
-            abstract_cmd[2][31:0]  = dm::csrw(dm::CSR_DSCRATCH0, 5'd8);
-            // load from data register
-            abstract_cmd[2][63:32] = dm::load(ac_ar.aarsize, 5'd8, LoadBaseAddr, dm::DataAddr);
-            // and store it in the corresponding CSR
-            abstract_cmd[3][31:0]  = dm::csrw(dm::CSR_DSCRATCH1, 5'd8);
-            // restore s0 again from dscratch
-            abstract_cmd[3][63:32] = dm::csrr(dm::CSR_DSCRATCH0, 5'd8);
-          // GPR/FPR access
-          end else if (ac_ar.regno[12]) begin
-            // determine whether we want to access the floating point register or not
-            if (ac_ar.regno[5]) begin
-              abstract_cmd[2][31:0] =
-                  dm::float_load(ac_ar.aarsize, ac_ar.regno[4:0], LoadBaseAddr, dm::DataAddr);
-            end else begin
-              abstract_cmd[2][31:0] =
-                  dm::load(ac_ar.aarsize, ac_ar.regno[4:0], LoadBaseAddr, dm::DataAddr);
-            end
-          // CSR access
-          end else begin
-            // data register to CSR
-            // store s0 in dscratch
-            abstract_cmd[2][31:0]  = dm::csrw(dm::CSR_DSCRATCH0, 5'd8);
-            // load from data register
-            abstract_cmd[2][63:32] = dm::load(ac_ar.aarsize, 5'd8, LoadBaseAddr, dm::DataAddr);
-            // and store it in the corresponding CSR
-            abstract_cmd[3][31:0]  = dm::csrw(dm::csr_reg_t'(ac_ar.regno[11:0]), 5'd8);
-            // restore s0 again from dscratch
-            abstract_cmd[3][63:32] = dm::csrr(dm::CSR_DSCRATCH0, 5'd8);
-          end
-        end else if (32'(ac_ar.aarsize) < MaxAar && ac_ar.transfer && !ac_ar.write) begin
-          // store a0 in dscratch1
-          abstract_cmd[0][31:0]  = HasSndScratch ?
-                                   dm::csrw(dm::CSR_DSCRATCH1, LoadBaseAddr) :
-                                   dm::nop();
-          // this range is reserved
-          if (ac_ar.regno[15:14] != '0) begin
-              abstract_cmd[0][31:0] = dm::ebreak(); // we leave asap
-              unsupported_command = 1'b1;
-          // A0 access needs to be handled separately, as we use A0 to load
-          // the DM address offset need to access DSCRATCH1 in this case
-          end else if (HasSndScratch && ac_ar.regno[12] && (!ac_ar.regno[5]) &&
-                      (ac_ar.regno[4:0] == 5'd10)) begin
-            // store s0 in dscratch
-            abstract_cmd[2][31:0]  = dm::csrw(dm::CSR_DSCRATCH0, 5'd8);
-            // read value from CSR into s0
-            abstract_cmd[2][63:32] = dm::csrr(dm::CSR_DSCRATCH1, 5'd8);
-            // and store s0 into data section
-            abstract_cmd[3][31:0]  = dm::store(ac_ar.aarsize, 5'd8, LoadBaseAddr, dm::DataAddr);
-            // restore s0 again from dscratch
-            abstract_cmd[3][63:32] = dm::csrr(dm::CSR_DSCRATCH0, 5'd8);
-          // GPR/FPR access
-          end else if (ac_ar.regno[12]) begin
-            // determine whether we want to access the floating point register or not
-            if (ac_ar.regno[5]) begin
-              abstract_cmd[2][31:0] =
-                  dm::float_store(ac_ar.aarsize, ac_ar.regno[4:0], LoadBaseAddr, dm::DataAddr);
-            end else begin
-              abstract_cmd[2][31:0] =
-                  dm::store(ac_ar.aarsize, ac_ar.regno[4:0], LoadBaseAddr, dm::DataAddr);
-            end
-          // CSR access
-          end else begin
-            // CSR register to data
-            // store s0 in dscratch
-            abstract_cmd[2][31:0]  = dm::csrw(dm::CSR_DSCRATCH0, 5'd8);
-            // read value from CSR into s0
-            abstract_cmd[2][63:32] = dm::csrr(dm::csr_reg_t'(ac_ar.regno[11:0]), 5'd8);
-            // and store s0 into data section
-            abstract_cmd[3][31:0]  = dm::store(ac_ar.aarsize, 5'd8, LoadBaseAddr, dm::DataAddr);
-            // restore s0 again from dscratch
-            abstract_cmd[3][63:32] = dm::csrr(dm::CSR_DSCRATCH0, 5'd8);
-          end
-        end else if (32'(ac_ar.aarsize) >= MaxAar || ac_ar.aarpostincrement == 1'b1) begin
-          // this should happend when e.g. ac_ar.aarsize >= MaxAar
-          // Openocd will try to do an access with aarsize=64 bits
-          // first before falling back to 32 bits.
-          abstract_cmd[0][31:0] = dm::ebreak(); // we leave asap
-          unsupported_command = 1'b1;
-        end
-
-        // Check whether we need to execute the program buffer. When we
-        // get an unsupported command we really should abort instead of
-        // still trying to execute the program buffer, makes it easier
-        // for the debugger to recover
-        if (ac_ar.postexec && !unsupported_command) begin
-          // issue a nop, we will automatically run into the program buffer
-          abstract_cmd[4][63:32] = dm::nop();
-        end
+    if (is_acc_reg && aar_lt_max && ac_ar.transfer && !regno_rsvd && !is_gpr_fpr) begin
+      if (ac_ar.write) begin
+        abstract_cmd[3][31:0]  = is_a0_gpr
+            ? dm::csrw(dm::CSR_DSCRATCH1, 5'd8)
+            : dm::csrw(dm::csr_reg_t'(ac_ar.regno[11:0]), 5'd8);
+        abstract_cmd[3][63:32] = dm::csrr(dm::CSR_DSCRATCH0, 5'd8);
+      end else begin
+        abstract_cmd[3][31:0]  = dm::store(ac_ar.aarsize, 5'd8, LoadBaseAddr, dm::DataAddr);
+        abstract_cmd[3][63:32] = dm::csrr(dm::CSR_DSCRATCH0, 5'd8);
       end
-      // not supported at the moment
-      // dm::QuickAccess:;
-      // dm::AccessMemory:;
-      default: begin
-        abstract_cmd[0][31:0] = dm::ebreak();
-        unsupported_command = 1'b1;
-      end
-    endcase
+    end
   end
 
   logic [63:0] rom_addr;
@@ -581,18 +521,21 @@ assign hartsel       = hartsel_i[HartSelLen-1:0];
   // the ROM base address
   assign fwd_rom_d = logic'(addr_q[DbgAddressBits-1:0] >= dm::HaltAddress[DbgAddressBits-1:0]);
 
-  always_ff @(posedge clk_i or negedge rst_ni) begin : p_regs
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_ctrl_regs
     if (!rst_ni) begin
       fwd_rom_q       <= 1'b0;
-      rdata_q         <= '0;
       state_q         <= Idle;
       word_enable32_q <= 1'b0;
     end else begin
       fwd_rom_q       <= fwd_rom_d;
-      rdata_q         <= rdata_d;
       state_q         <= state_d;
       word_enable32_q <= addr_q[2];
     end
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_rdata_regs
+    if (!rst_ni) rdata_q <= '0;
+    else         rdata_q <= rdata_d;
   end
 
   always_ff @(posedge clk_i or negedge rst_ni) begin

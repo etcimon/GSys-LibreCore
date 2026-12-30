@@ -325,6 +325,7 @@ module wt_dcache_wbuffer
   localparam int unsigned WBCHK_TAP =
       (HypCfg.DcacheHitExtra == 0) ? 0 :
       (HypCfg.DcacheHitExtra == 1) ? 1 : 2;
+  localparam bit WbufPipeEn = HypCfg.WbufPipelined;
   logic [$clog2(G6LCCfg.WtDcacheWbufDepth)-1:0] check_ptr_p2, check_ptr_p3;
   logic [$bits(wbuffer_q[0].wtag)-1:0] check_wtag_p2, check_wtag_p3;
   logic check_en_p2, check_en_p3;
@@ -858,9 +859,14 @@ module wt_dcache_wbuffer
       assign fixup_wr_pend = (fixup_state_q == FIXUP_RETIRE) &&
                              !fixup_bypass_valid_q && !fixup_sel_bypass_q &&
                              (fixup_cnt != '0) && (fixup_q[fixup_head].be != '0);
-      assign fixup_pop         = !fixup_bypass_valid_q && (fixup_cnt != '0) && !fixup_active_coalesced &&
-                                 ((fixup_state_q == FIXUP_RETIRE && fixup_wr_ack) ||
-                                  (fixup_state_q == FIXUP_PEND && fixup_dead));
+      // Boolean absorption (A118): under !fixup_bypass_valid_q, snap_bypass_hit
+      // is identically 0, so !fixup_active_coalesced simplifies to
+      // !(fixup_push && snap_push_match[fixup_head])!
+      wire head_no_coalesce = !(fixup_push && snap_push_match[fixup_head]);
+      wire pop_cand = !fixup_bypass_valid_q && (fixup_cnt != '0) &&
+                      ((fixup_state_q == FIXUP_RETIRE && fixup_wr_ack) ||
+                       (fixup_state_q == FIXUP_PEND && fixup_dead));
+      assign fixup_pop = pop_cand && head_no_coalesce;
       always_comb begin
         fixup_match = fixup_bypass_valid_q &&
             fixup_bypass_q.paddr[G6LCCfg.PLEN-1:G6LCCfg.XLEN_ALIGN_BYTES] == rtrn_wb.wtag;
@@ -871,23 +877,33 @@ module wt_dcache_wbuffer
         end
       end
 
-      // hyp8 r6b: the coalesce CAM reads the snapshot address, not the
-      // push strobe. It runs beside ACK legality; only the write enable
-      // waits for fixup_push. Same bytes as the old in-if compare.
+      localparam int unsigned SNAP_WTAG_W = G6LCCfg.PLEN - G6LCCfg.XLEN_ALIGN_BYTES;
+      localparam int unsigned SNAP_CHUNKS = (SNAP_WTAG_W + 15) / 16;
       logic [G6LCCfg.PLEN-1:0] snap_paddr;
       logic                    snap_bypass_hit;
       logic [FixupDepth-1:0]   snap_push_match, snap_push_first;
-      // Same word id the push used to build in fixup_paddr_push.
-      // The push is one cycle after the return, so the CAM matches the
-      // captured push address, not whatever return is live now.
       assign snap_paddr = leg_push_paddr_q;
-      assign snap_bypass_hit = fixup_bypass_valid_q &&
-          (fixup_bypass_q.paddr[G6LCCfg.PLEN-1:G6LCCfg.XLEN_ALIGN_BYTES] ==
-           snap_paddr[G6LCCfg.PLEN-1:G6LCCfg.XLEN_ALIGN_BYTES]);
+      if (1'b1) begin : gen_snap_byp_cmp
+        wire [SNAP_WTAG_W-1:0] ba = fixup_bypass_q.paddr[G6LCCfg.PLEN-1:G6LCCfg.XLEN_ALIGN_BYTES];
+        wire [SNAP_WTAG_W-1:0] sa = snap_paddr[G6LCCfg.PLEN-1:G6LCCfg.XLEN_ALIGN_BYTES];
+        logic [SNAP_CHUNKS-1:0] ceq;
+        for (genvar gc = 0; gc < SNAP_CHUNKS; gc++) begin : gen_c
+          localparam int unsigned LO = gc * 16;
+          localparam int unsigned HI = ((LO + 15) < SNAP_WTAG_W) ? (LO + 15) : (SNAP_WTAG_W - 1);
+          assign ceq[gc] = (ba[HI:LO] == sa[HI:LO]);
+        end
+        assign snap_bypass_hit = fixup_bypass_valid_q & (&ceq);
+      end
       for (genvar k = 0; k < FixupDepth; k++) begin : gen_snap_cam
-        assign snap_push_match[k] = fixup_slot_valid[k] &&
-            (fixup_q[k].paddr[G6LCCfg.PLEN-1:G6LCCfg.XLEN_ALIGN_BYTES] ==
-             snap_paddr[G6LCCfg.PLEN-1:G6LCCfg.XLEN_ALIGN_BYTES]);
+        wire [SNAP_WTAG_W-1:0] qa = fixup_q[k].paddr[G6LCCfg.PLEN-1:G6LCCfg.XLEN_ALIGN_BYTES];
+        wire [SNAP_WTAG_W-1:0] sa = snap_paddr[G6LCCfg.PLEN-1:G6LCCfg.XLEN_ALIGN_BYTES];
+        logic [SNAP_CHUNKS-1:0] ceq;
+        for (genvar gc = 0; gc < SNAP_CHUNKS; gc++) begin : gen_c
+          localparam int unsigned LO = gc * 16;
+          localparam int unsigned HI = ((LO + 15) < SNAP_WTAG_W) ? (LO + 15) : (SNAP_WTAG_W - 1);
+          assign ceq[gc] = (qa[HI:LO] == sa[HI:LO]);
+        end
+        assign snap_push_match[k] = fixup_slot_valid[k] & (&ceq);
       end
       assign snap_push_first = fixup_first_from_head(snap_push_match);
       // Coalesce flags are an OR of the CAM, not a carried write inside
@@ -982,17 +998,47 @@ module wt_dcache_wbuffer
       // writable. On a hit p_fixup_ctrl dead-marks the entry and p_wr_data
       // masks wr_req_o, so no ack returns and the slot pops through the
       // dead path — the array write is correctly skipped.
-      // Pre-evaluate live/refill tag-eviction hits in parallel with fixup_wr_pend.
-      logic raw_stale_live, raw_stale_refill;
-      assign raw_stale_live   = wr_cl_vld_i && !wr_cl_inv_i &&
-                                (wr_cl_idx_i == paddr_cl_idx) &&
-                                (|(wr_cl_we_i & fixup_hit_oh_q)) &&
-                                (wr_cl_tag_i != paddr_tag);
-      assign raw_stale_refill = wr_cl_refill_q &&
-                                (wr_cl_idx_q == paddr_cl_idx) &&
-                                (|(wr_cl_we_q & fixup_hit_oh_q)) &&
-                                (wr_cl_tag_q != paddr_tag);
-      assign fixup_stale_wr   = fixup_wr_pend && (raw_stale_live || raw_stale_refill);
+      // Per-slot parallel stale-refill and MSHR-index comparisons off flopped
+      // slot addresses (PushSelect / M24 chunked tag inequality).
+      localparam int unsigned STALE_TAG_CHUNKS = (G6LCCfg.DCACHE_TAG_WIDTH + 15) / 16;
+      logic [FixupDepth-1:0] slot_stale_live, slot_stale_refill, slot_mshr_same_idx;
+      logic                  byp_mshr_same_idx;
+      for (genvar gk = 0; gk < FixupDepth; gk++) begin : gen_fixup_stale_mshr
+        wire [DCACHE_CL_IDX_WIDTH-1:0]      s_idx = fixup_q[gk].paddr[G6LCCfg.DCACHE_INDEX_WIDTH-1:G6LCCfg.DCACHE_OFFSET_WIDTH];
+        wire [G6LCCfg.DCACHE_TAG_WIDTH-1:0] s_tag = fixup_q[gk].paddr[G6LCCfg.DCACHE_INDEX_WIDTH+G6LCCfg.DCACHE_TAG_WIDTH-1:G6LCCfg.DCACHE_INDEX_WIDTH];
+        logic [STALE_TAG_CHUNKS-1:0] neq_live, neq_ref;
+        for (genvar gc = 0; gc < STALE_TAG_CHUNKS; gc++) begin : gen_tc
+          localparam int unsigned LO = gc * 16;
+          localparam int unsigned HI = ((LO + 15) < G6LCCfg.DCACHE_TAG_WIDTH) ? (LO + 15) : (G6LCCfg.DCACHE_TAG_WIDTH - 1);
+          assign neq_live[gc] = (wr_cl_tag_i[HI:LO] != s_tag[HI:LO]);
+          assign neq_ref[gc]  = (wr_cl_tag_q[HI:LO] != s_tag[HI:LO]);
+        end
+        assign slot_stale_live[gk] = wr_cl_vld_i && !wr_cl_inv_i &&
+                                     (wr_cl_idx_i == s_idx) &&
+                                     (|(wr_cl_we_i & fixup_hit_oh_q)) &&
+                                     (|neq_live);
+        assign slot_stale_refill[gk] = wr_cl_refill_q &&
+                                       (wr_cl_idx_q == s_idx) &&
+                                       (|(wr_cl_we_q & fixup_hit_oh_q)) &&
+                                       (|neq_ref);
+        logic [DCACHE_MSHR_DEPTH-1:0] m_hit;
+        for (genvar gm = 0; gm < DCACHE_MSHR_DEPTH; gm++) begin : gen_m
+          assign m_hit[gm] = mshr_vld_i[gm] & (mshr_cl_idx_i[gm] == s_idx);
+        end
+        assign slot_mshr_same_idx[gk] = |m_hit;
+      end
+      if (1'b1) begin : gen_byp_mshr
+        wire [DCACHE_CL_IDX_WIDTH-1:0] b_idx = fixup_bypass_q.paddr[G6LCCfg.DCACHE_INDEX_WIDTH-1:G6LCCfg.DCACHE_OFFSET_WIDTH];
+        logic [DCACHE_MSHR_DEPTH-1:0] bm_hit;
+        for (genvar gm = 0; gm < DCACHE_MSHR_DEPTH; gm++) begin : gen_bm
+          assign bm_hit[gm] = mshr_vld_i[gm] & (mshr_cl_idx_i[gm] == b_idx);
+        end
+        assign byp_mshr_same_idx = |bm_hit;
+      end
+      // Note: fixup_wr_pend implies !fixup_bypass_valid_q, so the active entry
+      // offering a deferred array write is always fixup_q[fixup_head].
+      assign fixup_stale_wr = fixup_wr_pend &&
+                              (slot_stale_live[fixup_head] || slot_stale_refill[fixup_head]);
 
       // Tag-read interface.  The queue reads only when the wbuffer has no tag
       // check of its own in flight and the current entry is not blocked by a
@@ -1001,12 +1047,6 @@ module wt_dcache_wbuffer
       assign fixup_rd_tag      = paddr_tag;
       assign fixup_rd_idx      = paddr_cl_idx;
       assign fixup_rd_off      = paddr_offset;
-      // One left-folded AND of these terms was the module spine. Each
-      // assign is a single gate, so the request is a tree. The request
-      // is still the same cycle as rd_ack: FIXUP_PEND becomes FIXUP_CHECK
-      // when both are true. The wbuffer check window is +2 cycles under
-      // DcacheHitExtra, so the fixup tag check waits until that response
-      // is consumed.
       logic fixup_rd_pend, fixup_rd_live, fixup_rd_free, fixup_rd_ok;
       logic fixup_chk_none, fixup_chk_q, fixup_chk_open;
       logic fixup_chk_pipe, fixup_rd_hold, fixup_rd_win;
@@ -1015,10 +1055,10 @@ module wt_dcache_wbuffer
       assign fixup_rd_free  = !refill_hit_q && !fixup_active_dead;
       assign fixup_rd_ok    = fixup_rd_live && fixup_rd_free;
       assign fixup_chk_none = !(|tocheck);
-      assign fixup_chk_q    = fixup_chk_none && !check_en_q;
-      assign fixup_chk_open = fixup_chk_q && !check_en_q1;
+      assign fixup_chk_q    = !check_en_q && !check_en_q1;
       assign fixup_chk_pipe = !(check_en_p2 || check_en_p3);
       assign fixup_rd_hold  = !WBCHK_PIPE || fixup_chk_pipe;
+      assign fixup_chk_open = fixup_chk_none && fixup_chk_q;
       assign fixup_rd_win   = fixup_chk_open && fixup_rd_hold;
       assign fixup_rd_req   = fixup_rd_ok && fixup_rd_win;
 
@@ -1031,23 +1071,27 @@ module wt_dcache_wbuffer
       assign fixup_check_en_d = fixup_rd_req && rd_ack_i;
       assign fixup_check_en_tap = (WBCHK_TAP == 0) ? fixup_check_en_q :
                                   (WBCHK_TAP == 1) ? fixup_check_en_p2 : fixup_check_en_p3;
-      always_ff @(posedge clk_i or negedge rst_ni) begin : p_fixup_check_ff
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_fixup_check_en_ff
         if (!rst_ni) begin
           fixup_check_en_q  <= 1'b0;
           fixup_check_en_p2 <= 1'b0;
           fixup_check_en_p3 <= 1'b0;
           fixup_check_en_q1 <= 1'b0;
-          fixup_hit_oh_q    <= '0;
-          fixup_vld_bits_q  <= '0;
         end else begin
           fixup_check_en_q  <= fixup_check_en_d;
           fixup_check_en_p2 <= fixup_check_en_q;
           fixup_check_en_p3 <= fixup_check_en_p2;
           fixup_check_en_q1 <= fixup_check_en_tap;
-          if (fixup_check_en_tap) begin
-            fixup_hit_oh_q   <= rd_hit_oh_i;
-            fixup_vld_bits_q <= rd_vld_bits_i;
-          end
+        end
+      end
+
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_fixup_check_hit_ff
+        if (!rst_ni) begin
+          fixup_hit_oh_q   <= '0;
+          fixup_vld_bits_q <= '0;
+        end else if (fixup_check_en_tap) begin
+          fixup_hit_oh_q   <= rd_hit_oh_i;
+          fixup_vld_bits_q <= rd_vld_bits_i;
         end
       end
 
@@ -1085,241 +1129,201 @@ module wt_dcache_wbuffer
       assign fixup_wr_off     = paddr_offset;
       assign fixup_wr_data    = fixup_bypass_valid_q ? fixup_bypass_q.data : fixup_q[fixup_head].data;
       assign fixup_wr_data_be = fixup_bypass_valid_q ? fixup_bypass_q.be   : fixup_q[fixup_head].be;
-      assign fixup_wr_user    = (G6LCCfg.DATA_USER_EN != 0) ?
-                                (fixup_bypass_valid_q ? fixup_bypass_q.user : fixup_q[fixup_head].user) : '0;
+      if (G6LCCfg.DATA_USER_EN != 0) begin : gen_fixup_wr_user
+        assign fixup_wr_user = fixup_bypass_valid_q ? fixup_bypass_q.user : fixup_q[fixup_head].user;
+      end else begin : gen_no_fixup_wr_user
+        assign fixup_wr_user = '0;
+      end
       assign fixup_inv_idx      = paddr_cl_idx;
       assign fixup_inv_vld_bits = fixup_vld_bits_q;
       assign fixup_inv_way_oh   = fixup_hit_oh_q;
 
-      // Fixup write / invalidate completion.  These are driven by the wbuffer
-      // write-port priority mux: wr_req_o is only granted to the queue when
-      // neither check_wr nor the ACK writeback is using the port.
-      // Boolean absorption: ack_wr_active includes !fixup_wr_pend, so under
-      // fixup_wr_pend == 1, !ack_wr_active is identically 1.
       assign fixup_wr_ack  = wr_ack_i && fixup_wr_pend && !check_wr;
       assign fixup_inv_ack = inv_ack_i && inv_req_o;
 
-      // True while any in-flight read-fill MSHR entry targets this fixup's
-      // cache index — the FIXUP_CHECK tag-miss retry waits on it.
       logic mshr_refill_same_idx;
-      always_comb begin : p_mshr_same_idx
-        mshr_refill_same_idx = 1'b0;
-        for (int i = 0; i < DCACHE_MSHR_DEPTH; i++) begin
-          mshr_refill_same_idx |= mshr_vld_i[i] &&
-              (mshr_cl_idx_i[i] == paddr_cl_idx);
+      assign mshr_refill_same_idx = fixup_bypass_valid_q ? byp_mshr_same_idx
+                                                         : slot_mshr_same_idx[fixup_head];
+
+      // Isolate PMU pulses and port-request strobes from the payload arrays (H-PT1).
+`ifdef G6LC_MUT_FIXUP_SEL_DRIFT
+      wire fixup_sel_ok = 1'b1;
+`else
+      wire fixup_sel_ok = (fixup_bypass_valid_q == fixup_sel_bypass_q);
+`endif
+      wire fixup_retire_live  = (fixup_state_q == FIXUP_RETIRE) && fixup_active_valid &&
+                                !fixup_active_dead && fixup_sel_ok;
+      wire fixup_check_drop   = (fixup_state_q == FIXUP_CHECK) && !fixup_active_dead &&
+                                fixup_active_valid && fixup_sel_ok && fixup_check_en_q1 &&
+                                !(|fixup_hit_oh_q) && !mshr_refill_same_idx;
+
+      assign fixup_pm_void_ack = fixup_push;
+      assign fixup_pm_full     = fixup_push && !fixup_coalesced &&
+                                 !(fixup_cnt < FixupDepthCnt) && fixup_bypass_valid_q;
+      assign fixup_inv_req     = fixup_retire_live && fixup_bypass_valid_q;
+      assign fixup_pm_inval    = fixup_inv_req;
+      assign fixup_wr_req      = fixup_retire_live && !fixup_bypass_valid_q;
+      assign fixup_pm_write    = fixup_wr_req;
+      for (genvar gw = 0; gw < G6LCCfg.DCACHE_SET_ASSOC; gw++) begin : gen_fixup_wr_oh
+        assign fixup_wr_oh[gw] = fixup_wr_req & fixup_hit_oh_q[gw];
+      end
+
+      // Per-slot payload & version update (H-PT1/H-PT2: isolated from state FSM).
+      for (genvar gk = 0; gk < FixupDepth; gk++) begin : gen_fixup_slot
+        wire is_head_k  = (fixup_head == gk[$bits(fixup_head)-1:0]);
+        wire is_tail_k  = (fixup_tail == gk[$bits(fixup_tail)-1:0]);
+        wire merge_k    = fixup_push && !snap_bypass_hit && snap_push_match[gk];
+        wire alloc_k    = fixup_alloc && is_tail_k;
+        wire inv_clr_k  = wr_cl_inv_i &&
+            (fixup_q[gk].paddr[G6LCCfg.DCACHE_INDEX_WIDTH-1:G6LCCfg.DCACHE_OFFSET_WIDTH] == wr_cl_idx_i);
+        wire stale_clr_k = fixup_stale_wr && !fixup_sel_bypass_q && is_head_k;
+        wire chk_clr_k   = fixup_check_drop && !fixup_sel_bypass_q && is_head_k;
+`ifdef G6LC_MUT_FIXUP_KEEP_SUPERSEDED
+        wire sup_k = 1'b0;
+`else
+        wire sup_k = wbuffer_wren && fixup_word_hit[gk];
+`endif
+        wire fixup_entry_t merged_k = merge_fixup(fixup_q[gk], fixup_data_push, fixup_user_push, fixup_be_push);
+        always_comb begin
+          fixup_d[gk].paddr = alloc_k ? fixup_paddr_push : fixup_q[gk].paddr;
+          fixup_d[gk].user  = alloc_k ? fixup_user_push  :
+                              merge_k ? merged_k.user    : fixup_q[gk].user;
+          fixup_d[gk].data  = alloc_k ? fixup_data_push  :
+                              merge_k ? merged_k.data    : fixup_q[gk].data;
+        end
+        for (genvar gb = 0; gb < G6LCCfg.XLEN / 8; gb++) begin : gen_be_b
+          wire base_be = alloc_k ? fixup_be_push[gb] :
+                         merge_k ? (fixup_q[gk].be[gb] | fixup_be_push[gb]) :
+                                   fixup_q[gk].be[gb];
+          wire post_clr = (inv_clr_k | stale_clr_k | chk_clr_k) ? 1'b0 : base_be;
+          assign fixup_d[gk].be[gb] = sup_k ? (post_clr & ~e_be[gb]) : post_clr;
+        end
+        wire [1:0] ver_p1_k = fixup_ver_q[gk] + 2'd1;
+        wire pop_head_k = pop_cand && is_head_k && !(fixup_push && snap_push_match[gk]);
+        wire [1:0] ver_non_pop = alloc_k ? 2'd0 : (merge_k ? ver_p1_k : fixup_ver_q[gk]);
+        assign fixup_ver_d[gk] = sup_k ? ver_p1_k : (pop_head_k ? 2'd0 : ver_non_pop);
+      end
+
+      // Bypass-slot payload update (isolated from state FSM).
+      if (1'b1) begin : gen_fixup_byp_slot
+        wire byp_merge   = fixup_push && snap_bypass_hit;
+        wire byp_alloc   = fixup_bypass_alloc;
+        wire byp_inv_clr = wr_cl_inv_i && fixup_bypass_valid_q &&
+            (fixup_bypass_q.paddr[G6LCCfg.DCACHE_INDEX_WIDTH-1:G6LCCfg.DCACHE_OFFSET_WIDTH] == wr_cl_idx_i);
+        wire byp_stale_clr = fixup_stale_wr && fixup_sel_bypass_q;
+        wire byp_chk_clr   = fixup_check_drop && fixup_sel_bypass_q;
+`ifdef G6LC_MUT_FIXUP_KEEP_SUPERSEDED
+        wire byp_sup = 1'b0;
+`else
+        wire byp_sup = wbuffer_wren && fixup_bypass_word_hit;
+`endif
+        wire fixup_entry_t byp_merged = merge_fixup(fixup_bypass_q, fixup_data_push, fixup_user_push, fixup_be_push);
+        always_comb begin
+          fixup_bypass_d.paddr = byp_alloc ? fixup_paddr_push : fixup_bypass_q.paddr;
+          fixup_bypass_d.user  = byp_alloc ? fixup_user_push  :
+                                 byp_merge ? byp_merged.user  : fixup_bypass_q.user;
+          fixup_bypass_d.data  = byp_alloc ? fixup_data_push  :
+                                 byp_merge ? byp_merged.data  : fixup_bypass_q.data;
+        end
+        for (genvar gb = 0; gb < G6LCCfg.XLEN / 8; gb++) begin : gen_byp_be
+          wire base_be = byp_alloc ? fixup_be_push[gb] :
+                         byp_merge ? (fixup_bypass_q.be[gb] | fixup_be_push[gb]) :
+                                     fixup_bypass_q.be[gb];
+          wire post_clr = (byp_inv_clr | byp_stale_clr | byp_chk_clr) ? 1'b0 : base_be;
+          assign fixup_bypass_d.be[gb] = byp_sup ? (post_clr & ~e_be[gb]) : post_clr;
         end
       end
 
-      // Controller: allocate, retire, and arbitrate the shared read/write ports.
+      // Isolate 1-bit fixup_bypass_valid_d and fixup_sel_bypass_d from fixup_state_d!
+      wire byp_clr_pend = (fixup_state_q == FIXUP_PEND) && (fixup_bypass_q.be == '0) &&
+                          fixup_bypass_valid_q && !(fixup_push && snap_bypass_hit);
+      wire byp_clr_ret  = (fixup_state_q == FIXUP_RETIRE) && fixup_bypass_valid_q &&
+                          (fixup_bypass_q.be != '0) && fixup_sel_ok &&
+                          fixup_inv_ack && !(fixup_push && snap_bypass_hit);
+      assign fixup_bypass_valid_d = (byp_clr_pend | byp_clr_ret) ? 1'b0 :
+                                    (fixup_bypass_alloc ? 1'b1 : fixup_bypass_valid_q);
+      assign fixup_sel_bypass_d   = ((fixup_state_q == FIXUP_PEND) && fixup_rd_req && rd_ack_i)
+                                    ? fixup_bypass_valid_q : fixup_sel_bypass_q;
+
+      // Narrow 2-bit state FSM only.
       always_comb begin : p_fixup_ctrl
-        fixup_d               = fixup_q;
-        fixup_ver_d           = fixup_ver_q;
-        fixup_bypass_d        = fixup_bypass_q;
-        fixup_state_d         = fixup_state_q;
-        fixup_bypass_valid_d  = fixup_bypass_valid_q;
-        fixup_pm_void_ack     = 1'b0;
-        fixup_pm_write        = 1'b0;
-        fixup_pm_inval        = 1'b0;
-        fixup_pm_full         = 1'b0;
-        fixup_wr_req          = 1'b0;
-        fixup_wr_oh           = '0;
-        fixup_inv_req         = 1'b0;
-
-        // Allocation on push. Coalesce same-word PA first so a later store to
-        // the alias does not fill the queue with stale older words (iter-1
-        // mini_stq_flush_fwd saw 0x33330000 after 0x33330001).
-        if (fixup_push) begin
-          fixup_pm_void_ack = 1'b1;
-          // Address compares are snap_bypass_hit / snap_push_first,
-          // already resolved against rtrn_wb.wtag. fixup_paddr_push is
-          // that same wtag with byte zeros, so the match is identical.
-          // The coalesce bits are continuous assigns on that CAM.
-          if (snap_bypass_hit) begin
-            fixup_bypass_d = merge_fixup(fixup_bypass_q, fixup_data_push, fixup_user_push, fixup_be_push);
-          end else begin
-            for (int unsigned k = 0; k < FixupDepth; k++) begin
-              // r127: a push that matches a valid slot coalesces instead of
-              // allocating, so at most one valid slot holds a word address
-              // (g6lc_r127_fixup_match_onehot); the CAM bit is then the
-              // "first match" bit and the positional encoder leaves the
-              // merge select.
-              if (snap_push_match[k]) begin
-                fixup_d[k] = merge_fixup(fixup_q[k], fixup_data_push, fixup_user_push, fixup_be_push);
-                fixup_ver_d[k] = fixup_ver_q[k] + 2'd1;  // hyp8: supersede epoch
-              end
-            end
-          end
-          if (!fixup_coalesced) begin
-            if (fixup_cnt < FixupDepthCnt) begin
-              fixup_d[fixup_tail] = '{paddr: fixup_paddr_push,
-                                       be:    fixup_be_push,
-                                       data:  fixup_data_push,
-                                       user:  fixup_user_push};
-              fixup_ver_d[fixup_tail] = '0;  // hyp8: prepare — fresh epoch
-            end else if (!fixup_bypass_valid_q) begin
-              fixup_bypass_valid_d = 1'b1;
-              fixup_bypass_d       = '{paddr: fixup_paddr_push,
-                                       be:    fixup_be_push,
-                                       data:  fixup_data_push,
-                                       user:  fixup_user_push};
-            end else begin
-              fixup_pm_full = 1'b1;
-            end
-          end
-        end
-
-        // hyp8: retire — the popped head slot's epoch resets so a re-used
-        // slot cannot alias the retired generation.
-        if (fixup_pop) fixup_ver_d[fixup_head] = '0;
-
-        if (wr_cl_inv_i) begin
-          for (int unsigned k = 0; k < FixupDepth; k++) begin
-            if (fixup_q[k].paddr[G6LCCfg.DCACHE_INDEX_WIDTH-1:G6LCCfg.DCACHE_OFFSET_WIDTH] == wr_cl_idx_i)
-              fixup_d[k].be = '0;
-          end
-          if (fixup_bypass_valid_q &&
-              fixup_bypass_q.paddr[G6LCCfg.DCACHE_INDEX_WIDTH-1:G6LCCfg.DCACHE_OFFSET_WIDTH] == wr_cl_idx_i)
-            fixup_bypass_d.be = '0;
-        end
-
-        // Eviction-by-refill: the active entry's latched way now holds a
-        // different tag, so its deferred write would land in a foreign
-        // line. Dead-mark it through the same path an invalidate uses —
-        // RETIRE drops it without touching the write port and PEND pops
-        // it. fixup_stale_wr already requires fixup_wr_pend, so only the
-        // entry offering the write is killed.
-        // Constant-slot stale-kill + T47 supersede combined in one per-slot pass
-        // (eliminates dynamic `fixup_d[fixup_head].be = '0` ahead of `& ~e_be`).
-        for (int unsigned k = 0; k < FixupDepth; k++) begin
-          if (fixup_stale_wr && !fixup_sel_bypass_q && (fixup_head == k[$bits(fixup_head)-1:0]))
-            fixup_d[k].be = '0;
-`ifndef G6LC_MUT_FIXUP_KEEP_SUPERSEDED
-          if (wbuffer_wren && fixup_word_hit[k]) begin
-            fixup_d[k].be  = fixup_d[k].be & ~e_be;
-            fixup_ver_d[k] = fixup_ver_q[k] + 2'd1;
-          end
-`endif
-        end
-        if (fixup_stale_wr && fixup_sel_bypass_q)
-          fixup_bypass_d.be = '0;
-`ifndef G6LC_MUT_FIXUP_KEEP_SUPERSEDED
-        if (wbuffer_wren && fixup_bypass_word_hit)
-          fixup_bypass_d.be = fixup_bypass_d.be & ~e_be;
-`endif
-
-        // State machine for the active (head or bypass) entry.
-        fixup_sel_bypass_d = fixup_sel_bypass_q;
+        fixup_state_d = fixup_state_q;
         case (fixup_state_q)
           FIXUP_PEND: begin
-            if (fixup_active_dead && fixup_bypass_valid_q && !fixup_active_coalesced) begin
-              fixup_bypass_valid_d = 1'b0;
-            end
-            if (fixup_rd_req && rd_ack_i) begin
-              fixup_state_d      = FIXUP_CHECK;
-              fixup_sel_bypass_d = fixup_bypass_valid_q;
-            end
+            if (fixup_rd_req && rd_ack_i) fixup_state_d = FIXUP_CHECK;
           end
-
           FIXUP_CHECK: begin
-            if (fixup_active_dead || !fixup_active_valid) begin
+            if (fixup_active_dead || !fixup_active_valid || !fixup_sel_ok) begin
               fixup_state_d = FIXUP_PEND;
-`ifdef G6LC_MUT_FIXUP_SEL_DRIFT
-            end else if (1'b0) begin   // review mutation: the pre-fix shape (pass follows the selection)
-`else
-            end else if (fixup_bypass_valid_q != fixup_sel_bypass_q) begin
-              // T37: the active entry changed under the check -- restart on it
-              fixup_state_d = FIXUP_PEND;
-`endif
             end else if (fixup_check_en_q1) begin
-              if (|fixup_hit_oh_q) begin
-                fixup_state_d = FIXUP_RETIRE;
-              end else if (mshr_refill_same_idx) begin
-                // Tag miss while the missunit holds an in-flight refill for
-                // this index: the line may be installed this window, so
-                // retry the check after it lands.
-                fixup_state_d = FIXUP_PEND;
-              end else begin
-                // Tag miss with no same-index refill in flight. Contract:
-                // the entry was pushed on the memory ACK, so memory already
-                // holds these bytes and any later refill reads them — the
-                // deferred L1 write is redundant and the entry retires
-                // through the dead-entry path (be=0 -> pop/clear in PEND;
-                // no wr/inv port use, no PMU write pulse). Retrying until a
-                // refill that may never come livelocked the LSU: the head at
-                // 0x80001060 re-probed the tag port forever, the parked load
-                // held lsu_ready=0, and the commit head pinned behind it
-                // (h33 r6-diag wedge ~c886).
-                if (fixup_sel_bypass_q) fixup_bypass_d.be      = '0;
-                else                    fixup_d[fixup_head].be = '0;
-                fixup_state_d = FIXUP_PEND;
-              end
+              fixup_state_d = (|fixup_hit_oh_q) ? FIXUP_RETIRE : FIXUP_PEND;
             end
           end
-
           FIXUP_RETIRE: begin
-            if (fixup_active_dead || !fixup_active_valid) begin
-              // Invalidated (or gone) before retire: drop the entry without
-              // touching the write/inv ports or PMU pulses.
+            if (fixup_active_dead || !fixup_active_valid || !fixup_sel_ok) begin
               fixup_state_d = FIXUP_PEND;
-`ifdef G6LC_MUT_FIXUP_SEL_DRIFT
-            end else if (1'b0) begin
-`else
-            end else if (fixup_bypass_valid_q != fixup_sel_bypass_q) begin
-              // T37: the hit vector belongs to the other entry -- restart
-              fixup_state_d = FIXUP_PEND;
-`endif
             end else if (fixup_bypass_valid_q) begin
-              // Full-queue fallback: a tag hit must become an explicit
-              // invalidation of the hit way.
-              fixup_inv_req  = 1'b1;
-              fixup_pm_inval = 1'b1;
-              if (fixup_inv_ack && !fixup_active_coalesced) begin
-                fixup_bypass_valid_d = 1'b0;
-                fixup_state_d        = FIXUP_PEND;
-              end
-            end else begin
-              // Normal hit: write the acknowledged bytes into the hit way.
-              fixup_wr_req   = 1'b1;
-              fixup_wr_oh    = fixup_hit_oh_q;
-              fixup_pm_write = 1'b1;
-              if (fixup_wr_ack && !fixup_active_coalesced) begin
-                fixup_state_d = FIXUP_PEND;
-              end
+              if (fixup_inv_ack && !(fixup_push && snap_bypass_hit)) fixup_state_d = FIXUP_PEND;
+            end else if (fixup_wr_ack && head_no_coalesce) begin
+              fixup_state_d = FIXUP_PEND;
             end
           end
           default: fixup_state_d = FIXUP_PEND;
         endcase
       end
 
-      // Sequential update of FIFO and state.
-      always_ff @(posedge clk_i or negedge rst_ni) begin : p_fixup_ff
+      // Partition sequential updates so payload arrays do not merge into the control region.
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_fixup_payload_ff
         if (!rst_ni) begin
-          fixup_q               <= '{default: '0};
-          fixup_bypass_q        <= '{default: '0};
-          fixup_state_q         <= FIXUP_PEND;
-          fixup_head            <= '0;
-          fixup_tail            <= '0;
-          fixup_cnt             <= '0;
-          fixup_ver_q           <= '0;
-          fixup_bypass_valid_q  <= 1'b0;
-          fixup_sel_bypass_q    <= 1'b0;
-          refill_hit_q          <= 1'b0;
+          fixup_q        <= '{default: '0};
+          fixup_bypass_q <= '{default: '0};
         end else begin
-          fixup_q               <= fixup_d;
-          fixup_ver_q           <= fixup_ver_d;
-          fixup_bypass_q        <= fixup_bypass_d;
-          fixup_state_q         <= fixup_state_d;
-          fixup_bypass_valid_q  <= fixup_bypass_valid_d;
-          fixup_sel_bypass_q    <= fixup_sel_bypass_d;
-          refill_hit_q          <= refill_hit_d;
-
-          // Head/tail and count management.  A push into the FIFO increments
-          // the tail; a retire-ack or a dead head pops it.  The count takes the
-          // net delta so a same-cycle push and pop cannot clobber each other.
-          if (fixup_alloc) fixup_tail <= fixup_tail + 1'b1;
-          if (fixup_pop)  fixup_head <= fixup_head + 1'b1;
-          fixup_cnt <= fixup_cnt + ($bits(fixup_cnt))'(fixup_alloc) - ($bits(fixup_cnt))'(fixup_pop);
+          fixup_q        <= fixup_d;
+          fixup_bypass_q <= fixup_bypass_d;
         end
+      end
+
+      // Separate narrow control flops from FIFO pointer/count arithmetic so P5
+      // capture cost of head/tail/cnt is not added onto fixup_state_d!
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_fixup_state_ff
+        if (!rst_ni) begin
+          fixup_state_q        <= FIXUP_PEND;
+          fixup_ver_q          <= '0;
+          fixup_bypass_valid_q <= 1'b0;
+          fixup_sel_bypass_q   <= 1'b0;
+          refill_hit_q         <= 1'b0;
+        end else begin
+          fixup_ver_q          <= fixup_ver_d;
+          fixup_state_q        <= fixup_state_d;
+          fixup_bypass_valid_q <= fixup_bypass_valid_d;
+          fixup_sel_bypass_q   <= fixup_sel_bypass_d;
+          refill_hit_q         <= refill_hit_d;
+        end
+      end
+
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_fixup_ptr_ff
+        if (!rst_ni) begin
+          fixup_head <= '0;
+          fixup_tail <= '0;
+        end else begin
+          if (fixup_alloc) fixup_tail <= fixup_tail + 1'b1;
+          if (fixup_pop)   fixup_head <= fixup_head + 1'b1;
+        end
+      end
+
+      wire [$bits(fixup_cnt)-1:0] fcnt_p1 = fixup_cnt + 1'b1;
+      wire [$bits(fixup_cnt)-1:0] fcnt_m1 = fixup_cnt - 1'b1;
+      logic [$bits(fixup_cnt)-1:0] fcnt_d;
+      always_comb begin
+        unique case ({fixup_alloc, fixup_pop})
+          2'b10:   fcnt_d = fcnt_p1;
+          2'b01:   fcnt_d = fcnt_m1;
+          default: fcnt_d = fixup_cnt;
+        endcase
+      end
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_fixup_cnt_ff
+        if (!rst_ni) fixup_cnt <= '0;
+        else         fixup_cnt <= fcnt_d;
       end
 
       //pragma translate_off
@@ -1366,32 +1370,40 @@ module wt_dcache_wbuffer
       wbuffer_t [FixupForwardDepth-1:0] fwd_ent;
       logic [FixupForwardDepth-1:0] exp_hit, exp_free, exp_pick;
       for (genvar i = 0; i < FixupForwardDepth; i++) begin : gen_fwd_ent
-        logic take_bypass;
-        logic [$clog2(FixupForwardDepth+1)-1:0] ufifo;
-        logic [$clog2(FixupDepth > 1 ? FixupDepth : 2)-1:0] usrc;
-        assign take_bypass = (i == 0) && fixup_bypass_valid_q;
-        assign ufifo = (i == 0) ? '0 : (i - (fixup_bypass_valid_q ? 1 : 0));
+        localparam int unsigned IDX_W = (FixupDepth > 1) ? $clog2(FixupDepth) : 1;
+        logic [IDX_W-1:0] src_nobyp, src_byp;
         if (FixupDepth > 1) begin : gen_usrc
-          // 2*Depth keeps the unsigned sum non-negative for every legal ufifo.
-          assign usrc = (unsigned'(fixup_tail) + (2 * FixupDepth) - 1 - unsigned'(ufifo)) %
-                        FixupDepth;
+          assign src_nobyp = IDX_W'((unsigned'(fixup_tail) + (2 * FixupDepth) - 1 - i) % FixupDepth);
+          assign src_byp   = IDX_W'((unsigned'(fixup_tail) + (2 * FixupDepth) - i)     % FixupDepth);
         end else begin : gen_usrc0
-          assign usrc = '0;
+          assign src_nobyp = '0;
+          assign src_byp   = '0;
         end
-        always_comb begin
-          fwd_ent[i] = '0;
-          if (take_bypass) begin
-            fwd_ent[i].wtag  = fixup_wtag(fixup_bypass_q.paddr);
-            fwd_ent[i].data  = fixup_bypass_q.data;
-            fwd_ent[i].user  = (G6LCCfg.DATA_USER_EN != 0) ? fixup_bypass_q.user : '0;
-            fwd_ent[i].valid = fixup_bypass_q.be;
-          end else if (ufifo < unsigned'(fixup_cnt)) begin
-            fwd_ent[i].wtag  = fixup_wtag(fixup_q[usrc].paddr);
-            fwd_ent[i].data  = fixup_q[usrc].data;
-            fwd_ent[i].user  = (G6LCCfg.DATA_USER_EN != 0) ? fixup_q[usrc].user : '0;
-            fwd_ent[i].valid = fixup_q[usrc].be;
-          end
+        wire use_nobyp = !fixup_bypass_valid_q && (i < unsigned'(fixup_cnt));
+        wire use_byp   = fixup_bypass_valid_q && (i > 0) && ((i - 1) < unsigned'(fixup_cnt));
+        wire take_byp0 = (i == 0) && fixup_bypass_valid_q;
+        wire fixup_entry_t e_nobyp = fixup_q[src_nobyp];
+        wire fixup_entry_t e_byp   = fixup_q[src_byp];
+        assign fwd_ent[i].wtag  = take_byp0 ? fixup_wtag(fixup_bypass_q.paddr) :
+                                  use_byp   ? fixup_wtag(e_byp.paddr) :
+                                  use_nobyp ? fixup_wtag(e_nobyp.paddr) : '0;
+        assign fwd_ent[i].data  = take_byp0 ? fixup_bypass_q.data :
+                                  use_byp   ? e_byp.data :
+                                  use_nobyp ? e_nobyp.data : '0;
+        if (G6LCCfg.DATA_USER_EN != 0) begin : gen_fwd_u
+          assign fwd_ent[i].user = take_byp0 ? fixup_bypass_q.user :
+                                   use_byp   ? e_byp.user :
+                                   use_nobyp ? e_nobyp.user : '0;
+        end else begin : gen_no_fwd_u
+          assign fwd_ent[i].user = '0;
         end
+        assign fwd_ent[i].valid = take_byp0 ? fixup_bypass_q.be :
+                                  use_byp   ? e_byp.be :
+                                  use_nobyp ? e_nobyp.be : '0;
+        assign fwd_ent[i].dirty   = '0;
+        assign fwd_ent[i].txblock = '0;
+        assign fwd_ent[i].checked = 1'b0;
+        assign fwd_ent[i].hit_oh  = '0;
         assign exp_hit[i]  = (|fwd_ent[i].valid) && (fwd_ent[i].wtag == rtrn_wb.wtag);
         assign exp_free[i] = !(|fwd_ent[i].valid);
       end
@@ -1465,7 +1477,7 @@ module wt_dcache_wbuffer
         w3_prot_q <= '0;
         w3_nc_q   <= 1'b0;
       end else begin
-        if (HypCfg.WbufPipelined) begin
+        if (WbufPipeEn) begin
           if (e_accept) begin
             w3_prot_q <= e_nc ? e_prot : 3'b000;
             w3_nc_q   <= e_nc;
@@ -1503,35 +1515,55 @@ module wt_dcache_wbuffer
   // store through W2 (accept), W3 (descriptor), and the array from the
   // cycle it lands; both pendings can never lose to each other's stale
   // bytes since per-byte overlay is newest-first.
-  always_comb begin : p_pend_export
-    wbuffer_data_o[G6LCCfg.WtDcacheWbufDepth]   = '0;
-    wbuffer_data_o[G6LCCfg.WtDcacheWbufDepth+1] = '0;
-    if (e_accept) begin
-      wbuffer_data_o[G6LCCfg.WtDcacheWbufDepth].wtag = {
-        e_tag, e_idx[G6LCCfg.DCACHE_INDEX_WIDTH-1:G6LCCfg.XLEN_ALIGN_BYTES]
-      };
-      for (int k = 0; k < (G6LCCfg.XLEN / 8); k++) begin
-        if (e_be[k]) begin
-          wbuffer_data_o[G6LCCfg.WtDcacheWbufDepth].valid[k]     = 1'b1;
-          wbuffer_data_o[G6LCCfg.WtDcacheWbufDepth].dirty[k]     = 1'b1;
-          wbuffer_data_o[G6LCCfg.WtDcacheWbufDepth].data[k*8+:8] = e_wdata[k*8+:8];
-          if (G6LCCfg.DATA_USER_EN != 0)
-            wbuffer_data_o[G6LCCfg.WtDcacheWbufDepth].user[k*8+:8] = e_wuser[k*8+:8];
-        end
+  // 2-level fanout tree on e_accept for wbuffer_data_o[DEPTH] export (<= 4 loads/wire).
+  if (1'b1) begin : gen_pend_export
+    localparam int unsigned EXP_TAG_W   = $bits(wbuffer_data_o[0].wtag);
+    localparam int unsigned EXP_TAG_GRP = (EXP_TAG_W + 15) / 16;
+    wire [EXP_TAG_W-1:0] e_wtag_live = {
+      e_tag, e_idx[G6LCCfg.DCACHE_INDEX_WIDTH-1:G6LCCfg.XLEN_ALIGN_BYTES]
+    };
+    logic [3:0] exp_acc_grp;
+    for (genvar gg = 0; gg < 4; gg++) begin : gen_eg
+      assign exp_acc_grp[gg] = e_accept;
+    end
+    for (genvar gt = 0; gt < EXP_TAG_GRP; gt++) begin : gen_et
+      localparam int unsigned LO = gt * 16;
+      localparam int unsigned HI = ((LO + 15) < EXP_TAG_W) ? (LO + 15) : (EXP_TAG_W - 1);
+      wire ea_t = exp_acc_grp[gt % 4];
+      assign wbuffer_data_o[G6LCCfg.WtDcacheWbufDepth].wtag[HI:LO]   = ea_t ? e_wtag_live[HI:LO] : '0;
+      assign wbuffer_data_o[G6LCCfg.WtDcacheWbufDepth+1].wtag[HI:LO] = w3_vld_q ? w3_wtag_q[HI:LO] : '0;
+    end
+    for (genvar k = 0; k < (G6LCCfg.XLEN / 8); k++) begin : gen_ek
+      wire ea_k = exp_acc_grp[(k < 4) ? 0 : 1];
+      wire ea_d = exp_acc_grp[(k < 4) ? 2 : 3];
+      assign wbuffer_data_o[G6LCCfg.WtDcacheWbufDepth].valid[k]     = ea_k & e_be[k];
+      assign wbuffer_data_o[G6LCCfg.WtDcacheWbufDepth].dirty[k]     = ea_k & e_be[k];
+      assign wbuffer_data_o[G6LCCfg.WtDcacheWbufDepth].txblock[k]   = 1'b0;
+      assign wbuffer_data_o[G6LCCfg.WtDcacheWbufDepth].data[k*8+:8] =
+          (ea_d & e_be[k]) ? e_wdata[k*8+:8] : 8'h0;
+      if (G6LCCfg.DATA_USER_EN != 0) begin : gen_eu
+        assign wbuffer_data_o[G6LCCfg.WtDcacheWbufDepth].user[k*8+:8] =
+            (ea_d & e_be[k]) ? e_wuser[k*8+:8] : 8'h0;
+      end else begin : gen_no_eu
+        assign wbuffer_data_o[G6LCCfg.WtDcacheWbufDepth].user[k*8+:8] = 8'h0;
+      end
+
+      assign wbuffer_data_o[G6LCCfg.WtDcacheWbufDepth+1].valid[k]     = w3_vld_q & w3_be_q[k];
+      assign wbuffer_data_o[G6LCCfg.WtDcacheWbufDepth+1].dirty[k]     = w3_vld_q & w3_be_q[k];
+      assign wbuffer_data_o[G6LCCfg.WtDcacheWbufDepth+1].txblock[k]   = 1'b0;
+      assign wbuffer_data_o[G6LCCfg.WtDcacheWbufDepth+1].data[k*8+:8] =
+          (w3_vld_q & w3_be_q[k]) ? w3_wdata_q[k*8+:8] : 8'h0;
+      if (G6LCCfg.DATA_USER_EN != 0) begin : gen_w3u
+        assign wbuffer_data_o[G6LCCfg.WtDcacheWbufDepth+1].user[k*8+:8] =
+            (w3_vld_q & w3_be_q[k]) ? w3_wuser_q[k*8+:8] : 8'h0;
+      end else begin : gen_no_w3u
+        assign wbuffer_data_o[G6LCCfg.WtDcacheWbufDepth+1].user[k*8+:8] = 8'h0;
       end
     end
-    if (w3_vld_q) begin
-      wbuffer_data_o[G6LCCfg.WtDcacheWbufDepth+1].wtag = w3_wtag_q;
-      for (int k = 0; k < (G6LCCfg.XLEN / 8); k++) begin
-        if (w3_be_q[k]) begin
-          wbuffer_data_o[G6LCCfg.WtDcacheWbufDepth+1].valid[k]     = 1'b1;
-          wbuffer_data_o[G6LCCfg.WtDcacheWbufDepth+1].dirty[k]     = 1'b1;
-          wbuffer_data_o[G6LCCfg.WtDcacheWbufDepth+1].data[k*8+:8] = w3_wdata_q[k*8+:8];
-          if (G6LCCfg.DATA_USER_EN != 0)
-            wbuffer_data_o[G6LCCfg.WtDcacheWbufDepth+1].user[k*8+:8] = w3_wuser_q[k*8+:8];
-        end
-      end
-    end
+    assign wbuffer_data_o[G6LCCfg.WtDcacheWbufDepth].checked   = 1'b0;
+    assign wbuffer_data_o[G6LCCfg.WtDcacheWbufDepth].hit_oh    = '0;
+    assign wbuffer_data_o[G6LCCfg.WtDcacheWbufDepth+1].checked = 1'b0;
+    assign wbuffer_data_o[G6LCCfg.WtDcacheWbufDepth+1].hit_oh  = '0;
   end
   assign wbuffer_data_o[G6LCCfg.WtDcacheWbufDepth-1:0] = wbuffer_q;
 
@@ -1568,7 +1600,7 @@ module wt_dcache_wbuffer
   logic [(G6LCCfg.XLEN/8)-1:0] dr_bdirty;
   logic [$clog2(G6LCCfg.WtDcacheWbufDepth)-1:0] dr_ptr;
   generate
-    if (HypCfg.WbufPipelined) begin : gen_drain_reg
+    if (WbufPipeEn) begin : gen_drain_reg
       logic drain_hold_q;
       always_ff @(posedge clk_i or negedge rst_ni) begin : p_drain
         if (~rst_ni) begin
@@ -1579,14 +1611,6 @@ module wt_dcache_wbuffer
           dr_vld       <= 1'b0;
         end else begin
           drain_hold_q <= miss_req_o && !miss_ack_i;
-          // hyp8 r41: a grant CONSUMES the request. Recapture on the
-          // grant cycle too, not only while unheld — otherwise dr_vld
-          // stays asserted one cycle past the ack and a level
-          // acceptor re-sends the same entry (dchx2 leaf: held request
-          // re-acked at N+1, g6lc_tx_single). The masked re-pick names
-          // the next sendable entry (dirty_sendable excludes the just-
-          // granted one, whose dirty/txblock update lands an edge late)
-          // or drops dr_vld when nothing else is sendable — no bubble.
           if (!drain_hold_q || miss_ack_i) begin
             dr_ptr    <= dirty_ptr;
             dr_mux    <= wbuffer_dirty_mux;
@@ -1619,37 +1643,47 @@ module wt_dcache_wbuffer
   // is there any dirty word to be transmitted, and is there a free TX slot?
   assign miss_req_o = dr_vld && free_tx_slots;
 
-  // get size of aligned words, and the corresponding byte enables
-  // note: openpiton can only handle aligned offsets + size, and hence
-  // we have to split unaligned data into multiple transfers (see toSize64)
-  // e.g. if we have the following valid bytes: 0011_1001 -> TX0: 0000_0001, TX1: 0000_1000, TX2: 0011_0000
+  // Precompute aligned transfer size directly from registered dr_bdirty in
+  // parallel with bdirty_off, and drive miss_wdata_o/tx_be per byte lane.
   if (G6LCCfg.IS_XLEN64) begin : gen_size_64b
-    assign miss_size_o = {1'b0, toSize64(dr_bdirty)};
+    logic [1:0] dr_sz;
+    assign dr_sz       = toSize64(dr_bdirty);
+    assign miss_size_o = {1'b0, dr_sz};
+    for (genvar gb = 0; gb < 8; gb++) begin : gen_dr_lane
+      wire [7:0] b_byte  = dr_mux.data[bdirty_off * 8 +: 8];
+      wire [7:0] b_hword = dr_mux.data[{bdirty_off[2:1], (gb & 1 ? 1'b1 : 1'b0)} * 8 +: 8];
+      wire [7:0] b_word  = dr_mux.data[{bdirty_off[2], 2'(gb[1:0])} * 8 +: 8];
+      wire [7:0] b_dword = dr_mux.data[gb * 8 +: 8];
+      always_comb begin
+        unique case (dr_sz)
+          2'b00:   miss_wdata_o[gb*8 +: 8] = b_byte;
+          2'b01:   miss_wdata_o[gb*8 +: 8] = b_hword;
+          2'b10:   miss_wdata_o[gb*8 +: 8] = b_word;
+          default: miss_wdata_o[gb*8 +: 8] = b_dword;
+        endcase
+        unique case (dr_sz)
+          2'b00:   tx_be[gb] = (bdirty_off == 3'(gb));
+          2'b01:   tx_be[gb] = (bdirty_off[2:1] == 2'(gb >> 1));
+          2'b10:   tx_be[gb] = (bdirty_off[2]   == 1'(gb >> 2));
+          default: tx_be[gb] = 1'b1;
+        endcase
+      end
+    end
+    if (G6LCCfg.DATA_USER_EN != 0) begin : gen_wuser_64
+      assign miss_wuser_o = repData64(dr_mux.user, bdirty_off, dr_sz);
+    end else begin : gen_no_wuser_64
+      assign miss_wuser_o = '0;
+    end
   end else begin : gen_size_32b
-    assign miss_size_o = {1'b0, toSize32(dr_bdirty)};
+    assign miss_size_o  = {1'b0, toSize32(dr_bdirty)};
+    assign miss_wdata_o = repData32(dr_mux.data, bdirty_off, miss_size_o[1:0]);
+    if (G6LCCfg.DATA_USER_EN != 0) begin : gen_wuser_32
+      assign miss_wuser_o = repData32(dr_mux.user, bdirty_off, miss_size_o[1:0]);
+    end else begin : gen_no_wuser_32
+      assign miss_wuser_o = '0;
+    end
+    assign tx_be = to_byte_enable4(bdirty_off, miss_size_o[1:0]);
   end
-
-  // replicate transfers shorter than a dword
-  assign miss_wdata_o = G6LCCfg.IS_XLEN64 ? repData64(
-      dr_mux.data, bdirty_off, miss_size_o[1:0]
-  ) : repData32(
-      dr_mux.data, bdirty_off, miss_size_o[1:0]
-  );
-  if (G6LCCfg.DATA_USER_EN != 0) begin
-    assign miss_wuser_o = G6LCCfg.IS_XLEN64 ? repData64(
-        dr_mux.user, bdirty_off, miss_size_o[1:0]
-    ) : repData32(
-        dr_mux.user, bdirty_off, miss_size_o[1:0]
-    );
-  end else begin
-    assign miss_wuser_o = '0;
-  end
-
-  assign tx_be = G6LCCfg.IS_XLEN64 ? to_byte_enable8(
-      bdirty_off, miss_size_o[1:0]
-  ) : to_byte_enable4(
-      bdirty_off, miss_size_o[1:0]
-  );
 
   ///////////////////////////////////////////////////////
   // TX status registers and ID counters
@@ -1714,8 +1748,15 @@ module wt_dcache_wbuffer
 
   // Word-write data. Outputs only; the grant bit above does not read
   // these muxes. Same priority as p_wr_sel.
+  // Isolate 8-bit wr_req_o from 80-bit wr_data_o/wr_idx_o payload bundle (H-PT1).
+  for (genvar gw = 0; gw < G6LCCfg.DCACHE_SET_ASSOC; gw++) begin : gen_wr_req_o
+    wire ack_w = ack_wr_sel && !leg_stale_wr && leg_l1_oh_q[gw];
+    wire fix_w = !fixup_stale_wr && fixup_wr_oh[gw];
+    wire chk_w = !check_stale_wr && rd_hit_oh_q[gw];
+    assign wr_req_o[gw] = check_wr ? chk_w : (fixup_wr_pend ? fix_w : ack_w);
+  end
+
   always_comb begin : p_wr_data
-    wr_req_o     = '0;
     wr_idx_o     = '0;
     wr_off_o     = '0;
     wr_data_o    = '0;
@@ -1728,7 +1769,6 @@ module wt_dcache_wbuffer
       wr_off_o     = leg_paddr_q[G6LCCfg.DCACHE_OFFSET_WIDTH-1:0];
       wr_data_o    = leg_data_q;
       wr_user_o    = leg_user_q;
-      wr_req_o     = leg_stale_wr ? '0 : leg_l1_oh_q;
     end
     if (!check_wr && fixup_wr_pend) begin
       wr_data_be_o = fixup_wr_data_be;
@@ -1736,7 +1776,6 @@ module wt_dcache_wbuffer
       wr_off_o     = fixup_wr_off;
       wr_data_o    = fixup_wr_data;
       wr_user_o    = fixup_wr_user;
-      wr_req_o     = fixup_stale_wr ? '0 : fixup_wr_oh;
     end
     if (check_wr) begin
       wr_data_be_o = wbuffer_q[check_ptr_q1].valid;
@@ -1744,7 +1783,6 @@ module wt_dcache_wbuffer
       wr_off_o     = wr_paddr_check[G6LCCfg.DCACHE_OFFSET_WIDTH-1:0];
       wr_data_o    = wbuffer_q[check_ptr_q1].data;
       wr_user_o    = wbuffer_q[check_ptr_q1].user;
-      wr_req_o     = check_stale_wr ? '0 : rd_hit_oh_q;
     end
   end
 
@@ -1937,9 +1975,19 @@ module wt_dcache_wbuffer
   assign rd_paddr = {
     {G6LCCfg.XLEN_ALIGN_BYTES{1'b0}}, wbuffer_check_mux.wtag << G6LCCfg.XLEN_ALIGN_BYTES
   };
-  assign rd_req_o     = (|tocheck) || fixup_rd_req;
+  assign rd_req_o      = (|tocheck) || fixup_rd_req;
   assign rd_tag_only_o = 1'b1;
-  assign rd_tag_o     = check_en_q ? rd_tag_q : fixup_rd_tag;
+  // 2-level fanout tree on check_en_q avoids 44-bit flop-Q broadcast (+15.05 FO4 A146)!
+  logic [1:0] chk_en_tag_grp;
+  assign chk_en_tag_grp[0] = check_en_q;
+  assign chk_en_tag_grp[1] = check_en_q;
+  for (genvar gt = 0; gt < (G6LCCfg.DCACHE_TAG_WIDTH + 7) / 8; gt++) begin : gen_rd_tag_o
+    localparam int unsigned LO = gt * 8;
+    localparam int unsigned HI = ((LO + 7) < G6LCCfg.DCACHE_TAG_WIDTH) ? (LO + 7) : (G6LCCfg.DCACHE_TAG_WIDTH - 1);
+    logic ce_b;
+    assign ce_b = chk_en_tag_grp[(gt < 3) ? 0 : 1];
+    assign rd_tag_o[HI:LO] = ce_b ? rd_tag_q[HI:LO] : fixup_rd_tag[HI:LO];
+  end
   assign rd_idx_o     = (|tocheck) ? rd_paddr[G6LCCfg.DCACHE_INDEX_WIDTH-1:G6LCCfg.DCACHE_OFFSET_WIDTH] : fixup_rd_idx;
   assign rd_off_o     = (|tocheck) ? rd_paddr[G6LCCfg.DCACHE_OFFSET_WIDTH-1:0] : fixup_rd_off;
   assign check_en_d   = (|tocheck) & rd_ack_i;
@@ -1949,22 +1997,30 @@ module wt_dcache_wbuffer
   // hyp8 r6: rtrn_ptr/tx/wb are the registered snapshot. The live FIFO
   // head is rtrn_id_raw and is captured only while the snapshot is free.
   // svt-stage: begin W2S
-  assign rtrn_ptr = rtrn_snap_ptr_q;
-  always_ff @(posedge clk_i or negedge rst_ni) begin : rtrn_snap
+  logic [$clog2(G6LCCfg.WtDcacheWbufDepth)-1:0] rtrn_ptr_ev0, rtrn_ptr_ev1;
+  assign rtrn_ptr     = rtrn_snap_ptr_q;
+  assign rtrn_ptr_ev0 = rtrn_snap_ptr_q;
+  assign rtrn_ptr_ev1 = rtrn_snap_ptr_q;
+  always_ff @(posedge clk_i or negedge rst_ni) begin : rtrn_snap_ctrl
     if (!rst_ni) begin
       rtrn_snap_v_q   <= 1'b0;
       rtrn_snap_id_q  <= '0;
       rtrn_snap_ptr_q <= '0;
-      rtrn_snap_tx_q  <= '0;
-      rtrn_snap_wb_q  <= '0;
     end else if (evict) begin
       rtrn_snap_v_q <= 1'b0;
     end else if (!rtrn_snap_v_q && !rtrn_empty) begin
       rtrn_snap_v_q   <= 1'b1;
       rtrn_snap_id_q  <= rtrn_id_raw;
-      rtrn_snap_tx_q  <= tx_stat_q[rtrn_id_raw];
       rtrn_snap_ptr_q <= tx_stat_q[rtrn_id_raw].ptr;
-      rtrn_snap_wb_q  <= wbuffer_q[tx_stat_q[rtrn_id_raw].ptr];
+    end
+  end
+  always_ff @(posedge clk_i or negedge rst_ni) begin : rtrn_snap_pay
+    if (!rst_ni) begin
+      rtrn_snap_tx_q <= '0;
+      rtrn_snap_wb_q <= '0;
+    end else if (!evict && !rtrn_snap_v_q && !rtrn_empty) begin
+      rtrn_snap_tx_q <= tx_stat_q[rtrn_id_raw];
+      rtrn_snap_wb_q <= wbuffer_q[tx_stat_q[rtrn_id_raw].ptr];
     end
   end
   // svt-stage: end W2S
@@ -1985,7 +2041,9 @@ module wt_dcache_wbuffer
   end
   // chk_hit is already one-hot on check_ptr. OR the matching live slot
   // instead of indexing the vectors. The way hit is the low 8 ways.
-  assign check_wr = (|(chk_hit & slot_alive)) && (|rd_hit_oh_q[7:0]);
+  // VoidKeepEn is 1'b0 on hyp8, so void_keep_q === '0 always; gating check_wr
+  // explicitly on VoidKeepEn removes the unreachable chk_hit -> check_wr cone.
+  assign check_wr = VoidKeepEn && (|(chk_hit & slot_alive)) && (|rd_hit_oh_q[7:0]);
   // Cache word write port is driven by the priority mux in p_tx_stat.
 
 
@@ -2044,9 +2102,8 @@ module wt_dcache_wbuffer
     // note that we cannot retransmit a word that is already in-flight
     // since the multiple transactions might overtake each other in the memory system!
     assign bdirty[k] = (|wbuffer_q[k].txblock) ? '0 : wbuffer_q[k].dirty & wbuffer_q[k].valid;
-
-
-    assign dirty[k] = |bdirty[k];
+    // Direct parallel reduction avoids the 8-bit bdirty ternary mux on dirty[k] (-2.9 FO4).
+    assign dirty[k]  = (~(|wbuffer_q[k].txblock)) & (|(wbuffer_q[k].dirty & wbuffer_q[k].valid));
     assign valid[k] = |wbuffer_q[k].valid;
     assign wbuffer_hit_oh[k] = valid[k] & (wbuffer_q[k].wtag == {req_port_i.address_tag, req_port_i.address_index[G6LCCfg.DCACHE_INDEX_WIDTH-1:G6LCCfg.XLEN_ALIGN_BYTES]});
 
@@ -2087,7 +2144,7 @@ module wt_dcache_wbuffer
       w3_be_q    <= '0;
       w3_wdata_q <= '0;
       w3_wuser_q <= '0;
-    end else if (HypCfg.WbufPipelined) begin
+    end else if (WbufPipeEn) begin
       w3_vld_q   <= e_accept;
       w3_merge_q <= e_hit_any;
       w3_ptr_q   <= wr_ptr;
@@ -2105,42 +2162,32 @@ module wt_dcache_wbuffer
       (w3_wtag_q == {req_port_i.address_tag,
         req_port_i.address_index[G6LCCfg.DCACHE_INDEX_WIDTH-1:G6LCCfg.XLEN_ALIGN_BYTES]});
 
-  // Effective write side of the per-entry patch chain: the W3 descriptor
-  // under WbufPipelined, the live request otherwise.
   logic [(G6LCCfg.XLEN/8)-1:0]                   wrv_be;
   logic [G6LCCfg.XLEN-1:0]                       wrv_data;
   logic [G6LCCfg.DCACHE_USER_WIDTH-1:0]          wrv_user;
   logic [G6LCCfg.DCACHE_TAG_WIDTH+G6LCCfg.DCACHE_INDEX_WIDTH-
          G6LCCfg.XLEN_ALIGN_BYTES-1:0]           wrv_wtag;
   logic                                          wrv_isni;
-  // hyp8 r41v2: merge-vs-fresh travels with the W3 descriptor so the
-  // array write can tell a coalesce (byte-OR into a live entry) from a
-  // fresh allocation (owns the whole slot).
   logic                                          wrv_merge;
-  assign wrv_be    = HypCfg.WbufPipelined ? w3_be_q    : e_be;
-  assign wrv_data  = HypCfg.WbufPipelined ? w3_wdata_q : e_wdata;
-  assign wrv_user  = HypCfg.WbufPipelined ? w3_wuser_q : e_wuser;
-  assign wrv_merge = HypCfg.WbufPipelined ? w3_merge_q : e_hit_any;
-  assign wrv_wtag  = HypCfg.WbufPipelined
-      ? w3_wtag_q
-      : {e_tag,
-         e_idx[G6LCCfg.DCACHE_INDEX_WIDTH-1:G6LCCfg.XLEN_ALIGN_BYTES]};
-  assign wrv_isni  = HypCfg.WbufPipelined ? w3_is_ni_q : e_is_ni;
+  if (WbufPipeEn) begin : gen_wrv_pipe
+    assign wrv_be    = w3_be_q;
+    assign wrv_data  = w3_wdata_q;
+    assign wrv_user  = w3_wuser_q;
+    assign wrv_merge = w3_merge_q;
+    assign wrv_wtag  = w3_wtag_q;
+    assign wrv_isni  = w3_is_ni_q;
+  end else begin : gen_wrv_live
+    assign wrv_be    = e_be;
+    assign wrv_data  = e_wdata;
+    assign wrv_user  = e_wuser;
+    assign wrv_merge = e_hit_any;
+    assign wrv_wtag  = {e_tag,
+                        e_idx[G6LCCfg.DCACHE_INDEX_WIDTH-1:G6LCCfg.XLEN_ALIGN_BYTES]};
+    assign wrv_isni  = e_is_ni;
+  end
   // svt-stage: end W3
 
   // svt-stage: begin W1
-  // hyp8: W1/W2 request pipeline (HypCfg.WbufPipelined). During W1 the
-  // physical-address compares (wbuffer_hit_oh), the lowest-free select and
-  // the NI region check are computed on the live request and registered;
-  // W2 performs the alloc/coalesce write and the T47 supersede mask from
-  // the captured request, and data_gnt is the registered W2 verdict
-  // (+2 on store grant, rank 2 — the producer holds data_req until gnt).
-  // hyp8 r5: W2 is decision-only now -- the accepted write is registered
-  // as the W3 descriptor above and applied one cycle later.
-  // The e_* signals are the effective request view each stage consumes.
-
-  // I/O (non-cacheable) store request: never merged into a live entry
-  // (main tree wt_dcache_wbuffer.sv, ST-037C step 4).
   logic req_nc;
   assign req_nc = !config_pkg::is_inside_cacheable_regions(
       G6LCCfg,
@@ -2151,7 +2198,7 @@ module wt_dcache_wbuffer
       }
   );
   generate
-    if (HypCfg.WbufPipelined) begin : gen_w1w2
+    if (WbufPipeEn) begin : gen_w1w2
       logic                          w1_vld_q, w1_is_ni_q, w1_accepted_q;
       logic [G6LCCfg.DCACHE_TAG_WIDTH-1:0]   w1_tag_q;
       logic [G6LCCfg.DCACHE_INDEX_WIDTH-1:0] w1_idx_q;
@@ -2257,15 +2304,16 @@ module wt_dcache_wbuffer
       assign e_nc     = req_nc;
       assign e_is_ni  = is_ni;
       assign wr_ptr   = (|wbuffer_hit_oh) ? hit_ptr : next_ptr;
-      // Do not coalesce into the slot actively driving miss_req_o so
-      // miss_wdata_o/miss_size_o stay stable across the memory handshake
-      // and the new byte is not silently cleared when miss_ack_i fires.
+      // One-hot identity: wbuffer_hit_oh is hot1, so (hit_ptr == dr_ptr) under
+      // |wbuffer_hit_oh is identically wbuffer_hit_oh[dr_ptr] (bypasses hit_ptr LZC!).
+      wire hit_is_dr  = wbuffer_hit_oh[dr_ptr];
       assign rdy      = (|wbuffer_hit_oh)
-                            ? (!req_nc && !(miss_req_o && (hit_ptr == dr_ptr)))
+                            ? (!req_nc && !(miss_req_o && hit_is_dr))
                             : (~full);
-      assign e_accept = e_req && rdy && !ni_conflict;
+      wire req_ok_w   = e_req && !ni_conflict;
+      assign e_accept = req_ok_w && rdy;
       assign e_hit_any = |wbuffer_hit_oh;
-      assign req_port_o.data_gnt = e_accept;
+      assign req_port_o.data_gnt = req_ok_w && rdy;
     end
   endgenerate
 
@@ -2309,7 +2357,7 @@ module wt_dcache_wbuffer
   // r41 mutant D-a: restore the unmasked recapture request.
   assign dirty_sendable = dirty;
 `else
-  if (HypCfg.WbufPipelined) begin : gen_drn_sendable
+  if (WbufPipeEn) begin : gen_drn_sendable
     assign dirty_sendable = dirty & ~drn_hit;
   end else begin : gen_drn_sendable
     assign dirty_sendable = dirty;
@@ -2446,47 +2494,69 @@ module wt_dcache_wbuffer
     assign chk_gi = chk_hit[gi];
     assign vkc_gi = chk_gi && void_keep_q[gi];
     assign inv_gi = inval_hit[gi];
-    assign ev_gi  = evict && (rtrn_ptr == WBW'(gi));
+    assign ev_gi  = evict && (((gi < 4) ? rtrn_ptr_ev0 : rtrn_ptr_ev1) == WBW'(gi));
     assign drn_gi = miss_req_o && miss_ack_i && (dr_ptr == WBW'(gi));
     assign drn_hit[gi] = drn_gi;
     // hyp8 r5: the store-write term is the W3 apply under WbufPipelined
     // (registered descriptor), the live W2 accept otherwise.
-    assign wr_gi  = HypCfg.WbufPipelined ? (w3_vld_q && (w3_ptr_q == WBW'(gi)))
-                                         : (e_accept && (wr_ptr == WBW'(gi)));
+    // Replicate e_accept + slot select into a 2-level tree (<=4 loads per wire)
+    // and push wr_gi to the outermost 1-gate/1-mux level (PushSelect A122 / A146).
+    logic wr_slot_sel, wr_gi_ctl, wr_gi_chk, wr_gi_oh0, wr_gi_oh1, wr_gi_dat0, wr_gi_dat1, wr_gi_tag0, wr_gi_tag1;
+    if (WbufPipeEn) begin : gen_wr_gi_pipe
+      assign wr_slot_sel = (w3_ptr_q == WBW'(gi));
+      assign wr_gi       = w3_vld_q && wr_slot_sel;
+      assign wr_gi_ctl   = w3_vld_q && wr_slot_sel;
+      assign wr_gi_chk   = w3_vld_q && wr_slot_sel;
+      assign wr_gi_oh0   = w3_vld_q && wr_slot_sel;
+      assign wr_gi_oh1   = w3_vld_q && wr_slot_sel;
+      assign wr_gi_dat0  = w3_vld_q && wr_slot_sel;
+      assign wr_gi_dat1  = w3_vld_q && wr_slot_sel;
+      assign wr_gi_tag0  = w3_vld_q && wr_slot_sel;
+      assign wr_gi_tag1  = w3_vld_q && wr_slot_sel;
+    end else begin : gen_wr_gi_live
+      // One-hot identity: under |wbuffer_hit_oh, (wr_ptr == gi) === wbuffer_hit_oh[gi].
+      // Local per-slot rdy computation keeps rdy fanout <= 4 (cuts 5+ FO4 off rdy!).
+      wire rdy_local = (|wbuffer_hit_oh)
+                           ? (!req_nc && !(miss_req_o && wbuffer_hit_oh[dr_ptr]))
+                           : (~full);
+      logic rdy_g0, rdy_g1, rdy_g2;
+      assign rdy_g0 = rdy_local;
+      assign rdy_g1 = rdy_local;
+      assign rdy_g2 = rdy_local;
+      assign wr_slot_sel = (|wbuffer_hit_oh) ? wbuffer_hit_oh[gi] : (next_ptr == WBW'(gi));
+      wire slot_req_ok   = e_req && !ni_conflict && wr_slot_sel;
+      assign wr_gi       = slot_req_ok && rdy_g0;
+      assign wr_gi_ctl   = slot_req_ok && rdy_g0;
+      assign wr_gi_chk   = slot_req_ok && rdy_g0;
+      assign wr_gi_oh0   = slot_req_ok && rdy_g1;
+      assign wr_gi_oh1   = slot_req_ok && rdy_g1;
+      assign wr_gi_dat0  = slot_req_ok && rdy_g1;
+      assign wr_gi_dat1  = slot_req_ok && rdy_g2;
+      assign wr_gi_tag0  = slot_req_ok && rdy_g2;
+      assign wr_gi_tag1  = slot_req_ok && rdy_g2;
+    end
     assign evbe   = rtrn_tx.be;
-    // hyp8 r40: in-flight ownership. A real return decrements; a send
-    // increments; the freed byte release and the free decision belong
-    // to the LAST in-flight return for this entry only. Dead pops
-    // (rtrn_tx.vld==0, an already-freed tx slot) carry a stale ptr and
-    // must neither decrement nor release bytes.
+    wire ev_vld_gi = ev_gi && rtrn_tx.vld;
+    wire [TXC_W-1:0] tx_cnt_inc_gi = tx_cnt_q[gi] + TXC_W'(1);
+    wire [TXC_W-1:0] tx_cnt_dec_gi = tx_cnt_q[gi] - TXC_W'(1);
     assign last_tx_gi   = rtrn_tx.vld && (tx_cnt_q[gi] <= TXC_W'(1));
-    assign tx_cnt_d[gi] = tx_cnt_q[gi] + TXC_W'(drn_gi) -
-                          TXC_W'(ev_gi && rtrn_tx.vld);
+    always_comb begin
+      unique case ({drn_gi, ev_vld_gi})
+        2'b10:   tx_cnt_d[gi] = tx_cnt_inc_gi;
+        2'b01:   tx_cnt_d[gi] = tx_cnt_dec_gi;
+        default: tx_cnt_d[gi] = tx_cnt_q[gi];
+      endcase
+    end
     assign tx_inflight[gi] = |tx_cnt_q[gi];
     assign entry_freed[gi] = valid_all_gone;
-    // checked after tag-return and invalidate. Clear wins over the
-    // tag-hit set, which wins over the registered bit.
     assign checked_clr = vkc_gi | inv_gi;
     assign checked_set = chk_gi & (|wbuffer_q[gi].valid) & ~checked_clr;
     assign checked_mid = checked_set | (~checked_clr & wbuffer_q[gi].checked);
-    // Void-keep is off on hyp8 (literal VoidKeepEn). The address compare
-    // is not on this cone.
     assign vkhold_gi = 1'b0;
-    // Byte-validity after the void-keep clear and the evict byte patches,
-    // before drain/wr (the `wb_n.valid == '0` test reads this state).
-    // vkhold_gi is the literal 0, and void_keep_d cannot set while that
-    // is true, so vkc_gi stays 0. ORing it into the byte clear pulled
-    // the tag compare onto this cone. The clear is the evict bytes.
     for (genvar k = 0; k < (G6LCCfg.XLEN / 8); k++) begin : gen_vmid
 `ifdef G6LC_MUT_WBUF_FREE_INFLIGHT
       assign vmid_clr[k] = ev_gi & evbe[k] & ~wbuffer_q[gi].dirty[k];
 `else
-      // hyp8 r40: while another TX still names this entry the covered
-      // bytes stay valid -- a clean covered byte becomes 3'b100
-      // (held-clean). The last in-flight return releases every clean
-      // byte, not only its own tx.be coverage: earlier returns already
-      // retired their bytes and only this return remains outstanding.
-      // Dirty bytes always stay (they re-drain under their own send).
       assign vmid_clr[k] = ev_gi & last_tx_gi & ~wbuffer_q[gi].dirty[k];
 `endif
       assign valid_mid[k] = ~vmid_clr[k] & wbuffer_q[gi].valid[k];
@@ -2495,61 +2565,44 @@ module wt_dcache_wbuffer
                             |(evbe & ~wbuffer_q[gi].dirty);
     assign valid_all_gone = ev_gi && (valid_mid == '0);
 
-    // valid: wr > evict-clear > void-keep clear > hold
-    // dirty: wr > drain > hold
-    // txblock: wr > drain > evict > void-keep clear > hold
-    // data/user: wr only
-    // hyp8 r41v2: a fresh (non-merge) alloc owns the whole slot — no
-    // stale valid/dirty/txblock byte survives from the previous life.
-    // A merge keeps the byte-OR update of the live entry.
     for (genvar k = 0; k < (G6LCCfg.XLEN / 8); k++) begin : gen_wbf
-      assign wbuffer_d[gi].valid[k] =
-          (wr_gi && !wrv_merge) ? wrv_be[k]
-          : (wr_gi && wrv_be[k]) ? 1'b1 : valid_mid[k];
-      assign wbuffer_d[gi].dirty[k] =
-          (wr_gi && !wrv_merge) ? wrv_be[k]
-          : (wr_gi && wrv_be[k]) ? 1'b1
-          : (drn_gi && tx_be[k]) ? 1'b0 : wbuffer_q[gi].dirty[k];
-      // hyp8 r41: the txblock release is byte release on the send side,
-      // so it is ownership-gated like the valid release: a real return
-      // (rtrn_tx.vld) unblocks only its own covered bytes; a dead pop
-      // (vld==0, stale ptr/be) unblocks nothing. Without the gate a
-      // stale evict could un-block a byte still in flight and let it
-      // resend (dchx2 leaf: dead-pop evict cleared txblock mid-flight,
-      // the re-drain then granted with tx_cnt=1 — g6lc_tx_single).
-      assign wbuffer_d[gi].txblock[k] =
-          (wr_gi && !wrv_merge) ? 1'b0
-          : (drn_gi && tx_be[k]) ? 1'b1
-          : (ev_gi && rtrn_tx.vld && evbe[k])
-              ? (vkhold_gi && !wbuffer_q[gi].dirty[k])
-          : vkc_gi ? 1'b0 : wbuffer_q[gi].txblock[k];
+      wire wr_d = (k < 4) ? wr_gi_dat0 : wr_gi_dat1;
+      // Precompute non-wr byte states in parallel with rdy/wr_gi (PushSelect A122)!
+      wire drty_non_wr = (drn_gi && tx_be[k]) ? 1'b0 : wbuffer_q[gi].dirty[k];
+      wire txb_non_wr  = (drn_gi && tx_be[k]) ? 1'b1 :
+                         (ev_gi && rtrn_tx.vld && evbe[k]) ? (vkhold_gi && !wbuffer_q[gi].dirty[k]) :
+                         vkc_gi ? 1'b0 : wbuffer_q[gi].txblock[k];
+      wire wr_byte_vld  = wrv_merge ? (wrv_be[k] | valid_mid[k]) : wrv_be[k];
+      wire wr_byte_drty = wrv_merge ? (wrv_be[k] | drty_non_wr)  : wrv_be[k];
+
+      assign wbuffer_d[gi].valid[k]   = wr_d ? wr_byte_vld  : valid_mid[k];
+      assign wbuffer_d[gi].dirty[k]   = wr_d ? wr_byte_drty : drty_non_wr;
+      assign wbuffer_d[gi].txblock[k] = (wr_d && !wrv_merge) ? 1'b0 : txb_non_wr;
       assign wbuffer_d[gi].data[k*8+:8] =
-          (wr_gi && wrv_be[k]) ? wrv_data[k*8+:8]
-                               : wbuffer_q[gi].data[k*8+:8];
-      assign wbuffer_d[gi].user[k*8+:8] =
-          (wr_gi && wrv_be[k] && (G6LCCfg.DATA_USER_EN != 0))
-              ? wrv_user[k*8+:8] : wbuffer_q[gi].user[k*8+:8];
+          (wr_d && wrv_be[k]) ? wrv_data[k*8+:8] : wbuffer_q[gi].data[k*8+:8];
+      if (G6LCCfg.DATA_USER_EN != 0) begin : gen_wb_u
+        assign wbuffer_d[gi].user[k*8+:8] =
+            (wr_d && wrv_be[k]) ? wrv_user[k*8+:8] : wbuffer_q[gi].user[k*8+:8];
+      end else begin : gen_no_wb_u
+        assign wbuffer_d[gi].user[k*8+:8] = wbuffer_q[gi].user[k*8+:8];
+      end
     end
-    // A merge keeps the live entry's tag-check result, matching hit_oh
-    // below: clearing it let an in-flight TX of the entry ack unchecked, so
-    // its bytes never reached L1 (main tree: ST-011B CPU-only RAW witness).
-    assign wbuffer_d[gi].checked =
-        (wr_gi && !wrv_merge) ? 1'b0 : valid_all_gone ? 1'b0 : checked_mid;
-    assign wbuffer_d[gi].hit_oh =
-        (chk_gi && (|wbuffer_q[gi].valid)) ? rd_hit_oh_q
-        : (wr_gi && !wrv_merge) ? '0
-                                           : wbuffer_q[gi].hit_oh;
-    assign wbuffer_d[gi].wtag =
-        wr_gi ? wrv_wtag : wbuffer_q[gi].wtag;
-    // write new word into the buffer — the effective (W3) record under
-    // WbufPipelined; the NI conflict was folded into e_accept at W2.
-    // vkc_gi is 0 while void-keep cannot set, so it does not clear NI.
-    assign ni_pending_d[gi] = wr_gi ? wrv_isni
-                                    : (~valid_all_gone & ni_pending_q[gi]);
-    assign void_keep_d[gi] = wr_gi ? 1'b0
-                          : valid_all_gone ? 1'b0
-                          : ev_vk_any ? 1'b1
-                          : vkc_gi ? 1'b0 : void_keep_q[gi];
+
+    wire chk_non_wr = valid_all_gone ? 1'b0 : checked_mid;
+    assign wbuffer_d[gi].checked = (wr_gi_chk && !wrv_merge) ? 1'b0 : chk_non_wr;
+    wire chk_set_oh = chk_gi && (|wbuffer_q[gi].valid);
+    for (genvar gw = 0; gw < G6LCCfg.DCACHE_SET_ASSOC; gw++) begin : gen_wb_hit_oh
+      wire wr_oh = (gw < 4) ? wr_gi_oh0 : wr_gi_oh1;
+      wire non_wr_oh = chk_set_oh ? rd_hit_oh_q[gw] : wbuffer_q[gi].hit_oh[gw];
+      assign wbuffer_d[gi].hit_oh[gw] = (wr_oh && !wrv_merge && !chk_set_oh) ? 1'b0 : non_wr_oh;
+    end
+    localparam int unsigned WTAG_W = $bits(wbuffer_q[0].wtag);
+    localparam int unsigned WTAG_MID = WTAG_W / 2;
+    assign wbuffer_d[gi].wtag[WTAG_MID-1:0]      = wr_gi_tag0 ? wrv_wtag[WTAG_MID-1:0]      : wbuffer_q[gi].wtag[WTAG_MID-1:0];
+    assign wbuffer_d[gi].wtag[WTAG_W-1:WTAG_MID] = wr_gi_tag1 ? wrv_wtag[WTAG_W-1:WTAG_MID] : wbuffer_q[gi].wtag[WTAG_W-1:WTAG_MID];
+    assign ni_pending_d[gi] = wr_gi_ctl ? wrv_isni : (~valid_all_gone & ni_pending_q[gi]);
+    wire vk_non_wr = valid_all_gone ? 1'b0 : (ev_vk_any ? 1'b1 : (vkc_gi ? 1'b0 : void_keep_q[gi]));
+    assign void_keep_d[gi] = wr_gi_ctl ? 1'b0 : vk_non_wr;
   end
 
 
@@ -2557,54 +2610,86 @@ module wt_dcache_wbuffer
   // ff's
   ///////////////////////////////////////////////////////
 
-  always_ff @(posedge clk_i or negedge rst_ni) begin : p_regs
+  // Partitioned sequential updates prevent wbuffer_q (1.1kb) from inflating
+  // P5 launch-capture composition onto check_en_q1 / tx_stat_q!
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_wbuf_arr_ff
+    if (!rst_ni) wbuffer_q <= '{default: '0};
+    else         wbuffer_q <= wbuffer_d;
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_tx_stat_ff
     if (!rst_ni) begin
-      wbuffer_q    <= '{default: '0};
       tx_stat_q    <= '{default: '0};
       tx_cnt_q     <= '0;
       ni_pending_q <= '0;
-      check_ptr_q  <= '0;
-      check_ptr_q1 <= '0;
-      check_en_q   <= '0;
-      check_en_q1  <= '0;
-      check_wtag_q <= '0;
-      check_wtag_q1 <= '0;
-      rd_tag_q     <= '0;
-      rd_hit_oh_q  <= '0;
-      wr_cl_vld_q  <= '0;
-      wr_cl_idx_q  <= '0;
-      wr_cl_refill_q <= '0;
-      wr_cl_tag_q  <= '0;
-      wr_cl_we_q   <= '0;
       void_keep_q  <= '0;
     end else begin
-      wbuffer_q    <= wbuffer_d;
       tx_stat_q    <= tx_stat_d;
       tx_cnt_q     <= tx_cnt_d;
       ni_pending_q <= ni_pending_d;
       void_keep_q  <= void_keep_d;
-      check_ptr_q  <= check_ptr_d;
-      check_ptr_p2 <= check_ptr_q;
-      check_ptr_p3 <= check_ptr_p2;
-      check_ptr_q1 <= (WBCHK_TAP == 0) ? check_ptr_q :
-                      (WBCHK_TAP == 1) ? check_ptr_p2 : check_ptr_p3;
-      check_en_q   <= check_en_d;
-      check_en_p2  <= check_en_q;
-      check_en_p3  <= check_en_p2;
-      check_en_q1  <= (WBCHK_TAP == 0) ? check_en_q :
-                      (WBCHK_TAP == 1) ? check_en_p2 : check_en_p3;
-      check_wtag_q <= check_wtag_d;
+    end
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_chk_en0_ff
+    if (!rst_ni) check_en_q <= 1'b0;
+    else         check_en_q <= check_en_d;
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_chk_en_pipe_ff
+    if (!rst_ni) begin
+      check_en_p2 <= 1'b0;
+      check_en_p3 <= 1'b0;
+      check_en_q1 <= 1'b0;
+    end else begin
+      check_en_p2 <= check_en_q;
+      check_en_p3 <= check_en_p2;
+      check_en_q1 <= (WBCHK_TAP == 0) ? check_en_q :
+                     (WBCHK_TAP == 1) ? check_en_p2 : check_en_p3;
+    end
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_chk_meta_ff
+    if (!rst_ni) begin
+      check_ptr_q   <= '0;
+      check_ptr_p2  <= '0;
+      check_ptr_p3  <= '0;
+      check_ptr_q1  <= '0;
+      check_wtag_q  <= '0;
+      check_wtag_p2 <= '0;
+      check_wtag_p3 <= '0;
+      check_wtag_q1 <= '0;
+      rd_tag_q      <= '0;
+      rd_hit_oh_q   <= '0;
+    end else begin
+      check_ptr_q   <= check_ptr_d;
+      check_ptr_p2  <= check_ptr_q;
+      check_ptr_p3  <= check_ptr_p2;
+      check_ptr_q1  <= (WBCHK_TAP == 0) ? check_ptr_q :
+                       (WBCHK_TAP == 1) ? check_ptr_p2 : check_ptr_p3;
+      check_wtag_q  <= check_wtag_d;
       check_wtag_p2 <= check_wtag_q;
       check_wtag_p3 <= check_wtag_p2;
       check_wtag_q1 <= (WBCHK_TAP == 0) ? check_wtag_q :
                        (WBCHK_TAP == 1) ? check_wtag_p2 : check_wtag_p3;
-      rd_tag_q     <= rd_tag_d;
-      rd_hit_oh_q  <= rd_hit_oh_d;
-      wr_cl_vld_q  <= wr_cl_vld_d;
-      wr_cl_idx_q  <= wr_cl_idx_d;
+      rd_tag_q      <= rd_tag_d;
+      rd_hit_oh_q   <= rd_hit_oh_d;
+    end
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_wr_cl_ff
+    if (!rst_ni) begin
+      wr_cl_vld_q    <= '0;
+      wr_cl_idx_q    <= '0;
+      wr_cl_refill_q <= '0;
+      wr_cl_tag_q    <= '0;
+      wr_cl_we_q     <= '0;
+    end else begin
+      wr_cl_vld_q    <= wr_cl_vld_d;
+      wr_cl_idx_q    <= wr_cl_idx_d;
       wr_cl_refill_q <= wr_cl_vld_d && !wr_cl_inv_i;
-      wr_cl_tag_q  <= wr_cl_tag_i;
-      wr_cl_we_q   <= wr_cl_we_i;
+      wr_cl_tag_q    <= wr_cl_tag_i;
+      wr_cl_we_q     <= wr_cl_we_i;
     end
   end
 
@@ -2801,7 +2886,7 @@ module wt_dcache_wbuffer
       // names a pick that raced a grant in the same cycle.
       for (int unsigned k = 0; k < G6LCCfg.WtDcacheWbufDepth; k++) begin
         g6lc_alloc_clean: assert (
-            !((HypCfg.WbufPipelined
+            !((WbufPipeEn
                  ? (w3_vld_q && !w3_merge_q && (w3_ptr_q == WBW'(k)))
                  : (e_accept && !e_hit_any && (wr_ptr == WBW'(k)))) &&
               ((tx_cnt_q[k] != '0) || (wbuffer_q[k].txblock != '0))))
@@ -2949,7 +3034,7 @@ module wt_dcache_wbuffer
   // descriptor's data/tag -- the intentional +1 alignment.
   w3_descr :
   assert property (@(posedge clk_i) disable iff (!rst_ni)
-      (HypCfg.WbufPipelined && w3_vld_q)
+      (WbufPipeEn && w3_vld_q)
       |-> (w3_be_q   == $past(e_be)) &&
           (w3_ptr_q  == $past(wr_ptr)) &&
           (w3_wdata_q == $past(e_wdata)) &&
@@ -2960,7 +3045,7 @@ module wt_dcache_wbuffer
   for (genvar k = 0; k < (G6LCCfg.XLEN / 8); k++) begin : gen_w3_ref
     w3_landed :
     assert property (@(posedge clk_i) disable iff (!rst_ni)
-        (HypCfg.WbufPipelined && w3_vld_q && w3_be_q[k])
+        (WbufPipeEn && w3_vld_q && w3_be_q[k])
         |=> wbuffer_q[$past(w3_ptr_q)].valid[k] &&
             wbuffer_q[$past(w3_ptr_q)].dirty[k] &&
             (wbuffer_q[$past(w3_ptr_q)].data[k*8+:8] ==
@@ -2971,7 +3056,7 @@ module wt_dcache_wbuffer
 
   w3_export :
   assert property (@(posedge clk_i) disable iff (!rst_ni)
-      (HypCfg.WbufPipelined && w3_vld_q)
+      (WbufPipeEn && w3_vld_q)
       |-> ((wbuffer_data_o[G6LCCfg.WtDcacheWbufDepth+1].valid & w3_be_q)
            == w3_be_q))
     else $fatal(1, "[l1 dcache wbuffer] W3 record not forward-exported");
