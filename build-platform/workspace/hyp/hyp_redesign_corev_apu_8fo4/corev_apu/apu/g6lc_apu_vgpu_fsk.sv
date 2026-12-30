@@ -55,34 +55,24 @@ module g6lc_apu_vgpu_fsk
         fsk_q <= '0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (fsk_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(fsk_q.valid), ((!fsr_i.valid || !ver_i.valid) || (!iwr_i.valid || (!fet_i.valid || !qdr_i.valid))), (((fsr_i.handle != APU_VIRGL_FS_HANDLE || (fsr_i.stage != Stage || fsr_i.handle == fsr_i.stage)) || ((fsr_i.handle == ver_i.handle || fsr_i.handle == APU_VIRGL_VS_HANDLE) || (ver_i.hdr != APU_VIRGL_VEB_HDR || ver_i.handle != APU_VIRGL_VE_HANDLE))) || (((ver_i.hdr == ver_i.handle || iwr_i.resource != APU_VIRGL_RES_VBO) || (iwr_i.nbytes != APU_VIRGL_VBO_BYTES || iwr_i.resource == iwr_i.nbytes)) || ((qdr_i.x0 != APU_VIRGL_F32_NEG_ONE || fet_i.kind != VGPU_CMD_SUBMIT_3D) || (fet_i.cmd0 != Cmd0 || fet_i.beats != APU_VGPU_EXEC_BEATS))))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_FSK_FAULT;
-          end else if (!fsr_i.valid || !ver_i.valid || !iwr_i.valid ||
-                       !fet_i.valid || !qdr_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_FSK_EMPTY;
-          end else if (fsr_i.handle != APU_VIRGL_FS_HANDLE ||
-                       fsr_i.stage != Stage ||
-                       fsr_i.handle == fsr_i.stage ||
-                       fsr_i.handle == ver_i.handle ||
-                       fsr_i.handle == APU_VIRGL_VS_HANDLE ||
-                       ver_i.hdr != APU_VIRGL_VEB_HDR ||
-                       ver_i.handle != APU_VIRGL_VE_HANDLE ||
-                       ver_i.hdr == ver_i.handle ||
-                       iwr_i.resource != APU_VIRGL_RES_VBO ||
-                       iwr_i.nbytes != APU_VIRGL_VBO_BYTES ||
-                       iwr_i.resource == iwr_i.nbytes ||
-                       qdr_i.x0 != APU_VIRGL_F32_NEG_ONE ||
-                       fet_i.kind != VGPU_CMD_SUBMIT_3D ||
-                       fet_i.cmd0 != Cmd0 ||
-                       fet_i.beats != APU_VGPU_EXEC_BEATS) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_FSK_FAULT;
-          end else begin
+          end
+            default: begin
             fsk_q.valid <= 1'b1;
             fsk_q.handle <= fsr_i.handle;
             fsk_q.stage <= fsr_i.stage;
             cpl_q.status <= APU_VGPU_FSK_OK;
           end
+          endcase
           state_q <= Done;
         end
         Done: begin

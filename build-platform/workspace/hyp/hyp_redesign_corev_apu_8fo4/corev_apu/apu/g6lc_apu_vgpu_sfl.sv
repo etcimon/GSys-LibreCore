@@ -78,28 +78,26 @@ module g6lc_apu_vgpu_sfl
         bad_q <= 1'b0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (sfl_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(sfl_q.valid), (!buf_i.valid || (!ssc_i.valid || !sxf_i.valid)), (((ssc_i.shown || ssc_i.scanout_id != 32'd0) || (ssc_i.resource_id != APU_VIRGL_RES_SCAN || (ssc_i.width != APU_VGPU_SCAN_W || ssc_i.height != APU_VGPU_SCAN_H))) || ((sxf_i.copied || sxf_i.word != APU_VGPU_CLEAR_WORD) || (sxf_i.width != APU_VGPU_SCAN_W || (sxf_i.height != APU_VGPU_SCAN_BAND || buf_i.size < (APU_VGPU_SFL_AT + 32'd48)))))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_SFL_FAULT;
             state_q <= Done;
-          end else if (!buf_i.valid || !ssc_i.valid || !sxf_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_SFL_EMPTY;
             state_q <= Done;
-          end else if (ssc_i.shown || ssc_i.scanout_id != 32'd0 ||
-                       ssc_i.resource_id != APU_VIRGL_RES_SCAN ||
-                       ssc_i.width != APU_VGPU_SCAN_W ||
-                       ssc_i.height != APU_VGPU_SCAN_H ||
-                       sxf_i.copied || sxf_i.word != APU_VGPU_CLEAR_WORD ||
-                       sxf_i.width != APU_VGPU_SCAN_W ||
-                       sxf_i.height != APU_VGPU_SCAN_BAND ||
-                       buf_i.size < (APU_VGPU_SFL_AT + 32'd48)) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_SFL_FAULT;
             state_q <= Done;
-          end else begin
+          end
+            default: begin
             idx_q <= '0;
             bad_q <= 1'b0;
             state_q <= Read;
           end
+          endcase
         end
         Read: begin
           if (peek_word_i != sfl_word(idx_q)) bad_q <= 1'b1;

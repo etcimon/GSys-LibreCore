@@ -55,30 +55,18 @@ module g6lc_apu_vgpu_nxk
         nxk_q <= '0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (nxk_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(nxk_q.valid), ((!nxc_i.valid || !sfc_i.valid) || (!fet_i.valid || (!iwr_i.valid || !qdr_i.valid))), ((((nxc_i.head != 16'd0 || nxc_i.avail_idx != 16'd1) || (nxc_i.buf_len != APU_VGPU_SCENE_BYTES || nxc_i.buf_addr != APU_VGPU_EXEC_ADDR)) || ((nxc_i.rsp_addr != APU_VGPU_RSP_ADDR || nxc_i.head == nxc_i.avail_idx) || (nxc_i.buf_addr == nxc_i.rsp_addr || sfc_i.hdr != APU_VIRGL_SF_HDR))) || (((sfc_i.handle != APU_VIRGL_SURFACE_HANDLE || sfc_i.resource != APU_VIRGL_RES_RT) || (32'(nxc_i.head) == sfc_i.handle || fet_i.kind != VGPU_CMD_SUBMIT_3D)) || ((fet_i.cmd0 != Cmd0 || fet_i.beats != APU_VGPU_EXEC_BEATS) || (iwr_i.resource != APU_VIRGL_RES_VBO || (iwr_i.nbytes != APU_VIRGL_VBO_BYTES || qdr_i.x0 != APU_VIRGL_F32_NEG_ONE)))))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_NXK_FAULT;
-          end else if (!nxc_i.valid || !sfc_i.valid || !fet_i.valid ||
-                       !iwr_i.valid || !qdr_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_NXK_EMPTY;
-          end else if (nxc_i.head != 16'd0 || nxc_i.avail_idx != 16'd1 ||
-                       nxc_i.buf_len != APU_VGPU_SCENE_BYTES ||
-                       nxc_i.buf_addr != APU_VGPU_EXEC_ADDR ||
-                       nxc_i.rsp_addr != APU_VGPU_RSP_ADDR ||
-                       nxc_i.head == nxc_i.avail_idx ||
-                       nxc_i.buf_addr == nxc_i.rsp_addr ||
-                       sfc_i.hdr != APU_VIRGL_SF_HDR ||
-                       sfc_i.handle != APU_VIRGL_SURFACE_HANDLE ||
-                       sfc_i.resource != APU_VIRGL_RES_RT ||
-                       32'(nxc_i.head) == sfc_i.handle ||
-                       fet_i.kind != VGPU_CMD_SUBMIT_3D ||
-                       fet_i.cmd0 != Cmd0 ||
-                       fet_i.beats != APU_VGPU_EXEC_BEATS ||
-                       iwr_i.resource != APU_VIRGL_RES_VBO ||
-                       iwr_i.nbytes != APU_VIRGL_VBO_BYTES ||
-                       qdr_i.x0 != APU_VIRGL_F32_NEG_ONE) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_NXK_FAULT;
-          end else begin
+          end
+            default: begin
             nxk_q.valid <= 1'b1;
             nxk_q.head <= nxc_i.head;
             nxk_q.avail_idx <= nxc_i.avail_idx;
@@ -87,6 +75,7 @@ module g6lc_apu_vgpu_nxk
             nxk_q.rsp_addr <= nxc_i.rsp_addr;
             cpl_q.status <= APU_VGPU_NXK_OK;
           end
+          endcase
           state_q <= Done;
         end
         Done: begin

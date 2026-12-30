@@ -24,7 +24,7 @@ from vn_native_bridge import FrameChannel, geometry_from_map
 HERE = Path(__file__).parent
 # Cold imports from a mounted checkout can exceed the IPC timeout. This
 # budget covers process launch only, not frame handling or disconnect.
-CLI_START_TIMEOUT = 15
+CLI_START_TIMEOUT = 45
 ROOT = HERE.parents[2]
 CLIENT = HERE / 'bridge_client_fixture.py'
 MAP = HERE / 'venus_map.h'
@@ -78,13 +78,13 @@ class NativeBridgeTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(prefix='g6lc-native-')
         cleanup_owner.addCleanup(self.temp.cleanup)
         self.path = Path(self.temp.name) / 's'
+        self.client = bridge_client.Client(bridge_client.Mem())
         self.process = subprocess.Popen(
             [sys.executable, '-B', str(HERE / 'vn_native_bridge.py'), '--sock', str(self.path),
              '--map', str(MAP), '--timeout', '5'] +
             (['--transfer-submit'] if getattr(self, 'transfer_submit', False) else []) +
             (['--compute-submit'] if getattr(self, 'compute_submit', False) else []),
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        self.client = bridge_client.Client(bridge_client.Mem())
         cleanup_owner.addCleanup(self.stop)
         # Cross-platform readiness: select() cannot monitor a pipe on
         # Windows, so the ready line is read on a daemon thread and the
@@ -103,9 +103,11 @@ class NativeBridgeTests(unittest.TestCase):
         try:
             ready_line = ready_q.get(timeout=CLI_START_TIMEOUT)
         except queue.Empty:
-            self.fail('native CLI did not become ready')
+            self.fail(f'native CLI did not become ready within {CLI_START_TIMEOUT}s')
         if isinstance(ready_line, Exception):
             raise ready_line
+        if not ready_line:
+            self.fail('native CLI exited before readiness: ' + self.process.stderr.read())
         self.assertIn(label + ' NATIVE BACKEND READY', ready_line)
         self.assertIn('Vulkan-capsets=0', ready_line)
         self.client.connect(str(self.path), tmo=3)
@@ -123,8 +125,14 @@ class NativeBridgeTests(unittest.TestCase):
 
     def stop(self):
         try:
-            if self.client.s:
-                self.client.s.close()
+            if self.client.s is None:
+                # No connection means there was no disconnect to observe.
+                # Keep the startup failure, not a second teardown timeout.
+                if self.process.poll() is None:
+                    self.process.kill()
+                self.process.wait(timeout=3)
+                return
+            self.client.s.close()
             try:
                 self.process.wait(timeout=3)
             except subprocess.TimeoutExpired:
@@ -449,8 +457,16 @@ class NativeBridgeTests(unittest.TestCase):
         self.assertEqual(self.submit(
             CREATE_BLOB, struct.pack('<IIIIQQ', 8, 2, 1, 0, 0, 4096)), RESP_NODATA)
 
+
+@unittest.skipUnless(hasattr(socket, 'AF_UNIX'),
+                     'native bridge requires Unix-domain sockets')
+class SocketOwnershipTests(unittest.TestCase):
     def test_preexisting_socket_path_is_not_removed(self):
-        sentinel = Path(self.temp.name) / 'owned'
+        # No connected fixture: a second CLI's cold imports must not
+        # consume an unrelated server's five-second frame deadline.
+        temp = tempfile.TemporaryDirectory(prefix='g6lc-owned-')
+        self.addCleanup(temp.cleanup)
+        sentinel = Path(temp.name) / 'owned'
         sentinel.write_text('preserve')
         result = subprocess.run(
             [sys.executable, '-B', str(HERE / 'vn_native_bridge.py'), '--sock', str(sentinel),

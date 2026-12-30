@@ -61,32 +61,18 @@ module g6lc_apu_vgpu_tfb
         tfb_q <= '0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (tfb_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(tfb_q.valid), ((!rpw_i.valid || !rox_i.valid) || (!grd_i.valid || !c3d_i.rt_valid)), ((((rpw_i.dst != APU_VGPU_RPW_DST || rpw_i.src != APU_VGPU_CSW_DST) || (rpw_i.cmd != VGPU_CMD_TRANSFER_FROM_HOST_3D || (rpw_i.resource_id != APU_VIRGL_RES_RT || grd_i.base != APU_VGPU_RPW_DST))) || ((grd_i.cmd != VGPU_CMD_TRANSFER_FROM_HOST_3D || grd_i.width != APU_VGPU_GBD_W) || (grd_i.height != APU_VGPU_GBD_H || (rox_i.x != 7'd0 || rox_i.y != 7'd0)))) || (((rox_i.word == APU_VGPU_CLEAR_WORD || rox_i.b0 == APU_VGPU_CLEAR_R) || (c3d_i.rt_w != APU_VGPU_RT_W || (c3d_i.rt_h != APU_VGPU_RT_H || res_w_i != APU_VGPU_RT_W))) || ((res_h_i != APU_VGPU_RT_H || want_x_i != 16'd0) || (want_y_i != 16'd0 || (want_w_i != APU_VGPU_GBD_W || want_h_i != APU_VGPU_GBD_H)))))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_TFB_FAULT;
-          end else if (!rpw_i.valid || !rox_i.valid || !grd_i.valid ||
-                       !c3d_i.rt_valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_TFB_EMPTY;
-          end else if (rpw_i.dst != APU_VGPU_RPW_DST ||
-                       rpw_i.src != APU_VGPU_CSW_DST ||
-                       rpw_i.cmd != VGPU_CMD_TRANSFER_FROM_HOST_3D ||
-                       rpw_i.resource_id != APU_VIRGL_RES_RT ||
-                       grd_i.base != APU_VGPU_RPW_DST ||
-                       grd_i.cmd != VGPU_CMD_TRANSFER_FROM_HOST_3D ||
-                       grd_i.width != APU_VGPU_GBD_W ||
-                       grd_i.height != APU_VGPU_GBD_H ||
-                       rox_i.x != 7'd0 || rox_i.y != 7'd0 ||
-                       rox_i.word == APU_VGPU_CLEAR_WORD ||
-                       rox_i.b0 == APU_VGPU_CLEAR_R ||
-                       c3d_i.rt_w != APU_VGPU_RT_W ||
-                       c3d_i.rt_h != APU_VGPU_RT_H ||
-                       res_w_i != APU_VGPU_RT_W ||
-                       res_h_i != APU_VGPU_RT_H ||
-                       want_x_i != 16'd0 || want_y_i != 16'd0 ||
-                       want_w_i != APU_VGPU_GBD_W ||
-                       want_h_i != APU_VGPU_GBD_H) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_TFB_FAULT;
-          end else begin
+          end
+            default: begin
             tfb_q.valid <= 1'b1;
             tfb_q.x <= 16'd0;
             tfb_q.y <= 16'd0;
@@ -98,6 +84,7 @@ module g6lc_apu_vgpu_tfb
             tfb_q.resource_id <= APU_VIRGL_RES_RT;
             cpl_q.status <= APU_VGPU_TFB_OK;
           end
+          endcase
           state_q <= Done;
         end
         Done: begin

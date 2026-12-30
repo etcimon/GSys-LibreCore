@@ -83,7 +83,7 @@ module g6lc_apu_qbn
     apu_qbn_t rec_q;
     apu_qbn_req_t req_q;
     logic [63:0] pay_addr_q, pay_rd_addr, last_addr_q, used_q, elem_addr_q;
-    logic [31:0] pay_len_q, off_q, beat_q, last_len_q, remain, beat, isr_q, result_q;
+    logic [31:0] rem_q, pay_len_q, off_q, beat_q, last_len_q, remain, beat, isr_q, result_q;
     logic [15:0] last_flags_q, desc_id_q, uidx_q, next_idx;
     logic [APU_VGPU_BEAT_BYTES*8-1:0] beat_data_q;
     logic [7:0] wbase_q, qsize_q, uslot;
@@ -157,10 +157,7 @@ module g6lc_apu_qbn
     assign bru_cs_we = state_q == LoadCs;
     assign bru_cs_idx = wbase_q + {4'b0, load_i_q};
     assign bru_cs_wdata = beat_data_q[{load_i_q[2:0], 5'b0} +: 32];
-    assign pay_ok = (avn_rec.first_len != 32'd0) &&
-                    (avn_rec.first_len[1:0] == 2'd0) &&
-                    (avn_rec.first_addr[1:0] == 2'd0) &&
-                    (avn_rec.first_len <= 32'(APU_VNENC_WORDS * 4));
+    assign pay_ok = ((avn_rec.first_len != 32'd0) && (avn_rec.first_len[1:0] == 2'd0)) && ((avn_rec.first_addr[1:0] == 2'd0) && (avn_rec.first_len <= 32'(APU_VNENC_WORDS * 4)));
     assign is_create = cmd_q == APU_VNENC_CMD_CREATE_SHADER_MODULE;
     assign is_disp = cmd_q == APU_VND_CMD_DISPATCH;
     assign is_alloc = cmd_q == APU_VAC_CMD_ALLOC;
@@ -263,18 +260,13 @@ module g6lc_apu_qbn
     assign is_wfe = cmd_q == APU_WFE_CMD_WFE;
     assign is_rfe = cmd_q == APU_RFE_CMD_RFE;
     assign is_dfe = cmd_q == APU_DFE_CMD_DFE;
-    assign disp_need = (last_flags_q & VIRTQ_DESC_F_WRITE) != 16'd0 &&
-                       (last_len_q >= 32'd4) &&
-                       (last_addr_q[1:0] == 2'd0) &&
-                       (req_q.avu.used_base[1:0] == 2'd0);
+    assign disp_need = ((last_flags_q & VIRTQ_DESC_F_WRITE) != 16'd0 && (last_len_q >= 32'd4)) && ((last_addr_q[1:0] == 2'd0) && (req_q.avu.used_base[1:0] == 2'd0));
     assign uslot = 8'(uidx_q) & (qsize_q - 8'd1);
     assign next_idx = uidx_q + 16'd1;
-    assign wr_busy = (state_q == WrPay) || (state_q == WrElem) || (state_q == WrIdx);
+    assign wr_busy = (state_q == WrPay) || ((state_q == WrElem) || (state_q == WrIdx));
     assign wr_valid_o = wr_busy;
-    assign wr_rsp_ready_o = (state_q == WaitWr) || (state_q == WaitElem) ||
-                            (state_q == WaitIdx);
-    assign pub_ok = (last_addr_q[1:0] == 2'd0) && (used_q[1:0] == 2'd0) &&
-                    (qsize_q != 8'd0);
+    assign wr_rsp_ready_o = (state_q == WaitWr) || ((state_q == WaitElem) || (state_q == WaitIdx));
+    assign pub_ok = (last_addr_q[1:0] == 2'd0) && ((used_q[1:0] == 2'd0) && (qsize_q != 8'd0));
 
     always_comb begin
       wr_addr_o = last_addr_q;
@@ -324,102 +316,116 @@ module g6lc_apu_qbn
     logic unused_bru;
     assign unused_bru = |bru_cs_rdata | bru_irq;
 
-    always_ff @(posedge clk_i or negedge rst_ni) begin
-      if (!rst_ni) begin
-        state_q <= Idle;
-        cpl_q <= '0;
-        rec_q <= '0;
-        req_q <= '0;
-        pay_addr_q <= '0;
-        pay_len_q <= '0;
-        last_addr_q <= '0;
-        last_len_q <= '0;
-        last_flags_q <= '0;
-        desc_id_q <= '0;
-        off_q <= '0;
-        beat_q <= '0;
-        beat_data_q <= '0;
-        wbase_q <= '0;
-        load_i_q <= '0;
-        nwords_q <= '0;
-        cmd_q <= '0;
-        bru_req_q <= '0;
-        isr_q <= '0;
-        result_q <= '0;
-        used_q <= '0;
-        elem_addr_q <= '0;
-        uidx_q <= '0;
-        qsize_q <= '0;
-      end else begin
-        if (ack_valid_i && ack_i[0]) isr_q[0] <= 1'b0;
-        unique case (state_q)
-          Idle: if (req_valid_i && req_ready_o) begin
-            rec_q <= '0;
-            req_q <= req_i;
-            off_q <= '0;
-            used_q <= req_i.avu.used_base;
-            uidx_q <= req_i.avu.used_idx;
-            qsize_q <= req_i.avu.queue_size;
-            if (req_i.gnh_only) begin
-              bru_req_q <= '{op: APU_BRU_GNH, gnh: req_i.gnh};
-              state_q <= FireBru;
-            end else state_q <= FireAvn;
-          end
-          FireAvn: if (avn_rdy) state_q <= WaitAvn;
-          WaitAvn: if (avn_cpl) begin
-            if (avn_c.status == APU_AVN_EMPTY) begin
-              cpl_q <= '{status: APU_QBN_EMPTY};
-              state_q <= Done;
-            end else if (avn_c.status != APU_AVN_OK || !avn_rec.valid || !pay_ok) begin
-              cpl_q <= '{status: APU_QBN_FAULT};
-              state_q <= Done;
-            end else begin
-              pay_addr_q <= avn_rec.first_addr;
-              pay_len_q <= avn_rec.first_len;
-              last_addr_q <= avn_rec.last_addr;
-              last_len_q <= avn_rec.last_len;
-              last_flags_q <= avn_rec.last_flags;
-              desc_id_q <= avn_rec.desc_id;
-              off_q <= '0;
-              beat_q <= (avn_rec.first_len > 32'(APU_VGPU_BEAT_BYTES)) ?
-                        32'(APU_VGPU_BEAT_BYTES) : avn_rec.first_len;
-              rec_q <= '{
-                valid:     1'b0,
-                alloc:     1'b0,
-                begin_cmd: 1'b0,
-                end_cmd:   1'b0,
-                submit:    1'b0,
-                wait_idle:  1'b0,
-                dispatch:  1'b0,
-                irq:       isr_q[0],
-                cmd:       '0,
-                result:    '0,
-                handle:    '0,
-                used_idx:  req_q.avu.used_idx,
-                resp_addr: avn_rec.last_addr
-              };
-              state_q <= RdPay;
-            end
-          end
-          RdPay: if (rd_ready_i) state_q <= WaitRd;
-          WaitRd: if (rd_rsp_valid_i) begin
-            if (!rd_rsp_ok_i || rd_rsp_addr_i != pay_rd_addr ||
-                rd_rsp_len_i != beat_q) begin
-              cpl_q <= '{status: APU_QBN_FAULT};
-              state_q <= Done;
-            end else begin
-              beat_data_q <= rd_rsp_data_i;
-              wbase_q <= off_q[9:2];
-              nwords_q <= beat_q[5:2];
-              load_i_q <= '0;
-              if (off_q == 32'd0) cmd_q <= rd_rsp_data_i[31:0];
-              state_q <= LoadCs;
-            end
-          end
-          LoadCs: begin
-            if (load_i_q + 4'd1 == nwords_q) begin
-              if ((off_q + beat_q) == pay_len_q) begin
-                if (!(is_create || is_disp || is_alloc || is_begin || is_end ||
+    apu_bru_op_e bru_op_sel_w;
+    always_comb begin
+      unique case (cmd_q)
+        APU_VND_CMD_DISPATCH: bru_op_sel_w = APU_BRU_DISPATCH;
+        APU_VAC_CMD_ALLOC: bru_op_sel_w = APU_BRU_ALLOC;
+        APU_VBG_CMD_BEGIN: bru_op_sel_w = APU_BRU_BEGIN;
+        APU_VEN_CMD_END: bru_op_sel_w = APU_BRU_END;
+        APU_VQS_CMD_SUBMIT: bru_op_sel_w = APU_BRU_SUBMIT;
+        APU_VWI_CMD_WAIT: bru_op_sel_w = APU_BRU_WAIT;
+        APU_VGQ_CMD_QUEUE: bru_op_sel_w = APU_BRU_QUEUE;
+        APU_VCD_CMD_DEVICE: bru_op_sel_w = APU_BRU_DEVICE;
+        APU_VCI_CMD_INSTANCE: bru_op_sel_w = APU_BRU_INSTANCE;
+        APU_VEP_CMD_ENUM: bru_op_sel_w = APU_BRU_ENUM;
+        APU_VQF_CMD_QFAM: bru_op_sel_w = APU_BRU_QFAM;
+        APU_VPF_CMD_FEAT: bru_op_sel_w = APU_BRU_FEAT;
+        APU_VPP_CMD_PROPS: bru_op_sel_w = APU_BRU_PROPS;
+        APU_VMP_CMD_MEM: bru_op_sel_w = APU_BRU_MEM;
+        APU_VAM_CMD_MEMORY: bru_op_sel_w = APU_BRU_VKMEM;
+        APU_VXB_CMD_BUFFER: bru_op_sel_w = APU_BRU_BUFFER;
+        APU_VBB_CMD_BIND: bru_op_sel_w = APU_BRU_BIND;
+        APU_VMM_CMD_MAP: bru_op_sel_w = APU_BRU_MAP;
+        APU_VUM_CMD_UNMAP: bru_op_sel_w = APU_BRU_UNMAP;
+        APU_VBM_CMD_BUFREQ: bru_op_sel_w = APU_BRU_BUFREQ;
+        APU_VFM_CMD_FLUSH: bru_op_sel_w = APU_BRU_FLUSH;
+        APU_VIM_CMD_INVAL: bru_op_sel_w = APU_BRU_INVAL;
+        APU_VMC_CMD_MEMC: bru_op_sel_w = APU_BRU_MEMC;
+        APU_VDL_CMD_DSLAYOUT: bru_op_sel_w = APU_BRU_DSLAYOUT;
+        APU_VPL_CMD_PLAYOUT: bru_op_sel_w = APU_BRU_PLAYOUT;
+        APU_VCP_CMD_CPIPE: bru_op_sel_w = APU_BRU_CPIPE;
+        APU_VDA_CMD_DESCSET: bru_op_sel_w = APU_BRU_DESCSET;
+        APU_VUD_CMD_UPDATE: bru_op_sel_w = APU_BRU_UPDATE;
+        APU_VBP_CMD_BINDPIPE: bru_op_sel_w = APU_BRU_BINDPIPE;
+        APU_VBD_CMD_BINDDESC: bru_op_sel_w = APU_BRU_BINDDESC;
+        APU_VPO_CMD_POOL: bru_op_sel_w = APU_BRU_POOL;
+        APU_VXI_CMD_IMAGE: bru_op_sel_w = APU_BRU_IMAGE;
+        APU_VBI_CMD_BINDIMG: bru_op_sel_w = APU_BRU_BINDIMG;
+        APU_VMI_CMD_IMGREQ: bru_op_sel_w = APU_BRU_IMGREQ;
+        APU_VXV_CMD_VIEW: bru_op_sel_w = APU_BRU_VIEW;
+        APU_VSM_CMD_SAMPLER: bru_op_sel_w = APU_BRU_SAMPLER;
+        APU_VRP_CMD_RPASS: bru_op_sel_w = APU_BRU_RPASS;
+        APU_VGP_CMD_GPIPE: bru_op_sel_w = APU_BRU_GPIPE;
+        APU_VFB_CMD_FBUF: bru_op_sel_w = APU_BRU_FBUF;
+        APU_VRB_CMD_BEGINRP: bru_op_sel_w = APU_BRU_BEGINRP;
+        APU_VDW_CMD_DRAW: bru_op_sel_w = APU_BRU_DRAW;
+        APU_VRE_CMD_ENDRP: bru_op_sel_w = APU_BRU_ENDRP;
+        APU_VVB_CMD_BINDVTX: bru_op_sel_w = APU_BRU_BINDVTX;
+        APU_VIB_CMD_BINDIDX: bru_op_sel_w = APU_BRU_BINDIDX;
+        APU_VDI_CMD_DRAWIDX: bru_op_sel_w = APU_BRU_DRAWIDX;
+        APU_VVP_CMD_SETVP: bru_op_sel_w = APU_BRU_SETVP;
+        APU_VSI_CMD_SETSC: bru_op_sel_w = APU_BRU_SETSC;
+        APU_VPB_CMD_BARRIER: bru_op_sel_w = APU_BRU_BARRIER;
+        APU_VNS_CMD_NEXTSP: bru_op_sel_w = APU_BRU_NEXTSP;
+        APU_DFB_CMD_DFB: bru_op_sel_w = APU_BRU_DFB;
+        APU_DVW_CMD_DVW: bru_op_sel_w = APU_BRU_DVW;
+        APU_DSM_CMD_DSM: bru_op_sel_w = APU_BRU_DSM;
+        APU_DRP_CMD_DRP: bru_op_sel_w = APU_BRU_DRP;
+        APU_DBF_CMD_DBF: bru_op_sel_w = APU_BRU_DBF;
+        APU_DIM_CMD_DIM: bru_op_sel_w = APU_BRU_DIM;
+        APU_FME_CMD_FME: bru_op_sel_w = APU_BRU_FME;
+        APU_DMD_CMD_DMD: bru_op_sel_w = APU_BRU_DMD;
+        APU_DPL_CMD_DPL: bru_op_sel_w = APU_BRU_DPL;
+        APU_DYO_CMD_DYO: bru_op_sel_w = APU_BRU_DYO;
+        APU_DDS_CMD_DDS: bru_op_sel_w = APU_BRU_DDS;
+        APU_DPO_CMD_DPO: bru_op_sel_w = APU_BRU_DPO;
+        APU_FDS_CMD_FDS: bru_op_sel_w = APU_BRU_FDS;
+        APU_RCB_CMD_RCB: bru_op_sel_w = APU_BRU_RCB;
+        APU_FCB_CMD_FCB: bru_op_sel_w = APU_BRU_FCB;
+        APU_DDV_CMD_DDV: bru_op_sel_w = APU_BRU_DDV;
+        APU_RCP_CMD_RCP: bru_op_sel_w = APU_BRU_RCP;
+        APU_DCP_CMD_DCP: bru_op_sel_w = APU_BRU_DCP;
+        APU_DIN_CMD_DIN: bru_op_sel_w = APU_BRU_DIN;
+        APU_GFP_CMD_GFP: bru_op_sel_w = APU_BRU_GFP;
+        APU_IFP_CMD_IFP: bru_op_sel_w = APU_BRU_IFP;
+        APU_DEX_CMD_DEX: bru_op_sel_w = APU_BRU_DEX;
+        APU_RDP_CMD_RDP: bru_op_sel_w = APU_BRU_RDP;
+        APU_IEX_CMD_IEX: bru_op_sel_w = APU_BRU_IEX;
+        APU_DWI_CMD_DWI: bru_op_sel_w = APU_BRU_DWI;
+        APU_ISL_CMD_ISL: bru_op_sel_w = APU_BRU_ISL;
+        APU_RAG_CMD_RAG: bru_op_sel_w = APU_BRU_RAG;
+        APU_SLW_CMD_SLW: bru_op_sel_w = APU_BRU_SLW;
+        APU_SDB_CMD_SDB: bru_op_sel_w = APU_BRU_SDB;
+        APU_SBC_CMD_SBC: bru_op_sel_w = APU_BRU_SBC;
+        APU_SBB_CMD_SBB: bru_op_sel_w = APU_BRU_SBB;
+        APU_SCM_CMD_SCM: bru_op_sel_w = APU_BRU_SCM;
+        APU_SWM_CMD_SWM: bru_op_sel_w = APU_BRU_SWM;
+        APU_SRF_CMD_SRF: bru_op_sel_w = APU_BRU_SRF;
+        APU_CCB_CMD_CCB: bru_op_sel_w = APU_BRU_CCB;
+        APU_CCI_CMD_CCI: bru_op_sel_w = APU_BRU_CCI;
+        APU_BLI_CMD_BLI: bru_op_sel_w = APU_BRU_BLI;
+        APU_CBI_CMD_CBI: bru_op_sel_w = APU_BRU_CBI;
+        APU_CIB_CMD_CIB: bru_op_sel_w = APU_BRU_CIB;
+        APU_UBF_CMD_UBF: bru_op_sel_w = APU_BRU_UBF;
+        APU_FIL_CMD_FIL: bru_op_sel_w = APU_BRU_FIL;
+        APU_CCL_CMD_CCL: bru_op_sel_w = APU_BRU_CCL;
+        APU_DRI_CMD_DRI: bru_op_sel_w = APU_BRU_DRI;
+        APU_IXI_CMD_IXI: bru_op_sel_w = APU_BRU_DXI;
+        APU_CDS_CMD_CDS: bru_op_sel_w = APU_BRU_CDS;
+        APU_CAT_CMD_CAT: bru_op_sel_w = APU_BRU_CAT;
+        APU_DSI_CMD_DSI: bru_op_sel_w = APU_BRU_DSI;
+        APU_RSI_CMD_RSI: bru_op_sel_w = APU_BRU_RSI;
+        APU_GFS_CMD_GFS: bru_op_sel_w = APU_BRU_GFS;
+        APU_WFE_CMD_WFE: bru_op_sel_w = APU_BRU_WFE;
+        APU_RFE_CMD_RFE: bru_op_sel_w = APU_BRU_RFE;
+        APU_DFE_CMD_DFE: bru_op_sel_w = APU_BRU_DFE;
+        default: bru_op_sel_w = APU_BRU_CREATE;
+      endcase
+    end
+    wire ff_g1_w = ack_valid_i && ack_i[0];
+    wire ff_g2_w = !rd_rsp_ok_i || (rd_rsp_addr_i != pay_rd_addr || rd_rsp_len_i != beat_q);
+    wire ff_g3_w = !(is_create || is_disp || is_alloc || is_begin || is_end ||
                       is_submit || is_wait || is_queue || is_device ||
                       is_instance || is_enum || is_qfam || is_feat ||
                       is_props || is_mem || is_vkmem || is_buf || is_bind ||
@@ -445,113 +451,214 @@ module g6lc_apu_qbn
                       is_dri || is_dxi || is_cds || is_cat ||
                       is_dsi || is_rsi ||
                       is_gfs || is_wfe || is_rfe || is_dfe) ||
-                    ((is_disp || is_submit || is_wait) && !disp_need)) begin
+                    ((is_disp || is_submit || is_wait) && !disp_need);
+    logic [31:0] qbn_res_sel_w;
+    always_comb begin
+      unique casez ({bru_rec.dispatch, bru_rec.alloc_mem, bru_rec.create_buffer, bru_rec.create_dslayout, bru_rec.create_playout, bru_rec.create_cpipe, bru_rec.alloc_descset, bru_rec.create_pool, bru_rec.create_image, bru_rec.create_view, bru_rec.create_sampler, bru_rec.create_rpass, bru_rec.create_gpipe, bru_rec.create_fbuf, bru_rec.begin_rp, bru_rec.draw_cmd, bru_rec.end_rp, bru_rec.bind_vtx, bru_rec.bind_idx, bru_rec.draw_idx, bru_rec.set_vp, bru_rec.set_sc, bru_rec.barrier, bru_rec.next_sp, bru_rec.dest_fbuf, bru_rec.dest_view, bru_rec.dest_samp, bru_rec.dest_rpass, bru_rec.dest_buf, bru_rec.dest_img, bru_rec.free_mem, bru_rec.dest_mod, bru_rec.dest_pipe, bru_rec.dest_play, bru_rec.dest_dsl, bru_rec.dest_pool, bru_rec.free_dset, bru_rec.reset_cbuf, bru_rec.free_cbuf, bru_rec.dest_dev, bru_rec.reset_cpool, bru_rec.dest_cpool, bru_rec.dest_inst, bru_rec.get_fmt, bru_rec.get_ifmt, bru_rec.get_dext, bru_rec.reset_dpool, bru_rec.get_iext, bru_rec.wait_dev, bru_rec.get_isl, bru_rec.get_rag, bru_rec.set_lw, bru_rec.set_bias, bru_rec.set_blend, bru_rec.set_bounds, bru_rec.set_scmp, bru_rec.set_swm, bru_rec.set_sref, bru_rec.copy_buf, bru_rec.copy_img, bru_rec.blit_img, bru_rec.copy_b2i, bru_rec.copy_i2b, bru_rec.update_buf, bru_rec.fill_buf, bru_rec.clear_col, bru_rec.draw_indr, bru_rec.draw_iindr, bru_rec.clear_ds, bru_rec.clear_att, bru_rec.disp_indr, bru_rec.resolve_img, bru_rec.get_fence, bru_rec.wait_fence, bru_rec.reset_fence, bru_rec.dest_fence, bru_rec.update_desc, bru_rec.bind_pipe, bru_rec.bind_desc, bru_rec.bind_image, bru_rec.img_req, bru_rec.bind_buffer, bru_rec.map_mem, bru_rec.unmap_mem, bru_rec.buf_req, bru_rec.flush_mem, bru_rec.inval_mem, bru_rec.mem_commit, bru_rec.get_mem, bru_rec.get_props, bru_rec.get_feat, bru_rec.get_qfam, (bru_rec.create || bru_rec.alloc || bru_rec.get_queue || bru_rec.create_device || bru_rec.create_instance || bru_rec.enum_phys)})
+        93'b1????????????????????????????????????????????????????????????????????????????????????????????: qbn_res_sel_w = bru_res;
+        93'b01???????????????????????????????????????????????????????????????????????????????????????????: qbn_res_sel_w = bru_rec.handle;
+        93'b001??????????????????????????????????????????????????????????????????????????????????????????: qbn_res_sel_w = bru_rec.handle;
+        93'b0001?????????????????????????????????????????????????????????????????????????????????????????: qbn_res_sel_w = bru_rec.handle;
+        93'b00001????????????????????????????????????????????????????????????????????????????????????????: qbn_res_sel_w = bru_rec.handle;
+        93'b000001???????????????????????????????????????????????????????????????????????????????????????: qbn_res_sel_w = bru_rec.handle;
+        93'b0000001??????????????????????????????????????????????????????????????????????????????????????: qbn_res_sel_w = bru_rec.handle;
+        93'b00000001?????????????????????????????????????????????????????????????????????????????????????: qbn_res_sel_w = bru_rec.handle;
+        93'b000000001????????????????????????????????????????????????????????????????????????????????????: qbn_res_sel_w = bru_rec.handle;
+        93'b0000000001???????????????????????????????????????????????????????????????????????????????????: qbn_res_sel_w = bru_rec.handle;
+        93'b00000000001??????????????????????????????????????????????????????????????????????????????????: qbn_res_sel_w = bru_rec.handle;
+        93'b000000000001?????????????????????????????????????????????????????????????????????????????????: qbn_res_sel_w = bru_rec.handle;
+        93'b0000000000001????????????????????????????????????????????????????????????????????????????????: qbn_res_sel_w = bru_rec.handle;
+        93'b00000000000001???????????????????????????????????????????????????????????????????????????????: qbn_res_sel_w = bru_rec.handle;
+        93'b000000000000001??????????????????????????????????????????????????????????????????????????????: qbn_res_sel_w = 32'd0;
+        93'b0000000000000001?????????????????????????????????????????????????????????????????????????????: qbn_res_sel_w = APU_VDW_VERTS;
+        93'b00000000000000001????????????????????????????????????????????????????????????????????????????: qbn_res_sel_w = 32'd0;
+        93'b000000000000000001???????????????????????????????????????????????????????????????????????????: qbn_res_sel_w = 32'd0;
+        93'b0000000000000000001??????????????????????????????????????????????????????????????????????????: qbn_res_sel_w = 32'd0;
+        93'b00000000000000000001?????????????????????????????????????????????????????????????????????????: qbn_res_sel_w = APU_VDI_INDICES;
+        93'b000000000000000000001????????????????????????????????????????????????????????????????????????: qbn_res_sel_w = 32'd0;
+        93'b0000000000000000000001???????????????????????????????????????????????????????????????????????: qbn_res_sel_w = 32'd0;
+        93'b00000000000000000000001??????????????????????????????????????????????????????????????????????: qbn_res_sel_w = 32'd0;
+        93'b000000000000000000000001?????????????????????????????????????????????????????????????????????: qbn_res_sel_w = 32'd0;
+        93'b0000000000000000000000001????????????????????????????????????????????????????????????????????: qbn_res_sel_w = 32'd0;
+        93'b00000000000000000000000001???????????????????????????????????????????????????????????????????: qbn_res_sel_w = 32'd0;
+        93'b000000000000000000000000001??????????????????????????????????????????????????????????????????: qbn_res_sel_w = 32'd0;
+        93'b0000000000000000000000000001?????????????????????????????????????????????????????????????????: qbn_res_sel_w = 32'd0;
+        93'b00000000000000000000000000001????????????????????????????????????????????????????????????????: qbn_res_sel_w = 32'd0;
+        93'b000000000000000000000000000001???????????????????????????????????????????????????????????????: qbn_res_sel_w = 32'd0;
+        93'b0000000000000000000000000000001??????????????????????????????????????????????????????????????: qbn_res_sel_w = 32'd0;
+        93'b00000000000000000000000000000001?????????????????????????????????????????????????????????????: qbn_res_sel_w = 32'd0;
+        93'b000000000000000000000000000000001????????????????????????????????????????????????????????????: qbn_res_sel_w = 32'd0;
+        93'b0000000000000000000000000000000001???????????????????????????????????????????????????????????: qbn_res_sel_w = 32'd0;
+        93'b00000000000000000000000000000000001??????????????????????????????????????????????????????????: qbn_res_sel_w = 32'd0;
+        93'b000000000000000000000000000000000001?????????????????????????????????????????????????????????: qbn_res_sel_w = 32'd0;
+        93'b0000000000000000000000000000000000001????????????????????????????????????????????????????????: qbn_res_sel_w = 32'd0;
+        93'b00000000000000000000000000000000000001???????????????????????????????????????????????????????: qbn_res_sel_w = 32'd0;
+        93'b000000000000000000000000000000000000001??????????????????????????????????????????????????????: qbn_res_sel_w = 32'd0;
+        93'b0000000000000000000000000000000000000001?????????????????????????????????????????????????????: qbn_res_sel_w = 32'd0;
+        93'b00000000000000000000000000000000000000001????????????????????????????????????????????????????: qbn_res_sel_w = 32'd0;
+        93'b000000000000000000000000000000000000000001???????????????????????????????????????????????????: qbn_res_sel_w = 32'd0;
+        93'b0000000000000000000000000000000000000000001??????????????????????????????????????????????????: qbn_res_sel_w = 32'd0;
+        93'b00000000000000000000000000000000000000000001?????????????????????????????????????????????????: qbn_res_sel_w = APU_GFP_FEATURES;
+        93'b000000000000000000000000000000000000000000001????????????????????????????????????????????????: qbn_res_sel_w = APU_IFP_MAX_EXTENT;
+        93'b0000000000000000000000000000000000000000000001???????????????????????????????????????????????: qbn_res_sel_w = APU_DEX_COUNT;
+        93'b00000000000000000000000000000000000000000000001??????????????????????????????????????????????: qbn_res_sel_w = 32'd0;
+        93'b000000000000000000000000000000000000000000000001?????????????????????????????????????????????: qbn_res_sel_w = APU_IEX_COUNT;
+        93'b0000000000000000000000000000000000000000000000001????????????????????????????????????????????: qbn_res_sel_w = 32'd0;
+        93'b00000000000000000000000000000000000000000000000001???????????????????????????????????????????: qbn_res_sel_w = APU_VMI_SIZE;
+        93'b000000000000000000000000000000000000000000000000001??????????????????????????????????????????: qbn_res_sel_w = APU_RAG_GRAN;
+        93'b0000000000000000000000000000000000000000000000000001?????????????????????????????????????????: qbn_res_sel_w = 32'd0;
+        93'b00000000000000000000000000000000000000000000000000001????????????????????????????????????????: qbn_res_sel_w = 32'd0;
+        93'b000000000000000000000000000000000000000000000000000001???????????????????????????????????????: qbn_res_sel_w = 32'd0;
+        93'b0000000000000000000000000000000000000000000000000000001??????????????????????????????????????: qbn_res_sel_w = 32'd0;
+        93'b00000000000000000000000000000000000000000000000000000001?????????????????????????????????????: qbn_res_sel_w = 32'd0;
+        93'b000000000000000000000000000000000000000000000000000000001????????????????????????????????????: qbn_res_sel_w = 32'd0;
+        93'b0000000000000000000000000000000000000000000000000000000001???????????????????????????????????: qbn_res_sel_w = 32'd0;
+        93'b00000000000000000000000000000000000000000000000000000000001??????????????????????????????????: qbn_res_sel_w = 32'd0;
+        93'b000000000000000000000000000000000000000000000000000000000001?????????????????????????????????: qbn_res_sel_w = 32'd0;
+        93'b0000000000000000000000000000000000000000000000000000000000001????????????????????????????????: qbn_res_sel_w = 32'd0;
+        93'b00000000000000000000000000000000000000000000000000000000000001???????????????????????????????: qbn_res_sel_w = 32'd0;
+        93'b000000000000000000000000000000000000000000000000000000000000001??????????????????????????????: qbn_res_sel_w = 32'd0;
+        93'b0000000000000000000000000000000000000000000000000000000000000001?????????????????????????????: qbn_res_sel_w = 32'd0;
+        93'b00000000000000000000000000000000000000000000000000000000000000001????????????????????????????: qbn_res_sel_w = 32'd0;
+        93'b000000000000000000000000000000000000000000000000000000000000000001???????????????????????????: qbn_res_sel_w = 32'd0;
+        93'b0000000000000000000000000000000000000000000000000000000000000000001??????????????????????????: qbn_res_sel_w = APU_DRI_COUNT;
+        93'b00000000000000000000000000000000000000000000000000000000000000000001?????????????????????????: qbn_res_sel_w = APU_IXI_COUNT;
+        93'b000000000000000000000000000000000000000000000000000000000000000000001????????????????????????: qbn_res_sel_w = 32'd0;
+        93'b0000000000000000000000000000000000000000000000000000000000000000000001???????????????????????: qbn_res_sel_w = 32'd0;
+        93'b00000000000000000000000000000000000000000000000000000000000000000000001??????????????????????: qbn_res_sel_w = 32'd0;
+        93'b000000000000000000000000000000000000000000000000000000000000000000000001?????????????????????: qbn_res_sel_w = 32'd0;
+        93'b0000000000000000000000000000000000000000000000000000000000000000000000001????????????????????: qbn_res_sel_w = 32'd0;
+        93'b00000000000000000000000000000000000000000000000000000000000000000000000001???????????????????: qbn_res_sel_w = 32'd0;
+        93'b000000000000000000000000000000000000000000000000000000000000000000000000001??????????????????: qbn_res_sel_w = 32'd0;
+        93'b0000000000000000000000000000000000000000000000000000000000000000000000000001?????????????????: qbn_res_sel_w = 32'd0;
+        93'b00000000000000000000000000000000000000000000000000000000000000000000000000001????????????????: qbn_res_sel_w = 32'd0;
+        93'b000000000000000000000000000000000000000000000000000000000000000000000000000001???????????????: qbn_res_sel_w = 32'd0;
+        93'b0000000000000000000000000000000000000000000000000000000000000000000000000000001??????????????: qbn_res_sel_w = 32'd0;
+        93'b00000000000000000000000000000000000000000000000000000000000000000000000000000001?????????????: qbn_res_sel_w = 32'd0;
+        93'b000000000000000000000000000000000000000000000000000000000000000000000000000000001????????????: qbn_res_sel_w = APU_VMI_SIZE;
+        93'b0000000000000000000000000000000000000000000000000000000000000000000000000000000001???????????: qbn_res_sel_w = 32'd0;
+        93'b00000000000000000000000000000000000000000000000000000000000000000000000000000000001??????????: qbn_res_sel_w = bru_rec.result;
+        93'b000000000000000000000000000000000000000000000000000000000000000000000000000000000001?????????: qbn_res_sel_w = 32'd0;
+        93'b0000000000000000000000000000000000000000000000000000000000000000000000000000000000001????????: qbn_res_sel_w = APU_VBM_SIZE;
+        93'b00000000000000000000000000000000000000000000000000000000000000000000000000000000000001???????: qbn_res_sel_w = 32'd0;
+        93'b000000000000000000000000000000000000000000000000000000000000000000000000000000000000001??????: qbn_res_sel_w = 32'd0;
+        93'b0000000000000000000000000000000000000000000000000000000000000000000000000000000000000001?????: qbn_res_sel_w = APU_VMC_COMMITTED;
+        93'b00000000000000000000000000000000000000000000000000000000000000000000000000000000000000001????: qbn_res_sel_w = APU_VMP_TYPE_COUNT;
+        93'b000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001???: qbn_res_sel_w = APU_VPP_MAX_BOUND_DESCRIPTOR_SETS;
+        93'b0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001??: qbn_res_sel_w = APU_VPF_FRAGMENT_STORES;
+        93'b00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001?: qbn_res_sel_w = APU_VQF_FAMILY_COUNT;
+        93'b000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001: qbn_res_sel_w = bru_rec.handle;
+        default: qbn_res_sel_w = 32'd0;
+      endcase
+    end
+    wire rem_gt32_w = (|rem_q[10:6]) || (rem_q[5] && (|rem_q[4:0]));
+    wire [31:0] rem_sub32_w = {21'd0, rem_q[10:5] - 6'd1, rem_q[4:0]};
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) begin
+        state_q <= Idle;
+        cpl_q <= '0;
+        rec_q <= '0;
+        req_q <= '0;
+        pay_addr_q <= '0;
+        pay_len_q <= '0;
+        last_addr_q <= '0;
+        last_len_q <= '0;
+        last_flags_q <= '0;
+        desc_id_q <= '0;
+        off_q <= '0;
+        rem_q <= '0;
+        beat_q <= '0;
+        beat_data_q <= '0;
+        wbase_q <= '0;
+        load_i_q <= '0;
+        nwords_q <= '0;
+        cmd_q <= '0;
+        bru_req_q <= '0;
+        isr_q <= '0;
+        result_q <= '0;
+        used_q <= '0;
+        elem_addr_q <= '0;
+        uidx_q <= '0;
+        qsize_q <= '0;
+      end else begin
+        if (ff_g1_w) isr_q[0] <= 1'b0;
+        unique case (state_q)
+          Idle: if (req_valid_i) begin
+            rec_q <= '0;
+            req_q <= req_i;
+            off_q <= '0;
+            used_q <= req_i.avu.used_base;
+            uidx_q <= req_i.avu.used_idx;
+            qsize_q <= req_i.avu.queue_size;
+            if (req_i.gnh_only) begin
+              bru_req_q <= '{op: APU_BRU_GNH, gnh: req_i.gnh};
+              state_q <= FireBru;
+            end else state_q <= FireAvn;
+          end
+          FireAvn: if (avn_rdy) state_q <= WaitAvn;
+          WaitAvn: if (avn_cpl) begin
+            unique casez ({(avn_c.status == APU_AVN_EMPTY), (avn_c.status != APU_AVN_OK || (!avn_rec.valid || !pay_ok))})
+              2'b1?: begin
+              cpl_q <= '{status: APU_QBN_EMPTY};
+              state_q <= Done;
+            end
+              2'b01: begin
+              cpl_q <= '{status: APU_QBN_FAULT};
+              state_q <= Done;
+            end
+              default: begin
+              pay_addr_q <= avn_rec.first_addr;
+              pay_len_q <= avn_rec.first_len;
+              last_addr_q <= avn_rec.last_addr;
+              last_len_q <= avn_rec.last_len;
+              last_flags_q <= avn_rec.last_flags;
+              desc_id_q <= avn_rec.desc_id;
+              off_q <= '0;
+              beat_q <= (avn_rec.first_len > 32'(APU_VGPU_BEAT_BYTES)) ?
+                        32'(APU_VGPU_BEAT_BYTES) : avn_rec.first_len;
+              rem_q <= (avn_rec.first_len > 32'd32) ? (avn_rec.first_len - 32'd32) : 32'd0;
+              rec_q <= '{
+                valid:     1'b0,
+                alloc:     1'b0,
+                begin_cmd: 1'b0,
+                end_cmd:   1'b0,
+                submit:    1'b0,
+                wait_idle:  1'b0,
+                dispatch:  1'b0,
+                irq:       isr_q[0],
+                cmd:       '0,
+                result:    '0,
+                handle:    '0,
+                used_idx:  req_q.avu.used_idx,
+                resp_addr: avn_rec.last_addr
+              };
+              state_q <= RdPay;
+            end
+            endcase
+          end
+          RdPay: if (rd_ready_i) state_q <= WaitRd;
+          WaitRd: if (rd_rsp_valid_i) begin
+            if (ff_g2_w) begin
+              cpl_q <= '{status: APU_QBN_FAULT};
+              state_q <= Done;
+            end else begin
+              beat_data_q <= rd_rsp_data_i;
+              wbase_q <= off_q[9:2];
+              nwords_q <= beat_q[5:2];
+              load_i_q <= '0;
+              if (off_q == 32'd0) cmd_q <= rd_rsp_data_i[31:0];
+              state_q <= LoadCs;
+            end
+          end
+          LoadCs: begin
+            if (load_i_q + 4'd1 == nwords_q) begin
+              if (rem_q == 32'd0) begin
+                if (ff_g3_w) begin
                   cpl_q <= '{status: APU_QBN_FAULT};
                   state_q <= Done;
                 end else begin
                   bru_req_q <= '{
-                    op: is_disp ? APU_BRU_DISPATCH :
-                        (is_alloc ? APU_BRU_ALLOC :
-                         (is_begin ? APU_BRU_BEGIN :
-                          (is_end ? APU_BRU_END :
-                           (is_submit ? APU_BRU_SUBMIT :
-                            (is_wait ? APU_BRU_WAIT :
-                             (is_queue ? APU_BRU_QUEUE :
-                              (is_device ? APU_BRU_DEVICE :
-                               (is_instance ? APU_BRU_INSTANCE :
-                                (is_enum ? APU_BRU_ENUM :
-                                 (is_qfam ? APU_BRU_QFAM :
-                                  (is_feat ? APU_BRU_FEAT :
-                                   (is_props ? APU_BRU_PROPS :
-                                    (is_mem ? APU_BRU_MEM :
-                                     (is_vkmem ? APU_BRU_VKMEM :
-                                      (is_buf ? APU_BRU_BUFFER :
-                                       (is_bind ? APU_BRU_BIND :
-                                        (is_map ? APU_BRU_MAP :
-                                         (is_unmap ? APU_BRU_UNMAP :
-                                          (is_bufreq ? APU_BRU_BUFREQ :
-                                           (is_flush ? APU_BRU_FLUSH :
-                                            (is_inval ? APU_BRU_INVAL :
-                                             (is_memc ? APU_BRU_MEMC :
-                                              (is_dsl ? APU_BRU_DSLAYOUT :
-                                               (is_pl ? APU_BRU_PLAYOUT :
-                                                (is_cpipe ? APU_BRU_CPIPE :
-                                                 (is_dset ? APU_BRU_DESCSET :
-                                                  (is_upd ? APU_BRU_UPDATE :
-                                                   (is_bp ? APU_BRU_BINDPIPE :
-                                                    (is_bd ? APU_BRU_BINDDESC :
-                                                     (is_pool ? APU_BRU_POOL :
-                                                      (is_img ? APU_BRU_IMAGE :
-                                                       (is_bindimg ? APU_BRU_BINDIMG :
-                                                        (is_imgreq ? APU_BRU_IMGREQ :
-                                                        (is_view ? APU_BRU_VIEW :
-                                                         (is_samp ? APU_BRU_SAMPLER :
-                                                          (is_rpass ? APU_BRU_RPASS :
-                                                           (is_gpipe ? APU_BRU_GPIPE :
-                                                            (is_fbuf ? APU_BRU_FBUF :
-                                                             (is_beginrp ? APU_BRU_BEGINRP :
-                                                              (is_draw ? APU_BRU_DRAW :
-                                                               (is_endrp ? APU_BRU_ENDRP :
-                                                                (is_bindvtx ? APU_BRU_BINDVTX :
-                                                                 (is_bindidx ? APU_BRU_BINDIDX :
-                                                                  (is_drawidx ? APU_BRU_DRAWIDX :
-                                                                   (is_setvp ? APU_BRU_SETVP :
-                                                                    (is_setsc ? APU_BRU_SETSC :
-                                                                     (is_barrier ? APU_BRU_BARRIER :
-                                                                      (is_nextsp ? APU_BRU_NEXTSP :
-                                                                       (is_dfb ? APU_BRU_DFB :
-                                                                        (is_dvw ? APU_BRU_DVW :
-                                                                         (is_dsm ? APU_BRU_DSM :
-                                                                          (is_drp ? APU_BRU_DRP :
-                                                                           (is_dbf ? APU_BRU_DBF :
-                                                                            (is_dim ? APU_BRU_DIM :
-                                                                             (is_fme ? APU_BRU_FME :
-                                                                              (is_dmd ? APU_BRU_DMD :
-                                                                               (is_dpl ? APU_BRU_DPL :
-                                                                                (is_dyo ? APU_BRU_DYO :
-                                                                                 (is_dds ? APU_BRU_DDS :
-                                                                                  (is_dpo ? APU_BRU_DPO :
-                                                                                   (is_fds ? APU_BRU_FDS :
-                                                                                    (is_rcb ? APU_BRU_RCB :
-                                                                                     (is_fcb ? APU_BRU_FCB :
-                                                                                      (is_ddv ? APU_BRU_DDV :
-                                                                                       (is_rcp ? APU_BRU_RCP :
-                                                                                        (is_dcp ? APU_BRU_DCP :
-                                                                                         (is_din ? APU_BRU_DIN :
-                                                                                          (is_gfp ? APU_BRU_GFP :
-                                                                                           (is_ifp ? APU_BRU_IFP :
-                                                                                            (is_dex ? APU_BRU_DEX :
-                                                                                             (is_rdp ? APU_BRU_RDP :
-                                                                                              (is_iex ? APU_BRU_IEX :
-                                                                                               (is_dwi ? APU_BRU_DWI :
-                                                                                                (is_isl ? APU_BRU_ISL :
-                                                                                                 (is_rag ? APU_BRU_RAG :
-                                                                                                  (is_slw ? APU_BRU_SLW :
-                                                                                                   (is_sdb ? APU_BRU_SDB :
-                                                                                                    (is_sbc ? APU_BRU_SBC :
-                                                                                                     (is_sbb ? APU_BRU_SBB :
-                                                                                                      (is_scm ? APU_BRU_SCM :
-                                                                                                       (is_swm ? APU_BRU_SWM :
-                                                                                                        (is_srf ? APU_BRU_SRF :
-                                                                                                         (is_ccb ? APU_BRU_CCB :
-                                                                                                          (is_cci ? APU_BRU_CCI :
-                                                                                                           (is_bli ? APU_BRU_BLI :
-                                                                                                            (is_cbi ? APU_BRU_CBI :
-                                                                                                             (is_cib ? APU_BRU_CIB :
-                                                                                                              (is_ubf ? APU_BRU_UBF :
-                                                                                                               (is_fil ? APU_BRU_FIL :
-                                                                                                                (is_ccl ? APU_BRU_CCL :
-                                                                                                                 (is_dri ? APU_BRU_DRI :
-                                                                                                                  (is_dxi ? APU_BRU_DXI :
-                                                                                                                   (is_cds ? APU_BRU_CDS :
-                                                                                                                    (is_cat ? APU_BRU_CAT :
-                                                                                                                     (is_dsi ? APU_BRU_DSI :
-                                                                                                                      (is_rsi ? APU_BRU_RSI :
-                                                                                                                       (is_gfs ? APU_BRU_GFS :
-                                                                                                                        (is_wfe ? APU_BRU_WFE :
-                                                                                                                         (is_rfe ? APU_BRU_RFE :
-                                                                                                                          (is_dfe ? APU_BRU_DFE :
-                                                                                                                           APU_BRU_CREATE)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))),
+                    op: bru_op_sel_w,
                     gnh: '0
                   };
                   rec_q <= '{
@@ -573,15 +680,16 @@ module g6lc_apu_qbn
                 end
               end else begin
                 off_q <= off_q + beat_q;
-                beat_q <= ((pay_len_q - (off_q + beat_q)) > 32'(APU_VGPU_BEAT_BYTES)) ?
-                          32'(APU_VGPU_BEAT_BYTES) : (pay_len_q - (off_q + beat_q));
+                beat_q <= rem_gt32_w ? 32'd32 : rem_q;
+                rem_q <= rem_gt32_w ? rem_sub32_w : 32'd0;
                 state_q <= RdPay;
               end
             end else load_i_q <= load_i_q + 4'd1;
           end
           FireBru: if (bru_rdy) state_q <= WaitBru;
           WaitBru: if (bru_cpl) begin
-            if (bru_c.status != APU_BRU_OK || !bru_rec.valid) begin
+            unique casez ({(bru_c.status != APU_BRU_OK || !bru_rec.valid), (!disp_need), (!pub_ok)})
+              3'b1??: begin
               rec_q <= '{
                 valid:     1'b0,
                 alloc:     1'b0,
@@ -599,7 +707,8 @@ module g6lc_apu_qbn
               };
               cpl_q <= '{status: APU_QBN_FAULT};
               state_q <= Done;
-            end else if (!disp_need) begin
+            end
+              3'b01?: begin
               rec_q <= '{
                 valid:     1'b1,
                 alloc:     bru_rec.alloc,
@@ -617,7 +726,8 @@ module g6lc_apu_qbn
               };
               cpl_q <= '{status: APU_QBN_OK};
               state_q <= Done;
-            end else if (!pub_ok) begin
+            end
+              3'b001: begin
               rec_q <= '{
                 valid:     1'b0,
                 alloc:     1'b0,
@@ -635,103 +745,9 @@ module g6lc_apu_qbn
               };
               cpl_q <= '{status: APU_QBN_FAULT};
               state_q <= Done;
-            end else begin
-              result_q <= bru_rec.dispatch ? bru_res :
-                          (bru_rec.alloc_mem ? bru_rec.handle :
-                           (bru_rec.create_buffer ? bru_rec.handle :
-                           (bru_rec.create_dslayout ? bru_rec.handle :
-                           (bru_rec.create_playout ? bru_rec.handle :
-                           (bru_rec.create_cpipe ? bru_rec.handle :
-                           (bru_rec.alloc_descset ? bru_rec.handle :
-                           (bru_rec.create_pool ? bru_rec.handle :
-                           (bru_rec.create_image ? bru_rec.handle :
-                           (bru_rec.create_view ? bru_rec.handle :
-                           (bru_rec.create_sampler ? bru_rec.handle :
-                           (bru_rec.create_rpass ? bru_rec.handle :
-                           (bru_rec.create_gpipe ? bru_rec.handle :
-                           (bru_rec.create_fbuf ? bru_rec.handle :
-                           (bru_rec.begin_rp ? 32'd0 :
-                           (bru_rec.draw_cmd ? APU_VDW_VERTS :
-                           (bru_rec.end_rp ? 32'd0 :
-                           (bru_rec.bind_vtx ? 32'd0 :
-                           (bru_rec.bind_idx ? 32'd0 :
-                           (bru_rec.draw_idx ? APU_VDI_INDICES :
-                           (bru_rec.set_vp ? 32'd0 :
-                           (bru_rec.set_sc ? 32'd0 :
-                           (bru_rec.barrier ? 32'd0 :
-                           (bru_rec.next_sp ? 32'd0 :
-                           (bru_rec.dest_fbuf ? 32'd0 :
-                           (bru_rec.dest_view ? 32'd0 :
-                           (bru_rec.dest_samp ? 32'd0 :
-                           (bru_rec.dest_rpass ? 32'd0 :
-                           (bru_rec.dest_buf ? 32'd0 :
-                           (bru_rec.dest_img ? 32'd0 :
-                           (bru_rec.free_mem ? 32'd0 :
-                           (bru_rec.dest_mod ? 32'd0 :
-                           (bru_rec.dest_pipe ? 32'd0 :
-                           (bru_rec.dest_play ? 32'd0 :
-                           (bru_rec.dest_dsl ? 32'd0 :
-                           (bru_rec.dest_pool ? 32'd0 :
-                           (bru_rec.free_dset ? 32'd0 :
-                           (bru_rec.reset_cbuf ? 32'd0 :
-                           (bru_rec.free_cbuf ? 32'd0 :
-                           (bru_rec.dest_dev ? 32'd0 :
-                           (bru_rec.reset_cpool ? 32'd0 :
-                           (bru_rec.dest_cpool ? 32'd0 :
-                           (bru_rec.dest_inst ? 32'd0 :
-                           (bru_rec.get_fmt ? APU_GFP_FEATURES :
-                           (bru_rec.get_ifmt ? APU_IFP_MAX_EXTENT :
-                           (bru_rec.get_dext ? APU_DEX_COUNT :
-                           (bru_rec.reset_dpool ? 32'd0 :
-                           (bru_rec.get_iext ? APU_IEX_COUNT :
-                           (bru_rec.wait_dev ? 32'd0 :
-                           (bru_rec.get_isl ? APU_VMI_SIZE :
-                           (bru_rec.get_rag ? APU_RAG_GRAN :
-                           (bru_rec.set_lw ? 32'd0 :
-                           (bru_rec.set_bias ? 32'd0 :
-                           (bru_rec.set_blend ? 32'd0 :
-                           (bru_rec.set_bounds ? 32'd0 :
-                           (bru_rec.set_scmp ? 32'd0 :
-                           (bru_rec.set_swm ? 32'd0 :
-                           (bru_rec.set_sref ? 32'd0 :
-                           (bru_rec.copy_buf ? 32'd0 :
-                           (bru_rec.copy_img ? 32'd0 :
-                           (bru_rec.blit_img ? 32'd0 :
-                           (bru_rec.copy_b2i ? 32'd0 :
-                           (bru_rec.copy_i2b ? 32'd0 :
-                           (bru_rec.update_buf ? 32'd0 :
-                           (bru_rec.fill_buf ? 32'd0 :
-                           (bru_rec.clear_col ? 32'd0 :
-                           (bru_rec.draw_indr ? APU_DRI_COUNT :
-                           (bru_rec.draw_iindr ? APU_IXI_COUNT :
-                           (bru_rec.clear_ds ? 32'd0 :
-                           (bru_rec.clear_att ? 32'd0 :
-                           (bru_rec.disp_indr ? 32'd0 :
-                           (bru_rec.resolve_img ? 32'd0 :
-                           (bru_rec.get_fence ? 32'd0 :
-                           (bru_rec.wait_fence ? 32'd0 :
-                           (bru_rec.reset_fence ? 32'd0 :
-                           (bru_rec.dest_fence ? 32'd0 :
-                           (bru_rec.update_desc ? 32'd0 :
-                           (bru_rec.bind_pipe ? 32'd0 :
-                           (bru_rec.bind_desc ? 32'd0 :
-                           (bru_rec.bind_image ? 32'd0 :
-                           (bru_rec.img_req ? APU_VMI_SIZE :
-                           (bru_rec.bind_buffer ? 32'd0 :
-                           (bru_rec.map_mem ? bru_rec.result :
-                           (bru_rec.unmap_mem ? 32'd0 :
-                           (bru_rec.buf_req ? APU_VBM_SIZE :
-                           (bru_rec.flush_mem ? 32'd0 :
-                           (bru_rec.inval_mem ? 32'd0 :
-                           (bru_rec.mem_commit ? APU_VMC_COMMITTED :
-                           (bru_rec.get_mem ? APU_VMP_TYPE_COUNT :
-                           (bru_rec.get_props ? APU_VPP_MAX_BOUND_DESCRIPTOR_SETS :
-                            (bru_rec.get_feat ? APU_VPF_FRAGMENT_STORES :
-                             (bru_rec.get_qfam ? APU_VQF_FAMILY_COUNT :
-                              ((bru_rec.create || bru_rec.alloc || bru_rec.get_queue ||
-                                bru_rec.create_device || bru_rec.create_instance ||
-                                bru_rec.enum_phys)
-                               ? bru_rec.handle : 32'd0))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))));
+            end
+              default: begin
+              result_q <= qbn_res_sel_w;
               rec_q <= '{
                 valid:     1'b0,
                 alloc:     bru_rec.alloc,
@@ -742,109 +758,15 @@ module g6lc_apu_qbn
                 dispatch:  bru_rec.dispatch,
                 irq:       isr_q[0],
                 cmd:       cmd_q,
-                result:    bru_rec.dispatch ? bru_res :
-                           (bru_rec.alloc_mem ? bru_rec.handle :
-                            (bru_rec.create_buffer ? bru_rec.handle :
-                            (bru_rec.create_dslayout ? bru_rec.handle :
-                            (bru_rec.create_playout ? bru_rec.handle :
-                            (bru_rec.create_cpipe ? bru_rec.handle :
-                            (bru_rec.alloc_descset ? bru_rec.handle :
-                            (bru_rec.create_pool ? bru_rec.handle :
-                            (bru_rec.create_image ? bru_rec.handle :
-                            (bru_rec.create_view ? bru_rec.handle :
-                            (bru_rec.create_sampler ? bru_rec.handle :
-                            (bru_rec.create_rpass ? bru_rec.handle :
-                            (bru_rec.create_gpipe ? bru_rec.handle :
-                            (bru_rec.create_fbuf ? bru_rec.handle :
-                            (bru_rec.begin_rp ? 32'd0 :
-                            (bru_rec.draw_cmd ? APU_VDW_VERTS :
-                            (bru_rec.end_rp ? 32'd0 :
-                            (bru_rec.bind_vtx ? 32'd0 :
-                            (bru_rec.bind_idx ? 32'd0 :
-                            (bru_rec.draw_idx ? APU_VDI_INDICES :
-                            (bru_rec.set_vp ? 32'd0 :
-                            (bru_rec.set_sc ? 32'd0 :
-                            (bru_rec.barrier ? 32'd0 :
-                            (bru_rec.next_sp ? 32'd0 :
-                            (bru_rec.dest_fbuf ? 32'd0 :
-                            (bru_rec.dest_view ? 32'd0 :
-                            (bru_rec.dest_samp ? 32'd0 :
-                            (bru_rec.dest_rpass ? 32'd0 :
-                            (bru_rec.dest_buf ? 32'd0 :
-                            (bru_rec.dest_img ? 32'd0 :
-                            (bru_rec.free_mem ? 32'd0 :
-                            (bru_rec.dest_mod ? 32'd0 :
-                            (bru_rec.dest_pipe ? 32'd0 :
-                            (bru_rec.dest_play ? 32'd0 :
-                            (bru_rec.dest_dsl ? 32'd0 :
-                            (bru_rec.dest_pool ? 32'd0 :
-                            (bru_rec.free_dset ? 32'd0 :
-                            (bru_rec.reset_cbuf ? 32'd0 :
-                            (bru_rec.free_cbuf ? 32'd0 :
-                            (bru_rec.dest_dev ? 32'd0 :
-                            (bru_rec.reset_cpool ? 32'd0 :
-                            (bru_rec.dest_cpool ? 32'd0 :
-                            (bru_rec.dest_inst ? 32'd0 :
-                            (bru_rec.get_fmt ? APU_GFP_FEATURES :
-                            (bru_rec.get_ifmt ? APU_IFP_MAX_EXTENT :
-                            (bru_rec.get_dext ? APU_DEX_COUNT :
-                            (bru_rec.reset_dpool ? 32'd0 :
-                            (bru_rec.get_iext ? APU_IEX_COUNT :
-                            (bru_rec.wait_dev ? 32'd0 :
-                            (bru_rec.get_isl ? APU_VMI_SIZE :
-                            (bru_rec.get_rag ? APU_RAG_GRAN :
-                            (bru_rec.set_lw ? 32'd0 :
-                            (bru_rec.set_bias ? 32'd0 :
-                            (bru_rec.set_blend ? 32'd0 :
-                            (bru_rec.set_bounds ? 32'd0 :
-                            (bru_rec.set_scmp ? 32'd0 :
-                            (bru_rec.set_swm ? 32'd0 :
-                            (bru_rec.set_sref ? 32'd0 :
-                            (bru_rec.copy_buf ? 32'd0 :
-                            (bru_rec.copy_img ? 32'd0 :
-                            (bru_rec.blit_img ? 32'd0 :
-                            (bru_rec.copy_b2i ? 32'd0 :
-                            (bru_rec.copy_i2b ? 32'd0 :
-                            (bru_rec.update_buf ? 32'd0 :
-                            (bru_rec.fill_buf ? 32'd0 :
-                            (bru_rec.clear_col ? 32'd0 :
-                            (bru_rec.draw_indr ? APU_DRI_COUNT :
-                            (bru_rec.draw_iindr ? APU_IXI_COUNT :
-                            (bru_rec.clear_ds ? 32'd0 :
-                            (bru_rec.clear_att ? 32'd0 :
-                            (bru_rec.disp_indr ? 32'd0 :
-                            (bru_rec.resolve_img ? 32'd0 :
-                            (bru_rec.get_fence ? 32'd0 :
-                            (bru_rec.wait_fence ? 32'd0 :
-                            (bru_rec.reset_fence ? 32'd0 :
-                            (bru_rec.dest_fence ? 32'd0 :
-                            (bru_rec.update_desc ? 32'd0 :
-                            (bru_rec.bind_pipe ? 32'd0 :
-                            (bru_rec.bind_desc ? 32'd0 :
-                            (bru_rec.bind_image ? 32'd0 :
-                            (bru_rec.img_req ? APU_VMI_SIZE :
-                            (bru_rec.bind_buffer ? 32'd0 :
-                            (bru_rec.map_mem ? bru_rec.result :
-                            (bru_rec.unmap_mem ? 32'd0 :
-                            (bru_rec.buf_req ? APU_VBM_SIZE :
-                            (bru_rec.flush_mem ? 32'd0 :
-                            (bru_rec.inval_mem ? 32'd0 :
-                            (bru_rec.mem_commit ? APU_VMC_COMMITTED :
-                            (bru_rec.get_mem ? APU_VMP_TYPE_COUNT :
-                            (bru_rec.get_props ? APU_VPP_MAX_BOUND_DESCRIPTOR_SETS :
-                             (bru_rec.get_feat ? APU_VPF_FRAGMENT_STORES :
-                              (bru_rec.get_qfam ? APU_VQF_FAMILY_COUNT :
-                               ((bru_rec.create || bru_rec.alloc || bru_rec.get_queue ||
-                                 bru_rec.create_device || bru_rec.create_instance ||
-                                 bru_rec.enum_phys)
-                                ? bru_rec.handle : 32'd0)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))),
+                result: qbn_res_sel_w,
                 handle:    bru_rec.handle,
                 used_idx:  uidx_q,
                 resp_addr: last_addr_q
               };
-              elem_addr_q <= used_q + 64'd4 + (64'(uslot) << 3);
+              elem_addr_q <= used_q + {53'd0, uslot, 3'b100};
               state_q <= WrPay;
             end
+            endcase
           end
           WrPay: if (wr_ready_i) state_q <= WaitWr;
           WaitWr: if (wr_rsp_valid_i) begin

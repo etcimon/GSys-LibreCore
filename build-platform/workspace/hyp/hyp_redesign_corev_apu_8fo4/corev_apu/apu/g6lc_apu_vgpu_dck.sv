@@ -54,34 +54,24 @@ module g6lc_apu_vgpu_dck
         dck_q <= '0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (dck_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(dck_q.valid), ((!dcr_i.valid || !rcr_i.valid) || (!iwr_i.valid || (!fet_i.valid || !qdr_i.valid))), (((dcr_i.hdr != APU_VIRGL_DS_HDR || (dcr_i.handle != APU_VIRGL_DS_HANDLE || dcr_i.hdr == dcr_i.handle)) || ((dcr_i.hdr == APU_VIRGL_DB_HDR || dcr_i.handle == rcr_i.handle) || (rcr_i.hdr != APU_VIRGL_RZ_HDR || rcr_i.handle != APU_VIRGL_RZ_HANDLE))) || (((rcr_i.hdr == rcr_i.handle || iwr_i.resource != APU_VIRGL_RES_VBO) || (iwr_i.nbytes != APU_VIRGL_VBO_BYTES || iwr_i.resource == iwr_i.nbytes)) || ((qdr_i.x0 != APU_VIRGL_F32_NEG_ONE || fet_i.kind != VGPU_CMD_SUBMIT_3D) || (fet_i.cmd0 != Cmd0 || fet_i.beats != APU_VGPU_EXEC_BEATS))))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_DCK_FAULT;
-          end else if (!dcr_i.valid || !rcr_i.valid || !iwr_i.valid ||
-                       !fet_i.valid || !qdr_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_DCK_EMPTY;
-          end else if (dcr_i.hdr != APU_VIRGL_DS_HDR ||
-                       dcr_i.handle != APU_VIRGL_DS_HANDLE ||
-                       dcr_i.hdr == dcr_i.handle ||
-                       dcr_i.hdr == APU_VIRGL_DB_HDR ||
-                       dcr_i.handle == rcr_i.handle ||
-                       rcr_i.hdr != APU_VIRGL_RZ_HDR ||
-                       rcr_i.handle != APU_VIRGL_RZ_HANDLE ||
-                       rcr_i.hdr == rcr_i.handle ||
-                       iwr_i.resource != APU_VIRGL_RES_VBO ||
-                       iwr_i.nbytes != APU_VIRGL_VBO_BYTES ||
-                       iwr_i.resource == iwr_i.nbytes ||
-                       qdr_i.x0 != APU_VIRGL_F32_NEG_ONE ||
-                       fet_i.kind != VGPU_CMD_SUBMIT_3D ||
-                       fet_i.cmd0 != Cmd0 ||
-                       fet_i.beats != APU_VGPU_EXEC_BEATS) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_DCK_FAULT;
-          end else begin
+          end
+            default: begin
             dck_q.valid <= 1'b1;
             dck_q.hdr <= dcr_i.hdr;
             dck_q.handle <= dcr_i.handle;
             cpl_q.status <= APU_VGPU_DCK_OK;
           end
+          endcase
           state_q <= Done;
         end
         Done: begin

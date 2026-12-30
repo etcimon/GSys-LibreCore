@@ -53,23 +53,18 @@ module g6lc_apu_vgpu_rnk
         rnk_q <= '0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (rnk_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(rnk_q.valid), (!rnw_i.valid || !sgx_i.valid), (((rnw_i.head != 16'd0 || rnw_i.avail_idx != APU_VGPU_TUW_IDXV) || (rnw_i.avail_idx == 16'd1 || (rnw_i.device_idx != APU_VGPU_TUW_IDXV || rnw_i.att_addr != APU_VGPU_RAB_CMD))) || ((rnw_i.att_addr == APU_VGPU_NXC_DESC || rnw_i.xfer_addr != APU_VGPU_TFB_CMD) || (rnw_i.rsp_addr != APU_VGPU_RFW_ADDR || (sgx_i.used_idx != APU_VGPU_QSU_IDXV || sgx_i.ack != APU_VGPU_QSI_REASON))))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_RNK_FAULT;
-          end else if (!rnw_i.valid || !sgx_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_RNK_EMPTY;
-          end else if (rnw_i.head != 16'd0 ||
-                       rnw_i.avail_idx != APU_VGPU_TUW_IDXV ||
-                       rnw_i.avail_idx == 16'd1 ||
-                       rnw_i.device_idx != APU_VGPU_TUW_IDXV ||
-                       rnw_i.att_addr != APU_VGPU_RAB_CMD ||
-                       rnw_i.att_addr == APU_VGPU_NXC_DESC ||
-                       rnw_i.xfer_addr != APU_VGPU_TFB_CMD ||
-                       rnw_i.rsp_addr != APU_VGPU_RFW_ADDR ||
-                       sgx_i.used_idx != APU_VGPU_QSU_IDXV ||
-                       sgx_i.ack != APU_VGPU_QSI_REASON) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_RNK_FAULT;
-          end else begin
+          end
+            default: begin
             rnk_q.valid <= 1'b1;
             rnk_q.head <= rnw_i.head;
             rnk_q.avail_idx <= rnw_i.avail_idx;
@@ -79,6 +74,7 @@ module g6lc_apu_vgpu_rnk
             rnk_q.rsp_addr <= rnw_i.rsp_addr;
             cpl_q.status <= APU_VGPU_RNK_OK;
           end
+          endcase
           state_q <= Done;
         end
         Done: begin

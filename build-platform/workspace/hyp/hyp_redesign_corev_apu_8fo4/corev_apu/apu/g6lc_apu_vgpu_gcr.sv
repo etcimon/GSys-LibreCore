@@ -96,6 +96,10 @@ module g6lc_apu_vgpu_gcr
     assign cpl_o = cpl_valid_o ? cpl_q : apu_vgpu_gcr_cpl_t'('0);
     assign gcr_o = gcr_q;
 
+    logic c1_bad_bus;
+    assign c1_bad_bus = !rd_rsp_ok_i || (((rd_rsp_addr_i[63:32] != addr_q[63:32]) || (rd_rsp_addr_i[31:0] != addr_q[31:0])) || rd_rsp_len_i != step_len(beat_q));
+
+    wire ff_g1_w = ((bad_q || beat_q != APU_VGPU_GCW_LAST) || (resp_q != VGPU_RESP_OK_NODATA || fence_q != APU_VGPU_SCENE_FENCE)) || ((elem_id_q != 32'd0 || elem_len_q != VGPU_RESP_HDR_BYTES) || (used_idx_q != 16'd1 || used_idx_q != gcw_i.used_idx));
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q <= Idle;
@@ -111,29 +115,21 @@ module g6lc_apu_vgpu_gcr
         bad_q <= 1'b0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (gcr_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(gcr_q.valid), ((!gcw_i.valid || (!gpk_i.valid || !ols_i.valid)) || (!nxc_i.valid || (!cwr_i.valid || !cxr_i.valid))), (((gcw_i.resp != VGPU_RESP_OK_NODATA || (gcw_i.fence != APU_VGPU_SCENE_FENCE || gcw_i.elem_id != 32'd0)) || ((gcw_i.elem_len != VGPU_RESP_HDR_BYTES || gcw_i.used_idx != 16'd1) || (gpk_i.word != APU_VGPU_CLEAR_WORD || gpk_i.first != APU_VGPU_GPW_ADDR))) || (((gpk_i.last != APU_VGPU_GPW_TAIL || cwr_i.word != gpk_i.word) || (cxr_i.width != 16'd640 || cxr_i.height != 16'd480)) || ((ols_i.count != 32'h0 || ols_i.capset_id != 32'h0) || (nxc_i.head != 16'd0 || nxc_i.rsp_addr != APU_VGPU_RSP_ADDR))))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_GCR_FAULT;
             state_q <= Done;
-          end else if (!gcw_i.valid || !gpk_i.valid || !ols_i.valid ||
-                       !nxc_i.valid || !cwr_i.valid || !cxr_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_GCR_EMPTY;
             state_q <= Done;
-          end else if (gcw_i.resp != VGPU_RESP_OK_NODATA ||
-                       gcw_i.fence != APU_VGPU_SCENE_FENCE ||
-                       gcw_i.elem_id != 32'd0 ||
-                       gcw_i.elem_len != VGPU_RESP_HDR_BYTES ||
-                       gcw_i.used_idx != 16'd1 ||
-                       gpk_i.word != APU_VGPU_CLEAR_WORD ||
-                       gpk_i.first != APU_VGPU_GPW_ADDR ||
-                       gpk_i.last != APU_VGPU_GPW_TAIL ||
-                       cwr_i.word != gpk_i.word ||
-                       cxr_i.width != 16'd640 || cxr_i.height != 16'd480 ||
-                       ols_i.count != 32'h0 || ols_i.capset_id != 32'h0 ||
-                       nxc_i.head != 16'd0 || nxc_i.rsp_addr != APU_VGPU_RSP_ADDR) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_GCR_FAULT;
             state_q <= Done;
-          end else begin
+          end
+            default: begin
             beat_q <= 2'd0;
             resp_q <= '0;
             fence_q <= '0;
@@ -144,38 +140,37 @@ module g6lc_apu_vgpu_gcr
             addr_q <= step_addr(2'd0);
             state_q <= Issue;
           end
+          endcase
         end
         Issue: if (rd_ready_i) state_q <= WaitRsp;
         WaitRsp: if (rd_rsp_valid_i) begin
-          logic bad_bus;
-          bad_bus = !rd_rsp_ok_i || rd_rsp_addr_i != addr_q ||
-                    rd_rsp_len_i != step_len(beat_q);
-          if (bad_bus || step_bad(beat_q, rd_rsp_data_i)) begin
+          unique casez ({(c1_bad_bus || step_bad(beat_q, rd_rsp_data_i)), (beat_q == 2'd0), (beat_q == 2'd1)})
+            3'b1??: begin
             bad_q <= 1'b1;
             state_q <= Commit;
-          end else if (beat_q == 2'd0) begin
+          end
+            3'b01?: begin
             resp_q <= rd_rsp_data_i[31:0];
             fence_q <= rd_rsp_data_i[127:64];
             beat_q <= 2'd1;
             addr_q <= step_addr(2'd1);
             state_q <= Issue;
-          end else if (beat_q == 2'd1) begin
+          end
+            3'b001: begin
             elem_id_q <= rd_rsp_data_i[31:0];
             elem_len_q <= rd_rsp_data_i[63:32];
             beat_q <= 2'd2;
             addr_q <= step_addr(2'd2);
             state_q <= Issue;
-          end else begin
+          end
+            default: begin
             used_idx_q <= rd_rsp_data_i[31:16];
             state_q <= Commit;
           end
+          endcase
         end
         Commit: begin
-          if (bad_q || beat_q != APU_VGPU_GCW_LAST ||
-              resp_q != VGPU_RESP_OK_NODATA ||
-              fence_q != APU_VGPU_SCENE_FENCE ||
-              elem_id_q != 32'd0 || elem_len_q != VGPU_RESP_HDR_BYTES ||
-              used_idx_q != 16'd1 || used_idx_q != gcw_i.used_idx)
+          if (ff_g1_w)
             cpl_q.status <= APU_VGPU_GCR_FAULT;
           else begin
             gcr_q.valid <= 1'b1;

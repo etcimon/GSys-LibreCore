@@ -42,19 +42,34 @@ module g6lc_apu_vgpu_fsb
     apu_vgpu_fsb_t fsb_q;
     logic [31:0] hdr_q, body_q [0:1];
     logic idx_q;
-    logic [31:0] base_q;
+    logic [31:0] base_q, commit_next_q;
     logic armed_q;
     logic [31:0] byte_at;
 
-    assign byte_at = base_q + ((32'(idx_q) + 32'd1) << 2);
-    assign peek_addr_o = state_q == ReadHdr ? base_q[APU_VGPU_BUF_ADDRW-1:0] :
-                         state_q == ReadBody ? byte_at[APU_VGPU_BUF_ADDRW-1:0] :
-                         APU_VGPU_BUF_ADDRW'('0);
+    logic [APU_VGPU_BUF_ADDRW-1:0] peek_ptr_q;
+    assign byte_at = '0;
+    assign peek_addr_o = (state_q == ReadHdr || state_q == ReadBody) ? peek_ptr_q : APU_VGPU_BUF_ADDRW'('0);
     assign req_ready_o = state_q == Idle && rst_ni;
     assign cpl_valid_o = state_q == Done;
     assign cpl_o = cpl_valid_o ? cpl_q : apu_vgpu_fsb_cpl_t'('0);
     assign fsb_o = fsb_q;
 
+    logic [31:0] c1_need;
+    assign c1_need = vsb_i.next + 32'd4;
+    logic [7:0] c2_cmd;
+    assign c2_cmd = hdr_q[7:0];
+    logic [7:0] c2_obj;
+    assign c2_obj = hdr_q[15:8];
+    logic [15:0] c2_nbody;
+    assign c2_nbody = hdr_q[31:16];
+    logic [31:0] c2_span;
+    assign c2_span = (32'(c2_nbody) + 32'd1) << 2;
+    logic [31:0] c2_endb;
+    assign c2_endb = base_q + c2_span;
+
+    wire ff_g1_w = (c2_cmd != APU_VIRGL_BIND_SHADER || c2_obj != 8'd0) || (c2_nbody != 16'd2 || (c2_endb < base_q || c2_endb > buf_i.size));
+    wire ff_g2_w = body_q[0] != APU_VIRGL_FS_HANDLE ||
+              body_q[1] != 32'(APU_VIRGL_SHADER_FRAGMENT);
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q <= Idle;
@@ -64,62 +79,58 @@ module g6lc_apu_vgpu_fsb
         body_q <= '{default: '0};
         idx_q <= 1'b0;
         base_q <= '0;
+        commit_next_q <= '0;
+        peek_ptr_q <= '0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          logic [31:0] need;
-          need = vsb_i.next + 32'd4;
-          if (fsb_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(fsb_q.valid), (!buf_i.valid || !vsb_i.valid), (vsb_i.next[1:0] != 2'b00 || (c1_need < vsb_i.next || c1_need > buf_i.size))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_FSB_FAULT;
             state_q <= Done;
-          end else if (!buf_i.valid || !vsb_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_FSB_EMPTY;
             state_q <= Done;
-          end else if (vsb_i.next[1:0] != 2'b00 || need < vsb_i.next ||
-                       need > buf_i.size) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_FSB_FAULT;
             state_q <= Done;
-          end else begin
+          end
+            default: begin
             base_q <= vsb_i.next;
+            peek_ptr_q <= APU_VGPU_BUF_ADDRW'(vsb_i.next);
             state_q <= ReadHdr;
           end
+          endcase
         end
         ReadHdr: begin
           hdr_q <= peek_word_i;
           state_q <= Decide;
         end
         Decide: begin
-          logic [7:0] cmd, obj;
-          logic [15:0] nbody;
-          logic [31:0] span, endb;
-          cmd = hdr_q[7:0];
-          obj = hdr_q[15:8];
-          nbody = hdr_q[31:16];
-          span = (32'(nbody) + 32'd1) << 2;
-          endb = base_q + span;
-          if (cmd != APU_VIRGL_BIND_SHADER || obj != 8'd0 || nbody != 16'd2 ||
-              endb < base_q || endb > buf_i.size) begin
+          if (ff_g1_w) begin
             cpl_q.status <= APU_VGPU_FSB_FAULT;
             state_q <= Done;
           end else begin
             idx_q <= 1'b0;
+            peek_ptr_q <= base_q[APU_VGPU_BUF_ADDRW-1:0] + APU_VGPU_BUF_ADDRW'(4);
             state_q <= ReadBody;
           end
         end
         ReadBody: begin
           body_q[idx_q] <= peek_word_i;
-          if (idx_q == 1'b1) state_q <= Commit;
-          else idx_q <= 1'b1;
+          if (idx_q == 1'b1) begin commit_next_q <= base_q + 32'd12; state_q <= Commit; end
+          else begin idx_q <= 1'b1; peek_ptr_q <= peek_ptr_q + APU_VGPU_BUF_ADDRW'(4); end
         end
         Commit: begin
-          if (body_q[0] != APU_VIRGL_FS_HANDLE ||
-              body_q[1] != 32'(APU_VIRGL_SHADER_FRAGMENT)) begin
+          if (ff_g2_w) begin
             cpl_q.status <= APU_VGPU_FSB_FAULT;
           end else begin
             fsb_q.valid <= 1'b1;
             fsb_q.handle <= body_q[0];
             fsb_q.stage <= body_q[1][7:0];
-            fsb_q.next <= base_q + 32'd12;
+            fsb_q.next <= commit_next_q;
             cpl_q.status <= APU_VGPU_FSB_OK;
           end
           state_q <= Done;

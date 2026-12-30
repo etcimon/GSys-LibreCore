@@ -52,28 +52,25 @@ module g6lc_apu_vgpu_cwk
         cwk_q <= '0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (cwk_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(cwk_q.valid), (!cwr_i.valid || (!fet_i.valid || !cxr_i.valid)), (((cwr_i.red != APU_VIRGL_F32_P05 || cwr_i.blue != APU_VIRGL_F32_P10) || (cwr_i.word != APU_VGPU_CLEAR_WORD || (cwr_i.red == cwr_i.blue || cwr_i.word == cwr_i.red))) || ((cxr_i.width != 16'd640 || cxr_i.height != 16'd480) || (fet_i.kind != VGPU_CMD_SUBMIT_3D || (fet_i.cmd0 != Cmd0 || fet_i.beats != APU_VGPU_EXEC_BEATS))))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_CWK_FAULT;
-          end else if (!cwr_i.valid || !fet_i.valid || !cxr_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_CWK_EMPTY;
-          end else if (cwr_i.red != APU_VIRGL_F32_P05 ||
-                       cwr_i.blue != APU_VIRGL_F32_P10 ||
-                       cwr_i.word != APU_VGPU_CLEAR_WORD ||
-                       cwr_i.red == cwr_i.blue ||
-                       cwr_i.word == cwr_i.red ||
-                       cxr_i.width != 16'd640 || cxr_i.height != 16'd480 ||
-                       fet_i.kind != VGPU_CMD_SUBMIT_3D ||
-                       fet_i.cmd0 != Cmd0 ||
-                       fet_i.beats != APU_VGPU_EXEC_BEATS) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_CWK_FAULT;
-          end else begin
+          end
+            default: begin
             cwk_q.valid <= 1'b1;
             cwk_q.red <= cwr_i.red;
             cwk_q.blue <= cwr_i.blue;
             cwk_q.word <= cwr_i.word;
             cpl_q.status <= APU_VGPU_CWK_OK;
           end
+          endcase
           state_q <= Done;
         end
         Done: begin

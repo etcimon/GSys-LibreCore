@@ -67,6 +67,17 @@ module g6lc_apu_vgpu_var
     assign cpl_o = cpl_valid_o ? cpl_q : apu_vgpu_var_cpl_t'('0);
     assign var_o = var_q;
 
+    logic c1_bad_bus;
+    logic [31:0] c1_want;
+    always_comb begin
+      c1_bad_bus = '0;
+      c1_want = '0;
+          c1_want = beat_q == 1'b0 ? APU_VGPU_VIW_REASON : APU_VGPU_VAW_CLEAR;
+          c1_bad_bus = !rd_rsp_ok_i || ((rd_rsp_addr_i[63:32] != addr_q[63:32]) || (rd_rsp_addr_i[31:0] != addr_q[31:0])) ||
+                    rd_rsp_len_i != 32'd4 || rd_rsp_data_i[31:0] != c1_want;
+    end
+
+    wire ff_g1_w = (bad_q || beat_q != 1'b1) || (ack_q != APU_VGPU_VIW_REASON || (remain_q != APU_VGPU_VAW_CLEAR || ack_q == remain_q));
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q <= Idle;
@@ -79,24 +90,21 @@ module g6lc_apu_vgpu_var
         bad_q <= 1'b0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (var_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(var_q.valid), ((!vaw_i.valid || !vik_i.valid) || (!gpk_i.valid || !ols_i.valid)), (((vaw_i.ack != APU_VGPU_VIW_REASON || vaw_i.remain != APU_VGPU_VAW_CLEAR) || (vaw_i.used_idx != 16'd1 || vik_i.reason != APU_VGPU_VIW_REASON)) || ((vik_i.used_idx != vaw_i.used_idx || gpk_i.word != APU_VGPU_CLEAR_WORD) || (ols_i.count != 32'h0 || ols_i.capset_id != 32'h0)))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_VAR_FAULT;
             state_q <= Done;
-          end else if (!vaw_i.valid || !vik_i.valid || !gpk_i.valid ||
-                       !ols_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_VAR_EMPTY;
             state_q <= Done;
-          end else if (vaw_i.ack != APU_VGPU_VIW_REASON ||
-                       vaw_i.remain != APU_VGPU_VAW_CLEAR ||
-                       vaw_i.used_idx != 16'd1 ||
-                       vik_i.reason != APU_VGPU_VIW_REASON ||
-                       vik_i.used_idx != vaw_i.used_idx ||
-                       gpk_i.word != APU_VGPU_CLEAR_WORD ||
-                       ols_i.count != 32'h0 || ols_i.capset_id != 32'h0) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_VAR_FAULT;
             state_q <= Done;
-          end else begin
+          end
+            default: begin
             beat_q <= 1'b0;
             ack_q <= '0;
             remain_q <= '0;
@@ -104,30 +112,29 @@ module g6lc_apu_vgpu_var
             addr_q <= APU_VGPU_VAW_ADDR;
             state_q <= Issue;
           end
+          endcase
         end
         Issue: if (rd_ready_i) state_q <= WaitRsp;
         WaitRsp: if (rd_rsp_valid_i) begin
-          logic bad_bus;
-          logic [31:0] want;
-          want = beat_q == 1'b0 ? APU_VGPU_VIW_REASON : APU_VGPU_VAW_CLEAR;
-          bad_bus = !rd_rsp_ok_i || rd_rsp_addr_i != addr_q ||
-                    rd_rsp_len_i != 32'd4 || rd_rsp_data_i[31:0] != want;
-          if (bad_bus) begin
+          unique casez ({(c1_bad_bus), (beat_q == 1'b0)})
+            2'b1?: begin
             bad_q <= 1'b1;
             state_q <= Commit;
-          end else if (beat_q == 1'b0) begin
+          end
+            2'b01: begin
             ack_q <= rd_rsp_data_i[31:0];
             beat_q <= 1'b1;
             addr_q <= APU_VGPU_VIW_ADDR;
             state_q <= Issue;
-          end else begin
+          end
+            default: begin
             remain_q <= rd_rsp_data_i[31:0];
             state_q <= Commit;
           end
+          endcase
         end
         Commit: begin
-          if (bad_q || beat_q != 1'b1 || ack_q != APU_VGPU_VIW_REASON ||
-              remain_q != APU_VGPU_VAW_CLEAR || ack_q == remain_q)
+          if (ff_g1_w)
             cpl_q.status <= APU_VGPU_VAR_FAULT;
           else begin
             var_q.valid <= 1'b1;

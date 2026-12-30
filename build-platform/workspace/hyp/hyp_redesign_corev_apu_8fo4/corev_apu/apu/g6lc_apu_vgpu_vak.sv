@@ -51,32 +51,25 @@ module g6lc_apu_vgpu_vak
         vak_q <= '0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (vak_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(vak_q.valid), ((!var_i.valid || !vaw_i.valid) || (!vik_i.valid || (!gpk_i.valid || !ols_i.valid))), (((var_i.ack != vaw_i.ack || (var_i.remain != vaw_i.remain || var_i.used_idx != vaw_i.used_idx)) || ((var_i.ack != APU_VGPU_VIW_REASON || var_i.remain != APU_VGPU_VAW_CLEAR) || (var_i.ack == var_i.remain || var_i.used_idx != 16'd1))) || ((var_i.used_idx != vik_i.used_idx || (vik_i.reason != APU_VGPU_VIW_REASON || gpk_i.word != APU_VGPU_CLEAR_WORD)) || ((gpk_i.last != APU_VGPU_GPW_TAIL || ols_i.count != 32'h0) || (ols_i.capset_id != 32'h0 || ols_i.resp != VGPU_RESP_OK_NODATA))))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_VAK_FAULT;
-          end else if (!var_i.valid || !vaw_i.valid || !vik_i.valid ||
-                       !gpk_i.valid || !ols_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_VAK_EMPTY;
-          end else if (var_i.ack != vaw_i.ack || var_i.remain != vaw_i.remain ||
-                       var_i.used_idx != vaw_i.used_idx ||
-                       var_i.ack != APU_VGPU_VIW_REASON ||
-                       var_i.remain != APU_VGPU_VAW_CLEAR ||
-                       var_i.ack == var_i.remain ||
-                       var_i.used_idx != 16'd1 ||
-                       var_i.used_idx != vik_i.used_idx ||
-                       vik_i.reason != APU_VGPU_VIW_REASON ||
-                       gpk_i.word != APU_VGPU_CLEAR_WORD ||
-                       gpk_i.last != APU_VGPU_GPW_TAIL ||
-                       ols_i.count != 32'h0 || ols_i.capset_id != 32'h0 ||
-                       ols_i.resp != VGPU_RESP_OK_NODATA) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_VAK_FAULT;
-          end else begin
+          end
+            default: begin
             vak_q.valid <= 1'b1;
             vak_q.ack <= var_i.ack;
             vak_q.remain <= var_i.remain;
             vak_q.used_idx <= var_i.used_idx;
             cpl_q.status <= APU_VGPU_VAK_OK;
           end
+          endcase
           state_q <= Done;
         end
         Done: begin

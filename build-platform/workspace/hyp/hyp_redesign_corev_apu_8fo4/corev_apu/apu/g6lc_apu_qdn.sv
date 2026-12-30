@@ -105,17 +105,10 @@ module g6lc_apu_qdn
     assign avn_req.max_chain = req_q.max_chain;
     assign uslot = 8'(uidx_q) & (qsize_q - 8'd1);
     assign next_idx = uidx_q + 16'd1;
-    assign wr_busy = (state_q == WrPay) || (state_q == WrElem) || (state_q == WrIdx);
+    assign wr_busy = (state_q == WrPay) || ((state_q == WrElem) || (state_q == WrIdx));
     assign wr_valid_o = wr_busy;
-    assign wr_rsp_ready_o = (state_q == WaitPay) || (state_q == WaitElem) ||
-                            (state_q == WaitIdx);
-    assign wr_ok_shape = (avn_rec.last_flags & VIRTQ_DESC_F_WRITE) != 16'd0 &&
-                         (avn_rec.last_len != 32'd0) &&
-                         (avn_rec.last_len <= 32'(APU_PRS_BYTES)) &&
-                         (avn_rec.last_len[1:0] == 2'd0) &&
-                         (avn_rec.last_addr[1:0] == 2'd0) &&
-                         (avn_rec.last_len == rlen_q) &&
-                         (req_q.used_base[1:0] == 2'd0);
+    assign wr_rsp_ready_o = (state_q == WaitPay) || ((state_q == WaitElem) || (state_q == WaitIdx));
+    assign wr_ok_shape = ((avn_rec.last_flags & VIRTQ_DESC_F_WRITE) != 16'd0 && ((avn_rec.last_len != 32'd0) && (avn_rec.last_len <= 32'(APU_PRS_BYTES)))) && (((avn_rec.last_len[1:0] == 2'd0) && (avn_rec.last_addr[1:0] == 2'd0)) && ((avn_rec.last_len == rlen_q) && (req_q.used_base[1:0] == 2'd0)));
 
     always_comb begin
       wr_addr_o = resp_addr_q;
@@ -158,6 +151,8 @@ module g6lc_apu_qdn
       .rd_rsp_addr_i, .rd_rsp_len_i, .rd_rsp_data_i
     );
 
+    wire ff_g1_w = ack_valid_i && ack_i[0];
+    wire ff_g2_w = req_valid_i && req_ready_o;
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q <= Idle;
@@ -175,11 +170,11 @@ module g6lc_apu_qdn
         qsize_q <= '0;
         req_q <= '0;
       end else begin
-        if (ack_valid_i && ack_i[0]) isr_q[0] <= 1'b0;
+        if (ff_g1_w) isr_q[0] <= 1'b0;
         unique case (state_q)
           Idle: begin
             if (resp_we_i) resp_q[resp_idx_i] <= resp_wdata_i;
-            else if (req_valid_i && req_ready_o) begin
+            else if (ff_g2_w) begin
               rec_q <= '0;
               req_q <= req_i;
               rlen_q <= resp_len_i;
@@ -191,27 +186,30 @@ module g6lc_apu_qdn
           end
           FireAvn: if (avn_rdy) state_q <= WaitAvn;
           WaitAvn: if (avn_cpl) begin
-            if (avn_c.status == APU_AVN_EMPTY) begin
+            unique casez ({(avn_c.status == APU_AVN_EMPTY), (avn_c.status != APU_AVN_OK || (!avn_rec.valid || !wr_ok_shape))})
+              2'b1?: begin
               cpl_q.status <= APU_QDN_EMPTY;
               rec_q.irq <= isr_q[0];
               rec_q.isr <= isr_q;
               state_q <= Done;
-            end else if (avn_c.status != APU_AVN_OK || !avn_rec.valid ||
-                         !wr_ok_shape) begin
+            end
+              2'b01: begin
               cpl_q.status <= APU_QDN_FAULT;
               rec_q.irq <= isr_q[0];
               rec_q.isr <= isr_q;
               state_q <= Done;
-            end else begin
+            end
+              default: begin
               resp_addr_q <= avn_rec.last_addr;
               ulen_q <= avn_rec.last_len;
               desc_q <= avn_rec.desc_id;
-              elem_addr_q <= used_q + 64'd4 + (64'(uslot) << 3);
+              elem_addr_q <= used_q + {53'd0, uslot, 3'b100};
               rec_q.desc_id <= avn_rec.desc_id;
               rec_q.resp_addr <= avn_rec.last_addr;
               rec_q.resp_word0 <= resp_q[0];
               state_q <= WrPay;
             end
+            endcase
           end
           WrPay: if (wr_ready_i) state_q <= WaitPay;
           WaitPay: if (wr_rsp_valid_i) begin

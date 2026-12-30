@@ -41,7 +41,7 @@ module g6lc_apu_vgpu_tap
     input logic [2:0] sel,
     input logic [255:0] data
   );
-    case (sel)
+    unique case (sel)
       3'd0: lane = data[31:0];
       3'd1: lane = data[63:32];
       3'd2: lane = data[95:64];
@@ -89,6 +89,21 @@ module g6lc_apu_vgpu_tap
     assign cpl_o = cpl_valid_o ? cpl_q : apu_vgpu_tap_cpl_t'('0);
     assign tap_o = tap_q;
 
+    logic [9:0] c1_cx;
+    assign c1_cx = x_i > 16'd639 ? 10'd639 : x_i[9:0];
+    logic [5:0] c1_cy;
+    assign c1_cy = y_i[5:0];
+    logic [15:0] c1_row;
+    assign c1_row = (16'(c1_cy) << 9) + (16'(c1_cy) << 7);
+    logic [15:0] c1_pix;
+    assign c1_pix = c1_row + {6'b0, c1_cx};
+    logic [17:0] c1_bytes;
+    assign c1_bytes = {c1_pix, 2'b0};
+    logic [31:0] c2_got;
+    assign c2_got = lane(sel_q, rd_rsp_data_i);
+
+    wire ff_g1_w = !rd_rsp_ok_i || (((rd_rsp_addr_i[63:32] != addr_q[63:32]) || (rd_rsp_addr_i[31:0] != addr_q[31:0])) || rd_rsp_len_i != 32'(APU_VGPU_BEAT_BYTES));
+    wire ff_g2_w = cx_q == 10'd0 && (cy_q == 6'd0 && c2_got != bcp_i.word);
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q <= Idle;
@@ -101,57 +116,39 @@ module g6lc_apu_vgpu_tap
         bad_q <= 1'b0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          logic [9:0] cx;
-          logic [5:0] cy;
-          logic [15:0] row, pix;
-          logic [17:0] bytes;
-          cx = x_i > 16'd639 ? 10'd639 : x_i[9:0];
-          cy = y_i[5:0];
-          row = (16'(cy) << 9) + (16'(cy) << 7);
-          pix = row + {6'b0, cx};
-          bytes = {pix, 2'b0};
-          if (!bcp_i.valid || !sbk_i.valid || !tbn_i.valid || !ss_i.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({((!bcp_i.valid || !sbk_i.valid) || (!tbn_i.valid || !ss_i.valid)), (((y_i > 16'd63 || (bcp_i.beats != APU_VGPU_SCAN_BAND_BEATS || bcp_i.bytes != APU_VGPU_SCAN_BAND_BYTES)) || (sbk_i.resource_id != APU_VIRGL_RES_SCAN || (sbk_i.length != APU_VGPU_SCAN_BYTES || sbk_i.addr == 32'h0))) || ((sbk_i.addr[1:0] != 2'b00 || (tbn_i.resource_id != APU_VIRGL_RES_SCAN || tbn_i.view != APU_VIRGL_SV_HANDLE)) || (tbn_i.sampler != APU_VIRGL_SS_HANDLE || (ss_i.handle != APU_VIRGL_SS_HANDLE || ss_i.s0 != APU_VIRGL_SSTATE_S0))))})
+            2'b1?: begin
             cpl_q.status <= APU_VGPU_TAP_EMPTY;
             state_q <= Done;
-          end else if (y_i > 16'd63 ||
-                       bcp_i.beats != APU_VGPU_SCAN_BAND_BEATS ||
-                       bcp_i.bytes != APU_VGPU_SCAN_BAND_BYTES ||
-                       sbk_i.resource_id != APU_VIRGL_RES_SCAN ||
-                       sbk_i.length != APU_VGPU_SCAN_BYTES ||
-                       sbk_i.addr == 32'h0 || sbk_i.addr[1:0] != 2'b00 ||
-                       tbn_i.resource_id != APU_VIRGL_RES_SCAN ||
-                       tbn_i.view != APU_VIRGL_SV_HANDLE ||
-                       tbn_i.sampler != APU_VIRGL_SS_HANDLE ||
-                       ss_i.handle != APU_VIRGL_SS_HANDLE ||
-                       ss_i.s0 != APU_VIRGL_SSTATE_S0) begin
+          end
+            2'b01: begin
             cpl_q.status <= APU_VGPU_TAP_FAULT;
             state_q <= Done;
-          end else begin
-            cx_q <= cx;
-            cy_q <= cy;
-            sel_q <= bytes[4:2];
-            addr_q <= {32'h0, sbk_i.addr} + {46'b0, bytes[17:5], 5'b0};
+          end
+            default: begin
+            cx_q <= c1_cx;
+            cy_q <= c1_cy;
+            sel_q <= c1_bytes[4:2];
+            addr_q <= {32'h0, sbk_i.addr} + {46'b0, c1_bytes[17:5], 5'b0};
             bad_q <= 1'b0;
             state_q <= Issue;
           end
+          endcase
         end
         Issue: if (rd_ready_i) state_q <= WaitRsp;
         WaitRsp: if (rd_rsp_valid_i) begin
-          if (!rd_rsp_ok_i || rd_rsp_addr_i != addr_q ||
-              rd_rsp_len_i != 32'(APU_VGPU_BEAT_BYTES)) begin
+          if (ff_g1_w) begin
             bad_q <= 1'b1;
             state_q <= Commit;
           end else begin
-            logic [31:0] got;
-            got = lane(sel_q, rd_rsp_data_i);
-            if (cx_q == 10'd0 && cy_q == 6'd0 && got != bcp_i.word) begin
+            if (ff_g2_w) begin
               bad_q <= 1'b1;
             end else begin
               tap_q.valid <= 1'b1;
               tap_q.x <= cx_q;
               tap_q.y <= cy_q;
-              tap_q.word <= got;
+              tap_q.word <= c2_got;
             end
             state_q <= Commit;
           end

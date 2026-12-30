@@ -73,9 +73,7 @@ module g6lc_apu_vgpu_cmd
         decode.cpl.fence_id = fence_id;
       end
       bad_flags = |flags[31:1];
-      if (cmd_type != VGPU_CMD_RESOURCE_CREATE_2D || bad_flags || pad != 32'h0 ||
-          fmt != VGPU_FORMAT_R8G8B8A8_UNORM || width == 0 || height == 0 ||
-          width > APU_FRAG_MAX_W || height > APU_FRAG_MAX_H) begin
+      if (((cmd_type != VGPU_CMD_RESOURCE_CREATE_2D || bad_flags) || (pad != 32'h0 || fmt != VGPU_FORMAT_R8G8B8A8_UNORM)) || ((width == 0 || height == 0) || (width > APU_FRAG_MAX_W || height > APU_FRAG_MAX_H))) begin
         decode.cpl.resp_type = VGPU_RESP_ERR_INVALID_PARAMETER;
       end else if (rid == 32'h0) begin
         decode.cpl.resp_type = VGPU_RESP_ERR_INVALID_RESOURCE_ID;
@@ -106,6 +104,11 @@ module g6lc_apu_vgpu_cmd
     assign cpl_valid_o = state_q == Done;
     assign cpl_o = cpl_valid_o ? cpl_q : apu_vgpu_cpl_t'('0);
 
+    dec_t c1_got;
+    assign c1_got = decode(cmd_i, slot_q[0], slot_q[1]);
+
+    wire ff_g1_w = c1_got.write && !c1_got.which;
+    wire ff_g2_w = c1_got.write && c1_got.which;
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q <= Idle;
@@ -114,12 +117,10 @@ module g6lc_apu_vgpu_cmd
         slot_q[1] <= '0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          dec_t got;
-          got = decode(cmd_i, slot_q[0], slot_q[1]);
-          cpl_q <= got.cpl;
-          if (got.write && !got.which) slot_q[0] <= got.slot;
-          else if (got.write && got.which) slot_q[1] <= got.slot;
+        Idle: if (req_valid_i) begin
+          cpl_q <= c1_got.cpl;
+          if (ff_g1_w) slot_q[0] <= c1_got.slot;
+          else if (ff_g2_w) slot_q[1] <= c1_got.slot;
           state_q <= Done;
         end
         Done: begin

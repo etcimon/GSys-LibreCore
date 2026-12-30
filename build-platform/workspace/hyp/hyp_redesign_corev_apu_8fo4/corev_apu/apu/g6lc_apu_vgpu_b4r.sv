@@ -74,6 +74,9 @@ module g6lc_apu_vgpu_b4r
     assign cpl_o = cpl_valid_o ? cpl_q : apu_vgpu_b4r_cpl_t'('0);
     assign b4r_o = b4r_q;
 
+    logic c1_bad_bus;
+    assign c1_bad_bus = (!rd_rsp_ok_i || (((rd_rsp_addr_i[63:32] != addr_q[63:32]) || (rd_rsp_addr_i[31:0] != addr_q[31:0])) || rd_rsp_len_i != 32'(APU_VGPU_BEAT_BYTES))) || (rd_rsp_data_i != Pat || (!bytes_ok(rd_rsp_data_i[31:0]) || !bytes_ok(rd_rsp_data_i[255:224])));
+
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q <= Idle;
@@ -83,46 +86,30 @@ module g6lc_apu_vgpu_b4r
         bad_q <= 1'b0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (b4r_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(b4r_q.valid), (!gbd_i.valid || (!b3x_i.valid || !cxr_i.valid)), ((((gbd_i.bytes != APU_VGPU_GBD_BYTES || gbd_i.base != APU_VGPU_GBW_ADDR) || (gbd_i.width != APU_VGPU_GBD_W || gbd_i.height != APU_VGPU_GBD_H)) || ((gbd_i.stride != APU_VGPU_GBD_STRIDE || gbd_i.format != APU_VIRGL_FMT_B8G8R8X8) || (b3x_i.b0 != APU_VGPU_CLEAR_R || (b3x_i.off24 != APU_VGPU_B3R_AT24 || b3x_i.off31 != APU_VGPU_B3R_AT31)))) || (((b3x_i.x24 != 7'd24 || b3x_i.x31 != 7'd31) || (b3x_i.r != APU_VGPU_CLEAR_R || b3x_i.g != APU_VGPU_CLEAR_G)) || ((b3x_i.b != APU_VGPU_CLEAR_B || b3x_i.a != APU_VGPU_CLEAR_A) || (b3x_i.format != APU_VIRGL_FMT_B8G8R8X8 || (cxr_i.width != 16'd640 || cxr_i.height != 16'd480)))))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_B4R_FAULT;
             state_q <= Done;
-          end else if (!gbd_i.valid || !b3x_i.valid || !cxr_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_B4R_EMPTY;
             state_q <= Done;
-          end else if (gbd_i.bytes != APU_VGPU_GBD_BYTES ||
-                       gbd_i.base != APU_VGPU_GBW_ADDR ||
-                       gbd_i.width != APU_VGPU_GBD_W ||
-                       gbd_i.height != APU_VGPU_GBD_H ||
-                       gbd_i.stride != APU_VGPU_GBD_STRIDE ||
-                       gbd_i.format != APU_VIRGL_FMT_B8G8R8X8 ||
-                       b3x_i.b0 != APU_VGPU_CLEAR_R ||
-                       b3x_i.off24 != APU_VGPU_B3R_AT24 ||
-                       b3x_i.off31 != APU_VGPU_B3R_AT31 ||
-                       b3x_i.x24 != 7'd24 || b3x_i.x31 != 7'd31 ||
-                       b3x_i.r != APU_VGPU_CLEAR_R ||
-                       b3x_i.g != APU_VGPU_CLEAR_G ||
-                       b3x_i.b != APU_VGPU_CLEAR_B ||
-                       b3x_i.a != APU_VGPU_CLEAR_A ||
-                       b3x_i.format != APU_VIRGL_FMT_B8G8R8X8 ||
-                       cxr_i.width != 16'd640 || cxr_i.height != 16'd480) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_B4R_FAULT;
             state_q <= Done;
-          end else begin
+          end
+            default: begin
             bad_q <= 1'b0;
             addr_q <= APU_VGPU_B4R_ADDR;
             state_q <= Issue;
           end
+          endcase
         end
         Issue: if (rd_ready_i) state_q <= WaitRsp;
         WaitRsp: if (rd_rsp_valid_i) begin
-          logic bad_bus;
-          bad_bus = !rd_rsp_ok_i || rd_rsp_addr_i != addr_q ||
-                    rd_rsp_len_i != 32'(APU_VGPU_BEAT_BYTES) ||
-                    rd_rsp_data_i != Pat ||
-                    !bytes_ok(rd_rsp_data_i[31:0]) ||
-                    !bytes_ok(rd_rsp_data_i[255:224]);
-          if (bad_bus) bad_q <= 1'b1;
+          if (c1_bad_bus) bad_q <= 1'b1;
           state_q <= Commit;
         end
         Commit: begin

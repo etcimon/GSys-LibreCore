@@ -81,7 +81,7 @@ module g6lc_apu_aru
     assign cpl_valid_o = state_q == Done;
     assign cpl_o = cpl_valid_o ? cpl_q : apu_aru_cpl_t'('0);
     assign aru_o = rec_q;
-    assign irq_o = state_q == Done && rec_q.valid && rec_q.dispatch;
+    assign irq_o = state_q == Done && (rec_q.valid && rec_q.dispatch);
     assign result_o = result_q;
     assign cs_rdata_o = (cs_idx_i < 8'(APU_VAC_WORDS)) ? cs_q[cs_idx_i[4:0]]
                                                        : enc_rdata;
@@ -112,17 +112,7 @@ module g6lc_apu_aru
     assign asz = {cs_q[14], cs_q[13]};
     assign guest = {cs_q[16], cs_q[15]};
     assign want_reply = flags == APU_VAC_GENERATE_REPLY;
-    assign decode_ok = (cmd == APU_VAC_CMD_ALLOC) &&
-                       ((flags == 32'd0) || (flags == APU_VAC_GENERATE_REPLY)) &&
-                       (pinfo != 64'd0) &&
-                       (stype == APU_VAC_STYPE_ALLOC) &&
-                       (pnext == 64'd0) &&
-                       (pool != 64'd0) &&
-                       (level == APU_VAC_LEVEL_PRIMARY) &&
-                       (count == 32'd1) &&
-                       (asz == 64'd1) &&
-                       (guest[63:32] == 32'd0) &&
-                       (guest[31:0] != 32'd0);
+    assign decode_ok = (((cmd == APU_VAC_CMD_ALLOC) && ((flags == 32'd0) || (flags == APU_VAC_GENERATE_REPLY))) && ((pinfo != 64'd0) && ((stype == APU_VAC_STYPE_ALLOC) && (pnext == 64'd0)))) && (((pool != 64'd0) && ((level == APU_VAC_LEVEL_PRIMARY) && (count == 32'd1))) && ((asz == 64'd1) && ((guest[63:32] == 32'd0) && (guest[31:0] != 32'd0))));
 
     g6lc_apu_vnenc #(.Enable(1'b1)) i_enc (
       .clk_i, .rst_ni, .cs_we_i(enc_we), .cs_idx_i(enc_idx),
@@ -151,6 +141,13 @@ module g6lc_apu_aru
       .fault_o(spv_fault), .irq_o(spv_irq), .result_o(spv_res)
     );
 
+    wire ff_g1_w = cs_we_i && (cs_idx_i < 8'(APU_VAC_WORDS));
+    wire ff_g2_w = req_valid_i && req_ready_o;
+    wire ff_g3_w = (enc_c.status != APU_VNENC_OK || (!enc_rec.valid || enc_rec.first_word != APU_SPIRV_MAGIC)) || ((enc_rec.module_id[63:32] != 32'd0 || enc_rec.module_id[31:0] == 32'd0) || (enc_rec.code_words == 32'd0 || enc_rec.code_words > 32'(APU_VNENC_MAX_WORDS)));
+    wire ff_g4_w = vnd_c.status != APU_VND_OK || (!vnd_rec.valid || vnd_rec.command_buffer[63:32] != 32'd0);
+    wire ff_g5_w = gnh_c.status != APU_GNH_OK ||
+              (look_q && gnh_rec.kind != APU_GNH_CMDBUF);
+    wire ff_g6_w = alloc_q && rec_q.reply;
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q <= Idle;
@@ -170,9 +167,9 @@ module g6lc_apu_aru
         gnh_req_q <= '0;
       end else unique case (state_q)
         Idle: begin
-          if (cs_we_i && (cs_idx_i < 8'(APU_VAC_WORDS)))
+          if (ff_g1_w)
             cs_q[cs_idx_i[4:0]] <= cs_wdata_i;
-          else if (req_valid_i && req_ready_o) begin
+          else if (ff_g2_w) begin
             rec_q <= '0;
             alloc_q <= req_i.op == APU_ARU_ALLOC;
             create_q <= req_i.op == APU_ARU_CREATE;
@@ -233,12 +230,7 @@ module g6lc_apu_aru
         end
         FireEnc: if (enc_rdy) state_q <= WaitEnc;
         WaitEnc: if (enc_cpl) begin
-          if (enc_c.status != APU_VNENC_OK || !enc_rec.valid ||
-              enc_rec.first_word != APU_SPIRV_MAGIC ||
-              enc_rec.module_id[63:32] != 32'd0 ||
-              enc_rec.module_id[31:0] == 32'd0 ||
-              enc_rec.code_words == 32'd0 ||
-              enc_rec.code_words > 32'(APU_VNENC_MAX_WORDS)) begin
+          if (ff_g3_w) begin
             rec_q <= '0;
             cpl_q <= '{status: APU_ARU_FAULT};
             state_q <= Done;
@@ -274,8 +266,7 @@ module g6lc_apu_aru
         end
         FireVnd: if (vnd_rdy) state_q <= WaitVnd;
         WaitVnd: if (vnd_cpl) begin
-          if (vnd_c.status != APU_VND_OK || !vnd_rec.valid ||
-              vnd_rec.command_buffer[63:32] != 32'd0) begin
+          if (ff_g4_w) begin
             rec_q <= '0;
             cpl_q <= '{status: APU_ARU_FAULT};
             state_q <= Done;
@@ -310,8 +301,7 @@ module g6lc_apu_aru
         end
         FireGnh: if (gnh_rdy) state_q <= WaitGnh;
         WaitGnh: if (gnh_cpl) begin
-          if (gnh_c.status != APU_GNH_OK ||
-              (look_q && gnh_rec.kind != APU_GNH_CMDBUF)) begin
+          if (ff_g5_w) begin
             rec_q <= '0;
             cpl_q <= '{status: APU_ARU_FAULT};
             state_q <= Done;
@@ -334,7 +324,7 @@ module g6lc_apu_aru
               group_z:    rec_q.group_z,
               result:     rec_q.result
             };
-            if (alloc_q && rec_q.reply) begin
+            if (ff_g6_w) begin
               cs_q[5'(APU_VAC_REPLY)] <= APU_VAC_CMD_ALLOC;
               cs_q[5'(APU_VAC_REPLY) + 5'd1] <= 32'd0;
               cs_q[5'(APU_VAC_REPLY) + 5'd2] <= 32'd1;

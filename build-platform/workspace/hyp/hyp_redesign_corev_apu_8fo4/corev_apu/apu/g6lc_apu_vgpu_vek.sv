@@ -55,32 +55,24 @@ module g6lc_apu_vgpu_vek
         vek_q <= '0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (vek_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(vek_q.valid), ((!ver_i.valid || !ssr_i.valid) || (!iwr_i.valid || (!fet_i.valid || !qdr_i.valid))), (((ver_i.hdr != APU_VIRGL_VEB_HDR || (ver_i.handle != APU_VIRGL_VE_HANDLE || ver_i.hdr == ver_i.handle)) || ((ver_i.handle == ssr_i.handle || ssr_i.stage != Stage) || (ssr_i.slot != 32'h0 || ssr_i.handle != APU_VIRGL_SS_HANDLE))) || ((iwr_i.resource != APU_VIRGL_RES_VBO || (iwr_i.nbytes != APU_VIRGL_VBO_BYTES || iwr_i.resource == iwr_i.nbytes)) || ((qdr_i.x0 != APU_VIRGL_F32_NEG_ONE || fet_i.kind != VGPU_CMD_SUBMIT_3D) || (fet_i.cmd0 != Cmd0 || fet_i.beats != APU_VGPU_EXEC_BEATS))))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_VEK_FAULT;
-          end else if (!ver_i.valid || !ssr_i.valid || !iwr_i.valid ||
-                       !fet_i.valid || !qdr_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_VEK_EMPTY;
-          end else if (ver_i.hdr != APU_VIRGL_VEB_HDR ||
-                       ver_i.handle != APU_VIRGL_VE_HANDLE ||
-                       ver_i.hdr == ver_i.handle ||
-                       ver_i.handle == ssr_i.handle ||
-                       ssr_i.stage != Stage || ssr_i.slot != 32'h0 ||
-                       ssr_i.handle != APU_VIRGL_SS_HANDLE ||
-                       iwr_i.resource != APU_VIRGL_RES_VBO ||
-                       iwr_i.nbytes != APU_VIRGL_VBO_BYTES ||
-                       iwr_i.resource == iwr_i.nbytes ||
-                       qdr_i.x0 != APU_VIRGL_F32_NEG_ONE ||
-                       fet_i.kind != VGPU_CMD_SUBMIT_3D ||
-                       fet_i.cmd0 != Cmd0 ||
-                       fet_i.beats != APU_VGPU_EXEC_BEATS) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_VEK_FAULT;
-          end else begin
+          end
+            default: begin
             vek_q.valid <= 1'b1;
             vek_q.hdr <= ver_i.hdr;
             vek_q.handle <= ver_i.handle;
             cpl_q.status <= APU_VGPU_VEK_OK;
           end
+          endcase
           state_q <= Done;
         end
         Done: begin

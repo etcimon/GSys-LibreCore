@@ -95,6 +95,7 @@ module g6lc_apu_vgpu_gcw
     assign cpl_o = cpl_valid_o ? cpl_q : apu_vgpu_gcw_cpl_t'('0);
     assign gcw_o = gcw_q;
 
+    wire ff_g1_w = (bad_q || beat_q != APU_VGPU_GCW_LAST) || (cwr_i.word != APU_VGPU_CLEAR_WORD || (cxr_i.height != 16'd480 || nxc_i.rsp_addr != APU_VGPU_RSP_ADDR));
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q <= Idle;
@@ -105,54 +106,47 @@ module g6lc_apu_vgpu_gcw
         bad_q <= 1'b0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (gcw_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(gcw_q.valid), ((!gpk_i.valid || !ols_i.valid) || (!nxc_i.valid || (!cwr_i.valid || !cxr_i.valid))), ((((gpk_i.word != APU_VGPU_CLEAR_WORD || gpk_i.first != APU_VGPU_GPW_ADDR) || (gpk_i.last != APU_VGPU_GPW_TAIL || gpk_i.first == gpk_i.last)) || ((cwr_i.word != gpk_i.word || cxr_i.width != 16'd640) || (cxr_i.height != 16'd480 || ols_i.count != 32'h0))) || (((ols_i.capset_id != 32'h0 || ols_i.resp != VGPU_RESP_OK_NODATA) || (ols_i.capset_id == APU_VGPU_CAPSET_VIRGL || nxc_i.head != 16'd0)) || ((nxc_i.avail_idx != 16'd1 || nxc_i.buf_addr != APU_VGPU_EXEC_ADDR) || (nxc_i.buf_len != APU_VGPU_SCENE_BYTES || nxc_i.rsp_addr != APU_VGPU_RSP_ADDR))))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_GCW_FAULT;
             state_q <= Done;
-          end else if (!gpk_i.valid || !ols_i.valid || !nxc_i.valid ||
-                       !cwr_i.valid || !cxr_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_GCW_EMPTY;
             state_q <= Done;
-          end else if (gpk_i.word != APU_VGPU_CLEAR_WORD ||
-                       gpk_i.first != APU_VGPU_GPW_ADDR ||
-                       gpk_i.last != APU_VGPU_GPW_TAIL ||
-                       gpk_i.first == gpk_i.last ||
-                       cwr_i.word != gpk_i.word ||
-                       cxr_i.width != 16'd640 || cxr_i.height != 16'd480 ||
-                       ols_i.count != 32'h0 || ols_i.capset_id != 32'h0 ||
-                       ols_i.resp != VGPU_RESP_OK_NODATA ||
-                       ols_i.capset_id == APU_VGPU_CAPSET_VIRGL ||
-                       nxc_i.head != 16'd0 || nxc_i.avail_idx != 16'd1 ||
-                       nxc_i.buf_addr != APU_VGPU_EXEC_ADDR ||
-                       nxc_i.buf_len != APU_VGPU_SCENE_BYTES ||
-                       nxc_i.rsp_addr != APU_VGPU_RSP_ADDR) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_GCW_FAULT;
             state_q <= Done;
-          end else begin
+          end
+            default: begin
             beat_q <= 2'd0;
             bad_q <= 1'b0;
             addr_q <= step_addr(2'd0);
             state_q <= Issue;
           end
+          endcase
         end
         Issue: if (wr_ready_i) state_q <= WaitRsp;
         WaitRsp: if (wr_rsp_valid_i) begin
-          if (!wr_rsp_ok_i || wr_rsp_addr_i != addr_q) begin
+          unique casez ({(!wr_rsp_ok_i || ((wr_rsp_addr_i[63:32] != addr_q[63:32]) || (wr_rsp_addr_i[31:0] != addr_q[31:0]))), (beat_q == APU_VGPU_GCW_LAST)})
+            2'b1?: begin
             bad_q <= 1'b1;
             state_q <= Commit;
-          end else if (beat_q == APU_VGPU_GCW_LAST) begin
+          end
+            2'b01: begin
             state_q <= Commit;
-          end else begin
+          end
+            default: begin
             beat_q <= beat_q + 2'd1;
             addr_q <= step_addr(beat_q + 2'd1);
             state_q <= Issue;
           end
+          endcase
         end
         Commit: begin
-          if (bad_q || beat_q != APU_VGPU_GCW_LAST ||
-              cwr_i.word != APU_VGPU_CLEAR_WORD ||
-              cxr_i.height != 16'd480 ||
-              nxc_i.rsp_addr != APU_VGPU_RSP_ADDR)
+          if (ff_g1_w)
             cpl_q.status <= APU_VGPU_GCW_FAULT;
           else begin
             gcw_q.valid <= 1'b1;

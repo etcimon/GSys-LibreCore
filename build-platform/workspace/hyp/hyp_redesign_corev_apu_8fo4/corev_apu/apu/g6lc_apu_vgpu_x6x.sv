@@ -49,23 +49,18 @@ module g6lc_apu_vgpu_x6x
         x6x_q <= '0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (x6x_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(x6x_q.valid), (!x6k_i.valid), (((x6k_i.r != APU_VGPU_CLEAR_R || x6k_i.g != APU_VGPU_CLEAR_G) || (x6k_i.b != APU_VGPU_CLEAR_B || (x6k_i.a != APU_VGPU_CLEAR_A || x6k_i.format != APU_VIRGL_FMT_B8G8R8X8))) || ((x6k_i.offset != APU_VGPU_X6R_AT || (x6k_i.x != 7'd63 || x6k_i.y != 7'd0)) || (b0_i != APU_VGPU_CLEAR_R || (b0_i == APU_VGPU_CLEAR_B || b0_i == APU_VGPU_CLEAR_A))))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_X6X_FAULT;
-          end else if (!x6k_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_X6X_EMPTY;
-          end else if (x6k_i.r != APU_VGPU_CLEAR_R ||
-                       x6k_i.g != APU_VGPU_CLEAR_G ||
-                       x6k_i.b != APU_VGPU_CLEAR_B ||
-                       x6k_i.a != APU_VGPU_CLEAR_A ||
-                       x6k_i.format != APU_VIRGL_FMT_B8G8R8X8 ||
-                       x6k_i.offset != APU_VGPU_X6R_AT ||
-                       x6k_i.x != 7'd63 || x6k_i.y != 7'd0 ||
-                       b0_i != APU_VGPU_CLEAR_R ||
-                       b0_i == APU_VGPU_CLEAR_B ||
-                       b0_i == APU_VGPU_CLEAR_A) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_X6X_FAULT;
-          end else begin
+          end
+            default: begin
             x6x_q.valid <= 1'b1;
             x6x_q.format <= x6k_i.format;
             x6x_q.offset <= x6k_i.offset;
@@ -78,6 +73,7 @@ module g6lc_apu_vgpu_x6x
             x6x_q.a <= x6k_i.a;
             cpl_q.status <= APU_VGPU_X6X_OK;
           end
+          endcase
           state_q <= Done;
         end
         Done: begin

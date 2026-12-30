@@ -68,6 +68,7 @@ module g6lc_apu_vgpu_acw
     assign cpl_o = cpl_valid_o ? cpl_q : apu_vgpu_acw_cpl_t'('0);
     assign acw_o = acw_q;
 
+    wire ff_g1_w = !wr_rsp_ok_i || ((wr_rsp_addr_i[63:32] != addr_q[63:32]) || (wr_rsp_addr_i[31:0] != addr_q[31:0]));
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q <= Idle;
@@ -79,38 +80,32 @@ module g6lc_apu_vgpu_acw
         bad_q <= 1'b0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (acw_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(acw_q.valid), ((!lnr_i.valid || !tbn_i.valid) || (!fbr_i.valid || !cxr_i.valid)), (((lnr_i.origin == APU_VGPU_CLEAR_WORD || (lnr_i.neighbor == APU_VGPU_CLEAR_WORD || lnr_i.neighbor == lnr_i.origin)) || (lnr_i.neighbor == fbr_i.word || (tbn_i.resource_id != APU_VIRGL_RES_SCAN || tbn_i.view != APU_VIRGL_SV_HANDLE))) || ((tbn_i.sampler != APU_VIRGL_SS_HANDLE || (fbr_i.nr_cbufs != 32'd1 || fbr_i.surface != APU_VIRGL_SURFACE_HANDLE)) || (fbr_i.word != APU_VGPU_CLEAR_WORD || (cxr_i.width != 16'd640 || cxr_i.height != 16'd480))))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_ACW_FAULT;
             state_q <= Done;
-          end else if (!lnr_i.valid || !tbn_i.valid || !fbr_i.valid ||
-                       !cxr_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_ACW_EMPTY;
             state_q <= Done;
-          end else if (lnr_i.origin == APU_VGPU_CLEAR_WORD ||
-                       lnr_i.neighbor == APU_VGPU_CLEAR_WORD ||
-                       lnr_i.neighbor == lnr_i.origin ||
-                       lnr_i.neighbor == fbr_i.word ||
-                       tbn_i.resource_id != APU_VIRGL_RES_SCAN ||
-                       tbn_i.view != APU_VIRGL_SV_HANDLE ||
-                       tbn_i.sampler != APU_VIRGL_SS_HANDLE ||
-                       fbr_i.nr_cbufs != 32'd1 ||
-                       fbr_i.surface != APU_VIRGL_SURFACE_HANDLE ||
-                       fbr_i.word != APU_VGPU_CLEAR_WORD ||
-                       cxr_i.width != 16'd640 || cxr_i.height != 16'd480) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_ACW_FAULT;
             state_q <= Done;
-          end else begin
+          end
+            default: begin
             bad_q <= 1'b0;
             origin_q <= lnr_i.origin;
             neighbor_q <= lnr_i.neighbor;
             addr_q <= APU_VGPU_ACW_ADDR;
             state_q <= Issue;
           end
+          endcase
         end
         Issue: if (wr_ready_i) state_q <= WaitRsp;
         WaitRsp: if (wr_rsp_valid_i) begin
-          if (!wr_rsp_ok_i || wr_rsp_addr_i != addr_q)
+          if (ff_g1_w)
             bad_q <= 1'b1;
           state_q <= Commit;
         end

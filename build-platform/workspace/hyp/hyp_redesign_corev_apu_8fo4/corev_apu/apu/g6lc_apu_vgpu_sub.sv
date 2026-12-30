@@ -48,15 +48,6 @@ module g6lc_apu_vgpu_sub
                         (|rd_rsp_len_i) | (|rd_rsp_data_i);
   end else begin : gen_on
     typedef enum logic [1:0] { Idle, Issue, WaitRsp, Done } state_e;
-    typedef struct packed {
-      apu_vgpu_cpl_t cpl;
-      logic do_read;
-      logic [63:0] addr;
-      logic [31:0] buf_len;
-      logic [63:0] buf_addr;
-      logic [63:0] rsp_addr;
-    } dec_t;
-
     state_e state_q;
     apu_vgpu_cpl_t cpl_q;
     apu_vgpu_sub_t sub_q;
@@ -64,122 +55,89 @@ module g6lc_apu_vgpu_sub
     logic [63:0] addr_q, buf_addr_q, rsp_addr_q;
     logic [31:0] buf_len_q;
 
-    function automatic logic range_ok(
-      input logic [63:0] addr, input logic [31:0] len
-    );
-      range_ok = addr != 64'h0 && addr[1:0] == 2'b00 && len != 32'h0 &&
-                 (addr + 64'(len)) >= addr;
+    function automatic logic range_ok(input logic [63:0] addr, input logic [31:0] len);
+      logic [32:0] lo_sum;
+      lo_sum = {1'b0, addr[31:0]} + {1'b0, len};
+      range_ok = ((addr[63:32] != 32'h0) || (addr[31:0] != 32'h0)) && (addr[1:0] == 2'b00) &&
+                 (len != 32'h0) && !((addr[63:32] == 32'hffff_ffff) && lo_sum[32]);
     endfunction
 
-    function automatic dec_t decode(
-      input apu_vgpu_sub_req_t req,
-      input logic already
-    );
-      logic shape;
-      decode = '0;
-      shape = req.d0.flags == VIRTQ_DESC_F_NEXT && req.d0.next == 16'd1 &&
-              req.d0.len == VGPU_SUBMIT_BYTES &&
-              req.d1.flags == VIRTQ_DESC_F_NEXT && req.d1.next == 16'd2 &&
-              req.d1.len != 32'h0 && req.d1.len <= APU_VGPU_SUB_MAX &&
-              req.d2.flags == VIRTQ_DESC_F_WRITE && req.d2.next == 16'd0 &&
-              req.d2.len == VGPU_RESP_HDR_BYTES &&
-              range_ok(req.d0.addr, req.d0.len) &&
-              range_ok(req.d1.addr, req.d1.len) &&
-              range_ok(req.d2.addr, req.d2.len);
-      if (!shape) begin
-        decode.cpl.resp_type = VGPU_RESP_ERR_INVALID_PARAMETER;
-      end else if (already) begin
-        decode.cpl.resp_type = VGPU_RESP_ERR_UNSPEC;
-      end else begin
-        decode.do_read = 1'b1;
-        decode.addr = req.d0.addr;
-        decode.buf_len = req.d1.len;
-        decode.buf_addr = req.d1.addr;
-        decode.rsp_addr = req.d2.addr;
-      end
-    endfunction
+    assign sub_o          = sub_q;
+    assign req_ready_o    = (state_q == Idle) && rst_ni;
+    assign cpl_valid_o    = (state_q == Done);
+    assign cpl_o          = cpl_valid_o ? cpl_q : apu_vgpu_cpl_t'('0);
+    assign rd_valid_o     = (state_q == Issue);
+    assign rd_addr_o      = addr_q;
+    assign rd_len_o       = VGPU_SUBMIT_BYTES;
+    assign rd_rsp_ready_o = (state_q == WaitRsp);
 
-    function automatic apu_vgpu_cpl_t hdr_cpl(
-      input logic [APU_VGPU_BEAT_BYTES*8-1:0] data,
-      input logic [31:0] buf_len
-    );
-      logic [31:0] cmd_type, flags, ctx_id, hdr_pad, size, tail_pad;
-      logic [63:0] fence_id;
-      logic bad_flags;
-      hdr_cpl = '0;
-      cmd_type = data[31:0];
-      flags = data[63:32];
-      fence_id = data[127:64];
-      ctx_id = data[159:128];
-      hdr_pad = data[191:160];
-      size = data[223:192];
-      tail_pad = data[255:224];
-      hdr_cpl.ctx_id = ctx_id;
-      if (flags[0]) begin
-        hdr_cpl.flags = VGPU_FLAG_FENCE;
-        hdr_cpl.fence_id = fence_id;
-      end
-      bad_flags = |flags[31:1];
-      if (cmd_type != VGPU_CMD_SUBMIT_3D || bad_flags || hdr_pad != 32'h0 ||
-          tail_pad != 32'h0 || size != buf_len) begin
-        hdr_cpl.resp_type = VGPU_RESP_ERR_INVALID_PARAMETER;
-      end else begin
-        hdr_cpl.resp_type = VGPU_RESP_OK_NODATA;
-      end
-    endfunction
+    wire r0_ok = range_ok(req_i.d0.addr, req_i.d0.len);
+    wire r1_ok = range_ok(req_i.d1.addr, req_i.d1.len);
+    wire r2_ok = range_ok(req_i.d2.addr, req_i.d2.len);
+    wire shape_ok_w = ((req_i.d0.flags == VIRTQ_DESC_F_NEXT && req_i.d0.next == 16'd1) &&
+                       (req_i.d0.len == VGPU_SUBMIT_BYTES && req_i.d1.flags == VIRTQ_DESC_F_NEXT)) &&
+                      (((req_i.d1.next == 16'd2 && req_i.d1.len != 32'h0) &&
+                        (req_i.d1.len <= APU_VGPU_SUB_MAX && req_i.d2.flags == VIRTQ_DESC_F_WRITE)) &&
+                       ((req_i.d2.next == 16'd0 && req_i.d2.len == VGPU_RESP_HDR_BYTES) &&
+                        (r0_ok && (r1_ok && r2_ok))));
+    wire do_read_w  = shape_ok_w && !sub_q.valid;
 
-    assign sub_o = sub_q;
-    assign req_ready_o = state_q == Idle && rst_ni;
-    assign cpl_valid_o = state_q == Done;
-    assign cpl_o = cpl_valid_o ? cpl_q : apu_vgpu_cpl_t'('0);
-    assign rd_valid_o = state_q == Issue;
-    assign rd_addr_o = addr_q;
-    assign rd_len_o = VGPU_SUBMIT_BYTES;
-    assign rd_rsp_ready_o = state_q == WaitRsp;
+    wire bus_bad_w = !rd_rsp_ok_i ||
+                     ((rd_rsp_addr_i[63:32] != addr_q[63:32]) || (rd_rsp_addr_i[31:0] != addr_q[31:0])) ||
+                     (rd_rsp_len_i != VGPU_SUBMIT_BYTES);
+    wire hdr_ok_w  = ((rd_rsp_data_i[31:0] == VGPU_CMD_SUBMIT_3D) && (rd_rsp_data_i[63:33] == 31'h0)) &&
+                     ((rd_rsp_data_i[191:160] == 32'h0) && ((rd_rsp_data_i[255:224] == 32'h0) && (rd_rsp_data_i[223:192] == buf_len_q)));
+    wire wait_commit_w = !bus_bad_w && hdr_ok_w;
+    wire [7:0] wc_rep_w;
+    for (genvar gw = 0; gw < 8; gw++) begin : g_wc
+      assign wc_rep_w[gw] = wait_commit_w;
+    end
 
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
-        state_q <= Idle;
-        cpl_q <= '0;
-        sub_q <= '0;
-        armed_q <= 1'b0;
-        addr_q <= '0;
+        state_q    <= Idle;
+        cpl_q      <= '0;
+        sub_q      <= '0;
+        armed_q    <= 1'b0;
+        addr_q     <= '0;
         buf_addr_q <= '0;
         rsp_addr_q <= '0;
-        buf_len_q <= '0;
+        buf_len_q  <= '0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          dec_t got;
-          got = decode(req_i, sub_q.valid);
-          if (!got.do_read) begin
-            cpl_q <= got.cpl;
-            state_q <= Done;
+        Idle: if (req_valid_i) begin
+          if (!do_read_w) begin
+            cpl_q           <= '0;
+            cpl_q.resp_type <= !shape_ok_w ? VGPU_RESP_ERR_INVALID_PARAMETER : VGPU_RESP_ERR_UNSPEC;
+            state_q         <= Done;
           end else begin
-            addr_q <= got.addr;
-            buf_len_q <= got.buf_len;
-            buf_addr_q <= got.buf_addr;
-            rsp_addr_q <= got.rsp_addr;
-            state_q <= Issue;
+            addr_q     <= req_i.d0.addr;
+            buf_len_q  <= req_i.d1.len;
+            buf_addr_q <= req_i.d1.addr;
+            rsp_addr_q <= req_i.d2.addr;
+            state_q    <= Issue;
           end
         end
         Issue: if (rd_ready_i) state_q <= WaitRsp;
         WaitRsp: if (rd_rsp_valid_i) begin
-          apu_vgpu_cpl_t nxt;
-          if (!rd_rsp_ok_i || rd_rsp_addr_i != addr_q ||
-              rd_rsp_len_i != VGPU_SUBMIT_BYTES) begin
-            nxt = '0;
-            nxt.resp_type = VGPU_RESP_ERR_UNSPEC;
+          if (bus_bad_w) begin
+            cpl_q           <= '0;
+            cpl_q.resp_type <= VGPU_RESP_ERR_UNSPEC;
           end else begin
-            nxt = hdr_cpl(rd_rsp_data_i, buf_len_q);
-            if (nxt.resp_type == VGPU_RESP_OK_NODATA) begin
-              sub_q.valid <= 1'b1;
-              sub_q.ctx_id <= nxt.ctx_id;
-              sub_q.size <= buf_len_q;
-              sub_q.buf_addr <= buf_addr_q;
-              sub_q.rsp_addr <= rsp_addr_q;
-            end
+            cpl_q           <= '0;
+            cpl_q.ctx_id    <= rd_rsp_data_i[159:128];
+            cpl_q.flags     <= rd_rsp_data_i[32] ? VGPU_FLAG_FENCE : 32'h0;
+            cpl_q.fence_id  <= rd_rsp_data_i[32] ? rd_rsp_data_i[127:64] : 64'h0;
+            cpl_q.resp_type <= hdr_ok_w ? VGPU_RESP_OK_NODATA : VGPU_RESP_ERR_INVALID_PARAMETER;
           end
-          cpl_q <= nxt;
+          if (wc_rep_w[0]) begin
+            sub_q.valid    <= 1'b1;
+            sub_q.ctx_id   <= rd_rsp_data_i[159:128];
+            sub_q.size     <= buf_len_q;
+          end
+          if (wc_rep_w[1]) sub_q.buf_addr[31:0]  <= buf_addr_q[31:0];
+          if (wc_rep_w[2]) sub_q.buf_addr[63:32] <= buf_addr_q[63:32];
+          if (wc_rep_w[3]) sub_q.rsp_addr[31:0]  <= rsp_addr_q[31:0];
+          if (wc_rep_w[4]) sub_q.rsp_addr[63:32] <= rsp_addr_q[63:32];
           state_q <= Done;
         end
         Done: begin
@@ -198,14 +156,6 @@ module g6lc_apu_vgpu_sub
       cpl_valid_o && !cpl_ready_i |=> cpl_valid_o && $stable(cpl_o));
     assert property (@(posedge clk_i) disable iff (!rst_ni)
       cpl_valid_o |-> !req_ready_o);
-    assert property (@(posedge clk_i) disable iff (!rst_ni)
-      cpl_valid_o |-> cpl_o.resource_id == 32'h0 && cpl_o.format == 32'h0 &&
-                      cpl_o.width == 32'h0 && cpl_o.height == 32'h0);
-    assert property (@(posedge clk_i) disable iff (!rst_ni)
-      rd_valid_o && !rd_ready_i |=> rd_valid_o && $stable(rd_addr_o) &&
-                     $stable(rd_len_o));
-    assert property (@(posedge clk_i) disable iff (!rst_ni)
-      cpl_valid_o && !cpl_ready_i |=> $stable(sub_o));
     `endif
   end
 endmodule

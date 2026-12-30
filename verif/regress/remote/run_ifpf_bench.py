@@ -26,6 +26,32 @@ GCC_FLAGS = ['-march=rv64imafdc_zicsr_zifencei', '-mabi=lp64d',
 def digest(p):
     return hashlib.sha256(p.read_bytes()).hexdigest()
 
+def grade_model(text, rc, timed_out):
+    """Require a completed benchmark, not just a zero primary-hart exit."""
+    banner = re.search(r'\*\*\* (SUCCESS|FAILED) \*\*\* \(tohost = (\d+)\) after (\d+) cycles', text)
+    pe = re.search(r'\[mc_verdict\] program exit code (\d+)', text)
+    prog = int(pe.group(1)) if pe else None
+    code = banner.group(2) if banner else None
+    if timed_out:
+        state = 'timeout'
+    elif '%Error' in text or '%Fatal' in text:
+        state = 'fail'
+    elif 'cycle budget reached' in text or '(cycle budget)' in text or '*** TERMINATED' in text:
+        state = 'incomplete'
+    elif '[mc_verdict] FAIL:' in text or code in ('126', '127'):
+        state = 'peer_anomaly'
+    elif not banner:
+        state = 'incomplete'
+    elif (banner.group(1) == 'FAILED' and code == '125' and '[mc_verdict] HELD:' in text
+          and prog == 0 and rc in (0, 125, 250)):
+        state = 'pass'
+    elif banner.group(1) == 'SUCCESS' and code == '0' and rc == 0 and prog in (None, 0):
+        state = 'pass'
+    else:
+        state = 'fail'
+    return {'state': state, 'cycles': int(banner.group(3)) if banner else None,
+            'progExit': prog, 'tohostVal': code, 'modelRc': rc}
+
 def main():
     out = Path(os.environ['TH_OUT_DIR'])
     tag = os.environ.get('HYP8_INT_TAG')
@@ -108,27 +134,15 @@ def main():
             timed_out = True
             p = subprocess.CompletedProcess(run_cmd, 124, '', '')
         text = log.read_text(errors='replace') if log.is_file() else ''
-        cyc_m = re.search(r'\*\*\* (?:SUCCESS|FAILED) \*\*\*.*after (\d+) cycles', text)
-        fail = re.search(r'\*\*\* FAILED \*\*\*.*tohost = (\S+)', text)
-        pe = re.search(r'program exit code (\d+)', text)
-        prog_exit = int(pe.group(1)) if pe else None
-        cycles = int(cyc_m.group(1)) if cyc_m else None
-        budget_cap = 'cycle budget reached' in text
-        if timed_out: state = 'timeout'
-        elif budget_cap: state = 'wedged'
-        elif prog_exit is not None: state = 'pass' if prog_exit == 0 else 'fail'
-        elif cyc_m: state = 'pass'
-        elif fail: state = 'fail'
-        else: state = 'wedged'
-        entry.update({'state': state, 'cycles': cycles,
-                      'progExit': prog_exit, 'tohostVal': fail.group(1) if fail else None,
-                      'log': log.name})
+        entry.update(grade_model(text, p.returncode, timed_out))
+        entry['log'] = log.name
+        state = entry['state']
         if state != 'pass': rc_all = 1
         summary['benches'][name] = entry
         blob = json.dumps(summary, indent=2)
         (out / 'ifpf-bench-results.json').write_text(blob)
         (out / 'smokes-results.json').write_text(blob)
-        print(f"{name}: {state} cycles={cycles} progExit={prog_exit} "
+        print(f"{name}: {state} cycles={entry['cycles']} progExit={entry['progExit']} "
               f"tohost={entry.get('tohostVal')}", flush=True)
     (out / 'ifpf-bench-results.json').write_text(json.dumps(summary, indent=2))
     (out / 'smokes-results.json').write_text(json.dumps(summary, indent=2))

@@ -39,39 +39,81 @@ module g6lc_apu_vnd
   end else begin : gen_on
     typedef enum logic [1:0] { Idle, Done, Fault } state_e;
     state_e state_q;
-    logic [31:0] cs_q [APU_VND_WORDS];
+    logic [31:0] cs_b0_q [4], cs_b1_q [4], cs_b2_q [4], cs_b3_q [4];
     apu_vnd_cpl_t cpl_q;
     apu_vnd_t rec_q;
     logic [31:0] cmd, flags, gx, gy, gz;
     logic [63:0] cmdbuf;
     logic want_reply, layout_ok;
 
-    assign cs_rdata_o = cs_q[cs_idx_i];
+    always_comb begin
+      unique case (cs_idx_i)
+        4'd0: cs_rdata_o = cs_b0_q[0];
+        4'd1: cs_rdata_o = cs_b0_q[1];
+        4'd2: cs_rdata_o = cs_b0_q[2];
+        4'd3: cs_rdata_o = cs_b0_q[3];
+        4'd4: cs_rdata_o = cs_b1_q[0];
+        4'd5: cs_rdata_o = cs_b1_q[1];
+        4'd6: cs_rdata_o = cs_b1_q[2];
+        4'd7: cs_rdata_o = cs_b1_q[3];
+        4'd8: cs_rdata_o = cs_b2_q[0];
+        4'd9: cs_rdata_o = cs_b2_q[1];
+        4'd10: cs_rdata_o = cs_b2_q[2];
+        4'd11: cs_rdata_o = cs_b2_q[3];
+        4'd12: cs_rdata_o = cs_b3_q[0];
+        4'd13: cs_rdata_o = cs_b3_q[1];
+        4'd14: cs_rdata_o = cs_b3_q[2];
+        default: cs_rdata_o = cs_b3_q[3];
+      endcase
+    end
     assign req_ready_o = state_q == Idle && rst_ni;
     assign cpl_valid_o = (state_q == Done) || (state_q == Fault);
     assign cpl_o = cpl_valid_o ? cpl_q : apu_vnd_cpl_t'('0);
     assign vnd_o = rec_q;
-    assign cmd = cs_q[0];
-    assign flags = cs_q[1];
-    assign cmdbuf = {cs_q[3], cs_q[2]};
-    assign gx = cs_q[4];
-    assign gy = cs_q[5];
-    assign gz = cs_q[6];
+    assign cmd = cs_b0_q[0];
+    assign flags = cs_b0_q[1];
+    assign cmdbuf = {cs_b0_q[3], cs_b0_q[2]};
+    assign gx = cs_b1_q[0];
+    assign gy = cs_b1_q[1];
+    assign gz = cs_b1_q[2];
     assign want_reply = flags == APU_VND_GENERATE_REPLY;
     assign layout_ok = (flags == 32'd0) || (flags == APU_VND_GENERATE_REPLY);
 
+    wire ff_g1_w = req_valid_i && req_ready_o;
+    wire cmdbuf_zero_w = (cs_b0_q[3] == 32'd0) && (cs_b0_q[2] == 32'd0);
+    wire ff_g2_w = (cmd != APU_VND_CMD_DISPATCH) || (!layout_ok || cmdbuf_zero_w);
+    wire wr_rep_w = !ff_g2_w && want_reply;
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q <= Idle;
-        cs_q <= '{default: '0};
+        cs_b0_q <= '{default: '0};
+        cs_b1_q <= '{default: '0};
+        cs_b2_q <= '{default: '0};
+        cs_b3_q <= '{default: '0};
         cpl_q <= '0;
         rec_q <= '0;
       end else unique case (state_q)
         Idle: begin
-          if (cs_we_i) cs_q[cs_idx_i] <= cs_wdata_i;
-          else if (req_valid_i && req_ready_o) begin
-            rec_q <= '0;
-            if (cmd != APU_VND_CMD_DISPATCH || !layout_ok || cmdbuf == 64'd0) begin
+          if (cs_we_i) begin
+            if (cs_idx_i == 4'd0) cs_b0_q[0] <= cs_wdata_i;
+            if (cs_idx_i == 4'd1) cs_b0_q[1] <= cs_wdata_i;
+            if (cs_idx_i == 4'd2) cs_b0_q[2] <= cs_wdata_i;
+            if (cs_idx_i == 4'd3) cs_b0_q[3] <= cs_wdata_i;
+            if (cs_idx_i == 4'd4) cs_b1_q[0] <= cs_wdata_i;
+            if (cs_idx_i == 4'd5) cs_b1_q[1] <= cs_wdata_i;
+            if (cs_idx_i == 4'd6) cs_b1_q[2] <= cs_wdata_i;
+            if (cs_idx_i == 4'd7) cs_b1_q[3] <= cs_wdata_i;
+            if (cs_idx_i == 4'd8) cs_b2_q[0] <= cs_wdata_i;
+            if (cs_idx_i == 4'd9) cs_b2_q[1] <= cs_wdata_i;
+            if (cs_idx_i == 4'd10) cs_b2_q[2] <= cs_wdata_i;
+            if (cs_idx_i == 4'd11) cs_b2_q[3] <= cs_wdata_i;
+            if (cs_idx_i == 4'd12) cs_b3_q[0] <= cs_wdata_i;
+            if (cs_idx_i == 4'd13) cs_b3_q[1] <= cs_wdata_i;
+            if (cs_idx_i == 4'd14) cs_b3_q[2] <= cs_wdata_i;
+            if (cs_idx_i == 4'd15) cs_b3_q[3] <= cs_wdata_i;
+          end else if (ff_g1_w) begin
+            if (ff_g2_w) begin
+              rec_q <= '0;
               cpl_q.status <= APU_VND_FAULT;
               state_q <= Fault;
             end else begin
@@ -83,7 +125,7 @@ module g6lc_apu_vnd
               rec_q.group_y <= gy;
               rec_q.group_z <= gz;
               rec_q.reply <= want_reply;
-              if (want_reply) cs_q[4'(APU_VND_REPLY)] <= cmd;
+              if (wr_rep_w) cs_b2_q[0] <= cmd;
               cpl_q.status <= APU_VND_OK;
               state_q <= Done;
             end

@@ -87,6 +87,10 @@ module g6lc_apu_vgpu_rul
     assign cpl_o = cpl_valid_o ? cpl_q : apu_vgpu_rul_cpl_t'('0);
     assign rul_o = rul_q;
 
+    logic c1_bad_bus;
+    assign c1_bad_bus = !rd_rsp_ok_i || (((rd_rsp_addr_i[63:32] != addr_q[63:32]) || (rd_rsp_addr_i[31:0] != addr_q[31:0])) || rd_rsp_len_i != step_len(beat_q));
+
+    wire ff_g1_w = (bad_q || (id_q != APU_VGPU_TUW_ID || id_q == 32'd0)) || (len_q != VGPU_RESP_HDR_BYTES || (idx_q != APU_VGPU_TUW_IDXV || idx_q == 16'd1));
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q <= Idle;
@@ -100,24 +104,21 @@ module g6lc_apu_vgpu_rul
         bad_q <= 1'b0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (rul_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(rul_q.valid), (!ruw_i.valid || !roy_i.valid), (((ruw_i.elem_id != APU_VGPU_TUW_ID || ruw_i.elem_id == 32'd0) || (ruw_i.used_idx != APU_VGPU_TUW_IDXV || ruw_i.used_idx == 16'd1)) || ((ruw_i.elem_addr != APU_VGPU_TUW_ELEM || ruw_i.elem_addr == APU_VGPU_GCW_ELEM) || (ruw_i.idx_addr != APU_VGPU_TUW_IDX || roy_i.fence != APU_VGPU_RFW_FENCE)))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_RUL_FAULT;
             state_q <= Done;
-          end else if (!ruw_i.valid || !roy_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_RUL_EMPTY;
             state_q <= Done;
-          end else if (ruw_i.elem_id != APU_VGPU_TUW_ID ||
-                       ruw_i.elem_id == 32'd0 ||
-                       ruw_i.used_idx != APU_VGPU_TUW_IDXV ||
-                       ruw_i.used_idx == 16'd1 ||
-                       ruw_i.elem_addr != APU_VGPU_TUW_ELEM ||
-                       ruw_i.elem_addr == APU_VGPU_GCW_ELEM ||
-                       ruw_i.idx_addr != APU_VGPU_TUW_IDX ||
-                       roy_i.fence != APU_VGPU_RFW_FENCE) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_RUL_FAULT;
             state_q <= Done;
-          end else begin
+          end
+            default: begin
             beat_q <= 1'b0;
             id_q <= '0;
             len_q <= '0;
@@ -126,30 +127,30 @@ module g6lc_apu_vgpu_rul
             addr_q <= APU_VGPU_TUW_ELEM;
             state_q <= Issue;
           end
+          endcase
         end
         Issue: if (rd_ready_i) state_q <= WaitRsp;
         WaitRsp: if (rd_rsp_valid_i) begin
-          logic bad_bus;
-          bad_bus = !rd_rsp_ok_i || rd_rsp_addr_i != addr_q ||
-                    rd_rsp_len_i != step_len(beat_q);
-          if (bad_bus || beat_bad(beat_q, rd_rsp_data_i)) begin
+          unique casez ({(c1_bad_bus || beat_bad(beat_q, rd_rsp_data_i)), (beat_q == 1'b0)})
+            2'b1?: begin
             bad_q <= 1'b1;
             state_q <= Commit;
-          end else if (beat_q == 1'b0) begin
+          end
+            2'b01: begin
             id_q <= rd_rsp_data_i[31:0];
             len_q <= rd_rsp_data_i[63:32];
             beat_q <= 1'b1;
             addr_q <= APU_VGPU_TUW_IDX;
             state_q <= Issue;
-          end else begin
+          end
+            default: begin
             idx_q <= rd_rsp_data_i[31:16];
             state_q <= Commit;
           end
+          endcase
         end
         Commit: begin
-          if (bad_q || id_q != APU_VGPU_TUW_ID || id_q == 32'd0 ||
-              len_q != VGPU_RESP_HDR_BYTES ||
-              idx_q != APU_VGPU_TUW_IDXV || idx_q == 16'd1)
+          if (ff_g1_w)
             cpl_q.status <= APU_VGPU_RUL_FAULT;
           else begin
             rul_q.valid <= 1'b1;

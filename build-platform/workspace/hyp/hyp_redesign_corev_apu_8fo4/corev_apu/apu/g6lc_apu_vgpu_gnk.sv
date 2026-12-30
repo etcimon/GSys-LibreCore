@@ -53,22 +53,18 @@ module g6lc_apu_vgpu_gnk
         gnk_q <= '0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (gnk_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(gnk_q.valid), (!gnw_i.valid || !sny_i.valid), (((gnw_i.head != 16'd0 || gnw_i.avail_idx != 16'd1) || (gnw_i.device_idx != 16'd1 || (gnw_i.avail_idx == APU_VGPU_TUW_IDXV || gnw_i.buf_len != APU_VGPU_SCENE_BYTES))) || ((gnw_i.buf_addr != APU_VGPU_EXEC_ADDR || gnw_i.rsp_addr != APU_VGPU_RSP_ADDR) || (gnw_i.buf_addr == APU_VGPU_TFB_CMD || (sny_i.qid != APU_VGPU_QNT_QUEUE || sny_i.avail_idx != 16'd1))))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_GNK_FAULT;
-          end else if (!gnw_i.valid || !sny_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_GNK_EMPTY;
-          end else if (gnw_i.head != 16'd0 || gnw_i.avail_idx != 16'd1 ||
-                       gnw_i.device_idx != 16'd1 ||
-                       gnw_i.avail_idx == APU_VGPU_TUW_IDXV ||
-                       gnw_i.buf_len != APU_VGPU_SCENE_BYTES ||
-                       gnw_i.buf_addr != APU_VGPU_EXEC_ADDR ||
-                       gnw_i.rsp_addr != APU_VGPU_RSP_ADDR ||
-                       gnw_i.buf_addr == APU_VGPU_TFB_CMD ||
-                       sny_i.qid != APU_VGPU_QNT_QUEUE ||
-                       sny_i.avail_idx != 16'd1) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_GNK_FAULT;
-          end else begin
+          end
+            default: begin
             gnk_q.valid <= 1'b1;
             gnk_q.head <= gnw_i.head;
             gnk_q.avail_idx <= gnw_i.avail_idx;
@@ -77,6 +73,7 @@ module g6lc_apu_vgpu_gnk
             gnk_q.rsp_addr <= gnw_i.rsp_addr;
             cpl_q.status <= APU_VGPU_GNK_OK;
           end
+          endcase
           state_q <= Done;
         end
         Done: begin

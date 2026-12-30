@@ -1,5 +1,53 @@
 # AGENTS workflow todo / pending-log
 
+- [x] **Hyp8 part8i11 focused shader** (`7cdd43123a` SHA-256 prefix):
+  split operand and lane-label banks, stage subgroup masks and mip select,
+  share image/store and workgroup decode. No new config, ISA or DTB interface.
+  Remote Yosys `control_6003840652-mapped` SAT passed for selected expressions
+  and enables (not full sequential equivalence). All three strict Venus tops
+  passed; harness still has 86 warnings including 75 UNOPTFLAT. Quick APU CI
+  passed 8/8 including 1184 Venus model tests after isolating the preexisting
+  socket test and separating cold-launch and disconnect failures. Storamic
+  quick passed. Aggregate verify dry-run only.
+- [ ] **Hyp8 part8j synchronized timing:** `part8i-system-1393-final`
+  (board b711953a3e36) had 38130 synthesizable paths, 19493 live
+  (peak 19.95), 3728 Venus-list (peak 19.96997), five off-list >=20.
+  Fixed aligned address generation in RDR/GPW/WFR/RBF and parallelized
+  VSP row addresses. Focused checks of all 12 changed inputs are <20;
+  `part8j-system-1393` rerun started. Require zero drift/skips, aggregate
+  lint/verify, closure of formal timeouts and physical STA before signoff.
+- [x] **Hyp8 part8j directed repairs:** both capset requests are 32 bytes
+  (index/padding or id/version). Restored 19 original benches; old GCS
+  fails normal GET and attempts a 36-byte DMA. Out-of-range CS writes no
+  longer block BRU/VAM/VCI/VCD requests; old candidate fails VCD cycle 303.
+  VLN/SPN/VSP sample on response, not Commit. No ISA/config/DTB changes.
+  Proxy `apu_qual/apu8j-1798670542417956200` 12/12 (including BRU,
+  QTB/QBN), `apu8j-1798670820928906300` 5/5, final SPN rerun
+  `apu8j-1798671128638301000` passed. 12-step miters passed on VLN,
+  SPN, VSP, RDR, WFR, GPW; VCD timed out at 600s after repair.
+- [ ] **Historical r132 init panic:** RVFI store of ffffffc63f002fd8
+  at ffffffd6bf006550 followed by read of ffffffc600000000. Correlate
+  physical mappings, partial stores and intervening writes before assigning
+  cause. Current part8d replay at 39.4M cycles is not a boot verdict.
+- [ ] **MC8 memory:** Dec 30 remote journal confirms Verilator OOM at
+  14:25:49 (PID 380945, soc4 MC lint), and at 06:03:03 (PID 367012,
+  four seconds before part8f build log closed). Reserve capacity for an
+  isolated MC lint/build, then verify training before qualification.
+
+- [x] **Hyp8 trace backfill (part8h):** added 854 physical logs (99 tags,
+  52,041 events) to `ovh_calltorch` after an SQLite backup. Include prebuilt
+  IPC smokes and instrumented PGO logs in discovery. Grade peer failure
+  before ELF success in `run_ifpf_bench.py`. Keep training separate from
+  final-model qualification. Both `part7z` and `part8b` failed at cycle
+  2978; `part8f` stopped on Verilator signal 9 before training.
+- [ ] **Historical controls:** replay `mc_branchy` (`ITER=500`) and
+  `hyp8_zicclsm` on scalar with isolated rename-resolve stage changes.
+  `part3c` used one stage; `part3e` also changed LSU/Zicclsm, so later
+  passes are not a causal proof. Recheck the `stfwd1` single-cycle
+  forwarding configuration separately from the deployed three-cycle path.
+  Regrade parked-peer I-fetch streams with live WFI evidence; do not count
+  exit 126 or budget-only samples as successful SMP completion.
+
 - [ ] **Hyp8 scalar OpenWrt:** compare `hyp8-w16-part8d-kernel` against
   the seven firmware-matched historical panics in
   `verif/regress/remote/hyp8/SNAPSHOTS.md`. Check PRF_RAW and both RVFI

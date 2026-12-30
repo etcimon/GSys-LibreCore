@@ -27,78 +27,29 @@ module plru_tree #(
 
     logic [2*(ENTRIES-1)-1:0] plru_tree_q, plru_tree_d;
 
-    always_comb begin : plru_replacement
-        plru_tree_d = plru_tree_q;
-        // The PLRU-tree indexing:
-        // lvl0        0
-        //            / \
-        //           /   \
-        // lvl1     1     2
-        //         / \   / \
-        // lvl2   3   4 5   6
-        //       / \ /\/\  /\
-        //      ... ... ... ...
-        // Just predefine which nodes will be set/cleared
-        // E.g. for a TLB with 8 entries, the for-loop is semantically
-        // equivalent to the following pseudo-code:
-        // unique case (1'b1)
-        // used_i[7]: plru_tree_d[0, 2, 6] = {1, 1, 1};
-        // used_i[6]: plru_tree_d[0, 2, 6] = {1, 1, 0};
-        // used_i[5]: plru_tree_d[0, 2, 5] = {1, 0, 1};
-        // used_i[4]: plru_tree_d[0, 2, 5] = {1, 0, 0};
-        // used_i[3]: plru_tree_d[0, 1, 4] = {0, 1, 1};
-        // used_i[2]: plru_tree_d[0, 1, 4] = {0, 1, 0};
-        // used_i[1]: plru_tree_d[0, 1, 3] = {0, 0, 1};
-        // used_i[0]: plru_tree_d[0, 1, 3] = {0, 0, 0};
-        // default: begin /* No hit */ end
-        // endcase
-        for (int unsigned i = 0; i < ENTRIES; i++) begin
-            automatic int unsigned idx_base, shift, new_index;
-            // we got a hit so update the pointer as it was least recently used
-            if (used_i[i]) begin
-                // Set the nodes to the values we would expect
-                for (int unsigned lvl = 0; lvl < LogEntries; lvl++) begin
-                  idx_base = $unsigned((2**lvl)-1);
-                  // lvl0 <=> MSB, lvl1 <=> MSB-1, ...
-                  shift = LogEntries - lvl;
-                  // to circumvent the 32 bit integer arithmetic assignment
-                  new_index =  ~((i >> (shift-1)) & 1);
-                  plru_tree_d[idx_base + (i >> shift)] = new_index[0];
-                end
-            end
+    // Parallel per-node update and per-entry AND-tree (replaces O(ENTRIES*log2) procedural carry, 25.45 -> < 6 FO4).
+    for (genvar lvl = 0; lvl < LogEntries; lvl++) begin : gen_upd_lvl
+        localparam int unsigned LvlNodes = 1 << lvl;
+        localparam int unsigned Span     = ENTRIES >> lvl;
+        localparam int unsigned Half     = Span >> 1;
+        localparam int unsigned BaseIdx  = (1 << lvl) - 1;
+        for (genvar gn = 0; gn < LvlNodes; gn++) begin : gen_node
+            wire used_lo = |used_i[gn * Span +: Half];
+            wire used_hi = |used_i[gn * Span + Half +: Half];
+            assign plru_tree_d[BaseIdx + gn] = used_hi ? 1'b0 : (used_lo ? 1'b1 : plru_tree_q[BaseIdx + gn]);
         end
-        // Decode tree to write enable signals
-        // Next for-loop basically creates the following logic for e.g. an 8 entry
-        // TLB (note: pseudo-code obviously):
-        // plru_o[7] = &plru_tree_q[ 6, 2, 0]; //plru_tree_q[0,2,6]=={1,1,1}
-        // plru_o[6] = &plru_tree_q[~6, 2, 0]; //plru_tree_q[0,2,6]=={1,1,0}
-        // plru_o[5] = &plru_tree_q[ 5,~2, 0]; //plru_tree_q[0,2,5]=={1,0,1}
-        // plru_o[4] = &plru_tree_q[~5,~2, 0]; //plru_tree_q[0,2,5]=={1,0,0}
-        // plru_o[3] = &plru_tree_q[ 4, 1,~0]; //plru_tree_q[0,1,4]=={0,1,1}
-        // plru_o[2] = &plru_tree_q[~4, 1,~0]; //plru_tree_q[0,1,4]=={0,1,0}
-        // plru_o[1] = &plru_tree_q[ 3,~1,~0]; //plru_tree_q[0,1,3]=={0,0,1}
-        // plru_o[0] = &plru_tree_q[~3,~1,~0]; //plru_tree_q[0,1,3]=={0,0,0}
-        // For each entry traverse the tree. If every tree-node matches,
-        // the corresponding bit of the entry's index, this is
-        // the next entry to replace.
-        for (int unsigned i = 0; i < ENTRIES; i += 1) begin
-            automatic logic en;
-            automatic int unsigned idx_base, shift, new_index;
-            en = 1'b1;
-            for (int unsigned lvl = 0; lvl < LogEntries; lvl++) begin
-                idx_base = $unsigned((2**lvl)-1);
-                // lvl0 <=> MSB, lvl1 <=> MSB-1, ...
-                shift = LogEntries - lvl;
-                // en &= plru_tree_q[idx_base + (i>>shift)] == ((i >> (shift-1)) & 1'b1);
-                new_index =  (i >> (shift-1)) & 1;
-                if (new_index[0]) begin
-                  en &= plru_tree_q[idx_base + (i>>shift)];
-                end else begin
-                  en &= ~plru_tree_q[idx_base + (i>>shift)];
-                end
-            end
-            plru_o[i] = en;
+    end
+
+    for (genvar gi = 0; gi < ENTRIES; gi++) begin : gen_out
+        logic [LogEntries-1:0] lvl_match;
+        for (genvar lvl = 0; lvl < LogEntries; lvl++) begin : gen_m
+            localparam int unsigned BaseIdx = (1 << lvl) - 1;
+            localparam int unsigned Shift   = LogEntries - lvl;
+            localparam int unsigned NodeIdx = BaseIdx + (gi >> Shift);
+            localparam bit          WantBit = bit'((gi >> (Shift - 1)) & 1);
+            assign lvl_match[lvl] = WantBit ? plru_tree_q[NodeIdx] : ~plru_tree_q[NodeIdx];
         end
+        assign plru_o[gi] = &lvl_match;
     end
 
     always_ff @(posedge clk_i or negedge rst_ni) begin

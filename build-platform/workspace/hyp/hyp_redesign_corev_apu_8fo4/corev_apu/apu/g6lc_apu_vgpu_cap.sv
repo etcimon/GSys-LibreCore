@@ -40,18 +40,22 @@ module g6lc_apu_vgpu_cap
     apu_vgpu_cap_t cap_q;
     logic [31:0] body_q [0:7];
     logic [2:0] idx_q;
-    logic [31:0] base_q;
+    logic [31:0] base_q, commit_next_q;
     logic armed_q;
     logic [31:0] byte_at;
 
-    assign byte_at = base_q + (32'(idx_q) << 2);
-    assign peek_addr_o = state_q == ReadBody ? byte_at[APU_VGPU_BUF_ADDRW-1:0] :
-                         APU_VGPU_BUF_ADDRW'('0);
+    logic [APU_VGPU_BUF_ADDRW-1:0] peek_ptr_q;
+    assign byte_at = '0;
+    assign peek_addr_o = (state_q == ReadBody) ? peek_ptr_q : APU_VGPU_BUF_ADDRW'('0);
     assign req_ready_o = state_q == Idle && rst_ni;
     assign cpl_valid_o = state_q == Done;
     assign cpl_o = cpl_valid_o ? cpl_q : apu_vgpu_cap_cpl_t'('0);
     assign cap_o = cap_q;
 
+    logic [31:0] c1_need;
+    assign c1_need = nfo_i.next + APU_VGPU_CAP_BYTES;
+
+    wire ff_g1_w = ((body_q[0] != VGPU_CMD_GET_CAPSET || body_q[1] != 32'h0) || (body_q[2] != 32'h0 || body_q[3] != 32'h0)) || ((body_q[4] != 32'h0 || body_q[5] != 32'h0) || (body_q[6] != APU_VGPU_CAPSET_VIRGL || body_q[7] != APU_VGPU_CAPSET_VERSION));
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q <= Idle;
@@ -60,42 +64,44 @@ module g6lc_apu_vgpu_cap
         body_q <= '{default: '0};
         idx_q <= '0;
         base_q <= '0;
+        commit_next_q <= '0;
+        peek_ptr_q <= '0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          logic [31:0] need;
-          need = nfo_i.next + APU_VGPU_CAP_BYTES;
-          if (cap_q.refused) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(cap_q.refused), (!buf_i.valid || !nfo_i.refused), (nfo_i.next[1:0] != 2'b00 || (c1_need < nfo_i.next || c1_need > buf_i.size))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_CAP_FAULT;
             state_q <= Done;
-          end else if (!buf_i.valid || !nfo_i.refused) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_CAP_EMPTY;
             state_q <= Done;
-          end else if (nfo_i.next[1:0] != 2'b00 || need < nfo_i.next ||
-                       need > buf_i.size) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_CAP_FAULT;
             state_q <= Done;
-          end else begin
+          end
+            default: begin
             base_q <= nfo_i.next;
             idx_q <= '0;
+            peek_ptr_q <= APU_VGPU_BUF_ADDRW'(nfo_i.next);
             state_q <= ReadBody;
           end
+          endcase
         end
         ReadBody: begin
           body_q[idx_q] <= peek_word_i;
-          if (idx_q == 3'd7) state_q <= Commit;
-          else idx_q <= idx_q + 3'd1;
+          if (idx_q == 3'd7) begin commit_next_q <= base_q + APU_VGPU_CAP_BYTES; state_q <= Commit; end
+          else begin idx_q <= idx_q + 3'd1; peek_ptr_q <= peek_ptr_q + APU_VGPU_BUF_ADDRW'(4); end
         end
         Commit: begin
-          if (body_q[0] != VGPU_CMD_GET_CAPSET || body_q[1] != 32'h0 ||
-              body_q[2] != 32'h0 || body_q[3] != 32'h0 || body_q[4] != 32'h0 ||
-              body_q[5] != 32'h0 || body_q[6] != APU_VGPU_CAPSET_VIRGL ||
-              body_q[7] != APU_VGPU_CAPSET_VERSION) begin
+          if (ff_g1_w) begin
             cpl_q.status <= APU_VGPU_CAP_FAULT;
           end else begin
             cap_q.refused <= 1'b1;
             cap_q.resp <= VGPU_RESP_ERR_INVALID_PARAMETER;
-            cap_q.next <= base_q + APU_VGPU_CAP_BYTES;
+            cap_q.next <= commit_next_q;
             cpl_q.status <= APU_VGPU_CAP_OK;
           end
           state_q <= Done;

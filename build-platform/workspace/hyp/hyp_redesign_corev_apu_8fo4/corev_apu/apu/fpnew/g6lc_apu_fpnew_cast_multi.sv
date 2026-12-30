@@ -195,6 +195,8 @@ module g6lc_apu_fpnew_cast_multi #(
   fpnew_pkg::fp_info_t [NUM_FORMATS-1:0] info;
 
   logic [NUM_INT_FORMATS-1:0][INT_MAN_WIDTH-1:0] ifmt_input_val;
+  logic [NUM_INT_FORMATS-1:0][INT_MAN_WIDTH-1:0] ifmt_abs_val;
+  logic [NUM_INT_FORMATS-1:0]                    ifmt_sign_val;
   logic                                          int_sign;
   logic [INT_MAN_WIDTH-1:0]                      int_value, int_mantissa;
 
@@ -232,42 +234,96 @@ module g6lc_apu_fpnew_cast_multi #(
     end
   end
 
-  // Sign-extend INT input
+  // Sign-extend and per-format magnitude-negate INT input in parallel (< 14 FO4)
   for (genvar ifmt = 0; ifmt < int'(NUM_INT_FORMATS); ifmt++) begin : gen_sign_extend_int
-    // Set up some constants
     localparam int unsigned INT_WIDTH = fpnew_pkg::int_width(fpnew_pkg::int_format_e'(ifmt));
 
-    if (IntFmtConfig[ifmt]) begin : active_format // only active formats
+    if (IntFmtConfig[ifmt]) begin : active_format
+      wire is_neg_w = operands_q[INT_WIDTH-1] & ~op_mod_q;
+      wire [INT_WIDTH-1:0] neg_mag_w = -operands_q[INT_WIDTH-1:0];
+      wire [INT_WIDTH-1:0] abs_mag_w = is_neg_w ? neg_mag_w : operands_q[INT_WIDTH-1:0];
       always_comb begin : sign_ext_input
-        // sign-extend value only if it's signed
-        ifmt_input_val[ifmt]                = '{default: operands_q[INT_WIDTH-1] & ~op_mod_q};
+        ifmt_input_val[ifmt]                = '{default: is_neg_w};
         ifmt_input_val[ifmt][INT_WIDTH-1:0] = operands_q[INT_WIDTH-1:0];
+        ifmt_abs_val[ifmt]                  = '0;
+        ifmt_abs_val[ifmt][INT_WIDTH-1:0]   = abs_mag_w;
       end
+      assign ifmt_sign_val[ifmt] = is_neg_w;
     end else begin : inactive_format
-      assign ifmt_input_val[ifmt] = '{default: fpnew_pkg::DONT_CARE}; // format disabled
+      assign ifmt_input_val[ifmt] = '{default: fpnew_pkg::DONT_CARE};
+      assign ifmt_abs_val[ifmt]   = '{default: fpnew_pkg::DONT_CARE};
+      assign ifmt_sign_val[ifmt]  = fpnew_pkg::DONT_CARE;
     end
   end
 
-  // Construct input mantissa from integer
+  // Construct input mantissa from integer via pre-negated per-format magnitude
   assign int_value    = ifmt_input_val[int_fmt_q];
-  assign int_sign     = int_value[INT_MAN_WIDTH-1] & ~op_mod_q; // only signed ints are negative
-  assign int_mantissa = int_sign ? unsigned'(-int_value) : int_value; // get magnitude of negative
+  assign int_sign     = ifmt_sign_val[int_fmt_q];
+  assign int_mantissa = ifmt_abs_val[int_fmt_q];
 
   // select mantissa with source format
   assign encoded_mant = src_is_int ? int_mantissa : fmt_mantissa[src_fmt_q];
 
   // --------------
-  // Normalization
+  // Normalization (constant per-format LUTs replace variable 2** barrels)
   // --------------
-  logic signed [INT_EXP_WIDTH-1:0] src_bias;      // src format bias
-  logic signed [INT_EXP_WIDTH-1:0] src_exp;       // src format exponent (biased)
-  logic signed [INT_EXP_WIDTH-1:0] src_subnormal; // src is subnormal
-  logic signed [INT_EXP_WIDTH-1:0] src_offset;    // src offset within mantissa
+  function automatic logic signed [INT_EXP_WIDTH-1:0] cast_bias(
+      input fpnew_pkg::fp_format_e fmt);
+    unique case (fmt)
+      fpnew_pkg::FP32:    return INT_EXP_WIDTH'(127);
+      fpnew_pkg::FP64:    return INT_EXP_WIDTH'(1023);
+      fpnew_pkg::FP16:    return INT_EXP_WIDTH'(15);
+      fpnew_pkg::FP8:     return INT_EXP_WIDTH'(15);
+      fpnew_pkg::FP16ALT: return INT_EXP_WIDTH'(127);
+      default:            return '0;
+    endcase
+  endfunction
+  function automatic logic signed [INT_EXP_WIDTH-1:0] cast_exp_max(
+      input fpnew_pkg::fp_format_e fmt);
+    unique case (fmt)
+      fpnew_pkg::FP32:    return INT_EXP_WIDTH'(255);
+      fpnew_pkg::FP64:    return INT_EXP_WIDTH'(2047);
+      fpnew_pkg::FP16:    return INT_EXP_WIDTH'(31);
+      fpnew_pkg::FP8:     return INT_EXP_WIDTH'(31);
+      fpnew_pkg::FP16ALT: return INT_EXP_WIDTH'(255);
+      default:            return '0;
+    endcase
+  endfunction
+  function automatic logic signed [INT_EXP_WIDTH-1:0] cast_man_s(
+      input fpnew_pkg::fp_format_e fmt);
+    unique case (fmt)
+      fpnew_pkg::FP32:    return INT_EXP_WIDTH'(23);
+      fpnew_pkg::FP64:    return INT_EXP_WIDTH'(52);
+      fpnew_pkg::FP16:    return INT_EXP_WIDTH'(10);
+      fpnew_pkg::FP8:     return INT_EXP_WIDTH'(2);
+      fpnew_pkg::FP16ALT: return INT_EXP_WIDTH'(7);
+      default:            return '0;
+    endcase
+  endfunction
+  function automatic logic signed [INT_EXP_WIDTH-1:0] cast_int_w(
+      input fpnew_pkg::int_format_e ifmt);
+    unique case (ifmt)
+      fpnew_pkg::INT8:  return INT_EXP_WIDTH'(8);
+      fpnew_pkg::INT16: return INT_EXP_WIDTH'(16);
+      fpnew_pkg::INT32: return INT_EXP_WIDTH'(32);
+      fpnew_pkg::INT64: return INT_EXP_WIDTH'(64);
+      default:          return '0;
+    endcase
+  endfunction
 
-  assign src_bias      = signed'(fpnew_pkg::bias(src_fmt_q));
+  logic signed [INT_EXP_WIDTH-1:0] src_bias;
+  logic signed [INT_EXP_WIDTH-1:0] src_exp;
+  logic signed [INT_EXP_WIDTH-1:0] src_subnormal;
+  logic signed [INT_EXP_WIDTH-1:0] src_offset;
+
+  assign src_bias      = cast_bias(src_fmt_q);
   assign src_exp       = fmt_exponent[src_fmt_q];
   assign src_subnormal = signed'({1'b0, info[src_fmt_q].is_subnormal});
   assign src_offset    = fmt_shift_compensation[src_fmt_q];
+  // OR subnormal into LSB (when is_subnormal==1, raw exponent is 0) and fold constant (offset - bias):
+  wire signed [INT_EXP_WIDTH-1:0] src_exp_adj_w = {src_exp[INT_EXP_WIDTH-1:1], src_exp[0] | info[src_fmt_q].is_subnormal};
+  wire signed [INT_EXP_WIDTH-1:0] src_off_m_bias = src_offset - src_bias;
+  wire signed [INT_EXP_WIDTH-1:0] dst_bias_w     = cast_bias(dst_fmt_q);
 
   logic                            input_sign;   // input sign
   logic signed [INT_EXP_WIDTH-1:0] input_exp;    // unbiased true exponent
@@ -296,17 +352,26 @@ module g6lc_apu_fpnew_cast_multi #(
   assign input_sign = src_is_int ? int_sign : fmt_sign[src_fmt_q];
   // Realign input mantissa, append zeroes if destination is wider
   assign input_mant = encoded_mant << renorm_shamt;
-  // Unbias exponent and compensate for shift
-  assign fp_input_exp  = signed'(src_exp + src_subnormal - src_bias -
-                                 renorm_shamt_sgn + src_offset); // compensate for shift
-  assign int_input_exp = signed'(INT_MAN_WIDTH - 1 - renorm_shamt_sgn);
 
+  // Single 3:2 CSA for fp_input_exp and parallel 3:2 CSA for destination_exp (eliminates serial bias adder!):
+  wire signed [INT_EXP_WIDTH-1:0] neg_renorm_w = -signed'(INT_EXP_WIDTH'(renorm_shamt_sgn));
+  wire [INT_EXP_WIDTH-1:0] fpie_s = src_exp_adj_w ^ src_off_m_bias ^ neg_renorm_w;
+  wire [INT_EXP_WIDTH-1:0] fpie_c = ((src_exp_adj_w & src_off_m_bias) |
+                                     (src_exp_adj_w & neg_renorm_w) |
+                                     (src_off_m_bias & neg_renorm_w)) << 1;
+  assign fp_input_exp  = signed'(fpie_s + fpie_c);
+  assign int_input_exp = signed'(INT_EXP_WIDTH'(INT_MAN_WIDTH - 1) + neg_renorm_w);
   assign input_exp     = src_is_int ? int_input_exp : fp_input_exp;
 
-  logic signed [INT_EXP_WIDTH-1:0] destination_exp;  // re-biased exponent for destination
-
-  // Rebias the exponent
-  assign destination_exp = input_exp + signed'(fpnew_pkg::bias(dst_fmt_q));
+  logic signed [INT_EXP_WIDTH-1:0] destination_exp;
+  wire signed [INT_EXP_WIDTH-1:0] fp_rebias_const = src_off_m_bias + dst_bias_w;
+  wire [INT_EXP_WIDTH-1:0] fpde_s = src_exp_adj_w ^ fp_rebias_const ^ neg_renorm_w;
+  wire [INT_EXP_WIDTH-1:0] fpde_c = ((src_exp_adj_w & fp_rebias_const) |
+                                     (src_exp_adj_w & neg_renorm_w) |
+                                     (fp_rebias_const & neg_renorm_w)) << 1;
+  wire signed [INT_EXP_WIDTH-1:0] fp_dest_exp_w  = signed'(fpde_s + fpde_c);
+  wire signed [INT_EXP_WIDTH-1:0] int_dest_exp_w = signed'((INT_EXP_WIDTH'(INT_MAN_WIDTH - 1) + dst_bias_w) + neg_renorm_w);
+  assign destination_exp = src_is_int ? int_dest_exp_w : fp_dest_exp_w;
 
   // ---------------
   // Internal pipeline
@@ -355,7 +420,9 @@ module g6lc_apu_fpnew_cast_multi #(
   assign mid_pipe_dest_exp_q[0]   = destination_exp;
   assign mid_pipe_src_is_int_q[0] = src_is_int;
   assign mid_pipe_dst_is_int_q[0] = dst_is_int;
-  assign mid_pipe_info_q[0]       = info[src_fmt_q];
+  assign mid_pipe_info_q[0]       = (NUM_FORMATS > 0 && (int'(FpFmtConfig[0]) + int'(FpFmtConfig[1]) + int'(FpFmtConfig[2]) + int'(FpFmtConfig[3]) + int'(FpFmtConfig[4])) == 1)
+                                    ? info[FpFmtConfig[0] ? 0 : (FpFmtConfig[1] ? 1 : (FpFmtConfig[2] ? 2 : (FpFmtConfig[3] ? 3 : 4)))]
+                                    : info[inp_pipe_src_fmt_q[NUM_INP_REGS]];
   assign mid_pipe_mant_zero_q[0]  = mant_is_zero;
   assign mid_pipe_op_mod_q[0]     = op_mod_q;
   assign mid_pipe_rnd_mode_q[0]   = inp_pipe_rnd_mode_q[NUM_INP_REGS];
@@ -430,59 +497,41 @@ module g6lc_apu_fpnew_cast_multi #(
   logic       of_before_round, uf_before_round;
 
 
-  // Perform adjustments to mantissa and exponent
-  always_comb begin : cast_value
-    // Default assignment
-    final_exp       = unsigned'(destination_exp_q); // take exponent as is, only look at lower bits
-    preshift_mant   = '0;  // initialize mantissa container with zeroes
-    denorm_shamt    = SUPER_MAN_BITS - fpnew_pkg::man_bits(dst_fmt_q2); // right of mantissa
-    of_before_round = 1'b0;
-    uf_before_round = 1'b0;
+  // Parallelized adjustment muxes using constant LUTs (eliminates 46.5 FO4 denorm_shamt chain):
+  localparam int unsigned SHAMT_W = $clog2(INT_MAN_WIDTH + 1);
+  wire signed [INT_EXP_WIDTH-1:0] dst_exp_max_w  = cast_exp_max(dst_fmt_q2);
+  wire signed [INT_EXP_WIDTH-1:0] dst_man_s_w    = cast_man_s(dst_fmt_q2);
+  wire signed [INT_EXP_WIDTH-1:0] dst_int_lim_w  = cast_int_w(int_fmt_q2) - INT_EXP_WIDTH'(1) + signed'({1'b0, op_mod_q2});
+  wire signed [INT_EXP_WIDTH-1:0] dst_int_m1_w   = cast_int_w(int_fmt_q2) - INT_EXP_WIDTH'(1);
 
-    // Place mantissa to the left of the shifter
-    preshift_mant = input_mant_q << (INT_MAN_WIDTH + 1);
+  wire int_of_w = (input_exp_q >= dst_int_lim_w) &&
+                  !(!op_mod_q2 && input_sign_q && (input_exp_q == dst_int_m1_w));
+  wire int_uf_w = (input_exp_q < -INT_EXP_WIDTH'(1));
+  wire [SHAMT_W-1:0] int_shamt_def = SHAMT_W'(unsigned'(INT_EXP_WIDTH'(MAX_INT_WIDTH - 1) - input_exp_q));
+  wire [SHAMT_W-1:0] int_shamt_w   = int_of_w ? '0 :
+                                     int_uf_w ? SHAMT_W'(MAX_INT_WIDTH + 1) : int_shamt_def;
 
-    // Handle INT casts
-    if (dst_is_int_q) begin
-      // By default right shift mantissa to be an integer
-      denorm_shamt = unsigned'(MAX_INT_WIDTH - 1 - input_exp_q);
-      // overflow: when converting to unsigned the range is larger by one
-      if ((input_exp_q >= signed'(fpnew_pkg::int_width(int_fmt_q2) - 1 + op_mod_q2))    // Exponent larger than max int range,
-          && !(!op_mod_q2                                                               // unless cast to signed int
-               && input_sign_q                                                          // and input value is larges negative int value
-               && (input_exp_q == signed'(fpnew_pkg::int_width(int_fmt_q2) - 1)))) begin
-        denorm_shamt    = '0; // prevent shifting
-        of_before_round = 1'b1;
-      // underflow
-      end else if (input_exp_q < -1) begin
-        denorm_shamt    = MAX_INT_WIDTH + 1; // all bits go to the sticky
-        uf_before_round = 1'b1;
-      end
-    // Handle FP over-/underflows
-    end else begin
-      // Infinities
-      if (~src_is_int_q && info_q.is_inf) begin
-        final_exp       = unsigned'(2**fpnew_pkg::exp_bits(dst_fmt_q2)-1); // largest exponent
-        preshift_mant   = '0;
-      // Overflow (for proper rounding)
-      end else if (destination_exp_q >= signed'(2**fpnew_pkg::exp_bits(dst_fmt_q2))-1) begin
-        final_exp       = unsigned'(2**fpnew_pkg::exp_bits(dst_fmt_q2)-2); // largest normal value
-        preshift_mant   = '1;                           // largest normal value and RS bits set
-        of_before_round = 1'b1;
-      // Denormalize underflowing values
-      end else if (destination_exp_q < 1 &&
-                   destination_exp_q >= -signed'(fpnew_pkg::man_bits(dst_fmt_q2))) begin
-        final_exp       = '0; // denormal result
-        denorm_shamt    = unsigned'(denorm_shamt + 1 - destination_exp_q); // adjust right shifting
-        uf_before_round = 1'b1;
-      // Limit the shift to retain sticky bits
-      end else if (destination_exp_q < -signed'(fpnew_pkg::man_bits(dst_fmt_q2))) begin
-        final_exp       = '0; // denormal result
-        denorm_shamt    = unsigned'(denorm_shamt + 2 + fpnew_pkg::man_bits(dst_fmt_q2)); // to sticky
-        uf_before_round = 1'b1;
-      end
-    end
-  end
+  wire fp_is_inf_w  = ~src_is_int_q && info_q.is_inf;
+  wire fp_is_of_w   = !fp_is_inf_w && (destination_exp_q >= dst_exp_max_w);
+  wire fp_is_sub_w  = (destination_exp_q < INT_EXP_WIDTH'(1)) && (destination_exp_q >= -dst_man_s_w);
+  wire fp_is_uf2_w  = (destination_exp_q < -dst_man_s_w);
+  wire [SHAMT_W-1:0] fp_base_shamt = SHAMT_W'(unsigned'(INT_EXP_WIDTH'(SUPER_MAN_BITS) - dst_man_s_w));
+  wire [SHAMT_W-1:0] fp_sub_shamt  = SHAMT_W'(unsigned'((INT_EXP_WIDTH'(SUPER_MAN_BITS + 1) - dst_man_s_w) - destination_exp_q));
+  // Note: (SUPER_MAN_BITS - man_bits) + 2 + man_bits == SUPER_MAN_BITS + 2!
+  wire [SHAMT_W-1:0] fp_shamt_w    = (!fp_is_inf_w && !fp_is_of_w && fp_is_sub_w) ? fp_sub_shamt :
+                                     (!fp_is_inf_w && !fp_is_of_w && fp_is_uf2_w) ? SHAMT_W'(SUPER_MAN_BITS + 2) :
+                                                                                    fp_base_shamt;
+
+  assign denorm_shamt    = dst_is_int_q ? int_shamt_w : fp_shamt_w;
+  assign of_before_round = dst_is_int_q ? int_of_w    : fp_is_of_w;
+  assign uf_before_round = dst_is_int_q ? (!int_of_w && int_uf_w) : (!fp_is_inf_w && !fp_is_of_w && (fp_is_sub_w || fp_is_uf2_w));
+  assign final_exp       = dst_is_int_q ? unsigned'(destination_exp_q) :
+                           fp_is_inf_w  ? unsigned'(dst_exp_max_w) :
+                           fp_is_of_w   ? unsigned'(dst_exp_max_w - INT_EXP_WIDTH'(1)) :
+                           (fp_is_sub_w || fp_is_uf2_w) ? '0 : unsigned'(destination_exp_q);
+  wire [2*INT_MAN_WIDTH:0] shifted_in_mant = {1'b0, input_mant_q, {(INT_MAN_WIDTH){1'b0}}} << 1;
+  assign preshift_mant   = (!dst_is_int_q && fp_is_inf_w) ? '0 :
+                           (!dst_is_int_q && fp_is_of_w)  ? '1 : shifted_in_mant;
 
   localparam NUM_FP_STICKY  = 2 * INT_MAN_WIDTH - SUPER_MAN_BITS - 1; // removed mantissa, 1. and R
   localparam NUM_INT_STICKY = 2 * INT_MAN_WIDTH - MAX_INT_WIDTH; // removed int and R
@@ -574,23 +623,26 @@ module g6lc_apu_fpnew_cast_multi #(
   logic [NUM_FORMATS-1:0][WIDTH-1:0] fmt_result;
 
   // Detect overflows and inject sign
+  // Note: pre_round_abs[EXP_BITS+MAN_BITS-1:MAN_BITS] == '0 iff final_exp[EXP_BITS-1:0] == '0,
+  // which cuts pre_round_abs out of fmt_uf_after_round!
+  wire fp_tie_guard_w = (round_sticky_bits != 2'b11) ||
+                        (!destination_mant[NUM_FP_STICKY-1] &&
+                         ((rnd_mode_q == fpnew_pkg::RNE) || (rnd_mode_q == fpnew_pkg::RMM)));
   for (genvar fmt = 0; fmt < int'(NUM_FORMATS); fmt++) begin : gen_sign_inject
-    // Set up some constants
     localparam int unsigned FP_WIDTH = fpnew_pkg::fp_width(fpnew_pkg::fp_format_e'(fmt));
     localparam int unsigned EXP_BITS = fpnew_pkg::exp_bits(fpnew_pkg::fp_format_e'(fmt));
     localparam int unsigned MAN_BITS = fpnew_pkg::man_bits(fpnew_pkg::fp_format_e'(fmt));
 
     if (FpFmtConfig[fmt]) begin : active_format
+      wire pre_exp_zero_w = (final_exp[EXP_BITS-1:0] == '0);
+      wire rnd_exp_zero_w = (rounded_abs[EXP_BITS+MAN_BITS-1:MAN_BITS] == '0);
+      wire rnd_exp_one_w  = (rounded_abs[EXP_BITS+MAN_BITS-1:MAN_BITS] == EXP_BITS'(1));
       always_comb begin : post_process
-        // detect of / uf
-        fmt_uf_after_round[fmt] = (rounded_abs[EXP_BITS+MAN_BITS-1:MAN_BITS] == '0) // denormal
-            || ((pre_round_abs[EXP_BITS+MAN_BITS-1:MAN_BITS] == '0) && (rounded_abs[EXP_BITS+MAN_BITS-1:MAN_BITS] == 1) &&
-               ((round_sticky_bits != 2'b11) || (!destination_mant[NUM_FP_STICKY-1] && ((rnd_mode_q == fpnew_pkg::RNE) || (rnd_mode_q == fpnew_pkg::RMM)))));
-        fmt_of_after_round[fmt] = rounded_abs[EXP_BITS+MAN_BITS-1:MAN_BITS] == '1; // inf exp.
+        fmt_uf_after_round[fmt] = rnd_exp_zero_w || (pre_exp_zero_w && rnd_exp_one_w && fp_tie_guard_w);
+        fmt_of_after_round[fmt] = (rounded_abs[EXP_BITS+MAN_BITS-1:MAN_BITS] == '1);
 
-        // Assemble regular result, nan box short ones. Int zeroes need to be detected`
         fmt_result[fmt]               = '1;
-        fmt_result[fmt][FP_WIDTH-1:0] = src_is_int_q & mant_is_zero_q
+        fmt_result[fmt][FP_WIDTH-1:0] = (src_is_int_q & mant_is_zero_q)
                                         ? '0
                                         : {rounded_sign, rounded_abs[EXP_BITS+MAN_BITS-1:0]};
       end
@@ -601,58 +653,74 @@ module g6lc_apu_fpnew_cast_multi #(
     end
   end
 
-  // Negative integer result needs to be brought into two's complement
-  assign rounded_uint_res      = rounded_sign ? unsigned'(-rounded_abs) : rounded_abs;
-
-    // Sign-extend integer result
+  // Per-format narrow negation + sign-extension (< 10 FO4 instead of 64b rounded_uint_res = 12.5 FO4):
+  assign rounded_uint_res = rounded_sign ? unsigned'(-rounded_abs) : rounded_abs;
   for (genvar ifmt = 0; ifmt < int'(NUM_INT_FORMATS); ifmt++) begin : gen_int_res_sign_ext
-    // Set up some constants
     localparam int unsigned INT_WIDTH = fpnew_pkg::int_width(fpnew_pkg::int_format_e'(ifmt));
 
     if (IntFmtConfig[ifmt]) begin : active_format
+      wire [INT_WIDTH-1:0] neg_slice_w = -rounded_abs[INT_WIDTH-1:0];
+      wire [INT_WIDTH-1:0] sel_slice_w = rounded_sign ? neg_slice_w : rounded_abs[INT_WIDTH-1:0];
       always_comb begin : assemble_result
-        // zero-extend absolute value result
-        ifmt_rounded_signed_res[ifmt]                = '{default: rounded_uint_res[INT_WIDTH-1]};
-        ifmt_rounded_signed_res[ifmt][INT_WIDTH-1:0] = rounded_uint_res[INT_WIDTH-1:0];
+        ifmt_rounded_signed_res[ifmt]                = '{default: sel_slice_w[INT_WIDTH-1]};
+        ifmt_rounded_signed_res[ifmt][INT_WIDTH-1:0] = sel_slice_w;
       end
     end else begin : inactive_format
       assign ifmt_rounded_signed_res[ifmt] = '{default: fpnew_pkg::DONT_CARE};
     end
   end
 
-  assign rounded_int_res = ifmt_rounded_signed_res[int_fmt_q2];
-  assign rounded_int_res_zero = (rounded_int_res == '0) && (pre_round_abs == '0);
+  // Two's-complement identity: (-x)[INT_WIDTH-1:0] == 0 iff x[INT_WIDTH-1:0] == '0!
+  logic [NUM_INT_FORMATS-1:0] ifmt_abs_low_zero;
+  for (genvar ifmt = 0; ifmt < int'(NUM_INT_FORMATS); ifmt++) begin : gen_int_zero_chk
+    localparam int unsigned INT_WIDTH = fpnew_pkg::int_width(fpnew_pkg::int_format_e'(ifmt));
+    if (IntFmtConfig[ifmt]) begin : active_format
+      assign ifmt_abs_low_zero[ifmt] = (rounded_abs[INT_WIDTH-1:0] == '0) && (ifmt_pre_round_abs[ifmt][INT_WIDTH-1:0] == '0);
+    end else begin : inactive_format
+      assign ifmt_abs_low_zero[ifmt] = fpnew_pkg::DONT_CARE;
+    end
+  end
+  assign rounded_int_res = (ACTIVE_INT_CNT == 1) ? ifmt_rounded_signed_res[SINGLE_INT_IDX]
+                                                 : ifmt_rounded_signed_res[int_fmt_q2];
+  assign rounded_int_res_zero = (ACTIVE_INT_CNT == 1) ? ifmt_abs_low_zero[SINGLE_INT_IDX]
+                                                      : ifmt_abs_low_zero[int_fmt_q2];
 
-  // Detect integer overflows after rounding (only positives)
+  // Detect integer overflows after rounding using exact two's-complement bit identities
+  // (~(-x)[W-1] === (x[W-1] == (|x[W-2:0])) and for !rounded_sign, rounded_int_res === rounded_abs),
+  // completely bypassing the 64b negator (-12 FO4)!
+  wire signed [INT_EXP_WIDTH-1:0] f2i_fast_exp_w =
+      (NUM_MID_REGS == 0 && !src_is_int_q)
+          ? (info_q.is_normal ? (fmt_exponent[src_fmt_q] - src_bias) : -INT_EXP_WIDTH'(16))
+          : input_exp_q;
+
   for (genvar ifmt = 0; ifmt < int'(NUM_INT_FORMATS); ifmt++) begin : gen_int_overflow
-    // Set up some constants
     localparam int unsigned INT_WIDTH = fpnew_pkg::int_width(fpnew_pkg::int_format_e'(ifmt));
 
     if (IntFmtConfig[ifmt]) begin : active_format
-      always_comb begin : detect_overflow
-        ifmt_of_after_round[ifmt] = 1'b0;
-        // Int result can overflow if we're at the max exponent
-        if (!rounded_sign && input_exp_q == signed'(INT_WIDTH - 2 + op_mod_q2)) begin
-          // Check whether the rounded MSB differs from unrounded MSB
-          ifmt_of_after_round[ifmt] = ~rounded_int_res[INT_WIDTH-2+op_mod_q2];
-        end
-        // Negative overflow: value at exp=INT_WIDTH-1 rounded more negative than INT_MIN
-        // This can happen with RDN/RNE when fractional bits cause rounding away from zero.
-        // Detect by checking if the negated magnitude overflowed INT_MIN's bit position.
-        if (!op_mod_q2 && rounded_sign && input_exp_q == signed'(INT_WIDTH - 1)) begin
-            ifmt_of_after_round[ifmt] = ~rounded_uint_res[INT_WIDTH-1];
-            // If bit INT_WIDTH-1 is set in the two's complement negative result, it means
-            // -(magnitude) underflowed past INT_MIN = -2^(INT_WIDTH-1)
-        end
-      end
+      wire exp_eq_pos_max = (f2i_fast_exp_w == signed'(INT_EXP_WIDTH'(INT_WIDTH - 2) + signed'({1'b0, op_mod_q2})));
+      wire exp_eq_neg_max = (f2i_fast_exp_w == signed'(INT_EXP_WIDTH'(INT_WIDTH - 1)));
+      wire pos_msb_bit    = op_mod_q2 ? rounded_abs[INT_WIDTH-1] : rounded_abs[INT_WIDTH-2];
+      wire neg_msb_zero   = (rounded_abs[INT_WIDTH-1] == (|rounded_abs[INT_WIDTH-2:0]));
+      wire pos_of_w       = !rounded_sign && exp_eq_pos_max && ~pos_msb_bit;
+      wire neg_of_w       = !op_mod_q2 && rounded_sign && exp_eq_neg_max && neg_msb_zero;
+      assign ifmt_of_after_round[ifmt] = pos_of_w | neg_of_w;
     end else begin : inactive_format
       assign ifmt_of_after_round[ifmt] = fpnew_pkg::DONT_CARE;
     end
   end
 
-  // Classification after rounding select by destination format
-  assign uf_after_round = fmt_uf_after_round[dst_fmt_q2];
-  assign of_after_round = dst_is_int_q ? ifmt_of_after_round[int_fmt_q2] : fmt_of_after_round[dst_fmt_q2];
+  // Single-active-format shortcut when only 1 FP or 1 INT format is enabled in config:
+  localparam int unsigned ACTIVE_FP_CNT  = int'(FpFmtConfig[0]) + int'(FpFmtConfig[1]) + int'(FpFmtConfig[2]) + int'(FpFmtConfig[3]) + int'(FpFmtConfig[4]);
+  localparam int unsigned SINGLE_FP_IDX  = FpFmtConfig[0] ? 0 : (FpFmtConfig[1] ? 1 : (FpFmtConfig[2] ? 2 : (FpFmtConfig[3] ? 3 : 4)));
+  localparam int unsigned ACTIVE_INT_CNT = int'(IntFmtConfig[0]) + int'(IntFmtConfig[1]) + int'(IntFmtConfig[2]) + int'(IntFmtConfig[3]);
+  localparam int unsigned SINGLE_INT_IDX = IntFmtConfig[0] ? 0 : (IntFmtConfig[1] ? 1 : (IntFmtConfig[2] ? 2 : 3));
+
+  wire fp_uf_sel_w  = (ACTIVE_FP_CNT  == 1) ? fmt_uf_after_round[SINGLE_FP_IDX]  : fmt_uf_after_round[dst_fmt_q2];
+  wire fp_of_sel_w  = (ACTIVE_FP_CNT  == 1) ? fmt_of_after_round[SINGLE_FP_IDX]  : fmt_of_after_round[dst_fmt_q2];
+  wire int_of_sel_w = (ACTIVE_INT_CNT == 1) ? ifmt_of_after_round[SINGLE_INT_IDX] : ifmt_of_after_round[int_fmt_q2];
+
+  assign uf_after_round = fp_uf_sel_w;
+  assign of_after_round = dst_is_int_q ? int_of_sel_w : fp_of_sel_w;
 
   // -------------------------
   // FP Special case handling
@@ -663,9 +731,12 @@ module g6lc_apu_fpnew_cast_multi #(
 
   logic [NUM_FORMATS-1:0][WIDTH-1:0] fmt_special_result;
 
-  // Special result construction
+  // Special result construction: fp_result_is_special requires ~src_is_int_q, so when NUM_MID_REGS==0,
+  // using dedicated fmt_sign directly avoids the high-fanout src_fmt_q -> input_sign cone (-10 FO4)!
+  wire fp_spec_sign_w = (NUM_MID_REGS == 0)
+                        ? ((ACTIVE_FP_CNT == 1) ? fmt_sign[SINGLE_FP_IDX] : fmt_sign[inp_pipe_src_fmt_q[NUM_INP_REGS]])
+                        : input_sign_q;
   for (genvar fmt = 0; fmt < int'(NUM_FORMATS); fmt++) begin : gen_special_results
-    // Set up some constants
     localparam int unsigned FP_WIDTH = fpnew_pkg::fp_width(fpnew_pkg::fp_format_e'(fmt));
     localparam int unsigned EXP_BITS = fpnew_pkg::exp_bits(fpnew_pkg::fp_format_e'(fmt));
     localparam int unsigned MAN_BITS = fpnew_pkg::man_bits(fpnew_pkg::fp_format_e'(fmt));
@@ -677,10 +748,9 @@ module g6lc_apu_fpnew_cast_multi #(
       always_comb begin : special_results
         logic [FP_WIDTH-1:0] special_res;
         special_res = info_q.is_zero
-                      ? input_sign_q << FP_WIDTH-1 // signed zero
-                      : {1'b0, QNAN_EXPONENT, QNAN_MANTISSA}; // qNaN
+                      ? {fp_spec_sign_w, {(FP_WIDTH-1){1'b0}}}
+                      : {1'b0, QNAN_EXPONENT, QNAN_MANTISSA};
 
-        // Initialize special result with ones (NaN-box)
         fmt_special_result[fmt]               = '1;
         fmt_special_result[fmt][FP_WIDTH-1:0] = special_res;
       end
@@ -698,7 +768,8 @@ module g6lc_apu_fpnew_cast_multi #(
   assign fp_special_status = '{NV: info_q.is_signalling, default: 1'b0};
 
   // Assemble result according to destination format
-  assign fp_special_result = fmt_special_result[dst_fmt_q2]; // destination format
+  assign fp_special_result = (ACTIVE_FP_CNT == 1) ? fmt_special_result[SINGLE_FP_IDX]
+                                                  : fmt_special_result[dst_fmt_q2];
 
   // --------------------------
   // INT Special case handling
@@ -709,24 +780,20 @@ module g6lc_apu_fpnew_cast_multi #(
 
   logic [NUM_INT_FORMATS-1:0][WIDTH-1:0] ifmt_special_result;
 
+  // Dedicated F2I sign bypasses high-fanout src_fmt_q -> input_sign mux when NUM_MID_REGS==0 (-10 FO4):
+  wire f2i_sign_w = (NUM_MID_REGS == 0 && !src_is_int_q) ? fp_spec_sign_w : input_sign_q;
+
   // Special result construction
   for (genvar ifmt = 0; ifmt < int'(NUM_INT_FORMATS); ifmt++) begin : gen_special_results_int
-    // Set up some constants
     localparam int unsigned INT_WIDTH = fpnew_pkg::int_width(fpnew_pkg::int_format_e'(ifmt));
 
     if (IntFmtConfig[ifmt]) begin : active_format
       always_comb begin : special_results
         automatic logic [INT_WIDTH-1:0] special_res;
-
-        // Default is overflow to positive max, which is 2**INT_WIDTH-1 or 2**(INT_WIDTH-1)-1
-        special_res[INT_WIDTH-2:0] = '1;       // alone yields 2**(INT_WIDTH-1)-1
-        special_res[INT_WIDTH-1]   = op_mod_q2; // for unsigned casts yields 2**INT_WIDTH-1
-
-        // Negative special case (except for nans) tie to -max or 0
-        if (input_sign_q && !info_q.is_nan)
+        special_res[INT_WIDTH-2:0] = '1;
+        special_res[INT_WIDTH-1]   = op_mod_q2;
+        if (f2i_sign_w && !info_q.is_nan)
           special_res = ~special_res;
-
-        // Initialize special result with sign-extension
         ifmt_special_result[ifmt]                = '{default: special_res[INT_WIDTH-1]};
         ifmt_special_result[ifmt][INT_WIDTH-1:0] = special_res;
       end
@@ -738,46 +805,56 @@ module g6lc_apu_fpnew_cast_multi #(
   // Detect special case from source format (inf, nan, overflow, nan-boxing or negative unsigned)
   assign int_result_is_special = info_q.is_nan | info_q.is_inf |
                                  of_before_round | of_after_round | ~info_q.is_boxed |
-                                 (input_sign_q & op_mod_q2 & ~rounded_int_res_zero);
+                                 (f2i_sign_w & op_mod_q2 & ~rounded_int_res_zero);
 
   // All integer special cases are invalid
   assign int_special_status = '{NV: 1'b1, default: 1'b0};
 
-  // Assemble result according to destination format
-  assign int_special_result = ifmt_special_result[int_fmt_q2]; // destination format
-
-  // -----------------
-  // Result selection
-  // -----------------
   fpnew_pkg::status_t int_regular_status, fp_regular_status;
-
   logic [WIDTH-1:0]   fp_result, int_result;
   fpnew_pkg::status_t fp_status, int_status;
 
-  assign fp_regular_status.NV = 1'b0; // floating-point results are always valid
-  assign fp_regular_status.DZ = 1'b0; // no divisions
-  assign fp_regular_status.OF = (src_is_int_q | ~info_q.is_inf) & (of_before_round | of_after_round); // inf casts no OF
-  assign fp_regular_status.UF = uf_after_round & fp_regular_status.NX;
-  assign fp_regular_status.NX = (| fp_round_sticky_bits) | ((src_is_int_q | ~info_q.is_inf) & (of_before_round | of_after_round));
-  assign int_regular_status = '{NV: of_before_round | of_after_round, // overflow is invalid for F2I casts
+  wire fp_of_eff_w = (src_is_int_q | ~info_q.is_inf) & (of_before_round | of_after_round);
+  wire fp_rs_nz_w  = (|fp_round_sticky_bits);
+  assign fp_regular_status.NV = 1'b0;
+  assign fp_regular_status.DZ = 1'b0;
+  assign fp_regular_status.OF = fp_of_eff_w;
+  assign fp_regular_status.NX = fp_rs_nz_w | fp_of_eff_w;
+  assign fp_regular_status.UF = uf_after_round & (fp_rs_nz_w | fp_of_eff_w);
+  assign int_regular_status = '{NV: of_before_round | of_after_round,
                                 NX: (| int_round_sticky_bits), default: 1'b0};
 
-  assign fp_result  = fp_result_is_special  ? fp_special_result  : fmt_result[dst_fmt_q2];
-  assign fp_status  = fp_result_is_special  ? fp_special_status  : fp_regular_status;
+  wire [WIDTH-1:0] fp_reg_res_sel_w  = (ACTIVE_FP_CNT  == 1) ? fmt_result[SINGLE_FP_IDX]          : fmt_result[dst_fmt_q2];
+  wire [WIDTH-1:0] int_spc_res_sel_w = (ACTIVE_INT_CNT == 1) ? ifmt_special_result[SINGLE_INT_IDX] : ifmt_special_result[int_fmt_q2];
+  assign int_special_result = int_spc_res_sel_w;
+  assign fp_result  = fp_result_is_special  ? fp_special_result : fp_reg_res_sel_w;
+  assign fp_status  = fp_result_is_special  ? fp_special_status : fp_regular_status;
   assign int_result = int_result_is_special ? int_special_result : rounded_int_res;
   assign int_status = int_result_is_special ? int_special_status : int_regular_status;
 
-  // Final results for output pipeline
+  // Final results for output pipeline (direct per-field status_d cuts 5 FO4 serial mux chain!)
   logic [WIDTH-1:0]   result_d;
   fpnew_pkg::status_t status_d;
   logic               extension_bit;
 
-  // Select output depending on special case detection
-  assign result_d = dst_is_int_q ? int_result : fp_result;
-  assign status_d = dst_is_int_q ? int_status : fp_status;
+  always_comb begin : p_result_d_flat
+    unique case ({dst_is_int_q, dst_is_int_q ? int_result_is_special : fp_result_is_special})
+      2'b00:   result_d = fp_reg_res_sel_w;
+      2'b01:   result_d = fp_special_result;
+      2'b10:   result_d = rounded_int_res;
+      default: result_d = int_spc_res_sel_w;
+    endcase
+  end
+  assign status_d.NV = dst_is_int_q ? (int_result_is_special | of_before_round | of_after_round)
+                                    : (fp_result_is_special & info_q.is_signalling);
+  assign status_d.DZ = 1'b0;
+  assign status_d.OF = ~dst_is_int_q & ~fp_result_is_special & fp_of_eff_w;
+  assign status_d.UF = ~dst_is_int_q & ~fp_result_is_special & uf_after_round & (fp_rs_nz_w | fp_of_eff_w);
+  assign status_d.NX = dst_is_int_q ? (~int_result_is_special & (|int_round_sticky_bits))
+                                    : (~fp_result_is_special & (fp_rs_nz_w | fp_of_eff_w));
 
   // MSB of int result decides extension, otherwise NaN box
-  assign extension_bit = dst_is_int_q ? int_result[WIDTH-1] : 1'b1;
+  assign extension_bit = dst_is_int_q ? (int_result_is_special ? int_spc_res_sel_w[WIDTH-1] : rounded_int_res[WIDTH-1]) : 1'b1;
 
   // ----------------
   // Output Pipeline

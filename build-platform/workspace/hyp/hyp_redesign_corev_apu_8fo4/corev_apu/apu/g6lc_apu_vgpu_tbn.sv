@@ -54,42 +54,25 @@ module g6lc_apu_vgpu_tbn
         tbn_q <= '0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (tbn_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(tbn_q.valid), ((!fst_i.valid || (!fsb_i.valid || !sv_i.valid)) || (!ss_i.valid || (!svb_i.valid || !ssb_i.valid))), ((((!fst_i.tex || fsb_i.handle != APU_VIRGL_FS_HANDLE) || (fsb_i.stage != APU_VIRGL_SHADER_FRAGMENT || (fsb_i.next != APU_VIRGL_FSB_NEXT || sv_i.handle != APU_VIRGL_SV_HANDLE))) || ((sv_i.resource_id != APU_VIRGL_RES_SCAN || (32'(sv_i.format) != APU_VIRGL_FMT_B8G8R8X8 || sv_i.target != APU_VIRGL_TARGET_2D)) || (sv_i.swizzle != APU_VIRGL_SWIZZLE_IDENTITY || (sv_i.next != APU_VIRGL_SV_NEXT || ss_i.handle != APU_VIRGL_SS_HANDLE)))) || (((ss_i.s0 != APU_VIRGL_SSTATE_S0 || ss_i.max_lod != APU_VIRGL_SSTATE_MAX_LOD) || (ss_i.next != APU_VIRGL_SS_NEXT || (ssb_i.stage != APU_VIRGL_SHADER_FRAGMENT || ssb_i.slot != 32'd0))) || ((ssb_i.handle != APU_VIRGL_SS_HANDLE || (ssb_i.next != APU_VIRGL_SSB_NEXT || svb_i.stage != APU_VIRGL_SHADER_FRAGMENT)) || (svb_i.slot != 32'd0 || (svb_i.handle != APU_VIRGL_SV_HANDLE || svb_i.next != APU_VIRGL_SVB_NEXT)))))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_TBN_FAULT;
-          end else if (!fst_i.valid || !fsb_i.valid || !sv_i.valid ||
-                       !ss_i.valid || !svb_i.valid || !ssb_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_TBN_EMPTY;
-          end else if (!fst_i.tex ||
-                       fsb_i.handle != APU_VIRGL_FS_HANDLE ||
-                       fsb_i.stage != APU_VIRGL_SHADER_FRAGMENT ||
-                       fsb_i.next != APU_VIRGL_FSB_NEXT ||
-                       sv_i.handle != APU_VIRGL_SV_HANDLE ||
-                       sv_i.resource_id != APU_VIRGL_RES_SCAN ||
-                       32'(sv_i.format) != APU_VIRGL_FMT_B8G8R8X8 ||
-                       sv_i.target != APU_VIRGL_TARGET_2D ||
-                       sv_i.swizzle != APU_VIRGL_SWIZZLE_IDENTITY ||
-                       sv_i.next != APU_VIRGL_SV_NEXT ||
-                       ss_i.handle != APU_VIRGL_SS_HANDLE ||
-                       ss_i.s0 != APU_VIRGL_SSTATE_S0 ||
-                       ss_i.max_lod != APU_VIRGL_SSTATE_MAX_LOD ||
-                       ss_i.next != APU_VIRGL_SS_NEXT ||
-                       ssb_i.stage != APU_VIRGL_SHADER_FRAGMENT ||
-                       ssb_i.slot != 32'd0 ||
-                       ssb_i.handle != APU_VIRGL_SS_HANDLE ||
-                       ssb_i.next != APU_VIRGL_SSB_NEXT ||
-                       svb_i.stage != APU_VIRGL_SHADER_FRAGMENT ||
-                       svb_i.slot != 32'd0 ||
-                       svb_i.handle != APU_VIRGL_SV_HANDLE ||
-                       svb_i.next != APU_VIRGL_SVB_NEXT) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_TBN_FAULT;
-          end else begin
+          end
+            default: begin
             tbn_q.valid <= 1'b1;
             tbn_q.resource_id <= sv_i.resource_id;
             tbn_q.view <= sv_i.handle;
             tbn_q.sampler <= ss_i.handle;
             cpl_q.status <= APU_VGPU_TBN_OK;
           end
+          endcase
           state_q <= Done;
         end
         Done: begin

@@ -55,32 +55,25 @@ module g6lc_apu_vgpu_gpk
         gpk_q <= '0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (gpk_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(gpk_q.valid), ((!gpr_i.valid || !gpw_i.valid) || (!cwr_i.valid || (!ols_i.valid || !fet_i.valid))), (((gpr_i.word != APU_VGPU_CLEAR_WORD || (gpr_i.first != APU_VGPU_GPW_ADDR || gpr_i.last != APU_VGPU_GPW_TAIL)) || (gpr_i.first == gpr_i.last || (gpr_i.word != gpw_i.word || gpr_i.word != cwr_i.word))) || ((gpw_i.beats != APU_VGPU_GPW_BEATS || (gpw_i.base != APU_VGPU_GPW_ADDR || ols_i.count != 32'h0)) || ((ols_i.capset_id != 32'h0 || fet_i.kind != VGPU_CMD_SUBMIT_3D) || (fet_i.cmd0 != Cmd0 || fet_i.beats != APU_VGPU_EXEC_BEATS))))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_GPK_FAULT;
-          end else if (!gpr_i.valid || !gpw_i.valid || !cwr_i.valid ||
-                       !ols_i.valid || !fet_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_GPK_EMPTY;
-          end else if (gpr_i.word != APU_VGPU_CLEAR_WORD ||
-                       gpr_i.first != APU_VGPU_GPW_ADDR ||
-                       gpr_i.last != APU_VGPU_GPW_TAIL ||
-                       gpr_i.first == gpr_i.last ||
-                       gpr_i.word != gpw_i.word ||
-                       gpr_i.word != cwr_i.word ||
-                       gpw_i.beats != APU_VGPU_GPW_BEATS ||
-                       gpw_i.base != APU_VGPU_GPW_ADDR ||
-                       ols_i.count != 32'h0 || ols_i.capset_id != 32'h0 ||
-                       fet_i.kind != VGPU_CMD_SUBMIT_3D ||
-                       fet_i.cmd0 != Cmd0 ||
-                       fet_i.beats != APU_VGPU_EXEC_BEATS) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_GPK_FAULT;
-          end else begin
+          end
+            default: begin
             gpk_q.valid <= 1'b1;
             gpk_q.word <= gpr_i.word;
             gpk_q.first <= gpr_i.first;
             gpk_q.last <= gpr_i.last;
             cpl_q.status <= APU_VGPU_GPK_OK;
           end
+          endcase
           state_q <= Done;
         end
         Done: begin

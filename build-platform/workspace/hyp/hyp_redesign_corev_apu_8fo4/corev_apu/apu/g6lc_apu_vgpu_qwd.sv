@@ -67,6 +67,7 @@ module g6lc_apu_vgpu_qwd
     assign cpl_o = cpl_valid_o ? cpl_q : apu_vgpu_qwd_cpl_t'('0);
     assign qwd_o = qwd_q;
 
+    wire ff_g1_w = (((!rd_rsp_ok_i || ((rd_rsp_addr_i[63:32] != addr_q[63:32]) || (rd_rsp_addr_i[31:0] != addr_q[31:0]))) || (rd_rsp_addr_i == APU_VGPU_QWD_SCENE || (rd_rsp_addr_i == APU_VGPU_QFD_ADDR || rd_rsp_addr_i == APU_VGPU_QHD_ADDR))) || ((rd_rsp_len_i != 32'd16 || rd_rsp_data_i[63:0] != APU_VGPU_RFW_ADDR) || (rd_rsp_data_i[63:0] == APU_VGPU_TFB_CMD || (rd_rsp_data_i[63:0] == APU_VGPU_RAB_CMD || rd_rsp_data_i[95:64] != APU_VGPU_QWD_LEN)))) || (((rd_rsp_data_i[95:64] == APU_VGPU_TFB_BYTES || rd_rsp_data_i[95:64] == APU_VGPU_RAB_BYTES) || (rd_rsp_data_i[127:96] != APU_VGPU_QWD_META || (rd_rsp_data_i[127:96] == APU_VGPU_QWD_NXT || rd_rsp_data_i[127:96] == APU_VGPU_QWD_IND))) || ((rd_rsp_data_i[127:96] == APU_VGPU_QFD_META || rd_rsp_data_i[111:96] != VIRTQ_DESC_F_WRITE) || (rd_rsp_data_i[111:96] == VIRTQ_DESC_F_NEXT || (rd_rsp_data_i[127:112] != 16'd0 || rd_rsp_data_i[127:112] == 16'd2))));
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q <= Idle;
@@ -78,46 +79,30 @@ module g6lc_apu_vgpu_qwd
         bad_q <= 1'b0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (qwd_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(qwd_q.valid), (!qfx_i.valid), ((qfx_i.nxt != 16'd2 || qfx_i.nxt == 16'd1) || (qfx_i.xfer_addr != APU_VGPU_TFB_CMD || qfx_i.xfer_addr == APU_VGPU_RAB_CMD))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_QWD_FAULT;
             state_q <= Done;
-          end else if (!qfx_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_QWD_EMPTY;
             state_q <= Done;
-          end else if (qfx_i.nxt != 16'd2 ||
-                       qfx_i.nxt == 16'd1 ||
-                       qfx_i.xfer_addr != APU_VGPU_TFB_CMD ||
-                       qfx_i.xfer_addr == APU_VGPU_RAB_CMD) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_QWD_FAULT;
             state_q <= Done;
-          end else begin
+          end
+            default: begin
             bad_q <= 1'b0;
             addr_q <= APU_VGPU_QWD_ADDR;
             state_q <= Issue;
           end
+          endcase
         end
         Issue: if (rd_ready_i) state_q <= WaitRsp;
         WaitRsp: if (rd_rsp_valid_i) begin
-          if (!rd_rsp_ok_i || rd_rsp_addr_i != addr_q ||
-              rd_rsp_addr_i == APU_VGPU_QWD_SCENE ||
-              rd_rsp_addr_i == APU_VGPU_QFD_ADDR ||
-              rd_rsp_addr_i == APU_VGPU_QHD_ADDR ||
-              rd_rsp_len_i != 32'd16 ||
-              rd_rsp_data_i[63:0] != APU_VGPU_RFW_ADDR ||
-              rd_rsp_data_i[63:0] == APU_VGPU_TFB_CMD ||
-              rd_rsp_data_i[63:0] == APU_VGPU_RAB_CMD ||
-              rd_rsp_data_i[95:64] != APU_VGPU_QWD_LEN ||
-              rd_rsp_data_i[95:64] == APU_VGPU_TFB_BYTES ||
-              rd_rsp_data_i[95:64] == APU_VGPU_RAB_BYTES ||
-              rd_rsp_data_i[127:96] != APU_VGPU_QWD_META ||
-              rd_rsp_data_i[127:96] == APU_VGPU_QWD_NXT ||
-              rd_rsp_data_i[127:96] == APU_VGPU_QWD_IND ||
-              rd_rsp_data_i[127:96] == APU_VGPU_QFD_META ||
-              rd_rsp_data_i[111:96] != VIRTQ_DESC_F_WRITE ||
-              rd_rsp_data_i[111:96] == VIRTQ_DESC_F_NEXT ||
-              rd_rsp_data_i[127:112] != 16'd0 ||
-              rd_rsp_data_i[127:112] == 16'd2)
+          if (ff_g1_w)
             bad_q <= 1'b1;
           rsp_q <= rd_rsp_data_i[63:0];
           len_q <= rd_rsp_data_i[95:64];

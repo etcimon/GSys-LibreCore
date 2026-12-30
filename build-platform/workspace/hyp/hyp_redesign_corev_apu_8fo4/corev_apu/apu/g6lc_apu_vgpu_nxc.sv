@@ -98,6 +98,10 @@ module g6lc_apu_vgpu_nxc
     assign cpl_o = cpl_valid_o ? cpl_q : apu_vgpu_nxc_cpl_t'('0);
     assign nxc_o = nxc_q;
 
+    logic c1_bad_bus;
+    assign c1_bad_bus = !rd_rsp_ok_i || (((rd_rsp_addr_i[63:32] != addr_q[63:32]) || (rd_rsp_addr_i[31:0] != addr_q[31:0])) || rd_rsp_len_i != 32'(APU_VGPU_BEAT_BYTES));
+
+    wire ff_g1_w = ((bad_q || head_q != 16'd0) || (avail_q != 16'd1 || buf_len_q != APU_VGPU_SCENE_BYTES)) || ((buf_addr_q != APU_VGPU_EXEC_ADDR || rsp_addr_q != APU_VGPU_RSP_ADDR) || (buf_addr_q == rsp_addr_q || (head_q == avail_q || 32'(head_q) == sfc_i.handle)));
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q <= Idle;
@@ -113,28 +117,21 @@ module g6lc_apu_vgpu_nxc
         bad_q <= 1'b0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (nxc_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(nxc_q.valid), ((!sfc_i.valid || !fet_i.valid) || (!iwr_i.valid || !qdr_i.valid)), (((sfc_i.hdr != APU_VIRGL_SF_HDR || (sfc_i.handle != APU_VIRGL_SURFACE_HANDLE || sfc_i.resource != APU_VIRGL_RES_RT)) || (sfc_i.format != APU_VIRGL_FMT_B8G8R8X8 || (sfc_i.hdr == sfc_i.handle || fet_i.kind != VGPU_CMD_SUBMIT_3D))) || ((fet_i.cmd0 != Cmd0 || (fet_i.beats != APU_VGPU_EXEC_BEATS || iwr_i.resource != APU_VIRGL_RES_VBO)) || (iwr_i.nbytes != APU_VIRGL_VBO_BYTES || (iwr_i.resource == iwr_i.nbytes || qdr_i.x0 != APU_VIRGL_F32_NEG_ONE))))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_NXC_FAULT;
             state_q <= Done;
-          end else if (!sfc_i.valid || !fet_i.valid || !iwr_i.valid || !qdr_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_NXC_EMPTY;
             state_q <= Done;
-          end else if (sfc_i.hdr != APU_VIRGL_SF_HDR ||
-                       sfc_i.handle != APU_VIRGL_SURFACE_HANDLE ||
-                       sfc_i.resource != APU_VIRGL_RES_RT ||
-                       sfc_i.format != APU_VIRGL_FMT_B8G8R8X8 ||
-                       sfc_i.hdr == sfc_i.handle ||
-                       fet_i.kind != VGPU_CMD_SUBMIT_3D ||
-                       fet_i.cmd0 != Cmd0 ||
-                       fet_i.beats != APU_VGPU_EXEC_BEATS ||
-                       iwr_i.resource != APU_VIRGL_RES_VBO ||
-                       iwr_i.nbytes != APU_VIRGL_VBO_BYTES ||
-                       iwr_i.resource == iwr_i.nbytes ||
-                       qdr_i.x0 != APU_VIRGL_F32_NEG_ONE) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_NXC_FAULT;
             state_q <= Done;
-          end else begin
+          end
+            default: begin
             beat_q <= 2'd0;
             head_q <= '0;
             avail_q <= '0;
@@ -145,40 +142,37 @@ module g6lc_apu_vgpu_nxc
             addr_q <= APU_VGPU_NXC_DESC;
             state_q <= Issue;
           end
+          endcase
         end
         Issue: if (rd_ready_i) state_q <= WaitRsp;
         WaitRsp: if (rd_rsp_valid_i) begin
-          logic bad_bus;
-          bad_bus = !rd_rsp_ok_i || rd_rsp_addr_i != addr_q ||
-                    rd_rsp_len_i != 32'(APU_VGPU_BEAT_BYTES);
-          if (bad_bus || beat_bad(beat_q, rd_rsp_data_i)) begin
+          unique casez ({(c1_bad_bus || beat_bad(beat_q, rd_rsp_data_i)), (beat_q == 2'd0), (beat_q == 2'd1)})
+            3'b1??: begin
             bad_q <= 1'b1;
             state_q <= Commit;
-          end else if (beat_q == 2'd0) begin
+          end
+            3'b01?: begin
             buf_addr_q <= rd_rsp_data_i[191:128];
             buf_len_q <= rd_rsp_data_i[223:192];
             beat_q <= 2'd1;
             addr_q <= APU_VGPU_NXC_LAST;
             state_q <= Issue;
-          end else if (beat_q == 2'd1) begin
+          end
+            3'b001: begin
             rsp_addr_q <= rd_rsp_data_i[63:0];
             beat_q <= 2'd2;
             addr_q <= APU_VGPU_NXC_AVAIL;
             state_q <= Issue;
-          end else begin
+          end
+            default: begin
             avail_q <= rd_rsp_data_i[31:16];
             head_q <= rd_rsp_data_i[47:32];
             state_q <= Commit;
           end
+          endcase
         end
         Commit: begin
-          if (bad_q || head_q != 16'd0 || avail_q != 16'd1 ||
-              buf_len_q != APU_VGPU_SCENE_BYTES ||
-              buf_addr_q != APU_VGPU_EXEC_ADDR ||
-              rsp_addr_q != APU_VGPU_RSP_ADDR ||
-              buf_addr_q == rsp_addr_q ||
-              head_q == avail_q ||
-              32'(head_q) == sfc_i.handle)
+          if (ff_g1_w)
             cpl_q.status <= APU_VGPU_NXC_FAULT;
           else begin
             nxc_q.valid <= 1'b1;

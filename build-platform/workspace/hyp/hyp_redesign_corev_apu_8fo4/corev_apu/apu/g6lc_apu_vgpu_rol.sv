@@ -70,6 +70,8 @@ module g6lc_apu_vgpu_rol
     assign cpl_o = cpl_valid_o ? cpl_q : apu_vgpu_rol_cpl_t'('0);
     assign rol_o = rol_q;
 
+    wire ff_g1_w = (!rd_rsp_ok_i || (((rd_rsp_addr_i[63:32] != addr_q[63:32]) || (rd_rsp_addr_i[31:0] != addr_q[31:0])) || rd_rsp_addr_i == APU_VGPU_RSP_ADDR)) || ((rd_rsp_len_i != VGPU_RESP_HDR_BYTES || rd_rsp_data_i[191:0] != RespWord) || (rd_rsp_data_i[127:64] == APU_VGPU_SCENE_FENCE || rd_rsp_data_i[63:32] != VGPU_FLAG_FENCE));
+    wire ff_g2_w = (bad_q || fence_q != APU_VGPU_RFW_FENCE) || (fence_q == APU_VGPU_SCENE_FENCE || (flg_q != VGPU_FLAG_FENCE || resp_q != VGPU_RESP_OK_NODATA));
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q <= Idle;
@@ -82,22 +84,21 @@ module g6lc_apu_vgpu_rol
         bad_q <= 1'b0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (rol_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(rol_q.valid), (!rok_i.valid || !rwx_i.valid), ((rok_i.addr != APU_VGPU_RFW_ADDR || (rok_i.addr == APU_VGPU_RSP_ADDR || rok_i.fence != APU_VGPU_RFW_FENCE)) || (rok_i.fence == APU_VGPU_SCENE_FENCE || (rok_i.resp != VGPU_RESP_OK_NODATA || rwx_i.rsp_addr != APU_VGPU_RFW_ADDR)))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_ROL_FAULT;
             state_q <= Done;
-          end else if (!rok_i.valid || !rwx_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_ROL_EMPTY;
             state_q <= Done;
-          end else if (rok_i.addr != APU_VGPU_RFW_ADDR ||
-                       rok_i.addr == APU_VGPU_RSP_ADDR ||
-                       rok_i.fence != APU_VGPU_RFW_FENCE ||
-                       rok_i.fence == APU_VGPU_SCENE_FENCE ||
-                       rok_i.resp != VGPU_RESP_OK_NODATA ||
-                       rwx_i.rsp_addr != APU_VGPU_RFW_ADDR) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_ROL_FAULT;
             state_q <= Done;
-          end else begin
+          end
+            default: begin
             bad_q <= 1'b0;
             resp_q <= '0;
             flg_q <= '0;
@@ -105,15 +106,11 @@ module g6lc_apu_vgpu_rol
             addr_q <= APU_VGPU_RFW_ADDR;
             state_q <= Issue;
           end
+          endcase
         end
         Issue: if (rd_ready_i) state_q <= WaitRsp;
         WaitRsp: if (rd_rsp_valid_i) begin
-          if (!rd_rsp_ok_i || rd_rsp_addr_i != addr_q ||
-              rd_rsp_addr_i == APU_VGPU_RSP_ADDR ||
-              rd_rsp_len_i != VGPU_RESP_HDR_BYTES ||
-              rd_rsp_data_i[191:0] != RespWord ||
-              rd_rsp_data_i[127:64] == APU_VGPU_SCENE_FENCE ||
-              rd_rsp_data_i[63:32] != VGPU_FLAG_FENCE)
+          if (ff_g1_w)
             bad_q <= 1'b1;
           else begin
             resp_q <= rd_rsp_data_i[31:0];
@@ -123,10 +120,7 @@ module g6lc_apu_vgpu_rol
           state_q <= Commit;
         end
         Commit: begin
-          if (bad_q || fence_q != APU_VGPU_RFW_FENCE ||
-              fence_q == APU_VGPU_SCENE_FENCE ||
-              flg_q != VGPU_FLAG_FENCE ||
-              resp_q != VGPU_RESP_OK_NODATA)
+          if (ff_g2_w)
             cpl_q.status <= APU_VGPU_ROL_FAULT;
           else begin
             rol_q.valid <= 1'b1;

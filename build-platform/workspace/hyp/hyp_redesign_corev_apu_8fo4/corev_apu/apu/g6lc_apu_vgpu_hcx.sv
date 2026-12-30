@@ -53,26 +53,18 @@ module g6lc_apu_vgpu_hcx
         hcx_q <= '0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (hcx_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(hcx_q.valid), (!hcr_i.valid), (((hcr_i.base != APU_VGPU_RPW_DST || (hcr_i.base == APU_VGPU_ACW_ADDR || hcr_i.off0 != APU_VGPU_ACW_AT0)) || ((hcr_i.off1 != APU_VGPU_ACW_AT1 || hcr_i.x0 != 7'd0) || (hcr_i.x1 != 7'd1 || hcr_i.origin == APU_VGPU_CLEAR_WORD))) || ((hcr_i.neighbor == APU_VGPU_CLEAR_WORD || (hcr_i.origin == hcr_i.neighbor || hcr_i.format != APU_VIRGL_FMT_B8G8R8X8)) || ((b0_i != hcr_i.origin[7:0] || b0_i == APU_VGPU_CLEAR_R) || (b0_i == APU_VGPU_CLEAR_B || b0_i == APU_VGPU_CLEAR_A))))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_HCX_FAULT;
-          end else if (!hcr_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_HCX_EMPTY;
-          end else if (hcr_i.base != APU_VGPU_RPW_DST ||
-                       hcr_i.base == APU_VGPU_ACW_ADDR ||
-                       hcr_i.off0 != APU_VGPU_ACW_AT0 ||
-                       hcr_i.off1 != APU_VGPU_ACW_AT1 ||
-                       hcr_i.x0 != 7'd0 || hcr_i.x1 != 7'd1 ||
-                       hcr_i.origin == APU_VGPU_CLEAR_WORD ||
-                       hcr_i.neighbor == APU_VGPU_CLEAR_WORD ||
-                       hcr_i.origin == hcr_i.neighbor ||
-                       hcr_i.format != APU_VIRGL_FMT_B8G8R8X8 ||
-                       b0_i != hcr_i.origin[7:0] ||
-                       b0_i == APU_VGPU_CLEAR_R ||
-                       b0_i == APU_VGPU_CLEAR_B ||
-                       b0_i == APU_VGPU_CLEAR_A) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_HCX_FAULT;
-          end else begin
+          end
+            default: begin
             hcx_q.valid <= 1'b1;
             hcx_q.format <= hcr_i.format;
             hcx_q.off0 <= hcr_i.off0;
@@ -84,6 +76,7 @@ module g6lc_apu_vgpu_hcx
             hcx_q.neighbor <= hcr_i.neighbor;
             cpl_q.status <= APU_VGPU_HCX_OK;
           end
+          endcase
           state_q <= Done;
         end
         Done: begin

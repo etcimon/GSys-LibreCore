@@ -51,26 +51,18 @@ module g6lc_apu_vgpu_tfx
         tfx_q <= '0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (tfx_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(tfx_q.valid), (!tfr_i.valid || (!tfb_i.valid || !rox_i.valid)), (((tfr_i.x != 16'd0 || (tfr_i.y != 16'd0 || tfr_i.width != APU_VGPU_GBD_W)) || ((tfr_i.height != APU_VGPU_GBD_H || tfr_i.stride != APU_VGPU_TFB_STRIDE) || (tfr_i.stride == APU_VGPU_TFB_ROW || tfr_i.addr != APU_VGPU_TFB_CMD))) || ((tfr_i.cmd != VGPU_CMD_TRANSFER_FROM_HOST_3D || (tfr_i.resource_id != APU_VIRGL_RES_RT || tfb_i.res_w != APU_VGPU_RT_W)) || ((tfb_i.res_h != APU_VGPU_RT_H || tfb_i.res_w == 32'(APU_VGPU_GBD_W)) || (rox_i.b0 == APU_VGPU_CLEAR_R || rox_i.word == APU_VGPU_CLEAR_WORD))))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_TFX_FAULT;
-          end else if (!tfr_i.valid || !tfb_i.valid || !rox_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_TFX_EMPTY;
-          end else if (tfr_i.x != 16'd0 || tfr_i.y != 16'd0 ||
-                       tfr_i.width != APU_VGPU_GBD_W ||
-                       tfr_i.height != APU_VGPU_GBD_H ||
-                       tfr_i.stride != APU_VGPU_TFB_STRIDE ||
-                       tfr_i.stride == APU_VGPU_TFB_ROW ||
-                       tfr_i.addr != APU_VGPU_TFB_CMD ||
-                       tfr_i.cmd != VGPU_CMD_TRANSFER_FROM_HOST_3D ||
-                       tfr_i.resource_id != APU_VIRGL_RES_RT ||
-                       tfb_i.res_w != APU_VGPU_RT_W ||
-                       tfb_i.res_h != APU_VGPU_RT_H ||
-                       tfb_i.res_w == 32'(APU_VGPU_GBD_W) ||
-                       rox_i.b0 == APU_VGPU_CLEAR_R ||
-                       rox_i.word == APU_VGPU_CLEAR_WORD) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_TFX_FAULT;
-          end else begin
+          end
+            default: begin
             tfx_q.valid <= 1'b1;
             tfx_q.stride <= tfr_i.stride;
             tfx_q.x <= tfr_i.x;
@@ -78,6 +70,7 @@ module g6lc_apu_vgpu_tfx
             tfx_q.res_w <= tfb_i.res_w;
             cpl_q.status <= APU_VGPU_TFX_OK;
           end
+          endcase
           state_q <= Done;
         end
         Done: begin

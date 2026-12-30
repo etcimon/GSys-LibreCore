@@ -76,6 +76,20 @@ module g6lc_apu_vgpu_byr
     assign cpl_o = cpl_valid_o ? cpl_q : apu_vgpu_byr_cpl_t'('0);
     assign byr_o = byr_q;
 
+    logic c1_bad_bus;
+    always_comb begin
+      c1_bad_bus = '0;
+          c1_bad_bus = !rd_rsp_ok_i || ((rd_rsp_addr_i[63:32] != addr_q[63:32]) || (rd_rsp_addr_i[31:0] != addr_q[31:0])) ||
+                    rd_rsp_len_i != 32'(APU_VGPU_BEAT_BYTES) ||
+                    rd_rsp_data_i != Pat ||
+                    !bytes_ok(rd_rsp_data_i[31:0]);
+          if (beat_q == 1'b0)
+            c1_bad_bus = c1_bad_bus || !bytes_ok(rd_rsp_data_i[63:32]);
+          else
+            c1_bad_bus = c1_bad_bus || !bytes_ok(rd_rsp_data_i[255:224]);
+    end
+
+    wire ff_g1_w = bad_q || beat_q != 1'b1;
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q <= Idle;
@@ -86,43 +100,31 @@ module g6lc_apu_vgpu_byr
         bad_q <= 1'b0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (byr_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(byr_q.valid), ((!gbd_i.valid || !gbk_i.valid) || (!gbz_i.valid || !cxr_i.valid)), (((gbd_i.bytes != APU_VGPU_GBD_BYTES || gbd_i.base != APU_VGPU_GBW_ADDR) || (gbd_i.width != APU_VGPU_GBD_W || gbk_i.word != APU_VGPU_CLEAR_WORD)) || ((gbk_i.dst != gbd_i.base || gbz_i.word != APU_VGPU_CLEAR_WORD) || (gbz_i.bytes != gbd_i.bytes || (cxr_i.width != 16'd640 || cxr_i.height != 16'd480))))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_BYR_FAULT;
             state_q <= Done;
-          end else if (!gbd_i.valid || !gbk_i.valid || !gbz_i.valid ||
-                       !cxr_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_BYR_EMPTY;
             state_q <= Done;
-          end else if (gbd_i.bytes != APU_VGPU_GBD_BYTES ||
-                       gbd_i.base != APU_VGPU_GBW_ADDR ||
-                       gbd_i.width != APU_VGPU_GBD_W ||
-                       gbk_i.word != APU_VGPU_CLEAR_WORD ||
-                       gbk_i.dst != gbd_i.base ||
-                       gbz_i.word != APU_VGPU_CLEAR_WORD ||
-                       gbz_i.bytes != gbd_i.bytes ||
-                       cxr_i.width != 16'd640 || cxr_i.height != 16'd480) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_BYR_FAULT;
             state_q <= Done;
-          end else begin
+          end
+            default: begin
             beat_q <= 1'b0;
             bad_q <= 1'b0;
             addr_q <= APU_VGPU_GBW_ADDR;
             state_q <= Issue;
           end
+          endcase
         end
         Issue: if (rd_ready_i) state_q <= WaitRsp;
         WaitRsp: if (rd_rsp_valid_i) begin
-          logic bad_bus;
-          bad_bus = !rd_rsp_ok_i || rd_rsp_addr_i != addr_q ||
-                    rd_rsp_len_i != 32'(APU_VGPU_BEAT_BYTES) ||
-                    rd_rsp_data_i != Pat ||
-                    !bytes_ok(rd_rsp_data_i[31:0]);
-          if (beat_q == 1'b0)
-            bad_bus = bad_bus || !bytes_ok(rd_rsp_data_i[63:32]);
-          else
-            bad_bus = bad_bus || !bytes_ok(rd_rsp_data_i[255:224]);
-          if (bad_bus) begin
+          if (c1_bad_bus) begin
             bad_q <= 1'b1;
             state_q <= Commit;
           end else if (beat_q == 1'b0) begin
@@ -132,7 +134,7 @@ module g6lc_apu_vgpu_byr
           end else state_q <= Commit;
         end
         Commit: begin
-          if (bad_q || beat_q != 1'b1)
+          if (ff_g1_w)
             cpl_q.status <= APU_VGPU_BYR_FAULT;
           else begin
             byr_q.valid <= 1'b1;

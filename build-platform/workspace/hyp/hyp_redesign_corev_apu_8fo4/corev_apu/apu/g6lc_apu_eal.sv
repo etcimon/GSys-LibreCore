@@ -64,9 +64,42 @@ module g6lc_apu_eal
     apu_gnh_cpl_t gnh_c;
     apu_gnh_t gnh_rec;
 
-    assign cs_rdata_o = (!cs_idx_i[4] && !cs_idx_i[3]) ? ven_rdata :
-                        (!cs_idx_i[4]) ? vbg_rdata :
-                        ((cs_idx_i < 5'(APU_VAC_WORDS)) ? cs_q[cs_idx_i] : 32'h0);
+    always_comb begin
+      unique case (cs_idx_i)
+        5'd0: cs_rdata_o = ven_rdata;
+        5'd1: cs_rdata_o = ven_rdata;
+        5'd2: cs_rdata_o = ven_rdata;
+        5'd3: cs_rdata_o = ven_rdata;
+        5'd4: cs_rdata_o = ven_rdata;
+        5'd5: cs_rdata_o = ven_rdata;
+        5'd6: cs_rdata_o = ven_rdata;
+        5'd7: cs_rdata_o = ven_rdata;
+        5'd8: cs_rdata_o = vbg_rdata;
+        5'd9: cs_rdata_o = vbg_rdata;
+        5'd10: cs_rdata_o = vbg_rdata;
+        5'd11: cs_rdata_o = vbg_rdata;
+        5'd12: cs_rdata_o = vbg_rdata;
+        5'd13: cs_rdata_o = vbg_rdata;
+        5'd14: cs_rdata_o = vbg_rdata;
+        5'd15: cs_rdata_o = vbg_rdata;
+        5'd16: cs_rdata_o = cs_q[16];
+        5'd17: cs_rdata_o = cs_q[17];
+        5'd18: cs_rdata_o = cs_q[18];
+        5'd19: cs_rdata_o = cs_q[19];
+        5'd20: cs_rdata_o = cs_q[20];
+        5'd21: cs_rdata_o = cs_q[21];
+        5'd22: cs_rdata_o = cs_q[22];
+        5'd23: cs_rdata_o = cs_q[23];
+        5'd24: cs_rdata_o = 32'h0;
+        5'd25: cs_rdata_o = 32'h0;
+        5'd26: cs_rdata_o = 32'h0;
+        5'd27: cs_rdata_o = 32'h0;
+        5'd28: cs_rdata_o = 32'h0;
+        5'd29: cs_rdata_o = 32'h0;
+        5'd30: cs_rdata_o = 32'h0;
+        default: cs_rdata_o = 32'h0;
+      endcase
+    end
     assign req_ready_o = state_q == Idle && rst_ni;
     assign cpl_valid_o = state_q == Done;
     assign cpl_o = cpl_valid_o ? cpl_q : apu_eal_cpl_t'('0);
@@ -82,19 +115,9 @@ module g6lc_apu_eal
     assign asz = {cs_q[14], cs_q[13]};
     assign guest = {cs_q[16], cs_q[15]};
     assign want_reply = flags == APU_VAC_GENERATE_REPLY;
-    assign decode_ok = (cmd == APU_VAC_CMD_ALLOC) &&
-                       ((flags == 32'd0) || (flags == APU_VAC_GENERATE_REPLY)) &&
-                       (pinfo != 64'd0) &&
-                       (stype == APU_VAC_STYPE_ALLOC) &&
-                       (pnext == 64'd0) &&
-                       (pool != 64'd0) &&
-                       (level == APU_VAC_LEVEL_PRIMARY) &&
-                       (count == 32'd1) &&
-                       (asz == 64'd1) &&
-                       (guest[63:32] == 32'd0) &&
-                       (guest[31:0] != 32'd0);
-    assign vbg_we = cs_we_i && (state_q == Idle) && (cs_idx_i[4] == 1'b0);
-    assign ven_we = cs_we_i && (state_q == Idle) && (cs_idx_i[4] == 1'b0);
+    assign decode_ok = (((cmd == APU_VAC_CMD_ALLOC) && ((flags == 32'd0) || (flags == APU_VAC_GENERATE_REPLY))) && ((pinfo != 64'd0) && ((stype == APU_VAC_STYPE_ALLOC) && (pnext == 64'd0)))) && (((pool != 64'd0) && ((level == APU_VAC_LEVEL_PRIMARY) && (count == 32'd1))) && ((asz == 64'd1) && ((guest[63:32] == 32'd0) && (guest[31:0] != 32'd0))));
+    assign vbg_we = cs_we_i && ((state_q == Idle) && (cs_idx_i[4] == 1'b0));
+    assign ven_we = cs_we_i && ((state_q == Idle) && (cs_idx_i[4] == 1'b0));
     assign vbg_idx = cs_idx_i[3:0];
     assign ven_idx = cs_idx_i[3:0];
     assign vbg_req = state_q == FireVbg;
@@ -124,6 +147,12 @@ module g6lc_apu_eal
       .cpl_valid_o(gnh_cpl), .cpl_ready_i(gnh_ack), .cpl_o(gnh_c), .gnh_o(gnh_rec)
     );
 
+    wire ff_g1_w = cs_we_i && (cs_idx_i < 5'(APU_VAC_WORDS));
+    wire ff_g2_w = req_valid_i && req_ready_o;
+    wire ff_g3_w = vbg_c.status != APU_VBG_OK || (!vbg_rec.valid || vbg_rec.command_buffer[63:32] != 32'd0);
+    wire ff_g4_w = ven_c.status != APU_VEN_OK || (!ven_rec.valid || ven_rec.command_buffer[63:32] != 32'd0);
+    wire ff_g5_w = gnh_c.status != APU_GNH_OK || ((look_q && gnh_rec.kind != APU_GNH_CMDBUF) || (end_q && (!begun_q || gnh_rec.handle != begun_handle_q)));
+    wire ff_g6_w = alloc_q && rec_q.reply;
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q <= Idle;
@@ -139,9 +168,9 @@ module g6lc_apu_eal
         gnh_req_q <= '0;
       end else unique case (state_q)
         Idle: begin
-          if (cs_we_i && (cs_idx_i < 5'(APU_VAC_WORDS)))
+          if (ff_g1_w)
             cs_q[cs_idx_i] <= cs_wdata_i;
-          else if (req_valid_i && req_ready_o) begin
+          else if (ff_g2_w) begin
             rec_q <= '0;
             alloc_q <= req_i.op == APU_EAL_ALLOC;
             begin_q <= req_i.op == APU_EAL_BEGIN;
@@ -190,8 +219,7 @@ module g6lc_apu_eal
         end
         FireVbg: if (vbg_rdy) state_q <= WaitVbg;
         WaitVbg: if (vbg_cpl) begin
-          if (vbg_c.status != APU_VBG_OK || !vbg_rec.valid ||
-              vbg_rec.command_buffer[63:32] != 32'd0) begin
+          if (ff_g3_w) begin
             rec_q <= '0;
             cpl_q <= '{status: APU_EAL_FAULT};
             state_q <= Done;
@@ -221,8 +249,7 @@ module g6lc_apu_eal
         end
         FireVen: if (ven_rdy) state_q <= WaitVen;
         WaitVen: if (ven_cpl) begin
-          if (ven_c.status != APU_VEN_OK || !ven_rec.valid ||
-              ven_rec.command_buffer[63:32] != 32'd0) begin
+          if (ff_g4_w) begin
             rec_q <= '0;
             cpl_q <= '{status: APU_EAL_FAULT};
             state_q <= Done;
@@ -252,9 +279,7 @@ module g6lc_apu_eal
         end
         FireGnh: if (gnh_rdy) state_q <= WaitGnh;
         WaitGnh: if (gnh_cpl) begin
-          if (gnh_c.status != APU_GNH_OK ||
-              (look_q && gnh_rec.kind != APU_GNH_CMDBUF) ||
-              (end_q && (!begun_q || gnh_rec.handle != begun_handle_q))) begin
+          if (ff_g5_w) begin
             rec_q <= '0;
             cpl_q <= '{status: APU_EAL_FAULT};
           end else begin
@@ -275,7 +300,7 @@ module g6lc_apu_eal
               begun_q <= 1'b1;
               begun_handle_q <= gnh_rec.handle;
             end else if (end_q) begun_q <= 1'b0;
-            if (alloc_q && rec_q.reply) begin
+            if (ff_g6_w) begin
               cs_q[5'(APU_VAC_REPLY)] <= APU_VAC_CMD_ALLOC;
               cs_q[5'(APU_VAC_REPLY) + 5'd1] <= 32'd0;
               cs_q[5'(APU_VAC_REPLY) + 5'd2] <= 32'd1;

@@ -51,30 +51,24 @@ module g6lc_apu_vgpu_vik
         vik_q <= '0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (vik_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(vik_q.valid), ((!vir_i.valid || !viw_i.valid) || (!gck_i.valid || (!gpk_i.valid || !ols_i.valid))), (((vir_i.reason != viw_i.reason || (vir_i.used_idx != viw_i.used_idx || vir_i.reason != APU_VGPU_VIW_REASON)) || (vir_i.used_idx != 16'd1 || (vir_i.used_idx != gck_i.used_idx || gck_i.resp != VGPU_RESP_OK_NODATA))) || ((gck_i.fence != APU_VGPU_SCENE_FENCE || (gpk_i.word != APU_VGPU_CLEAR_WORD || gpk_i.last != APU_VGPU_GPW_TAIL)) || (ols_i.count != 32'h0 || (ols_i.capset_id != 32'h0 || ols_i.resp != VGPU_RESP_OK_NODATA))))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_VIK_FAULT;
-          end else if (!vir_i.valid || !viw_i.valid || !gck_i.valid ||
-                       !gpk_i.valid || !ols_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_VIK_EMPTY;
-          end else if (vir_i.reason != viw_i.reason ||
-                       vir_i.used_idx != viw_i.used_idx ||
-                       vir_i.reason != APU_VGPU_VIW_REASON ||
-                       vir_i.used_idx != 16'd1 ||
-                       vir_i.used_idx != gck_i.used_idx ||
-                       gck_i.resp != VGPU_RESP_OK_NODATA ||
-                       gck_i.fence != APU_VGPU_SCENE_FENCE ||
-                       gpk_i.word != APU_VGPU_CLEAR_WORD ||
-                       gpk_i.last != APU_VGPU_GPW_TAIL ||
-                       ols_i.count != 32'h0 || ols_i.capset_id != 32'h0 ||
-                       ols_i.resp != VGPU_RESP_OK_NODATA) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_VIK_FAULT;
-          end else begin
+          end
+            default: begin
             vik_q.valid <= 1'b1;
             vik_q.reason <= vir_i.reason;
             vik_q.used_idx <= vir_i.used_idx;
             cpl_q.status <= APU_VGPU_VIK_OK;
           end
+          endcase
           state_q <= Done;
         end
         Done: begin

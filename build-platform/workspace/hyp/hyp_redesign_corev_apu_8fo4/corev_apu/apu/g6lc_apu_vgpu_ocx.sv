@@ -52,26 +52,18 @@ module g6lc_apu_vgpu_ocx
         ocx_q <= '0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (ocx_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(ocx_q.valid), (!ocr_i.valid), (((ocr_i.base != APU_VGPU_OCW_ADDR || (ocr_i.base == APU_VGPU_ACW_ADDR || ocr_i.off0 != APU_VGPU_ACW_AT0)) || ((ocr_i.off1 != APU_VGPU_ACW_AT1 || ocr_i.x0 != 7'd0) || (ocr_i.x1 != 7'd1 || ocr_i.origin == APU_VGPU_CLEAR_WORD))) || ((ocr_i.neighbor == APU_VGPU_CLEAR_WORD || (ocr_i.origin == ocr_i.neighbor || ocr_i.format != APU_VIRGL_FMT_B8G8R8X8)) || ((b0_i != ocr_i.origin[7:0] || b0_i == APU_VGPU_CLEAR_R) || (b0_i == APU_VGPU_CLEAR_B || b0_i == APU_VGPU_CLEAR_A))))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_OCX_FAULT;
-          end else if (!ocr_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_OCX_EMPTY;
-          end else if (ocr_i.base != APU_VGPU_OCW_ADDR ||
-                       ocr_i.base == APU_VGPU_ACW_ADDR ||
-                       ocr_i.off0 != APU_VGPU_ACW_AT0 ||
-                       ocr_i.off1 != APU_VGPU_ACW_AT1 ||
-                       ocr_i.x0 != 7'd0 || ocr_i.x1 != 7'd1 ||
-                       ocr_i.origin == APU_VGPU_CLEAR_WORD ||
-                       ocr_i.neighbor == APU_VGPU_CLEAR_WORD ||
-                       ocr_i.origin == ocr_i.neighbor ||
-                       ocr_i.format != APU_VIRGL_FMT_B8G8R8X8 ||
-                       b0_i != ocr_i.origin[7:0] ||
-                       b0_i == APU_VGPU_CLEAR_R ||
-                       b0_i == APU_VGPU_CLEAR_B ||
-                       b0_i == APU_VGPU_CLEAR_A) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_OCX_FAULT;
-          end else begin
+          end
+            default: begin
             ocx_q.valid <= 1'b1;
             ocx_q.format <= ocr_i.format;
             ocx_q.off0 <= ocr_i.off0;
@@ -83,6 +75,7 @@ module g6lc_apu_vgpu_ocx
             ocx_q.neighbor <= ocr_i.neighbor;
             cpl_q.status <= APU_VGPU_OCX_OK;
           end
+          endcase
           state_q <= Done;
         end
         Done: begin

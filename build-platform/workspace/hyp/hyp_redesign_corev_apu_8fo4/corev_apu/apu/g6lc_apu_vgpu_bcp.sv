@@ -70,6 +70,7 @@ module g6lc_apu_vgpu_bcp
     assign cpl_o = cpl_valid_o ? cpl_q : apu_vgpu_bcp_cpl_t'('0);
     assign bcp_o = bcp_q;
 
+    wire ff_g1_w = !rd_rsp_ok_i || (((rd_rsp_addr_i[63:32] != addr_q[63:32]) || (rd_rsp_addr_i[31:0] != addr_q[31:0])) || rd_rsp_len_i != 32'(APU_VGPU_BEAT_BYTES));
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q <= Idle;
@@ -81,36 +82,35 @@ module g6lc_apu_vgpu_bcp
         bad_q <= 1'b0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (bcp_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(bcp_q.valid), (!sxf_i.valid || !sbk_i.valid), (((sxf_i.copied || sxf_i.word != APU_VGPU_CLEAR_WORD) || (sxf_i.width != APU_VGPU_SCAN_W || sxf_i.height != APU_VGPU_SCAN_BAND)) || ((sbk_i.resource_id != APU_VIRGL_RES_SCAN || sbk_i.length != APU_VGPU_SCAN_BYTES) || (sbk_i.addr == 32'h0 || sbk_i.addr[1:0] != 2'b00)))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_BCP_FAULT;
             state_q <= Done;
-          end else if (!sxf_i.valid || !sbk_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_BCP_EMPTY;
             state_q <= Done;
-          end else if (sxf_i.copied || sxf_i.word != APU_VGPU_CLEAR_WORD ||
-                       sxf_i.width != APU_VGPU_SCAN_W ||
-                       sxf_i.height != APU_VGPU_SCAN_BAND ||
-                       sbk_i.resource_id != APU_VIRGL_RES_SCAN ||
-                       sbk_i.length != APU_VGPU_SCAN_BYTES ||
-                       sbk_i.addr == 32'h0 || sbk_i.addr[1:0] != 2'b00) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_BCP_FAULT;
             state_q <= Done;
-          end else begin
+          end
+            default: begin
             beat_q <= '0;
             word_q <= '0;
             bad_q <= 1'b0;
             addr_q <= {32'h0, sbk_i.addr};
             state_q <= Issue;
           end
+          endcase
         end
         Issue: if (rd_ready_i) begin
           addr_q <= issue_addr;
           state_q <= WaitRsp;
         end
         WaitRsp: if (rd_rsp_valid_i) begin
-          if (!rd_rsp_ok_i || rd_rsp_addr_i != addr_q ||
-              rd_rsp_len_i != 32'(APU_VGPU_BEAT_BYTES)) begin
+          if (ff_g1_w) begin
             bad_q <= 1'b1;
             state_q <= Commit;
           end else begin

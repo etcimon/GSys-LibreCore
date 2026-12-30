@@ -109,44 +109,63 @@ module g6lc_apu_cdma
       tag: addr_q
     };
 
-    always_ff @(posedge clk_i or negedge rst_ni) begin
+    wire [63:0] rd_off_w  = chain_rd_addr - mapping_i.base;
+    wire [63:0] map_lim_w = mapping_i.bytes - 64'(APU_CHAIN_DESC_BYTES);
+    wire        range_bad = !mapping_i.valid ||
+                            (chain_rd_len != 32'(APU_CHAIN_DESC_BYTES)) ||
+                            (chain_rd_addr < mapping_i.base) ||
+                            (64'(APU_CHAIN_DESC_BYTES) > mapping_i.bytes) ||
+                            (rd_off_w > map_lim_w);
+    wire        idle_take = (state_q == Idle) && chain_rd_v;
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_state_ff
       if (!rst_ni) begin
         state_q <= Idle;
-        desc_q <= '0;
-        addr_q <= '0;
-        ok_q <= 1'b0;
-      end else unique case (state_q)
-        Idle: if (chain_rd_v && chain_rd_r) begin
-          addr_q <= chain_rd_addr;
-          desc_q <= '0;
-          ok_q <= 1'b0;
-          if (!mapping_i.valid || chain_rd_len != 32'(APU_CHAIN_DESC_BYTES) ||
-              chain_rd_addr < mapping_i.base ||
-              64'(APU_CHAIN_DESC_BYTES) > mapping_i.bytes ||
-              (chain_rd_addr - mapping_i.base) >
-                  mapping_i.bytes - 64'(APU_CHAIN_DESC_BYTES))
-            state_q <= ChainRsp;
-          else
-            state_q <= DmaReq;
-        end
-        DmaReq: if (dma_req_r) state_q <= DmaCollect;
-        DmaCollect: begin
-          if (dma_data_v) begin
-            if (dma_data.offset == 32'd0) desc_q[63:0] <= dma_data.data;
-            else if (dma_data.offset == 32'd8) desc_q[127:64] <= dma_data.data;
-            if (dma_data.last) state_q <= DmaCpl;
-          end else if (dma_cpl_v) begin
-            ok_q <= 1'b0;
-            state_q <= DmaCpl;
+        ok_q    <= 1'b0;
+      end else begin
+        unique case (state_q)
+          Idle: if (chain_rd_v) begin
+            ok_q    <= 1'b0;
+            state_q <= range_bad ? ChainRsp : DmaReq;
           end
-        end
-        DmaCpl: if (dma_cpl_v) begin
-          ok_q <= (dma_cpl.status == APU_DMA_OK);
-          state_q <= ChainRsp;
-        end
-        ChainRsp: if (chain_rsp_r) state_q <= Idle;
-        default: state_q <= Idle;
-      endcase
+          DmaReq: if (dma_req_r) state_q <= DmaCollect;
+          DmaCollect: begin
+            if (dma_data_v) begin
+              if (dma_data.last) state_q <= DmaCpl;
+            end else if (dma_cpl_v) begin
+              ok_q    <= 1'b0;
+              state_q <= DmaCpl;
+            end
+          end
+          DmaCpl: if (dma_cpl_v) begin
+            ok_q    <= (dma_cpl.status == APU_DMA_OK);
+            state_q <= ChainRsp;
+          end
+          ChainRsp: if (chain_rsp_r) state_q <= Idle;
+          default: state_q <= Idle;
+        endcase
+      end
+    end
+
+    wire d_collect_v = (state_q == DmaCollect) && dma_data_v;
+    wire d_off0_w    = d_collect_v && (dma_data.offset == 32'd0);
+    wire d_off8_w    = d_collect_v && (dma_data.offset == 32'd8);
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_addr_ff
+      if (!rst_ni) addr_q <= '0;
+      else if (idle_take) addr_q <= chain_rd_addr;
+    end
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_desc_lo_ff
+      if (!rst_ni) desc_q[63:0] <= '0;
+      else if (idle_take) desc_q[63:0] <= '0;
+      else if (d_off0_w)  desc_q[63:0] <= dma_data.data;
+    end
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_desc_hi_ff
+      if (!rst_ni) desc_q[127:64] <= '0;
+      else if (idle_take) desc_q[127:64] <= '0;
+      else if (d_off8_w)  desc_q[127:64] <= dma_data.data;
     end
   end
 endmodule

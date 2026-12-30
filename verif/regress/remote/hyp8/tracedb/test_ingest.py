@@ -307,11 +307,45 @@ class HangEvidence(unittest.TestCase):
                 self.assertEqual((run.rows[0][6], run.rows[0][4], run.rows[0][8]),
                                  ('gap.no_head', None, None))
 
+    def test_prebuilt_smokes_and_instrumented_training(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            out = root / 'suite/output'
+            train = out / 'model/pgo-train'
+            train.mkdir(parents=True)
+            (out / 'smoke_branch.log').write_text('*** SUCCESS *** (tohost = 0) after 10 cycles\n')
+            (out / 'smoke_branch.gcc.log').write_text('not a simulation')
+            (train / 'train1.log').write_text('[2978] %Error: l2.sv:412: Assertion failed in TOP: row\n')
+            (train / 'train2.log').touch()
+            (train / 'training.log').write_text('not a simulation')
+            (out / 'ipc_suite_results.json').write_text('{"tag":"scalar"}')
+            _, runs = ingest.discover(root, 'suite')
+            self.assertEqual([(test, kind, meta['intTag']) for test, kind, _, meta in runs],
+                             [('smoke_branch', 'smoke', 'scalar'), ('pgo-train1', 'training', 'suite')])
+            for test, kind, log, meta in runs:
+                ingest.ingest_run(self.db, 'suite', test, kind, log, out, meta,
+                                  SimpleNamespace(force=False, window=0))
+            self.assertEqual(self.db.execute('SELECT verdict FROM run ORDER BY id').fetchall(),
+                             [('pass',), ('fail(model-assert)',)])
+
+    def test_ipc_assertion_overrides_missing_or_success_banner(self):
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d) / 'mc_branchy.log'
+            for tag, banner in [('aborted', ''), ('late', '*** SUCCESS *** (tohost = 0) after 1885 cycles\n')]:
+                log.write_text(banner + '[1886] %Error: g6lc_loop_buffer.sv:480: Assertion failed in '
+                               'TOP.i_lbuf: split fill compare differs from the reference\n')
+                ingest.ingest_run(self.db, tag, 'mc_branchy', 'smoke', log, log.parent, {},
+                                  SimpleNamespace(force=False, window=0))
+                self.assertEqual(self.db.execute('SELECT verdict FROM run WHERE tag=?',
+                                                 (tag,)).fetchone(), ('fail(model-assert)',))
+
     def test_mc_program_and_peer_verdicts(self):
         held = '*** [mc_verdict] HELD: still clock-held (exit code 125)\n'
         bad = '*** [mc_verdict] FAIL: a core ran and then stopped retiring (exit code 126)\n'
         for tag, kind, rc, peer, prog, expected in [
                 ('held-probe', 'probe', 125, held, 0, 'pass'),
+                ('held-training', 'training', 125, held, 0, 'trained-held'),
+                ('failed-training', 'training', 125, held, 2, 'fail(tohost=125)'),
                 ('held-bad', 'smoke', 125, held, 9, 'fail(progExit=9)'),
                 ('no-overlay', 'probe', 125, '', 0, 'fail(tohost=125)'),
                 ('held-boot', 'witness', 125, held, 0, 'fail(tohost=125)'),

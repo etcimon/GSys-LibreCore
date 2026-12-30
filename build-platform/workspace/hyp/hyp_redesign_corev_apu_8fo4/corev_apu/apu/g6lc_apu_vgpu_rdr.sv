@@ -34,7 +34,8 @@ module g6lc_apu_vgpu_rdr
   input  logic [APU_VGPU_BEAT_BYTES*8-1:0] rd_rsp_data_i
 );
   function automatic logic [63:0] beat_addr(input logic [9:0] beat);
-    beat_addr = {32'h0, APU_VGPU_CEIL_RB} + (64'(beat) << 5);
+    // The readback base has zeroes across the full ten-bit index.
+    beat_addr = {32'h0, APU_VGPU_CEIL_RB[31:15], beat, 5'b0};
   endfunction
 
   if (!Enable) begin : gen_off
@@ -69,6 +70,7 @@ module g6lc_apu_vgpu_rdr
     assign cpl_o = cpl_valid_o ? cpl_q : apu_vgpu_rdr_cpl_t'('0);
     assign rdr_o = rdr_q;
 
+    wire ff_g1_w = bad_q || (word0_q != rbk_i.word0 || at03_q != smx_i.word);
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q <= Idle;
@@ -81,19 +83,21 @@ module g6lc_apu_vgpu_rdr
         bad_q <= 1'b0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (rdr_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(rdr_q.valid), (!rbk_i.valid || !smx_i.valid), ((rbk_i.beats != APU_VGPU_CEIL_BEATS || rbk_i.last_addr != beat_addr(10'd511)) || (rbk_i.word0 == smx_i.word || smx_i.word == 32'h0))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_RDR_FAULT;
             state_q <= Done;
-          end else if (!rbk_i.valid || !smx_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_RDR_EMPTY;
             state_q <= Done;
-          end else if (rbk_i.beats != APU_VGPU_CEIL_BEATS ||
-                       rbk_i.last_addr != beat_addr(10'd511) ||
-                       rbk_i.word0 == smx_i.word || smx_i.word == 32'h0) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_RDR_FAULT;
             state_q <= Done;
-          end else begin
+          end
+            default: begin
             beat_q <= '0;
             word0_q <= '0;
             at03_q <= '0;
@@ -101,20 +105,24 @@ module g6lc_apu_vgpu_rdr
             addr_q <= beat_addr(10'd0);
             state_q <= Issue;
           end
+          endcase
         end
         Issue: if (rd_ready_i) state_q <= WaitRsp;
         WaitRsp: if (rd_rsp_valid_i) begin
-          if (!rd_rsp_ok_i || rd_rsp_addr_i != addr_q ||
-              rd_rsp_len_i != 32'(APU_VGPU_BEAT_BYTES)) begin
+          unique casez ({(!rd_rsp_ok_i || (((rd_rsp_addr_i[63:32] != addr_q[63:32]) || (rd_rsp_addr_i[31:0] != addr_q[31:0])) || rd_rsp_len_i != 32'(APU_VGPU_BEAT_BYTES))), (beat_q == 10'd0 && rd_rsp_data_i[31:0] != rbk_i.word0), (beat_q == 10'd24 && rd_rsp_data_i[31:0] != smx_i.word)})
+            3'b1??: begin
             bad_q <= 1'b1;
             state_q <= Commit;
-          end else if (beat_q == 10'd0 && rd_rsp_data_i[31:0] != rbk_i.word0) begin
+          end
+            3'b01?: begin
             bad_q <= 1'b1;
             state_q <= Commit;
-          end else if (beat_q == 10'd24 && rd_rsp_data_i[31:0] != smx_i.word) begin
+          end
+            3'b001: begin
             bad_q <= 1'b1;
             state_q <= Commit;
-          end else begin
+          end
+            default: begin
             if (beat_q == 10'd0) word0_q <= rd_rsp_data_i[31:0];
             if (beat_q == 10'd24) at03_q <= rd_rsp_data_i[31:0];
             if (beat_q == 10'd511) state_q <= Commit;
@@ -124,9 +132,10 @@ module g6lc_apu_vgpu_rdr
               state_q <= Issue;
             end
           end
+          endcase
         end
         Commit: begin
-          if (bad_q || word0_q != rbk_i.word0 || at03_q != smx_i.word) begin
+          if (ff_g1_w) begin
             cpl_q.status <= APU_VGPU_RDR_FAULT;
           end else begin
             rdr_q.valid <= 1'b1;

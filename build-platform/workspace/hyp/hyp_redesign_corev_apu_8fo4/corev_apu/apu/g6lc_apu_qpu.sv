@@ -84,7 +84,7 @@ module g6lc_apu_qpu
     apu_vct_cpl_t vct_c;
     apu_vct_t vct_rec;
 
-    assign req_ready_o = state_q == Idle && rst_ni && vct_rdy;
+    assign req_ready_o = state_q == Idle && (rst_ni && vct_rdy);
     assign cpl_valid_o = state_q == Done;
     assign cpl_o = cpl_valid_o ? cpl_q : apu_qpu_cpl_t'('0);
     assign qpu_o = rec_q;
@@ -93,9 +93,7 @@ module g6lc_apu_qpu
     assign vct_req_v = state_q == FireVct;
     assign vct_ack = state_q == WaitVct;
     assign qsize = req_q.vct.qty.qrn.avu.queue_size;
-    assign once = (req_q.vct.op != APU_VCT_NOTIFY) ||
-                  req_q.vct.qty.qrn.gnh_only ||
-                  (req_q.vct.queue_sel != 32'd0);
+    assign once = (req_q.vct.op != APU_VCT_NOTIFY) || (req_q.vct.qty.qrn.gnh_only || (req_q.vct.queue_sel != 32'd0));
     always_comb begin
       vct_req = req_q.vct;
       vct_req.qty.qrn.avu.device_idx = didx_q;
@@ -115,6 +113,9 @@ module g6lc_apu_qpu
       .wr_rsp_valid_i, .wr_rsp_ready_o, .wr_rsp_ok_i
     );
 
+    logic [7:0] last_cnt_q;
+    wire ff_g1_w = req_valid_i && req_ready_o;
+    wire ff_g2_w = once || (count_q == last_cnt_q);
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q <= Idle;
@@ -124,10 +125,12 @@ module g6lc_apu_qpu
         didx_q <= '0;
         uidx_q <= '0;
         count_q <= '0;
+        last_cnt_q <= '0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
+        Idle: if (ff_g1_w) begin
           rec_q <= '0;
           req_q <= req_i;
+            last_cnt_q <= (req_i.vct.qty.qrn.avu.queue_size) - 8'd1;
           didx_q <= req_i.vct.qty.qrn.avu.device_idx;
           uidx_q <= req_i.vct.qty.qrn.avu.used_idx;
           count_q <= '0;
@@ -135,7 +138,8 @@ module g6lc_apu_qpu
         end
         FireVct: if (vct_rdy) state_q <= WaitVct;
         WaitVct: if (vct_cpl) begin
-          if (vct_c.status == APU_VCT_FAULT) begin
+          unique casez ({(vct_c.status == APU_VCT_FAULT), (vct_c.status == APU_VCT_EMPTY)})
+            2'b1?: begin
             rec_q <= '{
               valid:       1'b0,
               capset:      1'b0,
@@ -158,7 +162,8 @@ module g6lc_apu_qpu
             };
             cpl_q <= '{status: APU_QPU_FAULT};
             state_q <= Done;
-          end else if (vct_c.status == APU_VCT_EMPTY) begin
+          end
+            2'b01: begin
             rec_q <= '{
               valid:       count_q != 8'd0,
               capset:      rec_q.capset,
@@ -181,7 +186,8 @@ module g6lc_apu_qpu
             };
             cpl_q <= '{status: (count_q == 8'd0) ? APU_QPU_EMPTY : APU_QPU_OK};
             state_q <= Done;
-          end else begin
+          end
+            default: begin
             rec_q <= '{
               valid:       vct_rec.valid,
               capset:      vct_rec.capset,
@@ -202,7 +208,7 @@ module g6lc_apu_qpu
               used_idx:    vct_rec.used_idx,
               resp_addr:   vct_rec.resp_addr
             };
-            if (once || (count_q + 8'd1) == qsize) begin
+            if (ff_g2_w) begin
               cpl_q <= '{status: APU_QPU_OK};
               state_q <= Done;
             end else begin
@@ -212,6 +218,7 @@ module g6lc_apu_qpu
               state_q <= FireVct;
             end
           end
+          endcase
         end
         Done: if (cpl_ready_i) state_q <= Idle;
         default: state_q <= Idle;

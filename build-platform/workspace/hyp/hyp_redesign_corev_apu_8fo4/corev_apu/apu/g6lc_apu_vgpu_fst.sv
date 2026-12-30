@@ -101,29 +101,26 @@ module g6lc_apu_vgpu_fst
         bad_q <= 1'b0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (fst_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(fst_q.valid), (!buf_i.valid || (!fs_i.valid || !vst_i.valid)), (((!vst_i.valid || fs_i.handle != APU_VIRGL_FS_HANDLE) || (fs_i.stage != APU_VIRGL_SHADER_FRAGMENT || fs_i.offlen != APU_VIRGL_FS_OFFLEN)) || ((fs_i.tokens != APU_VIRGL_FS_TOKENS || fs_i.text_at != APU_VIRGL_FS_TEXT_AT) || (fs_i.next != APU_VIRGL_FS_NEXT || (fs_i.text0 != APU_VIRGL_FS_TEXT0 || buf_i.size < fs_i.next))))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_FST_FAULT;
             state_q <= Done;
-          end else if (!buf_i.valid || !fs_i.valid || !vst_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_FST_EMPTY;
             state_q <= Done;
-          end else if (!vst_i.valid ||
-                       fs_i.handle != APU_VIRGL_FS_HANDLE ||
-                       fs_i.stage != APU_VIRGL_SHADER_FRAGMENT ||
-                       fs_i.offlen != APU_VIRGL_FS_OFFLEN ||
-                       fs_i.tokens != APU_VIRGL_FS_TOKENS ||
-                       fs_i.text_at != APU_VIRGL_FS_TEXT_AT ||
-                       fs_i.next != APU_VIRGL_FS_NEXT ||
-                       fs_i.text0 != APU_VIRGL_FS_TEXT0 ||
-                       buf_i.size < fs_i.next) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_FST_FAULT;
             state_q <= Done;
-          end else begin
+          end
+            default: begin
             idx_q <= '0;
             bad_q <= 1'b0;
             state_q <= Read;
           end
+          endcase
         end
         Read: begin
           if (peek_word_i != fst_word(idx_q)) bad_q <= 1'b1;

@@ -51,24 +51,18 @@ module g6lc_apu_vgpu_wfk
         wfk_q <= '0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (wfk_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(wfk_q.valid), ((!wfr_i.valid || !vak_i.valid) || (!gpk_i.valid || !cwr_i.valid)), (((wfr_i.word != APU_VGPU_CLEAR_WORD || wfr_i.pix10 != wfr_i.word) || (wfr_i.pix63 != wfr_i.word || (wfr_i.beats != APU_VGPU_GPW_BEATS || wfr_i.base != APU_VGPU_GPW_ADDR))) || ((wfr_i.tail != APU_VGPU_GPW_TAIL || wfr_i.word != gpk_i.word) || (wfr_i.word != cwr_i.word || (vak_i.remain != APU_VGPU_VAW_CLEAR || vak_i.ack != APU_VGPU_VIW_REASON))))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_WFK_FAULT;
-          end else if (!wfr_i.valid || !vak_i.valid || !gpk_i.valid ||
-                       !cwr_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_WFK_EMPTY;
-          end else if (wfr_i.word != APU_VGPU_CLEAR_WORD ||
-                       wfr_i.pix10 != wfr_i.word ||
-                       wfr_i.pix63 != wfr_i.word ||
-                       wfr_i.beats != APU_VGPU_GPW_BEATS ||
-                       wfr_i.base != APU_VGPU_GPW_ADDR ||
-                       wfr_i.tail != APU_VGPU_GPW_TAIL ||
-                       wfr_i.word != gpk_i.word ||
-                       wfr_i.word != cwr_i.word ||
-                       vak_i.remain != APU_VGPU_VAW_CLEAR ||
-                       vak_i.ack != APU_VGPU_VIW_REASON) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_WFK_FAULT;
-          end else begin
+          end
+            default: begin
             wfk_q.valid <= 1'b1;
             wfk_q.word <= wfr_i.word;
             wfk_q.pix10 <= wfr_i.pix10;
@@ -76,6 +70,7 @@ module g6lc_apu_vgpu_wfk
             wfk_q.beats <= wfr_i.beats;
             cpl_q.status <= APU_VGPU_WFK_OK;
           end
+          endcase
           state_q <= Done;
         end
         Done: begin

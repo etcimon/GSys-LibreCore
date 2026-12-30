@@ -55,33 +55,24 @@ module g6lc_apu_vgpu_rzk
         rzk_q <= '0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (rzk_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(rzk_q.valid), ((!rzr_i.valid || !vsr_i.valid) || (!iwr_i.valid || (!fet_i.valid || !qdr_i.valid))), (((rzr_i.hdr != APU_VIRGL_RB_HDR || (rzr_i.handle != APU_VIRGL_RZ_HANDLE || rzr_i.hdr == rzr_i.handle)) || ((rzr_i.handle == vsr_i.handle || vsr_i.handle != APU_VIRGL_VS_HANDLE) || (vsr_i.stage != Vstage || vsr_i.handle == vsr_i.stage))) || ((iwr_i.resource != APU_VIRGL_RES_VBO || (iwr_i.nbytes != APU_VIRGL_VBO_BYTES || iwr_i.resource == iwr_i.nbytes)) || ((qdr_i.x0 != APU_VIRGL_F32_NEG_ONE || fet_i.kind != VGPU_CMD_SUBMIT_3D) || (fet_i.cmd0 != Cmd0 || fet_i.beats != APU_VGPU_EXEC_BEATS))))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_RZK_FAULT;
-          end else if (!rzr_i.valid || !vsr_i.valid || !iwr_i.valid ||
-                       !fet_i.valid || !qdr_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_RZK_EMPTY;
-          end else if (rzr_i.hdr != APU_VIRGL_RB_HDR ||
-                       rzr_i.handle != APU_VIRGL_RZ_HANDLE ||
-                       rzr_i.hdr == rzr_i.handle ||
-                       rzr_i.handle == vsr_i.handle ||
-                       vsr_i.handle != APU_VIRGL_VS_HANDLE ||
-                       vsr_i.stage != Vstage ||
-                       vsr_i.handle == vsr_i.stage ||
-                       iwr_i.resource != APU_VIRGL_RES_VBO ||
-                       iwr_i.nbytes != APU_VIRGL_VBO_BYTES ||
-                       iwr_i.resource == iwr_i.nbytes ||
-                       qdr_i.x0 != APU_VIRGL_F32_NEG_ONE ||
-                       fet_i.kind != VGPU_CMD_SUBMIT_3D ||
-                       fet_i.cmd0 != Cmd0 ||
-                       fet_i.beats != APU_VGPU_EXEC_BEATS) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_RZK_FAULT;
-          end else begin
+          end
+            default: begin
             rzk_q.valid <= 1'b1;
             rzk_q.hdr <= rzr_i.hdr;
             rzk_q.handle <= rzr_i.handle;
             cpl_q.status <= APU_VGPU_RZK_OK;
           end
+          endcase
           state_q <= Done;
         end
         Done: begin

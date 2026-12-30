@@ -55,35 +55,18 @@ module g6lc_apu_vgpu_gck
         gck_q <= '0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (gck_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(gck_q.valid), ((!gcr_i.valid || (!gcw_i.valid || !gpk_i.valid)) || ((!ols_i.valid || !nxc_i.valid) || (!cwr_i.valid || !cxr_i.valid))), ((((gcr_i.resp != gcw_i.resp || gcr_i.fence != gcw_i.fence) || (gcr_i.elem_id != gcw_i.elem_id || (gcr_i.elem_len != gcw_i.elem_len || gcr_i.used_idx != gcw_i.used_idx))) || ((gcr_i.resp != VGPU_RESP_OK_NODATA || (gcr_i.fence != APU_VGPU_SCENE_FENCE || gcr_i.elem_id != 32'd0)) || (gcr_i.elem_len != VGPU_RESP_HDR_BYTES || (gcr_i.used_idx != 16'd1 || gcr_i.used_idx != nxc_i.avail_idx)))) || (((nxc_i.head != 16'd0 || (nxc_i.rsp_addr != APU_VGPU_RSP_ADDR || nxc_i.buf_len != APU_VGPU_SCENE_BYTES)) || (ols_i.count != 32'h0 || (ols_i.capset_id != 32'h0 || ols_i.resp != VGPU_RESP_OK_NODATA))) || ((gpk_i.word != APU_VGPU_CLEAR_WORD || (gpk_i.word != cwr_i.word || gpk_i.first != APU_VGPU_GPW_ADDR)) || (gpk_i.last != APU_VGPU_GPW_TAIL || (cxr_i.width != 16'd640 || cxr_i.height != 16'd480)))))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_GCK_FAULT;
-          end else if (!gcr_i.valid || !gcw_i.valid || !gpk_i.valid ||
-                       !ols_i.valid || !nxc_i.valid || !cwr_i.valid ||
-                       !cxr_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_GCK_EMPTY;
-          end else if (gcr_i.resp != gcw_i.resp || gcr_i.fence != gcw_i.fence ||
-                       gcr_i.elem_id != gcw_i.elem_id ||
-                       gcr_i.elem_len != gcw_i.elem_len ||
-                       gcr_i.used_idx != gcw_i.used_idx ||
-                       gcr_i.resp != VGPU_RESP_OK_NODATA ||
-                       gcr_i.fence != APU_VGPU_SCENE_FENCE ||
-                       gcr_i.elem_id != 32'd0 ||
-                       gcr_i.elem_len != VGPU_RESP_HDR_BYTES ||
-                       gcr_i.used_idx != 16'd1 ||
-                       gcr_i.used_idx != nxc_i.avail_idx ||
-                       nxc_i.head != 16'd0 ||
-                       nxc_i.rsp_addr != APU_VGPU_RSP_ADDR ||
-                       nxc_i.buf_len != APU_VGPU_SCENE_BYTES ||
-                       ols_i.count != 32'h0 || ols_i.capset_id != 32'h0 ||
-                       ols_i.resp != VGPU_RESP_OK_NODATA ||
-                       gpk_i.word != APU_VGPU_CLEAR_WORD ||
-                       gpk_i.word != cwr_i.word ||
-                       gpk_i.first != APU_VGPU_GPW_ADDR ||
-                       gpk_i.last != APU_VGPU_GPW_TAIL ||
-                       cxr_i.width != 16'd640 || cxr_i.height != 16'd480) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_GCK_FAULT;
-          end else begin
+          end
+            default: begin
             gck_q.valid <= 1'b1;
             gck_q.resp <= gcr_i.resp;
             gck_q.fence <= gcr_i.fence;
@@ -92,6 +75,7 @@ module g6lc_apu_vgpu_gck
             gck_q.used_idx <= gcr_i.used_idx;
             cpl_q.status <= APU_VGPU_GCK_OK;
           end
+          endcase
           state_q <= Done;
         end
         Done: begin

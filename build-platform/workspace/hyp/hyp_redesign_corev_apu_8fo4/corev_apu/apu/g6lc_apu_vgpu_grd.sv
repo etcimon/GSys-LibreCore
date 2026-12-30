@@ -53,28 +53,18 @@ module g6lc_apu_vgpu_grd
         grd_q <= '0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (grd_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(grd_q.valid), (!rpw_i.valid || !rpx_i.valid), (((rpw_i.dst != APU_VGPU_RPW_DST || (rpw_i.src != APU_VGPU_CSW_DST || rpw_i.beats != APU_VGPU_GPW_BEATS)) || ((rpw_i.cmd != VGPU_CMD_TRANSFER_FROM_HOST_3D || rpw_i.resource_id != APU_VIRGL_RES_RT) || (rpw_i.origin == APU_VGPU_CLEAR_WORD || rpw_i.neighbor == APU_VGPU_CLEAR_WORD))) || (((rpw_i.origin == rpw_i.neighbor || rpx_i.origin != rpw_i.origin) || (rpx_i.neighbor != rpw_i.neighbor || rpx_i.b0 != rpx_i.neighbor[7:0])) || ((rpx_i.b0 == APU_VGPU_CLEAR_R || rpx_i.x1 != 7'd1) || (want_w_i != APU_VGPU_GBD_W || want_h_i != APU_VGPU_GBD_H))))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_GRD_FAULT;
-          end else if (!rpw_i.valid || !rpx_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_GRD_EMPTY;
-          end else if (rpw_i.dst != APU_VGPU_RPW_DST ||
-                       rpw_i.src != APU_VGPU_CSW_DST ||
-                       rpw_i.beats != APU_VGPU_GPW_BEATS ||
-                       rpw_i.cmd != VGPU_CMD_TRANSFER_FROM_HOST_3D ||
-                       rpw_i.resource_id != APU_VIRGL_RES_RT ||
-                       rpw_i.origin == APU_VGPU_CLEAR_WORD ||
-                       rpw_i.neighbor == APU_VGPU_CLEAR_WORD ||
-                       rpw_i.origin == rpw_i.neighbor ||
-                       rpx_i.origin != rpw_i.origin ||
-                       rpx_i.neighbor != rpw_i.neighbor ||
-                       rpx_i.b0 != rpx_i.neighbor[7:0] ||
-                       rpx_i.b0 == APU_VGPU_CLEAR_R ||
-                       rpx_i.x1 != 7'd1 ||
-                       want_w_i != APU_VGPU_GBD_W ||
-                       want_h_i != APU_VGPU_GBD_H) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_GRD_FAULT;
-          end else begin
+          end
+            default: begin
             grd_q.valid <= 1'b1;
             grd_q.width <= APU_VGPU_GBD_W;
             grd_q.height <= APU_VGPU_GBD_H;
@@ -87,6 +77,7 @@ module g6lc_apu_vgpu_grd
             grd_q.cmd <= rpw_i.cmd;
             cpl_q.status <= APU_VGPU_GRD_OK;
           end
+          endcase
           state_q <= Done;
         end
         Done: begin

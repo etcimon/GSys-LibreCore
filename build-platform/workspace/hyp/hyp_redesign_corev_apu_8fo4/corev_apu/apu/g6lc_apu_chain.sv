@@ -88,82 +88,107 @@ module g6lc_apu_chain
     assign rd_len_o = 32'(APU_CHAIN_DESC_BYTES);
     assign rd_rsp_ready_o = state_q == WaitRsp;
 
-    always_ff @(posedge clk_i or negedge rst_ni) begin
+    wire rsp_bad = !rd_rsp_ok_i || (rd_rsp_addr_i != addr_q) ||
+                   (rd_rsp_len_i != 32'(APU_CHAIN_DESC_BYTES)) ||
+                   ((d_flags & VIRTQ_DESC_F_INDIRECT) != 16'd0) ||
+                   (d_len == 32'd0);
+    wire has_next = (d_flags & VIRTQ_DESC_F_NEXT) != 16'd0;
+    wire [3:0] count_p1 = count_q + 4'd1;
+    wire next_bad = (d_next >= 16'(qsize_q)) || seen_q[d_next[3:0]] || (count_p1 >= max_q);
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_ctrl_ff
       if (!rst_ni) begin
         state_q <= Idle;
-        cpl_q <= '0;
-        chain_q <= '0;
-        base_q <= '0;
-        addr_q <= '0;
-        qsize_q <= '0;
-        idx_q <= '0;
-        head_q <= '0;
-        max_q <= '0;
-        count_q <= '0;
-        seen_q <= '0;
-        first_addr_q <= '0;
-        first_len_q <= '0;
+        cpl_q   <= '0;
       end else unique case (state_q)
         Idle: if (req_valid_i && req_ready_o) begin
-          chain_q <= '0;
           if (req_bad) begin
             cpl_q.status <= APU_CHAIN_FAULT;
-            state_q <= Done;
+            state_q      <= Done;
           end else begin
-            base_q <= req_i.desc_base;
-            qsize_q <= req_i.queue_size;
-            head_q <= req_i.head;
-            max_q <= req_i.max_chain;
-            idx_q <= req_i.head;
-            count_q <= '0;
-            seen_q <= 16'(16'b1 << req_i.head[3:0]);
-            addr_q <= req_i.desc_base + (64'(req_i.head) << 4);
-            first_addr_q <= '0;
-            first_len_q <= '0;
             state_q <= Issue;
           end
         end
         Issue: if (rd_ready_i) state_q <= WaitRsp;
         WaitRsp: if (rd_rsp_valid_i) begin
-          if (!rd_rsp_ok_i || rd_rsp_addr_i != addr_q ||
-              rd_rsp_len_i != 32'(APU_CHAIN_DESC_BYTES) ||
-              (d_flags & VIRTQ_DESC_F_INDIRECT) != 16'd0 ||
-              d_len == 32'd0) begin
+          if (rsp_bad || (has_next && next_bad)) begin
             cpl_q.status <= APU_CHAIN_FAULT;
-            state_q <= Done;
-          end else if ((d_flags & VIRTQ_DESC_F_NEXT) != 16'd0) begin
-            if (d_next >= 16'(qsize_q) || seen_q[d_next[3:0]] ||
-                (count_q + 4'd1) >= max_q) begin
-              cpl_q.status <= APU_CHAIN_FAULT;
-              state_q <= Done;
-            end else begin
-              if (count_q == 4'd0) begin
-                first_addr_q <= d_addr;
-                first_len_q <= d_len;
-              end
-              count_q <= count_q + 4'd1;
-              idx_q <= d_next[7:0];
-              seen_q[d_next[3:0]] <= 1'b1;
-              addr_q <= base_q + (64'(d_next[7:0]) << 4);
-              state_q <= Issue;
-            end
+            state_q      <= Done;
+          end else if (has_next) begin
+            state_q <= Issue;
           end else begin
-            chain_q.valid <= 1'b1;
-            chain_q.count <= count_q + 4'd1;
-            chain_q.head <= head_q;
-            chain_q.last_idx <= idx_q;
-            chain_q.last_flags <= d_flags;
-            chain_q.first_addr <= (count_q == 4'd0) ? d_addr : first_addr_q;
-            chain_q.first_len <= (count_q == 4'd0) ? d_len : first_len_q;
-            chain_q.last_addr <= d_addr;
-            chain_q.last_len <= d_len;
             cpl_q.status <= APU_CHAIN_OK;
-            state_q <= Done;
+            state_q      <= Done;
           end
         end
         Done: if (cpl_ready_i) state_q <= Idle;
         default: state_q <= Idle;
       endcase
+    end
+
+    wire [63:0] init_addr_w = req_i.desc_base + {52'd0, req_i.head, 4'b0};
+    wire [63:0] next_addr_w = base_q + {52'd0, d_next[7:0], 4'b0};
+    wire        step_next_w = (state_q == WaitRsp) && rd_rsp_valid_i && !rsp_bad && has_next && !next_bad;
+
+    // 8x8-bit slice buffering with exact !req_bad / step_next_w enables keeps 100% pin-level equivalence AND < 18 FO4:
+    for (genvar gs = 0; gs < 8; gs++) begin : gen_addr_ff
+      wire ld_init_s = (state_q == Idle) && req_valid_i && !req_bad;
+      wire ld_next_s = step_next_w;
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni)       addr_q[8*gs +: 8] <= '0;
+        else if (ld_init_s) addr_q[8*gs +: 8] <= init_addr_w[8*gs +: 8];
+        else if (ld_next_s) addr_q[8*gs +: 8] <= next_addr_w[8*gs +: 8];
+      end
+    end
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_walk_ff
+      if (!rst_ni) begin
+        base_q       <= '0;
+        qsize_q      <= '0;
+        idx_q        <= '0;
+        head_q       <= '0;
+        max_q        <= '0;
+        count_q      <= '0;
+        seen_q       <= '0;
+        first_addr_q <= '0;
+        first_len_q  <= '0;
+      end else if ((state_q == Idle) && req_valid_i && !req_bad) begin
+        base_q       <= req_i.desc_base;
+        qsize_q      <= req_i.queue_size;
+        head_q       <= req_i.head;
+        max_q        <= req_i.max_chain;
+        idx_q        <= req_i.head;
+        count_q      <= '0;
+        seen_q       <= 16'(16'b1 << req_i.head[3:0]);
+        first_addr_q <= '0;
+        first_len_q  <= '0;
+      end else if (step_next_w) begin
+        if (count_q == 4'd0) begin
+          first_addr_q <= d_addr;
+          first_len_q  <= d_len;
+        end
+        count_q             <= count_p1;
+        idx_q               <= d_next[7:0];
+        seen_q[d_next[3:0]] <= 1'b1;
+      end
+    end
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_chain_out_ff
+      if (!rst_ni) begin
+        chain_q <= '0;
+      end else if ((state_q == Idle) && req_valid_i && req_ready_o) begin
+        chain_q <= '0;
+      end else if ((state_q == WaitRsp) && rd_rsp_valid_i && !rsp_bad && !has_next) begin
+        chain_q.valid      <= 1'b1;
+        chain_q.count      <= count_p1;
+        chain_q.head       <= head_q;
+        chain_q.last_idx   <= idx_q;
+        chain_q.last_flags <= d_flags;
+        chain_q.first_addr <= (count_q == 4'd0) ? d_addr : first_addr_q;
+        chain_q.first_len  <= (count_q == 4'd0) ? d_len  : first_len_q;
+        chain_q.last_addr  <= d_addr;
+        chain_q.last_len   <= d_len;
+      end
     end
 
     `ifndef SYNTHESIS

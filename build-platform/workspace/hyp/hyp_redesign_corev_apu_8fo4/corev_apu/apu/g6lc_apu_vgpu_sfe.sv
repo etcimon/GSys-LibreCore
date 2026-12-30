@@ -55,33 +55,18 @@ module g6lc_apu_vgpu_sfe
         sfe_q <= '0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (sfe_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(sfe_q.valid), ((!sfc_i.valid || !vsc_i.valid) || (!iwr_i.valid || (!fet_i.valid || !qdr_i.valid))), ((((sfc_i.hdr != APU_VIRGL_SF_HDR || sfc_i.handle != APU_VIRGL_SURFACE_HANDLE) || (sfc_i.resource != APU_VIRGL_RES_RT || sfc_i.format != APU_VIRGL_FMT_B8G8R8X8)) || ((sfc_i.hdr == sfc_i.handle || sfc_i.handle == vsc_i.handle) || (sfc_i.resource == APU_VIRGL_RES_VBO || (vsc_i.hdr != APU_VIRGL_VS_HDR || vsc_i.handle != APU_VIRGL_VS_HANDLE)))) || (((vsc_i.stage != Vstage || vsc_i.text0 != APU_VIRGL_VS_TEXT0) || (vsc_i.handle == sfc_i.handle || (iwr_i.resource != APU_VIRGL_RES_VBO || iwr_i.nbytes != APU_VIRGL_VBO_BYTES))) || ((iwr_i.resource == iwr_i.nbytes || qdr_i.x0 != APU_VIRGL_F32_NEG_ONE) || (fet_i.kind != VGPU_CMD_SUBMIT_3D || (fet_i.cmd0 != Cmd0 || fet_i.beats != APU_VGPU_EXEC_BEATS)))))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_SFE_FAULT;
-          end else if (!sfc_i.valid || !vsc_i.valid || !iwr_i.valid ||
-                       !fet_i.valid || !qdr_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_SFE_EMPTY;
-          end else if (sfc_i.hdr != APU_VIRGL_SF_HDR ||
-                       sfc_i.handle != APU_VIRGL_SURFACE_HANDLE ||
-                       sfc_i.resource != APU_VIRGL_RES_RT ||
-                       sfc_i.format != APU_VIRGL_FMT_B8G8R8X8 ||
-                       sfc_i.hdr == sfc_i.handle ||
-                       sfc_i.handle == vsc_i.handle ||
-                       sfc_i.resource == APU_VIRGL_RES_VBO ||
-                       vsc_i.hdr != APU_VIRGL_VS_HDR ||
-                       vsc_i.handle != APU_VIRGL_VS_HANDLE ||
-                       vsc_i.stage != Vstage ||
-                       vsc_i.text0 != APU_VIRGL_VS_TEXT0 ||
-                       vsc_i.handle == sfc_i.handle ||
-                       iwr_i.resource != APU_VIRGL_RES_VBO ||
-                       iwr_i.nbytes != APU_VIRGL_VBO_BYTES ||
-                       iwr_i.resource == iwr_i.nbytes ||
-                       qdr_i.x0 != APU_VIRGL_F32_NEG_ONE ||
-                       fet_i.kind != VGPU_CMD_SUBMIT_3D ||
-                       fet_i.cmd0 != Cmd0 ||
-                       fet_i.beats != APU_VGPU_EXEC_BEATS) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_SFE_FAULT;
-          end else begin
+          end
+            default: begin
             sfe_q.valid <= 1'b1;
             sfe_q.hdr <= sfc_i.hdr;
             sfe_q.handle <= sfc_i.handle;
@@ -89,6 +74,7 @@ module g6lc_apu_vgpu_sfe
             sfe_q.format <= sfc_i.format;
             cpl_q.status <= APU_VGPU_SFE_OK;
           end
+          endcase
           state_q <= Done;
         end
         Done: begin

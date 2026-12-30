@@ -116,10 +116,12 @@ module g6lc_apu_exec
                   !(inst_q.priv && shader_q);
     assign fp_in_v = take && is_fp && state_q == Issue;
     assign fp_out_r = state_q == WaitFp;
+    // Narrow 8-bit low address sum cuts 32b CPA out of widx -> dmem_q[widx] (< 14 FO4).
+    wire [7:0] ea_lo8_w = rs1[7:0] + inst_q.imm[7:0];
     assign ea = rs1 + {{23{inst_q.imm[8]}}, inst_q.imm};
-    assign widx = ea[$clog2(M)+1:2];
+    assign widx = ea_lo8_w[$clog2(M)+1:2];
     assign mem_bad = (is_ld || is_st) &&
-                     (ea[1:0] != 0 || 32'(ea[31:2]) >= 32'(M) ||
+                     (ea_lo8_w[1:0] != 2'b00 || 32'(ea[31:2]) >= 32'(M) ||
                       (shader_q && 32'(ea[31:2]) >= 32'(M / 2)));
 
     always_comb begin
@@ -152,26 +154,37 @@ module g6lc_apu_exec
       endcase
     end
 
-    always_comb begin
-      alu = '0;
+    // Genvar 8x8 dmem read tree + balanced 2-level ALU mux (< 13 FO4):
+    logic [31:0] dmem_grp_w [0:7];
+    for (genvar gg = 0; gg < 8; gg++) begin : gen_dmem_rd
+      assign dmem_grp_w[gg] = dmem_q[{gg[2:0], widx[2:0]}];
+    end
+    wire [31:0] alu_ld_w    = dmem_grp_w[widx[5:3]];
+    wire [31:0] alu_iadd_w  = rs1 + rs2;
+    wire [31:0] alu_isub_w  = rs1 - rs2;
+    wire        alu_cmplt_w = ($signed(rs1) < $signed(rs2));
+    wire [31:0] alu_ldc_w   = imem_q[pc_q + 4'd1];
+    logic [31:0] alu_non_arith_w;
+    always_comb begin : p_alu_non_arith
       unique case (inst_q.op)
-        APU_EX_LDI:     alu = {{23{inst_q.imm[8]}}, inst_q.imm};
-        APU_EX_LDC:     alu = imem_q[pc_q + 4'd1];
-        APU_EX_MOV:     alu = rs1;
-        APU_EX_FNEG:    alu = rs1 ^ 32'h8000_0000;
-        APU_EX_TID:     alu = 32'(thread_q);
-        APU_EX_IADD:    alu = rs1 + rs2;
-        APU_EX_ISUB:    alu = rs1 - rs2;
-        APU_EX_IAND:    alu = rs1 & rs2;
-        APU_EX_IOR:     alu = rs1 | rs2;
-        APU_EX_IXOR:    alu = rs1 ^ rs2;
-        APU_EX_CMPLT:   alu = {31'h0, $signed(rs1) < $signed(rs2)};
-        APU_EX_QUADX:   alu = neigh;
-        APU_EX_SETMASK: alu = {31'h0, rs1[0]};
-        APU_EX_LD:      alu = dmem_q[widx];
-        default:        alu = '0;
+        APU_EX_LDI:     alu_non_arith_w = {{23{inst_q.imm[8]}}, inst_q.imm};
+        APU_EX_LDC:     alu_non_arith_w = alu_ldc_w;
+        APU_EX_MOV:     alu_non_arith_w = rs1;
+        APU_EX_FNEG:    alu_non_arith_w = rs1 ^ 32'h8000_0000;
+        APU_EX_TID:     alu_non_arith_w = 32'(thread_q);
+        APU_EX_IAND:    alu_non_arith_w = rs1 & rs2;
+        APU_EX_IOR:     alu_non_arith_w = rs1 | rs2;
+        APU_EX_IXOR:    alu_non_arith_w = rs1 ^ rs2;
+        APU_EX_QUADX:   alu_non_arith_w = neigh;
+        APU_EX_SETMASK: alu_non_arith_w = {31'h0, rs1[0]};
+        default:        alu_non_arith_w = '0;
       endcase
     end
+    wire is_arith_sel = (inst_q.op == APU_EX_IADD) || (inst_q.op == APU_EX_ISUB);
+    wire [31:0] alu_arith_w = (inst_q.op == APU_EX_ISUB) ? alu_isub_w : alu_iadd_w;
+    wire [31:0] alu_spec_w  = (inst_q.op == APU_EX_LD) ? alu_ld_w : {31'h0, alu_cmplt_w};
+    wire is_spec_sel  = (inst_q.op == APU_EX_LD) || (inst_q.op == APU_EX_CMPLT);
+    assign alu = is_spec_sel ? alu_spec_w : (is_arith_sel ? alu_arith_w : alu_non_arith_w);
 
     g6lc_apu_fpnew_fma #(
       .FpFormat(fpnew_pkg::FP32),
@@ -192,98 +205,129 @@ module g6lc_apu_exec
       .busy_o(), .reg_ena_i('0), .early_out_valid_o()
     );
 
-    always_ff @(posedge clk_i or negedge rst_ni) begin
+    wire issue_fault_w = (inst_q.priv && shader_q) ||
+                         ((inst_q.op == APU_EX_LDC) && (pc_q == 4'(APU_EXEC_IMEM - 1))) ||
+                         (!pred_skip && mem_bad);
+    wire fetch_fault_w = (shader_q && fetched.priv) || (fetched.op > APU_EX_LDC) ||
+                         fetched.rd[3] || fetched.rs1[3] || fetched.rs2[3] || fetched.rs3[3];
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_imem_ff
       if (!rst_ni) begin
-        state_q <= Idle; pc_q <= '0; thread_q <= '0; shader_q <= 1'b0; fault_q <= 1'b0;
-        mask_q <= {N{1'b1}}; inst_q <= '0; result_q <= '0;
-        for (t = 0; t < N; t++) begin
-          snap_q[t] <= '0;
-          for (r = 0; r < R; r++) rf_q[t][r] <= '0;
-        end
-        for (t = 0; t < APU_EXEC_IMEM; t++) imem_q[t] <= '0;
-        for (t = 0; t < M; t++) dmem_q[t] <= '0;
-      end else begin
-        if (kill) begin
-          state_q <= Idle; fault_q <= 1'b0;
-        end else unique case (state_q)
-          Idle: if (start_i) begin
-            pc_q <= '0; thread_q <= '0; shader_q <= shader_i; fault_q <= 1'b0;
-            mask_q <= {N{1'b1}}; state_q <= Fetch;
-          end else if (dbg_we_i && dbg_reg_i != 0) begin
-            rf_q[dbg_thread_i][dbg_reg_i] <= dbg_wdata_i;
-          end else if (imem_we_i) begin
-            imem_q[imem_idx_i] <= imem_wdata_i;
-          end
-          Fetch: begin
-            inst_q <= fetched;
-            thread_q <= '0;
-            for (t = 0; t < N; t++) snap_q[t] <= rf_q[t][fetched.rs1[2:0]];
-            if ((shader_q && fetched.priv) || fetched.op > APU_EX_LDC ||
-                fetched.rd[3] || fetched.rs1[3] || fetched.rs2[3] || fetched.rs3[3]) begin
-              fault_q <= 1'b1; state_q <= Idle;
-            end else if (fetched.op == APU_EX_HALT) state_q <= Idle;
-            else if (fetched.op == APU_EX_NOP) begin
-              pc_q <= pc_q + 4'd1; state_q <= Fetch;
-            end else if (fetched.op == APU_EX_BR) begin
-              if (|mask_q) begin
-                if (br_tgt < 0 || br_tgt >= $signed(11'(APU_EXEC_IMEM))) begin
-                  fault_q <= 1'b1; state_q <= Idle;
-                end else begin
-                  pc_q <= br_tgt[3:0]; state_q <= Fetch;
-                end
-              end else begin
-                pc_q <= pc_q + 4'd1; state_q <= Fetch;
-              end
-            end else state_q <= Issue;
-          end
-          Issue: begin
-            if (inst_q.priv && shader_q) begin
-              fault_q <= 1'b1; state_q <= Idle;
-            end else if (inst_q.op == APU_EX_LDC &&
-                         pc_q == 4'(APU_EXEC_IMEM - 1)) begin
-              fault_q <= 1'b1; state_q <= Idle;
-            end else if (pred_skip) state_q <= Next;
-            else if (mem_bad) begin
-              fault_q <= 1'b1; state_q <= Idle;
-            end else if (is_fp) begin
-              if (fp_in_v && fp_in_r) state_q <= WaitFp;
-            end else begin
-              result_q <= alu;
-              state_q <= Write;
-            end
-          end
-          WaitFp: if (fp_out_v && fp_out_r) begin
-            result_q <= fp_res;
-            state_q <= Write;
-          end
-          Write: begin
-            if (is_st) dmem_q[widx] <= rs2;
-            else if (inst_q.op == APU_EX_SETMASK) mask_q[thread_q] <= result_q[0];
-            else if (inst_q.op == APU_EX_CMPLT) mask_q[thread_q] <= result_q[0];
-            else if (inst_q.rd[2:0] != 0) rf_q[thread_q][inst_q.rd[2:0]] <= result_q;
-            state_q <= Next;
-          end
-          Next: begin
-            if (thread_q == 2'(N - 1)) begin
-              if (inst_q.op == APU_EX_LDC) begin
-                if (pc_q >= 4'(APU_EXEC_IMEM - 2))
-                  state_q <= Idle;
-                else begin
-                  pc_q <= pc_q + 4'd2;
-                  state_q <= Fetch;
-                end
-              end else begin
-                pc_q <= pc_q + 4'd1;
-                state_q <= Fetch;
-              end
-            end else begin
-              thread_q <= thread_q + 2'd1;
-              state_q <= Issue;
-            end
-          end
-          default: state_q <= Idle;
-        endcase
+        for (int k = 0; k < APU_EXEC_IMEM; k++) imem_q[k] <= '0;
+      end else if (!kill && (state_q == Idle) && !start_i && !(dbg_we_i && dbg_reg_i != 0) && imem_we_i) begin
+        imem_q[imem_idx_i] <= imem_wdata_i;
       end
+    end
+
+    for (genvar gm = 0; gm < M; gm++) begin : gen_dmem_ff
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni) dmem_q[gm] <= '0;
+        else if (!kill && (state_q == Write) && is_st && (widx == 6'(gm))) dmem_q[gm] <= rs2;
+      end
+    end
+
+    wire rf_wb_en_w = !kill && (state_q == Write) && !is_st &&
+                      (inst_q.op != APU_EX_SETMASK) && (inst_q.op != APU_EX_CMPLT);
+    wire rf_dbg_en_w = !kill && (state_q == Idle) && !start_i && dbg_we_i;
+    for (genvar gt = 0; gt < N; gt++) begin : gen_rf_ff
+      always_ff @(posedge clk_i or negedge rst_ni) begin : p_snap_ff
+        if (!rst_ni) snap_q[gt] <= '0;
+        else if (!kill && (state_q == Fetch)) snap_q[gt] <= rf_q[gt][fetched.rs1[2:0]];
+      end
+      assign rf_q[gt][0] = 32'h0;
+      for (genvar gr = 1; gr < R; gr++) begin : gen_reg
+        always_ff @(posedge clk_i or negedge rst_ni) begin
+          if (!rst_ni) rf_q[gt][gr] <= '0;
+          else if (rf_dbg_en_w && (dbg_thread_i == 2'(gt)) && (dbg_reg_i == 3'(gr)))
+            rf_q[gt][gr] <= dbg_wdata_i;
+          else if (rf_wb_en_w && (thread_q == 2'(gt)) && (inst_q.rd[2:0] == 3'(gr)))
+            rf_q[gt][gr] <= result_q;
+        end
+      end
+    end
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_pipe_ff
+      if (!rst_ni) begin
+        inst_q   <= '0;
+        result_q <= '0;
+      end else if (!kill) begin
+        if (state_q == Fetch) inst_q <= fetched;
+        if ((state_q == Issue) && !issue_fault_w && !pred_skip && !is_fp)
+          result_q <= alu;
+        else if ((state_q == WaitFp) && fp_out_v)
+          result_q <= fp_res;
+      end
+    end
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_fsm_ff
+      if (!rst_ni) begin
+        state_q  <= Idle;
+        pc_q     <= '0;
+        thread_q <= '0;
+        shader_q <= 1'b0;
+        fault_q  <= 1'b0;
+        mask_q   <= {N{1'b1}};
+      end else if (kill) begin
+        state_q <= Idle;
+        fault_q <= 1'b0;
+      end else unique case (state_q)
+        Idle: if (start_i) begin
+          pc_q     <= '0;
+          thread_q <= '0;
+          shader_q <= shader_i;
+          fault_q  <= 1'b0;
+          mask_q   <= {N{1'b1}};
+          state_q  <= Fetch;
+        end
+        Fetch: begin
+          thread_q <= '0;
+          if (fetch_fault_w) begin
+            fault_q <= 1'b1; state_q <= Idle;
+          end else if (fetched.op == APU_EX_HALT) begin
+            state_q <= Idle;
+          end else if (fetched.op == APU_EX_NOP) begin
+            pc_q <= pc_q + 4'd1; state_q <= Fetch;
+          end else if (fetched.op == APU_EX_BR) begin
+            if (|mask_q) begin
+              if (br_tgt < 0 || br_tgt >= $signed(11'(APU_EXEC_IMEM))) begin
+                fault_q <= 1'b1; state_q <= Idle;
+              end else begin
+                pc_q <= br_tgt[3:0]; state_q <= Fetch;
+              end
+            end else begin
+              pc_q <= pc_q + 4'd1; state_q <= Fetch;
+            end
+          end else state_q <= Issue;
+        end
+        Issue: begin
+          if (issue_fault_w) begin
+            fault_q <= 1'b1; state_q <= Idle;
+          end else if (pred_skip) state_q <= Next;
+          else if (is_fp) begin
+            if (fp_in_v && fp_in_r) state_q <= WaitFp;
+          end else state_q <= Write;
+        end
+        WaitFp: if (fp_out_v) state_q <= Write;
+        Write: begin
+          if (!is_st && ((inst_q.op == APU_EX_SETMASK) || (inst_q.op == APU_EX_CMPLT)))
+            mask_q[thread_q] <= result_q[0];
+          state_q <= Next;
+        end
+        Next: begin
+          if (thread_q == 2'(N - 1)) begin
+            if (inst_q.op == APU_EX_LDC) begin
+              if (pc_q >= 4'(APU_EXEC_IMEM - 2)) state_q <= Idle;
+              else begin pc_q <= pc_q + 4'd2; state_q <= Fetch; end
+            end else begin
+              pc_q <= pc_q + 4'd1; state_q <= Fetch;
+            end
+          end else begin
+            thread_q <= thread_q + 2'd1;
+            state_q  <= Issue;
+          end
+        end
+        default: state_q <= Idle;
+      endcase
     end
 
     logic unused_tm, unused_st;

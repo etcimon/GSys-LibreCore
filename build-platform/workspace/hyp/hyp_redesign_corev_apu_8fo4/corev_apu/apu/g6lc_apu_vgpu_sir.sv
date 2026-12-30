@@ -66,6 +66,10 @@ module g6lc_apu_vgpu_sir
     assign cpl_o = cpl_valid_o ? cpl_q : apu_vgpu_sir_cpl_t'('0);
     assign sir_o = sir_q;
 
+    logic c1_bad_bus;
+    assign c1_bad_bus = (!rd_rsp_ok_i || rd_rsp_addr_i != APU_VGPU_QSI_ADDR) || (rd_rsp_addr_i == APU_VGPU_TIW_ADDR || (rd_rsp_len_i != 32'd4 || rd_rsp_data_i[31:0] != APU_VGPU_QSI_REASON));
+
+    wire ff_g1_w = bad_q || (reason_q != APU_VGPU_QSI_REASON || reason_q != siw_i.reason);
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q <= Idle;
@@ -75,41 +79,35 @@ module g6lc_apu_vgpu_sir
         bad_q <= 1'b0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (sir_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(sir_q.valid), (!siw_i.valid || !slx_i.valid), ((siw_i.reason != APU_VGPU_QSI_REASON || (siw_i.used_idx != APU_VGPU_QSU_IDXV || siw_i.used_idx == APU_VGPU_TUW_IDXV)) || (siw_i.addr != APU_VGPU_QSI_ADDR || (siw_i.addr == APU_VGPU_TIW_ADDR || slx_i.used_idx != APU_VGPU_QSU_IDXV)))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_SIR_FAULT;
             state_q <= Done;
-          end else if (!siw_i.valid || !slx_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_SIR_EMPTY;
             state_q <= Done;
-          end else if (siw_i.reason != APU_VGPU_QSI_REASON ||
-                       siw_i.used_idx != APU_VGPU_QSU_IDXV ||
-                       siw_i.used_idx == APU_VGPU_TUW_IDXV ||
-                       siw_i.addr != APU_VGPU_QSI_ADDR ||
-                       siw_i.addr == APU_VGPU_TIW_ADDR ||
-                       slx_i.used_idx != APU_VGPU_QSU_IDXV) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_SIR_FAULT;
             state_q <= Done;
-          end else begin
+          end
+            default: begin
             reason_q <= '0;
             bad_q <= 1'b0;
             state_q <= Issue;
           end
+          endcase
         end
         Issue: if (rd_ready_i) state_q <= WaitRsp;
         WaitRsp: if (rd_rsp_valid_i) begin
-          logic bad_bus;
-          bad_bus = !rd_rsp_ok_i || rd_rsp_addr_i != APU_VGPU_QSI_ADDR ||
-                    rd_rsp_addr_i == APU_VGPU_TIW_ADDR ||
-                    rd_rsp_len_i != 32'd4 ||
-                    rd_rsp_data_i[31:0] != APU_VGPU_QSI_REASON;
-          if (bad_bus) bad_q <= 1'b1;
+          if (c1_bad_bus) bad_q <= 1'b1;
           else reason_q <= rd_rsp_data_i[31:0];
           state_q <= Commit;
         end
         Commit: begin
-          if (bad_q || reason_q != APU_VGPU_QSI_REASON ||
-              reason_q != siw_i.reason)
+          if (ff_g1_w)
             cpl_q.status <= APU_VGPU_SIR_FAULT;
           else begin
             sir_q.valid <= 1'b1;

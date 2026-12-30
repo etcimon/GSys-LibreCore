@@ -111,6 +111,19 @@ module g6lc_apu_vgpu_rpw
     assign cpl_o = cpl_valid_o ? cpl_q : apu_vgpu_rpw_cpl_t'('0);
     assign rpw_o = rpw_q;
 
+    logic c1_bad_bus;
+    always_comb begin
+      c1_bad_bus = '0;
+          c1_bad_bus = !rd_rsp_ok_i || ((rd_rsp_addr_i[63:32] != addr_q[63:32]) || (rd_rsp_addr_i[31:0] != addr_q[31:0])) ||
+                    rd_rsp_len_i != 32'(APU_VGPU_BEAT_BYTES) ||
+                    !lanes_ok(rd_rsp_data_i);
+          if (beat_q == 9'd0 &&
+              (rd_rsp_data_i[31:0] != origin_q ||
+               rd_rsp_data_i[63:32] != neighbor_q))
+            c1_bad_bus = 1'b1;
+    end
+
+    wire ff_g1_w = bad_q || beat_q != APU_VGPU_GPW_LAST;
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q <= Idle;
@@ -124,28 +137,21 @@ module g6lc_apu_vgpu_rpw
         bad_q <= 1'b0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (rpw_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(rpw_q.valid), (!cox_i.valid || (!csw_i.valid || !cxr_i.valid)), (((cox_i.word == APU_VGPU_CLEAR_WORD || (cox_i.x != 7'd0 || cox_i.y != 7'd0)) || ((cox_i.offset != 16'd0 || cox_i.b0 != cox_i.word[7:0]) || (cox_i.b0 == APU_VGPU_CLEAR_R || csw_i.origin != cox_i.word))) || ((csw_i.neighbor == APU_VGPU_CLEAR_WORD || (csw_i.origin == csw_i.neighbor || csw_i.dst != APU_VGPU_CSW_DST)) || ((csw_i.src != APU_VGPU_CSW_SRC || csw_i.beats != APU_VGPU_GPW_BEATS) || (cxr_i.width != 16'd640 || cxr_i.height != 16'd480))))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_RPW_FAULT;
             state_q <= Done;
-          end else if (!cox_i.valid || !csw_i.valid || !cxr_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_RPW_EMPTY;
             state_q <= Done;
-          end else if (cox_i.word == APU_VGPU_CLEAR_WORD ||
-                       cox_i.x != 7'd0 || cox_i.y != 7'd0 ||
-                       cox_i.offset != 16'd0 ||
-                       cox_i.b0 != cox_i.word[7:0] ||
-                       cox_i.b0 == APU_VGPU_CLEAR_R ||
-                       csw_i.origin != cox_i.word ||
-                       csw_i.neighbor == APU_VGPU_CLEAR_WORD ||
-                       csw_i.origin == csw_i.neighbor ||
-                       csw_i.dst != APU_VGPU_CSW_DST ||
-                       csw_i.src != APU_VGPU_CSW_SRC ||
-                       csw_i.beats != APU_VGPU_GPW_BEATS ||
-                       cxr_i.width != 16'd640 || cxr_i.height != 16'd480) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_RPW_FAULT;
             state_q <= Done;
-          end else begin
+          end
+            default: begin
             beat_q <= 9'd0;
             origin_q <= csw_i.origin;
             neighbor_q <= csw_i.neighbor;
@@ -153,18 +159,11 @@ module g6lc_apu_vgpu_rpw
             addr_q <= src_addr(9'd0);
             state_q <= RdIssue;
           end
+          endcase
         end
         RdIssue: if (rd_ready_i) state_q <= RdWait;
         RdWait: if (rd_rsp_valid_i) begin
-          logic bad_bus;
-          bad_bus = !rd_rsp_ok_i || rd_rsp_addr_i != addr_q ||
-                    rd_rsp_len_i != 32'(APU_VGPU_BEAT_BYTES) ||
-                    !lanes_ok(rd_rsp_data_i);
-          if (beat_q == 9'd0 &&
-              (rd_rsp_data_i[31:0] != origin_q ||
-               rd_rsp_data_i[63:32] != neighbor_q))
-            bad_bus = 1'b1;
-          if (bad_bus) begin
+          if (c1_bad_bus) begin
             bad_q <= 1'b1;
             state_q <= Commit;
           end else begin
@@ -175,19 +174,23 @@ module g6lc_apu_vgpu_rpw
         end
         WrIssue: if (wr_ready_i) state_q <= WrWait;
         WrWait: if (wr_rsp_valid_i) begin
-          if (!wr_rsp_ok_i || wr_rsp_addr_i != addr_q) begin
+          unique casez ({(!wr_rsp_ok_i || ((wr_rsp_addr_i[63:32] != addr_q[63:32]) || (wr_rsp_addr_i[31:0] != addr_q[31:0]))), (beat_q == APU_VGPU_GPW_LAST)})
+            2'b1?: begin
             bad_q <= 1'b1;
             state_q <= Commit;
-          end else if (beat_q == APU_VGPU_GPW_LAST) begin
+          end
+            2'b01: begin
             state_q <= Commit;
-          end else begin
+          end
+            default: begin
             beat_q <= beat_q + 9'd1;
             addr_q <= src_addr(beat_q + 9'd1);
             state_q <= RdIssue;
           end
+          endcase
         end
         Commit: begin
-          if (bad_q || beat_q != APU_VGPU_GPW_LAST)
+          if (ff_g1_w)
             cpl_q.status <= APU_VGPU_RPW_FAULT;
           else begin
             rpw_q.valid <= 1'b1;

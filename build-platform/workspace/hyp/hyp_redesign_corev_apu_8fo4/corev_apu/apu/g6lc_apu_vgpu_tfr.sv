@@ -96,6 +96,10 @@ module g6lc_apu_vgpu_tfr
     assign cpl_o = cpl_valid_o ? cpl_q : apu_vgpu_tfr_cpl_t'('0);
     assign tfr_o = tfr_q;
 
+    logic c1_bad_bus;
+    assign c1_bad_bus = !rd_rsp_ok_i || (((rd_rsp_addr_i[63:32] != addr_q[63:32]) || (rd_rsp_addr_i[31:0] != addr_q[31:0])) || rd_rsp_len_i != 32'(APU_VGPU_BEAT_BYTES));
+
+    wire ff_g1_w = ((bad_q || cmd_q != VGPU_CMD_TRANSFER_FROM_HOST_3D) || (x_q != 16'd0 || y_q != 16'd0)) || ((w_q != APU_VGPU_GBD_W || h_q != APU_VGPU_GBD_H) || (rid_q != APU_VIRGL_RES_RT || (stride_q != APU_VGPU_TFB_STRIDE || stride_q == APU_VGPU_TFB_ROW)));
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q <= Idle;
@@ -113,24 +117,21 @@ module g6lc_apu_vgpu_tfr
         bad_q <= 1'b0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (tfr_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(tfr_q.valid), (!tfb_i.valid || !rox_i.valid), (((tfb_i.x != 16'd0 || tfb_i.y != 16'd0) || (tfb_i.width != APU_VGPU_GBD_W || (tfb_i.height != APU_VGPU_GBD_H || tfb_i.res_w != APU_VGPU_RT_W))) || ((tfb_i.res_h != APU_VGPU_RT_H || tfb_i.cmd != VGPU_CMD_TRANSFER_FROM_HOST_3D) || (tfb_i.resource_id != APU_VIRGL_RES_RT || (rox_i.x != 7'd0 || rox_i.y != 7'd0))))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_TFR_FAULT;
             state_q <= Done;
-          end else if (!tfb_i.valid || !rox_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_TFR_EMPTY;
             state_q <= Done;
-          end else if (tfb_i.x != 16'd0 || tfb_i.y != 16'd0 ||
-                       tfb_i.width != APU_VGPU_GBD_W ||
-                       tfb_i.height != APU_VGPU_GBD_H ||
-                       tfb_i.res_w != APU_VGPU_RT_W ||
-                       tfb_i.res_h != APU_VGPU_RT_H ||
-                       tfb_i.cmd != VGPU_CMD_TRANSFER_FROM_HOST_3D ||
-                       tfb_i.resource_id != APU_VIRGL_RES_RT ||
-                       rox_i.x != 7'd0 || rox_i.y != 7'd0) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_TFR_FAULT;
             state_q <= Done;
-          end else begin
+          end
+            default: begin
             beat_q <= 2'd0;
             x_q <= '0;
             y_q <= '0;
@@ -143,41 +144,39 @@ module g6lc_apu_vgpu_tfr
             addr_q <= APU_VGPU_TFB_CMD;
             state_q <= Issue;
           end
+          endcase
         end
         Issue: if (rd_ready_i) state_q <= WaitRsp;
         WaitRsp: if (rd_rsp_valid_i) begin
-          logic bad_bus;
-          bad_bus = !rd_rsp_ok_i || rd_rsp_addr_i != addr_q ||
-                    rd_rsp_len_i != 32'(APU_VGPU_BEAT_BYTES);
-          if (bad_bus || beat_bad(beat_q, rd_rsp_data_i)) begin
+          unique casez ({(c1_bad_bus || beat_bad(beat_q, rd_rsp_data_i)), (beat_q == 2'd0), (beat_q == 2'd1)})
+            3'b1??: begin
             bad_q <= 1'b1;
             state_q <= Commit;
-          end else if (beat_q == 2'd0) begin
+          end
+            3'b01?: begin
             cmd_q <= rd_rsp_data_i[31:0];
             x_q <= rd_rsp_data_i[207:192];
             y_q <= rd_rsp_data_i[239:224];
             beat_q <= 2'd1;
             addr_q <= APU_VGPU_TFB_B1;
             state_q <= Issue;
-          end else if (beat_q == 2'd1) begin
+          end
+            3'b001: begin
             w_q <= rd_rsp_data_i[47:32];
             h_q <= rd_rsp_data_i[79:64];
             rid_q <= rd_rsp_data_i[223:192];
             beat_q <= 2'd2;
             addr_q <= APU_VGPU_TFB_B2;
             state_q <= Issue;
-          end else begin
+          end
+            default: begin
             stride_q <= rd_rsp_data_i[31:0];
             state_q <= Commit;
           end
+          endcase
         end
         Commit: begin
-          if (bad_q || cmd_q != VGPU_CMD_TRANSFER_FROM_HOST_3D ||
-              x_q != 16'd0 || y_q != 16'd0 ||
-              w_q != APU_VGPU_GBD_W || h_q != APU_VGPU_GBD_H ||
-              rid_q != APU_VIRGL_RES_RT ||
-              stride_q != APU_VGPU_TFB_STRIDE ||
-              stride_q == APU_VGPU_TFB_ROW) begin
+          if (ff_g1_w) begin
             cpl_q.status <= APU_VGPU_TFR_FAULT;
           end else begin
             tfr_q.valid <= 1'b1;

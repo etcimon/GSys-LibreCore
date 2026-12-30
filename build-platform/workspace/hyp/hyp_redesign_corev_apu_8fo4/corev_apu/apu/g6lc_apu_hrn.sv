@@ -77,7 +77,7 @@ module g6lc_apu_hrn
     assign cpl_valid_o = state_q == Done;
     assign cpl_o = cpl_valid_o ? cpl_q : apu_hrn_cpl_t'('0);
     assign hrn_o = rec_q;
-    assign irq_o = state_q == Done && rec_q.valid && rec_q.dispatch;
+    assign irq_o = state_q == Done && (rec_q.valid && rec_q.dispatch);
     assign result_o = result_q;
     assign cs_rdata_o = enc_rdata;
     assign enc_we = cs_we_i && (state_q == Idle);
@@ -125,6 +125,10 @@ module g6lc_apu_hrn
       .fault_o(spv_fault), .irq_o(spv_irq), .result_o(spv_res)
     );
 
+    wire ff_g1_w = (enc_c.status != APU_VNENC_OK || (!enc_rec.valid || enc_rec.first_word != APU_SPIRV_MAGIC)) || ((enc_rec.module_id[63:32] != 32'd0 || enc_rec.module_id[31:0] == 32'd0) || (enc_rec.code_words == 32'd0 || enc_rec.code_words > 32'(APU_VNENC_MAX_WORDS)));
+    wire ff_g2_w = vnd_c.status != APU_VND_OK || (!vnd_rec.valid || vnd_rec.command_buffer[63:32] != 32'd0);
+    wire ff_g3_w = gnh_c.status != APU_GNH_OK ||
+              (look_q && gnh_rec.kind != APU_GNH_CMDBUF);
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q <= Idle;
@@ -141,7 +145,7 @@ module g6lc_apu_hrn
         result_q <= '0;
         gnh_req_q <= '0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
+        Idle: if (req_valid_i) begin
           rec_q <= '0;
           create_q <= req_i.op == APU_HRN_CREATE;
           disp_q <= req_i.op == APU_HRN_DISPATCH;
@@ -168,12 +172,7 @@ module g6lc_apu_hrn
         end
         FireEnc: if (enc_rdy) state_q <= WaitEnc;
         WaitEnc: if (enc_cpl) begin
-          if (enc_c.status != APU_VNENC_OK || !enc_rec.valid ||
-              enc_rec.first_word != APU_SPIRV_MAGIC ||
-              enc_rec.module_id[63:32] != 32'd0 ||
-              enc_rec.module_id[31:0] == 32'd0 ||
-              enc_rec.code_words == 32'd0 ||
-              enc_rec.code_words > 32'(APU_VNENC_MAX_WORDS)) begin
+          if (ff_g1_w) begin
             cpl_q.status <= APU_HRN_FAULT;
             state_q <= Done;
           end else begin
@@ -191,8 +190,7 @@ module g6lc_apu_hrn
         end
         FireVnd: if (vnd_rdy) state_q <= WaitVnd;
         WaitVnd: if (vnd_cpl) begin
-          if (vnd_c.status != APU_VND_OK || !vnd_rec.valid ||
-              vnd_rec.command_buffer[63:32] != 32'd0) begin
+          if (ff_g2_w) begin
             cpl_q.status <= APU_HRN_FAULT;
             state_q <= Done;
           end else begin
@@ -212,8 +210,7 @@ module g6lc_apu_hrn
         end
         FireGnh: if (gnh_rdy) state_q <= WaitGnh;
         WaitGnh: if (gnh_cpl) begin
-          if (gnh_c.status != APU_GNH_OK ||
-              (look_q && gnh_rec.kind != APU_GNH_CMDBUF)) begin
+          if (ff_g3_w) begin
             rec_q.valid <= 1'b0;
             cpl_q.status <= APU_HRN_FAULT;
             state_q <= Done;

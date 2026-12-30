@@ -41,19 +41,33 @@ module g6lc_apu_vgpu_vp
     apu_vgpu_vp_t vp_q;
     logic [31:0] hdr_q, body_q [0:6];
     logic [2:0] idx_q;
-    logic [31:0] base_q;
+    logic [31:0] base_q, commit_next_q;
     logic armed_q;
     logic [31:0] byte_at;
 
-    assign byte_at = base_q + ((32'(idx_q) + 32'd1) << 2);
-    assign peek_addr_o = state_q == ReadHdr ? base_q[APU_VGPU_BUF_ADDRW-1:0] :
-                         state_q == ReadBody ? byte_at[APU_VGPU_BUF_ADDRW-1:0] :
-                         APU_VGPU_BUF_ADDRW'('0);
+    logic [APU_VGPU_BUF_ADDRW-1:0] peek_ptr_q;
+    assign byte_at = '0;
+    assign peek_addr_o = (state_q == ReadHdr || state_q == ReadBody) ? peek_ptr_q : APU_VGPU_BUF_ADDRW'('0);
     assign req_ready_o = state_q == Idle && rst_ni;
     assign cpl_valid_o = state_q == Done;
     assign cpl_o = cpl_valid_o ? cpl_q : apu_vgpu_vp_cpl_t'('0);
     assign vp_o = vp_q;
 
+    logic [31:0] c1_need;
+    assign c1_need = sci_i.next + 32'd4;
+    logic [7:0] c2_cmd;
+    assign c2_cmd = hdr_q[7:0];
+    logic [7:0] c2_obj;
+    assign c2_obj = hdr_q[15:8];
+    logic [15:0] c2_nbody;
+    assign c2_nbody = hdr_q[31:16];
+    logic [31:0] c2_span;
+    assign c2_span = (32'(c2_nbody) + 32'd1) << 2;
+    logic [31:0] c2_endb;
+    assign c2_endb = base_q + c2_span;
+
+    wire ff_g1_w = (c2_cmd != APU_VIRGL_SET_VIEWPORT || c2_obj != 8'd0) || (c2_nbody != 16'd7 || (c2_endb < base_q || c2_endb > buf_i.size));
+    wire ff_g2_w = (body_q[0] != 32'h0 || (body_q[1] != APU_VIRGL_F32_HALF_W || body_q[2] != APU_VIRGL_F32_HALF_H)) || ((body_q[3] != APU_VIRGL_F32_ONE || body_q[4] != APU_VIRGL_F32_HALF_W) || (body_q[5] != APU_VIRGL_F32_HALF_H || body_q[6] != 32'h0));
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q <= Idle;
@@ -63,63 +77,58 @@ module g6lc_apu_vgpu_vp
         body_q <= '{default: '0};
         idx_q <= '0;
         base_q <= '0;
+        commit_next_q <= '0;
+        peek_ptr_q <= '0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          logic [31:0] need;
-          need = sci_i.next + 32'd4;
-          if (vp_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(vp_q.valid), (!buf_i.valid || !sci_i.valid), (sci_i.next[1:0] != 2'b00 || (c1_need < sci_i.next || c1_need > buf_i.size))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_VP_FAULT;
             state_q <= Done;
-          end else if (!buf_i.valid || !sci_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_VP_EMPTY;
             state_q <= Done;
-          end else if (sci_i.next[1:0] != 2'b00 || need < sci_i.next ||
-                       need > buf_i.size) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_VP_FAULT;
             state_q <= Done;
-          end else begin
+          end
+            default: begin
             base_q <= sci_i.next;
+            peek_ptr_q <= APU_VGPU_BUF_ADDRW'(sci_i.next);
             state_q <= ReadHdr;
           end
+          endcase
         end
         ReadHdr: begin
           hdr_q <= peek_word_i;
           state_q <= Decide;
         end
         Decide: begin
-          logic [7:0] cmd, obj;
-          logic [15:0] nbody;
-          logic [31:0] span, endb;
-          cmd = hdr_q[7:0];
-          obj = hdr_q[15:8];
-          nbody = hdr_q[31:16];
-          span = (32'(nbody) + 32'd1) << 2;
-          endb = base_q + span;
-          if (cmd != APU_VIRGL_SET_VIEWPORT || obj != 8'd0 || nbody != 16'd7 ||
-              endb < base_q || endb > buf_i.size) begin
+          if (ff_g1_w) begin
             cpl_q.status <= APU_VGPU_VP_FAULT;
             state_q <= Done;
           end else begin
             idx_q <= '0;
+            peek_ptr_q <= base_q[APU_VGPU_BUF_ADDRW-1:0] + APU_VGPU_BUF_ADDRW'(4);
             state_q <= ReadBody;
           end
         end
         ReadBody: begin
           body_q[idx_q] <= peek_word_i;
-          if (idx_q == 3'd6) state_q <= Commit;
-          else idx_q <= idx_q + 3'd1;
+          if (idx_q == 3'd6) begin commit_next_q <= base_q + 32'd32; state_q <= Commit; end
+          else begin idx_q <= idx_q + 3'd1; peek_ptr_q <= peek_ptr_q + APU_VGPU_BUF_ADDRW'(4); end
         end
         Commit: begin
-          if (body_q[0] != 32'h0 || body_q[1] != APU_VIRGL_F32_HALF_W || body_q[2] != APU_VIRGL_F32_HALF_H ||
-              body_q[3] != APU_VIRGL_F32_ONE || body_q[4] != APU_VIRGL_F32_HALF_W || body_q[5] != APU_VIRGL_F32_HALF_H ||
-              body_q[6] != 32'h0) begin
+          if (ff_g2_w) begin
             cpl_q.status <= APU_VGPU_VP_FAULT;
           end else begin
             vp_q.valid <= 1'b1;
             vp_q.scale_x <= body_q[1];
             vp_q.scale_y <= body_q[2];
-            vp_q.next <= base_q + 32'd32;
+            vp_q.next <= commit_next_q;
             cpl_q.status <= APU_VGPU_VP_OK;
           end
           state_q <= Done;

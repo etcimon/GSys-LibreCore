@@ -48,22 +48,18 @@ module g6lc_apu_vgpu_ryk
         ryk_q <= '0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (ryk_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(ryk_q.valid), (!ryr_i.valid || !gbd_i.valid), (((ryr_i.r != APU_VGPU_CLEAR_R || ryr_i.g != APU_VGPU_CLEAR_G) || (ryr_i.b != APU_VGPU_CLEAR_B || ryr_i.a != APU_VGPU_CLEAR_A)) || (({ryr_i.a, ryr_i.b, ryr_i.g, ryr_i.r} != APU_VGPU_CLEAR_WORD || ryr_i.format != APU_VIRGL_FMT_B8G8R8X8) || (gbd_i.format != APU_VIRGL_FMT_B8G8R8X8 || (gbd_i.stride != APU_VGPU_GBD_STRIDE || gbd_i.bytes != APU_VGPU_GBD_BYTES))))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_RYK_FAULT;
-          end else if (!ryr_i.valid || !gbd_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_RYK_EMPTY;
-          end else if (ryr_i.r != APU_VGPU_CLEAR_R ||
-                       ryr_i.g != APU_VGPU_CLEAR_G ||
-                       ryr_i.b != APU_VGPU_CLEAR_B ||
-                       ryr_i.a != APU_VGPU_CLEAR_A ||
-                       {ryr_i.a, ryr_i.b, ryr_i.g, ryr_i.r} != APU_VGPU_CLEAR_WORD ||
-                       ryr_i.format != APU_VIRGL_FMT_B8G8R8X8 ||
-                       gbd_i.format != APU_VIRGL_FMT_B8G8R8X8 ||
-                       gbd_i.stride != APU_VGPU_GBD_STRIDE ||
-                       gbd_i.bytes != APU_VGPU_GBD_BYTES) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_RYK_FAULT;
-          end else begin
+          end
+            default: begin
             ryk_q.valid <= 1'b1;
             ryk_q.format <= ryr_i.format;
             ryk_q.r <= ryr_i.r;
@@ -72,6 +68,7 @@ module g6lc_apu_vgpu_ryk
             ryk_q.a <= ryr_i.a;
             cpl_q.status <= APU_VGPU_RYK_OK;
           end
+          endcase
           state_q <= Done;
         end
         Done: begin

@@ -97,6 +97,7 @@ module g6lc_apu_uir
       .wr_rsp_valid_i, .wr_rsp_ready_o, .wr_rsp_ok_i
     );
 
+    wire ff_g1_w = ack_valid_i && ack_i[0];
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q <= Idle;
@@ -105,26 +106,29 @@ module g6lc_apu_uir
         isr_q <= '0;
         req_q <= '0;
       end else begin
-        if (ack_valid_i && ack_i[0]) isr_q[0] <= 1'b0;
+        if (ff_g1_w) isr_q[0] <= 1'b0;
         unique case (state_q)
-          Idle: if (req_valid_i && req_ready_o) begin
+          Idle: if (req_valid_i) begin
             rec_q <= '0;
             req_q <= req_i;
             state_q <= FireAvu;
           end
           FireAvu: if (avu_rdy) state_q <= WaitAvu;
           WaitAvu: if (avu_cpl) begin
-            if (avu_c.status == APU_AVU_EMPTY) begin
+            unique casez ({(avu_c.status == APU_AVU_EMPTY), (avu_c.status != APU_AVU_OK || !avu_rec.valid)})
+              2'b1?: begin
               cpl_q.status <= APU_UIR_EMPTY;
               rec_q.isr <= isr_q;
               rec_q.irq <= isr_q[0];
               state_q <= Done;
-            end else if (avu_c.status != APU_AVU_OK || !avu_rec.valid) begin
+            end
+              2'b01: begin
               cpl_q.status <= APU_UIR_FAULT;
               rec_q.isr <= isr_q;
               rec_q.irq <= isr_q[0];
               state_q <= Done;
-            end else begin
+            end
+              default: begin
               isr_q <= APU_UIR_ISR_VRING;
               rec_q.valid <= 1'b1;
               rec_q.irq <= 1'b1;
@@ -134,6 +138,7 @@ module g6lc_apu_uir
               cpl_q.status <= APU_UIR_OK;
               state_q <= Done;
             end
+            endcase
           end
           Done: if (cpl_ready_i) state_q <= Idle;
           default: state_q <= Idle;

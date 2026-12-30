@@ -102,7 +102,7 @@ module g6lc_apu_qty
     apu_qcm_cpl_t qcm_c;
     apu_qcm_t qcm_rec;
 
-    assign req_ready_o = state_q == Idle && rst_ni && qcm_rdy && avn_rdy;
+    assign req_ready_o = (state_q == Idle && rst_ni) && (qcm_rdy && avn_rdy);
     assign cpl_valid_o = state_q == Done;
     assign cpl_o = cpl_valid_o ? cpl_q : apu_qty_cpl_t'('0);
     assign qty_o = rec_q;
@@ -122,7 +122,7 @@ module g6lc_apu_qty
     assign avn_req.max_chain = req_q.qrn.avu.max_chain;
     assign type_ok = (avn_rec.first_len >= 32'd4) &&
                      (avn_rec.first_addr[1:0] == 2'd0);
-    assign rd_valid_o = peek_rd || avn_rd_v || qcm_rd_v;
+    assign rd_valid_o = peek_rd || (avn_rd_v || qcm_rd_v);
     assign rd_addr_o = peek_rd ? type_addr_q :
                        (avn_busy ? avn_rd_addr : qcm_rd_addr);
     assign rd_len_o = peek_rd ? 32'd4 :
@@ -167,6 +167,8 @@ module g6lc_apu_qty
       .wr_rsp_ok_i
     );
 
+    wire ff_g1_w = req_valid_i && req_ready_o;
+    wire ff_g2_w = !rd_rsp_ok_i || (((rd_rsp_addr_i[63:32] != type_addr_q[63:32]) || (rd_rsp_addr_i[31:0] != type_addr_q[31:0])) || rd_rsp_len_i != 32'd4);
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q <= Idle;
@@ -177,7 +179,7 @@ module g6lc_apu_qty
         type_addr_q <= '0;
         type_q <= '0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
+        Idle: if (ff_g1_w) begin
           rec_q <= '0;
           req_q <= req_i;
           type_q <= '0;
@@ -188,22 +190,24 @@ module g6lc_apu_qty
         end
         FireAvn: if (avn_rdy) state_q <= WaitAvn;
         WaitAvn: if (avn_cpl) begin
-          if (avn_c.status == APU_AVN_EMPTY) begin
+          unique casez ({(avn_c.status == APU_AVN_EMPTY), (avn_c.status != APU_AVN_OK || (!avn_rec.valid || !type_ok))})
+            2'b1?: begin
             cpl_q <= '{status: APU_QTY_EMPTY};
             state_q <= Done;
-          end else if (avn_c.status != APU_AVN_OK || !avn_rec.valid ||
-                       !type_ok) begin
+          end
+            2'b01: begin
             cpl_q <= '{status: APU_QTY_FAULT};
             state_q <= Done;
-          end else begin
+          end
+            default: begin
             type_addr_q <= avn_rec.first_addr;
             state_q <= RdType;
           end
+          endcase
         end
         RdType: if (rd_ready_i) state_q <= WaitType;
         WaitType: if (rd_rsp_valid_i) begin
-          if (!rd_rsp_ok_i || rd_rsp_addr_i != type_addr_q ||
-              rd_rsp_len_i != 32'd4) begin
+          if (ff_g2_w) begin
             cpl_q <= '{status: APU_QTY_FAULT};
             state_q <= Done;
           end else begin

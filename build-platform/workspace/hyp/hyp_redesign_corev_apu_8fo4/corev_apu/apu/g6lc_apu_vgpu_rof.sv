@@ -61,25 +61,18 @@ module g6lc_apu_vgpu_rof
         rof_q <= '0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (rof_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(rof_q.valid), (!grd_i.valid || !grx_i.valid), (((grd_i.base != APU_VGPU_RPW_DST || (grd_i.base == APU_VGPU_CSW_DST || grd_i.width != APU_VGPU_GBD_W)) || ((grd_i.height != APU_VGPU_GBD_H || grd_i.stride != APU_VGPU_GBD_STRIDE) || (grd_i.bytes != APU_VGPU_GBD_BYTES || grd_i.format != APU_VIRGL_FMT_B8G8R8X8))) || ((grd_i.cmd != VGPU_CMD_TRANSFER_FROM_HOST_3D || (grd_i.neighbor == APU_VGPU_CLEAR_WORD || grx_i.word != grd_i.neighbor)) || ((grx_i.x != 7'd1 || grx_i.y != 7'd0) || (x_i > 7'd63 || y_i > 7'd63))))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_ROF_FAULT;
-          end else if (!grd_i.valid || !grx_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_ROF_EMPTY;
-          end else if (grd_i.base != APU_VGPU_RPW_DST ||
-                       grd_i.base == APU_VGPU_CSW_DST ||
-                       grd_i.width != APU_VGPU_GBD_W ||
-                       grd_i.height != APU_VGPU_GBD_H ||
-                       grd_i.stride != APU_VGPU_GBD_STRIDE ||
-                       grd_i.bytes != APU_VGPU_GBD_BYTES ||
-                       grd_i.format != APU_VIRGL_FMT_B8G8R8X8 ||
-                       grd_i.cmd != VGPU_CMD_TRANSFER_FROM_HOST_3D ||
-                       grd_i.neighbor == APU_VGPU_CLEAR_WORD ||
-                       grx_i.word != grd_i.neighbor ||
-                       grx_i.x != 7'd1 || grx_i.y != 7'd0 ||
-                       x_i > 7'd63 || y_i > 7'd63) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_ROF_FAULT;
-          end else begin
+          end
+            default: begin
             rof_q.valid <= 1'b1;
             rof_q.offset <= pix_off(x_i, y_i);
             rof_q.addr <= pix_addr(pix_off(x_i, y_i));
@@ -87,6 +80,7 @@ module g6lc_apu_vgpu_rof
             rof_q.y <= y_i;
             cpl_q.status <= APU_VGPU_ROF_OK;
           end
+          endcase
           state_q <= Done;
         end
         Done: begin

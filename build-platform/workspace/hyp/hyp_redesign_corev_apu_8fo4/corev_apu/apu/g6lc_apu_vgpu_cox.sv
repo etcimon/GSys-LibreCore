@@ -53,24 +53,18 @@ module g6lc_apu_vgpu_cox
         cox_q <= '0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (cox_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(cox_q.valid), (!cor_i.valid || !crd_i.valid), (((cor_i.x != 7'd0 || (cor_i.y != 7'd0 || cor_i.offset != 16'd0)) || (cor_i.addr != APU_VGPU_CSW_DST || (cor_i.word == APU_VGPU_CLEAR_WORD || cor_i.word != crd_i.origin))) || ((cor_i.word == crd_i.neighbor || (crd_i.base != APU_VGPU_CSW_DST || b0_i != cor_i.word[7:0])) || (b0_i == APU_VGPU_CLEAR_R || (b0_i == APU_VGPU_CLEAR_B || b0_i == APU_VGPU_CLEAR_A))))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_COX_FAULT;
-          end else if (!cor_i.valid || !crd_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_COX_EMPTY;
-          end else if (cor_i.x != 7'd0 || cor_i.y != 7'd0 ||
-                       cor_i.offset != 16'd0 ||
-                       cor_i.addr != APU_VGPU_CSW_DST ||
-                       cor_i.word == APU_VGPU_CLEAR_WORD ||
-                       cor_i.word != crd_i.origin ||
-                       cor_i.word == crd_i.neighbor ||
-                       crd_i.base != APU_VGPU_CSW_DST ||
-                       b0_i != cor_i.word[7:0] ||
-                       b0_i == APU_VGPU_CLEAR_R ||
-                       b0_i == APU_VGPU_CLEAR_B ||
-                       b0_i == APU_VGPU_CLEAR_A) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_COX_FAULT;
-          end else begin
+          end
+            default: begin
             cox_q.valid <= 1'b1;
             cox_q.b0 <= b0_i;
             cox_q.word <= cor_i.word;
@@ -79,6 +73,7 @@ module g6lc_apu_vgpu_cox
             cox_q.y <= cor_i.y;
             cpl_q.status <= APU_VGPU_COX_OK;
           end
+          endcase
           state_q <= Done;
         end
         Done: begin

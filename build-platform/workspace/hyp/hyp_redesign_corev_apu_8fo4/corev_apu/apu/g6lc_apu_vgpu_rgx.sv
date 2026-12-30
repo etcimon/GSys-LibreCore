@@ -53,30 +53,25 @@ module g6lc_apu_vgpu_rgx
         rgx_q <= '0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (rgx_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(rgx_q.valid), (!rgk_i.valid || (!rga_i.valid || !rix_i.valid)), (((rgk_i.ack != APU_VGPU_TIW_REASON || rgk_i.remain != APU_VGPU_VAW_CLEAR) || (rgk_i.used_idx != APU_VGPU_TUW_IDXV || (rgk_i.used_idx == 16'd1 || rgk_i.ack == rgk_i.remain))) || ((rgk_i.ack_addr != APU_VGPU_TAW_ADDR || (rgk_i.ack_addr == APU_VGPU_VAW_ADDR || rgk_i.status_addr != APU_VGPU_TIW_ADDR)) || (rgk_i.ack != rga_i.ack || (rgk_i.remain != rga_i.remain || rix_i.used_idx != APU_VGPU_TUW_IDXV))))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_RGX_FAULT;
-          end else if (!rgk_i.valid || !rga_i.valid || !rix_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_RGX_EMPTY;
-          end else if (rgk_i.ack != APU_VGPU_TIW_REASON ||
-                       rgk_i.remain != APU_VGPU_VAW_CLEAR ||
-                       rgk_i.used_idx != APU_VGPU_TUW_IDXV ||
-                       rgk_i.used_idx == 16'd1 ||
-                       rgk_i.ack == rgk_i.remain ||
-                       rgk_i.ack_addr != APU_VGPU_TAW_ADDR ||
-                       rgk_i.ack_addr == APU_VGPU_VAW_ADDR ||
-                       rgk_i.status_addr != APU_VGPU_TIW_ADDR ||
-                       rgk_i.ack != rga_i.ack ||
-                       rgk_i.remain != rga_i.remain ||
-                       rix_i.used_idx != APU_VGPU_TUW_IDXV) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_RGX_FAULT;
-          end else begin
+          end
+            default: begin
             rgx_q.valid <= 1'b1;
             rgx_q.ack <= rgk_i.ack;
             rgx_q.remain <= rgk_i.remain;
             rgx_q.used_idx <= rgk_i.used_idx;
             cpl_q.status <= APU_VGPU_RGX_OK;
           end
+          endcase
           state_q <= Done;
         end
         Done: begin

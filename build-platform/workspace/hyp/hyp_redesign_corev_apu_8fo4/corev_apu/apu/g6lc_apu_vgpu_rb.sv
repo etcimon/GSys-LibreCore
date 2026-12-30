@@ -42,7 +42,7 @@ module g6lc_apu_vgpu_rb
     apu_vgpu_rb_cpl_t cpl_q;
     apu_vgpu_rb_t rb_q;
     logic [31:0] hdr_q, body_q;
-    logic [31:0] base_q;
+    logic [31:0] base_q, commit_next_q;
     logic armed_q;
     logic [31:0] byte_at;
 
@@ -55,6 +55,20 @@ module g6lc_apu_vgpu_rb
     assign cpl_o = cpl_valid_o ? cpl_q : apu_vgpu_rb_cpl_t'('0);
     assign rb_o = rb_q;
 
+    logic [31:0] c1_need;
+    assign c1_need = db_i.next + 32'd4;
+    logic [7:0] c2_cmd;
+    assign c2_cmd = hdr_q[7:0];
+    logic [7:0] c2_obj;
+    assign c2_obj = hdr_q[15:8];
+    logic [15:0] c2_nbody;
+    assign c2_nbody = hdr_q[31:16];
+    logic [31:0] c2_span;
+    assign c2_span = (32'(c2_nbody) + 32'd1) << 2;
+    logic [31:0] c2_endb;
+    assign c2_endb = base_q + c2_span;
+
+    wire ff_g1_w = (c2_cmd != APU_VIRGL_BIND_OBJECT || c2_obj != APU_VIRGL_OBJ_RASTERIZER) || (c2_nbody != 16'd1 || (c2_endb < base_q || c2_endb > buf_i.size));
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q <= Idle;
@@ -63,48 +77,42 @@ module g6lc_apu_vgpu_rb
         hdr_q <= '0;
         body_q <= '0;
         base_q <= '0;
+        commit_next_q <= '0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          logic [31:0] need;
-          need = db_i.next + 32'd4;
-          if (rb_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(rb_q.valid), (!buf_i.valid || !db_i.valid), (db_i.next[1:0] != 2'b00 || (c1_need < db_i.next || c1_need > buf_i.size))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_RB_FAULT;
             state_q <= Done;
-          end else if (!buf_i.valid || !db_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_RB_EMPTY;
             state_q <= Done;
-          end else if (db_i.next[1:0] != 2'b00 || need < db_i.next ||
-                       need > buf_i.size) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_RB_FAULT;
             state_q <= Done;
-          end else begin
+          end
+            default: begin
             base_q <= db_i.next;
             state_q <= ReadHdr;
           end
+          endcase
         end
         ReadHdr: begin
           hdr_q <= peek_word_i;
           state_q <= Decide;
         end
         Decide: begin
-          logic [7:0] cmd, obj;
-          logic [15:0] nbody;
-          logic [31:0] span, endb;
-          cmd = hdr_q[7:0];
-          obj = hdr_q[15:8];
-          nbody = hdr_q[31:16];
-          span = (32'(nbody) + 32'd1) << 2;
-          endb = base_q + span;
-          if (cmd != APU_VIRGL_BIND_OBJECT || obj != APU_VIRGL_OBJ_RASTERIZER ||
-              nbody != 16'd1 || endb < base_q || endb > buf_i.size) begin
+          if (ff_g1_w) begin
             cpl_q.status <= APU_VGPU_RB_FAULT;
             state_q <= Done;
           end else state_q <= ReadBody;
         end
         ReadBody: begin
           body_q <= peek_word_i;
-          state_q <= Commit;
+          begin commit_next_q <= base_q + 32'd8; state_q <= Commit; end
         end
         Commit: begin
           if (body_q != APU_VIRGL_RZ_HANDLE) begin
@@ -112,7 +120,7 @@ module g6lc_apu_vgpu_rb
           end else begin
             rb_q.valid <= 1'b1;
             rb_q.handle <= body_q;
-            rb_q.next <= base_q + 32'd8;
+            rb_q.next <= commit_next_q;
             cpl_q.status <= APU_VGPU_RB_OK;
           end
           state_q <= Done;

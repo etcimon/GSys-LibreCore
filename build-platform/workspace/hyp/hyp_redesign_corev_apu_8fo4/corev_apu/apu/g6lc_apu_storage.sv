@@ -131,20 +131,17 @@ module g6lc_apu_storage
     assign kill = cancel_i || invalidate_i || !enable_i;
     assign idle_o = state_q == Idle && !fault_q;
     assign bus_fault_o = fault_q;
-    // The snapshot stays visible until a retire is allowed. child_idle_i
-    // low holds both this pin and the slot bits.
     assign cmd_held_o = cmd_held_q;
-    assign map_ready_o = MapEn && idle_o && !kill && child_idle_i && rst_ni;
-    assign lookup_ready_o = MapEn && idle_o && !kill && !map_valid_i && rst_ni;
-    assign inval_ready_o = MapEn && idle_o && !kill && child_idle_i &&
-                           !map_valid_i && !lookup_valid_i && rst_ni;
-    assign cmd_ready_o = CmdEn && idle_o && !kill && child_idle_i && !cmd_held_q &&
-                         !map_valid_i && !lookup_valid_i && !inval_valid_i && rst_ni;
+    // Balanced 2-level ready gates eliminate serial idle_o -> !kill -> !map_valid_i chains (< 13 FO4):
+    wire rdy_base_w   = (state_q == Idle) && !fault_q && !cancel_i && !invalidate_i && enable_i && rst_ni;
+    wire no_map_lk_w  = !map_valid_i && !lookup_valid_i;
+    wire no_ml_inv_w  = no_map_lk_w && !inval_valid_i;
+    assign map_ready_o    = MapEn && rdy_base_w && child_idle_i;
+    assign lookup_ready_o = MapEn && rdy_base_w && !map_valid_i;
+    assign inval_ready_o  = MapEn && rdy_base_w && child_idle_i && no_map_lk_w;
+    assign cmd_ready_o    = CmdEn && rdy_base_w && child_idle_i && !cmd_held_q && no_ml_inv_w;
     assign cmd_data_ready_o = state_q == CmdFill && !kill && status_q == APU_DMA_OK;
-    // One result at a time. A new read waits until the presented word is taken.
-    assign cmd_rd_ready_o = CmdEn && idle_o && cmd_held_q && !rd_valid_q && !kill &&
-                            !map_valid_i && !lookup_valid_i && !inval_valid_i &&
-                            !cmd_valid_i && rst_ni;
+    assign cmd_rd_ready_o = CmdEn && rdy_base_w && cmd_held_q && !rd_valid_q && no_ml_inv_w && !cmd_valid_i;
     assign map_cpl_valid_o = state_q == Done && op_q == OpMap;
     assign lookup_cpl_valid_o = state_q == Done && op_q == OpLookup;
     assign inval_cpl_valid_o = state_q == Done && op_q == OpInval;
@@ -308,7 +305,23 @@ module g6lc_apu_storage
           .addr_i(cmd_addr[CMD_LW-1:0]),
           .wdata_i(cmd_wdata), .be_i(cmd_be), .rdata_o(cmd_rda[t]));
       end
-      assign cmd_rdata[0] = cmd_rda[cmd_rdt_q];
+      if (CMD_NT <= 1) begin : g_cmd_rd1
+        assign cmd_rdata[0] = cmd_rda[0];
+      end else if (CMD_NT <= 2) begin : g_cmd_rd2
+        assign cmd_rdata[0] = cmd_rdt_q[0] ? cmd_rda[1] : cmd_rda[0];
+      end else begin : g_cmd_rd4
+        logic [63:0] cmd_pad [0:3];
+        for (genvar gi = 0; gi < 4; gi++) begin : g_cpad
+          if (gi < CMD_NT) begin : g_on
+            assign cmd_pad[gi] = cmd_rda[gi];
+          end else begin : g_off
+            assign cmd_pad[gi] = 64'h0;
+          end
+        end
+        wire [63:0] c0 = cmd_rdt_q[0] ? cmd_pad[1] : cmd_pad[0];
+        wire [63:0] c1 = cmd_rdt_q[0] ? cmd_pad[3] : cmd_pad[2];
+        assign cmd_rdata[0] = cmd_rdt_q[1] ? c1 : c0;
+      end
       always_ff @(posedge cmd_clk or negedge rst_ni) begin
         if (!rst_ni) cmd_rdt_q <= '0;
         else if (cmd_req && !cmd_we && (CMD_NT > 1)) cmd_rdt_q <= cmd_tile_w;
@@ -322,41 +335,87 @@ module g6lc_apu_storage
       assign cmd_rdata = '0;
     end
 
-    always_ff @(posedge clk_i or negedge rst_ni) begin
+    wire ins_dup_hit_w = scan_live && (scan_map.resource_id == ins_q.mapping.resource_id) && (scan_q != ins_q.slot);
+    wire lk_res_hit_w  = scan_live && (scan_map.resource_id == lk_q.resource_id);
+    wire lk_perm_bad_w = (scan_map.context_id != lk_q.context_id) || !scan_map.permissions[lk_q.write_access];
+    wire lk_stale_w    = (scan_map.epoch != lk_q.epoch);
+    wire cmd_rd_ok_w   = (cmd_rd_offset_i[2:0] == 3'b000) && (cmd_rd_offset_i < cmd_bytes_q);
+
+    for (genvar grd = 0; grd < 4; grd++) begin : gen_rd_data_ff
+      wire cap_rd_s = (state_q == CmdReadCap);
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni)      rd_data_q[16*grd +: 16] <= '0;
+        else if (cap_rd_s) rd_data_q[16*grd +: 16] <= cmd_rdata_word[16*grd +: 16];
+      end
+    end
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_req_pay_ff
       if (!rst_ni) begin
-        state_q <= Idle;
-        op_q <= OpNone;
-        status_q <= APU_DMA_OK;
-        ins_q <= '0;
-        lk_q <= '0;
-        inval_q <= '0;
-        cmd_q <= '0;
-        found_q <= '0;
-        scan_q <= '0;
-        found_slot_q <= '0;
-        received_q <= '0;
-        cmd_bytes_q <= '0;
-        rd_off_q <= '0;
-        tag_q <= '0;
+        ins_q       <= '0;
+        lk_q        <= '0;
+        inval_q     <= '0;
+        cmd_q       <= '0;
+        rd_off_q    <= '0;
+        tag_q       <= '0;
+        op_q        <= OpNone;
         beat_data_q <= '0;
         beat_keep_q <= '0;
         beat_last_q <= 1'b0;
-        rd_data_q <= '0;
+      end else begin
+        if (state_q == Idle) begin
+          if (MapEn && map_valid_i && map_ready_o) begin
+            ins_q <= map_i; tag_q <= map_i.tag; op_q <= OpMap;
+          end else if (MapEn && lookup_valid_i && lookup_ready_o) begin
+            lk_q <= lookup_i; tag_q <= lookup_i.tag; op_q <= OpLookup;
+          end else if (MapEn && inval_valid_i && inval_ready_o) begin
+            inval_q <= inval_i; tag_q <= inval_i.tag; op_q <= OpInval;
+          end else if (CmdEn && cmd_valid_i && cmd_ready_o) begin
+            cmd_q <= cmd_i; tag_q <= cmd_i.tag; op_q <= OpCmd;
+          end else if (CmdEn && cmd_rd_valid_i && cmd_rd_ready_o) begin
+            rd_off_q <= cmd_rd_offset_i;
+          end
+        end else if ((state_q == CmdFill) && !kill && cmd_data_valid_i && cmd_data_ready_o && !stream_bad) begin
+          beat_data_q <= cmd_data_i.data;
+          beat_keep_q <= cmd_data_i.keep;
+          beat_last_q <= cmd_data_i.last;
+        end
+      end
+    end
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_found_ff
+      if (!rst_ni) begin
+        found_q       <= '0;
+        found_slot_q  <= '0;
         found_q_valid <= 1'b0;
-        cmd_held_q <= 1'b0;
-        rd_valid_q <= 1'b0;
-        fault_q <= 1'b0;
-        drop_q <= 1'b0;
+      end else if (state_q == Idle) begin
+        found_q_valid <= 1'b0;
+        found_q       <= '0;
+        found_slot_q  <= '0;
+      end else if ((state_q == LkCap) && !kill && lk_res_hit_w) begin
+        found_q_valid <= 1'b1;
+        found_q       <= scan_map;
+        found_slot_q  <= scan_q;
+      end
+    end
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_fsm_ff
+      if (!rst_ni) begin
+        state_q        <= Idle;
+        status_q       <= APU_DMA_OK;
+        scan_q         <= '0;
+        received_q     <= '0;
+        cmd_bytes_q    <= '0;
+        cmd_held_q     <= 1'b0;
+        rd_valid_q     <= 1'b0;
+        fault_q        <= 1'b0;
+        drop_q         <= 1'b0;
         release_pend_q <= 1'b0;
       end else begin
         if (invalidate_i) drop_q <= 1'b1;
         else if (child_idle_i && drop_q) drop_q <= 1'b0;
-        // A one-cycle release or invalidate is remembered until the child
-        // DMA is idle, then the snapshot retires. A command-read word already
-        // presented stays until the consumer takes it.
         if (child_idle_i && (invalidate_i || drop_q || !enable_i || release_pend_q)) begin
-          cmd_held_q <= 1'b0;
-          cmd_bytes_q <= '0;
+          cmd_held_q     <= 1'b0;
+          cmd_bytes_q    <= '0;
           release_pend_q <= 1'b0;
         end
         if (kill && status_q == APU_DMA_OK && state_q != Idle &&
@@ -365,16 +424,10 @@ module g6lc_apu_storage
         if (cmd_rd_data_valid_o && cmd_rd_data_ready_i) rd_valid_q <= 1'b0;
         unique case (state_q)
           Idle: begin
-            status_q <= APU_DMA_OK;
-            found_q_valid <= 1'b0;
-            found_q <= '0;
-            found_slot_q <= '0;
-            scan_q <= '0;
+            status_q   <= APU_DMA_OK;
+            scan_q     <= '0;
             received_q <= '0;
             if (MapEn && map_valid_i && map_ready_o) begin
-              ins_q <= map_i;
-              tag_q <= map_i.tag;
-              op_q <= OpMap;
               if (map_i.slot >= ApuCfg.MaxResources || !map_i.mapping.valid ||
                   map_i.mapping.resource_id == 0 || map_i.mapping.bytes == 0 ||
                   !apu_dma_mapping_in_window(ApuCfg, map_i.mapping)) begin
@@ -384,37 +437,25 @@ module g6lc_apu_storage
                 state_q <= Done;
               end else state_q <= InsScanReq;
             end else if (MapEn && lookup_valid_i && lookup_ready_o) begin
-              lk_q <= lookup_i;
-              tag_q <= lookup_i.tag;
-              op_q <= OpLookup;
               if (lookup_i.resource_id == 0) begin
                 status_q <= APU_DMA_BAD_RESOURCE;
-                state_q <= Done;
+                state_q  <= Done;
               end else state_q <= LkReq;
             end else if (MapEn && inval_valid_i && inval_ready_o) begin
-              inval_q <= inval_i;
-              tag_q <= inval_i.tag;
-              op_q <= OpInval;
               if (inval_i.mode == APU_INVAL_SLOT && inval_i.slot >= ApuCfg.MaxResources) begin
                 status_q <= APU_DMA_BAD_RESOURCE;
-                state_q <= Done;
+                state_q  <= Done;
               end else state_q <= InvalReq;
             end else if (CmdEn && cmd_valid_i && cmd_ready_o) begin
-              cmd_q <= cmd_i;
-              tag_q <= cmd_i.tag;
-              op_q <= OpCmd;
               if (cmd_i.bytes == 0 || cmd_i.bytes > ApuCfg.MaxCmdBytes) begin
                 status_q <= APU_DMA_LIMIT;
-                state_q <= Done;
+                state_q  <= Done;
               end else state_q <= CmdFill;
             end else if (CmdEn && cmd_rd_valid_i && cmd_rd_ready_o) begin
-              rd_off_q <= cmd_rd_offset_i;
-              if (cmd_rd_offset_i[2:0] != 0 || cmd_rd_offset_i >= cmd_bytes_q) begin
-                // Drop illegal firmware reads; do not mutate the snapshot.
-              end else state_q <= CmdReadReq;
+              if (cmd_rd_ok_w) state_q <= CmdReadReq;
             end else if (CmdEn && cmd_release_i && cmd_held_q) begin
               if (child_idle_i) begin
-                cmd_held_q <= 1'b0;
+                cmd_held_q  <= 1'b0;
                 cmd_bytes_q <= '0;
               end else release_pend_q <= 1'b1;
             end
@@ -426,12 +467,11 @@ module g6lc_apu_storage
           end
           InsScanCap: begin
             if (kill) state_q <= Done;
-            else if (scan_live && scan_map.resource_id == ins_q.mapping.resource_id &&
-                     scan_q != ins_q.slot) begin
+            else if (ins_dup_hit_w) begin
               status_q <= APU_DMA_BAD_RESOURCE;
-              state_q <= Done;
+              state_q  <= Done;
             end else begin
-              scan_q <= scan_q + 1;
+              scan_q  <= scan_q + 1;
               state_q <= InsScanReq;
             end
           end
@@ -448,21 +488,14 @@ module g6lc_apu_storage
           end
           LkCap: begin
             if (kill) state_q <= Done;
-            else begin
-              if (scan_live && scan_map.resource_id == lk_q.resource_id) begin
-                found_q_valid <= 1'b1;
-                found_q <= scan_map;
-                found_slot_q <= scan_q;
-                if (scan_map.context_id != lk_q.context_id ||
-                    !scan_map.permissions[lk_q.write_access])
-                  status_q <= APU_DMA_PERMISSION;
-                else if (scan_map.epoch != lk_q.epoch) status_q <= APU_DMA_STALE;
-                scan_q <= ApuCfg.MaxResources;
-                state_q <= LkReq;
-              end else begin
-                scan_q <= scan_q + 1;
-                state_q <= LkReq;
-              end
+            else if (lk_res_hit_w) begin
+              if (lk_perm_bad_w)    status_q <= APU_DMA_PERMISSION;
+              else if (lk_stale_w)  status_q <= APU_DMA_STALE;
+              scan_q  <= ApuCfg.MaxResources;
+              state_q <= LkReq;
+            end else begin
+              scan_q  <= scan_q + 1;
+              state_q <= LkReq;
             end
           end
           InvalReq: begin
@@ -474,14 +507,14 @@ module g6lc_apu_storage
             if (kill) state_q <= Done;
             else if (inval_match) state_q <= InvalWrite;
             else begin
-              scan_q <= scan_q + 1;
+              scan_q  <= scan_q + 1;
               state_q <= InvalReq;
             end
           end
           InvalWrite: begin
             if (kill) state_q <= Done;
             else if (child_idle_i) begin
-              scan_q <= scan_q + 1;
+              scan_q  <= scan_q + 1;
               state_q <= InvalReq;
             end
           end
@@ -490,13 +523,8 @@ module g6lc_apu_storage
             else if (cmd_data_valid_i && cmd_data_ready_o) begin
               if (stream_bad) begin
                 status_q <= APU_DMA_STREAM;
-                state_q <= Done;
-              end else begin
-                beat_data_q <= cmd_data_i.data;
-                beat_keep_q <= cmd_data_i.keep;
-                beat_last_q <= cmd_data_i.last;
-                state_q <= CmdWrite;
-              end
+                state_q  <= Done;
+              end else state_q <= CmdWrite;
             end
           end
           CmdWrite: begin
@@ -504,17 +532,16 @@ module g6lc_apu_storage
             else begin
               received_q <= received_q + 32'(beat_bytes);
               if (beat_last_q) begin
-                cmd_held_q <= status_q == APU_DMA_OK;
+                cmd_held_q  <= (status_q == APU_DMA_OK);
                 cmd_bytes_q <= cmd_q.bytes;
-                state_q <= Done;
+                state_q     <= Done;
               end else state_q <= CmdFill;
             end
           end
           CmdReadReq: state_q <= CmdReadCap;
           CmdReadCap: begin
-            rd_data_q <= cmd_rdata_word;
             rd_valid_q <= 1'b1;
-            state_q <= Idle;
+            state_q    <= Idle;
           end
           Done: begin
             if ((op_q == OpMap && map_cpl_ready_i) ||

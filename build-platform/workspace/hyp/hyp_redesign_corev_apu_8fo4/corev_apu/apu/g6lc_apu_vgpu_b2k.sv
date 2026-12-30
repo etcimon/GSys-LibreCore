@@ -48,25 +48,18 @@ module g6lc_apu_vgpu_b2k
         b2k_q <= '0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (b2k_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(b2k_q.valid), (!b2r_i.valid || !gbd_i.valid), (((b2r_i.r != APU_VGPU_CLEAR_R || (b2r_i.g != APU_VGPU_CLEAR_G || b2r_i.b != APU_VGPU_CLEAR_B)) || (b2r_i.a != APU_VGPU_CLEAR_A || ({b2r_i.a, b2r_i.b, b2r_i.g, b2r_i.r} != APU_VGPU_CLEAR_WORD || b2r_i.format != APU_VIRGL_FMT_B8G8R8X8))) || ((b2r_i.off16 != APU_VGPU_B2R_AT16 || (b2r_i.off23 != APU_VGPU_B2R_AT23 || b2r_i.off16 == b2r_i.off23)) || ((b2r_i.x16 != 7'd16 || b2r_i.x23 != 7'd23) || (gbd_i.base != APU_VGPU_GBW_ADDR || gbd_i.bytes != APU_VGPU_GBD_BYTES))))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_B2K_FAULT;
-          end else if (!b2r_i.valid || !gbd_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_B2K_EMPTY;
-          end else if (b2r_i.r != APU_VGPU_CLEAR_R ||
-                       b2r_i.g != APU_VGPU_CLEAR_G ||
-                       b2r_i.b != APU_VGPU_CLEAR_B ||
-                       b2r_i.a != APU_VGPU_CLEAR_A ||
-                       {b2r_i.a, b2r_i.b, b2r_i.g, b2r_i.r} != APU_VGPU_CLEAR_WORD ||
-                       b2r_i.format != APU_VIRGL_FMT_B8G8R8X8 ||
-                       b2r_i.off16 != APU_VGPU_B2R_AT16 ||
-                       b2r_i.off23 != APU_VGPU_B2R_AT23 ||
-                       b2r_i.off16 == b2r_i.off23 ||
-                       b2r_i.x16 != 7'd16 || b2r_i.x23 != 7'd23 ||
-                       gbd_i.base != APU_VGPU_GBW_ADDR ||
-                       gbd_i.bytes != APU_VGPU_GBD_BYTES) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_B2K_FAULT;
-          end else begin
+          end
+            default: begin
             b2k_q.valid <= 1'b1;
             b2k_q.format <= b2r_i.format;
             b2k_q.off16 <= b2r_i.off16;
@@ -79,6 +72,7 @@ module g6lc_apu_vgpu_b2k
             b2k_q.a <= b2r_i.a;
             cpl_q.status <= APU_VGPU_B2K_OK;
           end
+          endcase
           state_q <= Done;
         end
         Done: begin

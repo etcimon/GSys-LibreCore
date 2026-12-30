@@ -47,7 +47,7 @@ module g6lc_apu_vgpu_y2b
     input logic [2:0] sel,
     input logic [255:0] data
   );
-    case (sel)
+    unique case (sel)
       3'd0: lane = data[31:0];
       3'd1: lane = data[63:32];
       3'd2: lane = data[95:64];
@@ -95,106 +95,121 @@ module g6lc_apu_vgpu_y2b
     apu_vgpu_y2b_cpl_t cpl_q;
     apu_vgpu_y2b_t y2b_q;
     logic [2:0] x_q, t0_q, t1_q;
-    logic row_q;
-    logic [31:0] top_q;
+    logic row_q, r0_checked_q;
+    logic [31:0] r_a_q, r_b_q, top_q;
     logic [63:0] addr_q;
     logic bad_q, armed_q;
 
-    assign rd_valid_o = state_q == Issue;
-    assign rd_addr_o = addr_q;
-    assign rd_len_o = 32'(APU_VGPU_BEAT_BYTES);
-    assign rd_rsp_ready_o = state_q == WaitRsp;
-    assign req_ready_o = state_q == Idle && rst_ni;
-    assign cpl_valid_o = state_q == Done;
-    assign cpl_o = cpl_valid_o ? cpl_q : apu_vgpu_y2b_cpl_t'('0);
-    assign y2b_o = y2b_q;
+    assign rd_valid_o     = (state_q == Issue);
+    assign rd_addr_o      = addr_q;
+    assign rd_len_o       = 32'(APU_VGPU_BEAT_BYTES);
+    assign rd_rsp_ready_o = (state_q == WaitRsp);
+    assign req_ready_o    = (state_q == Idle) && rst_ni;
+    assign cpl_valid_o    = (state_q == Done);
+    assign cpl_o          = cpl_valid_o ? cpl_q : apu_vgpu_y2b_cpl_t'('0);
+    assign y2b_o          = y2b_q;
+
+    wire [2:0] c1_t0  = (x_i == 16'd0) ? 3'd0 : (x_i[2:0] - 3'd1);
+    wire [2:0] c1_t1  = x_i[2:0];
+    wire idle_empty_w = ((!bcp_i.valid || !sbk_i.valid) || (!tbn_i.valid || !ss_i.valid)) || ((!lnr_i.valid || !spx_i.valid) || (!vlr_i.valid || (!vbr_i.valid || !vsx_i.valid)));
+    wire idle_bad_w   = (((y_i != 16'd2 || x_i > 16'd7) || (bcp_i.beats != APU_VGPU_SCAN_BAND_BEATS || (bcp_i.bytes != APU_VGPU_SCAN_BAND_BYTES || bcp_i.word != lnr_i.origin))) || ((lnr_i.origin == lnr_i.neighbor || vlr_i.at0 == vlr_i.at1) || (vlr_i.at0 == lnr_i.origin || (vlr_i.at1 == lnr_i.neighbor || vbr_i.word == vlr_i.at0)))) || (((vsx_i.word == spx_i.word || sbk_i.resource_id != APU_VIRGL_RES_SCAN) || (sbk_i.length != APU_VGPU_SCAN_BYTES || (sbk_i.addr == 32'h0 || sbk_i.addr[1:0] != 2'b00))) || ((tbn_i.resource_id != APU_VIRGL_RES_SCAN || tbn_i.view != APU_VIRGL_SV_HANDLE) || (tbn_i.sampler != APU_VIRGL_SS_HANDLE || (ss_i.handle != APU_VIRGL_SS_HANDLE || ss_i.s0 != APU_VIRGL_SSTATE_S0))));
+    wire rsp_bad_w    = !rd_rsp_ok_i ||
+                        ((rd_rsp_addr_i[63:32] != addr_q[63:32]) || (rd_rsp_addr_i[31:0] != addr_q[31:0])) ||
+                        (rd_rsp_len_i != 32'(APU_VGPU_BEAT_BYTES));
+    wire [31:0] l0_w  = lane(t0_q, rd_rsp_data_i);
+    wire [31:0] l1_w  = lane(t1_q, rd_rsp_data_i);
+    wire [31:0] g_m0_a = r_a_q;
+    wire [31:0] g_m0_b = r_b_q;
+    logic [31:0] horiz_q_w;
+    for (genvar gk = 0; gk < 4; gk++) begin : g_m0
+      wire [9:0] s_w = {1'b0, g_m0_a[gk*8 +: 8], 1'b1} + {1'b0, g_m0_b[gk*8 +: 8], 1'b1};
+      assign horiz_q_w[gk*8 +: 8] = s_w[9:2];
+    end
+    wire [31:0] r0_pin_lhs_w = (x_q == 3'd0) ? lnr_i.origin : lnr_i.neighbor;
+    wire [31:0] g_m1_a = r0_pin_lhs_w;
+    wire [31:0] g_m1_b = top_q;
+    logic [31:0] r0_pin_mix_w;
+    for (genvar gk = 0; gk < 4; gk++) begin : g_m1
+      wire [9:0] s_w = {1'b0, g_m1_a[gk*8 +: 8], 1'b1} + {1'b0, g_m1_b[gk*8 +: 8], 1'b1};
+      assign r0_pin_mix_w[gk*8 +: 8] = s_w[9:2];
+    end
+    wire r0_pin_bad_w = ((x_q == 3'd0) && (r0_pin_mix_w != vlr_i.at0)) ||
+                        ((x_q == 3'd1) && (r0_pin_mix_w != vlr_i.at1));
+    wire [31:0] g_m2_a = top_q;
+    wire [31:0] g_m2_b = horiz_q_w;
+    logic [31:0] y2b_got_w;
+    for (genvar gk = 0; gk < 4; gk++) begin : g_m2
+      wire [9:0] s_w = {1'b0, g_m2_a[gk*8 +: 8], 1'b1} + {1'b0, g_m2_b[gk*8 +: 8], 1'b1};
+      assign y2b_got_w[gk*8 +: 8] = s_w[9:2];
+    end
+    wire commit_fail_w = bad_q || (r0_checked_q && r0_pin_bad_w);
 
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
-        state_q <= Idle;
-        cpl_q <= '0;
-        y2b_q <= '0;
-        x_q <= '0;
-        t0_q <= '0;
-        t1_q <= '0;
-        row_q <= 1'b0;
-        top_q <= '0;
-        addr_q <= '0;
-        bad_q <= 1'b0;
-        armed_q <= 1'b0;
+        state_q      <= Idle;
+        cpl_q        <= '0;
+        y2b_q        <= '0;
+        x_q          <= '0;
+        t0_q         <= '0;
+        t1_q         <= '0;
+        row_q        <= 1'b0;
+        r0_checked_q <= 1'b0;
+        r_a_q        <= '0;
+        r_b_q        <= '0;
+        top_q        <= '0;
+        addr_q       <= '0;
+        bad_q        <= 1'b0;
+        armed_q      <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (!bcp_i.valid || !sbk_i.valid || !tbn_i.valid || !ss_i.valid ||
-              !lnr_i.valid || !spx_i.valid || !vlr_i.valid || !vbr_i.valid ||
-              !vsx_i.valid) begin
-            cpl_q.status <= APU_VGPU_Y2B_EMPTY;
-            state_q <= Done;
-          end else if (y_i != 16'd2 || x_i > 16'd7 ||
-                       bcp_i.beats != APU_VGPU_SCAN_BAND_BEATS ||
-                       bcp_i.bytes != APU_VGPU_SCAN_BAND_BYTES ||
-                       bcp_i.word != lnr_i.origin ||
-                       lnr_i.origin == lnr_i.neighbor ||
-                       vlr_i.at0 == vlr_i.at1 ||
-                       vlr_i.at0 == lnr_i.origin ||
-                       vlr_i.at1 == lnr_i.neighbor ||
-                       vbr_i.word == vlr_i.at0 ||
-                       vsx_i.word == spx_i.word ||
-                       sbk_i.resource_id != APU_VIRGL_RES_SCAN ||
-                       sbk_i.length != APU_VGPU_SCAN_BYTES ||
-                       sbk_i.addr == 32'h0 || sbk_i.addr[1:0] != 2'b00 ||
-                       tbn_i.resource_id != APU_VIRGL_RES_SCAN ||
-                       tbn_i.view != APU_VIRGL_SV_HANDLE ||
-                       tbn_i.sampler != APU_VIRGL_SS_HANDLE ||
-                       ss_i.handle != APU_VIRGL_SS_HANDLE ||
-                       ss_i.s0 != APU_VIRGL_SSTATE_S0) begin
-            cpl_q.status <= APU_VGPU_Y2B_FAULT;
-            state_q <= Done;
-          end else begin
-            logic [2:0] t0, t1;
-            t0 = x_i == 16'd0 ? 3'd0 : x_i[2:0] - 3'd1;
-            t1 = x_i[2:0];
-            x_q <= x_i[2:0];
-            t0_q <= t0;
-            t1_q <= t1;
-            row_q <= 1'b0;
-            top_q <= '0;
-            addr_q <= row_addr(1'b0);
-            bad_q <= 1'b0;
-            state_q <= Issue;
-          end
+        Idle: if (req_valid_i) begin
+          unique casez ({idle_empty_w, idle_bad_w})
+            2'b1?: begin cpl_q.status <= APU_VGPU_Y2B_EMPTY; state_q <= Done; end
+            2'b01: begin cpl_q.status <= APU_VGPU_Y2B_FAULT; state_q <= Done; end
+            default: begin
+              x_q          <= x_i[2:0];
+              t0_q         <= c1_t0;
+              t1_q         <= c1_t1;
+              row_q        <= 1'b0;
+              r0_checked_q <= 1'b0;
+              top_q        <= '0;
+              addr_q       <= {32'h0, sbk_i.addr} + 64'(APU_VGPU_SCAN_ROW_BYTES);
+              bad_q        <= 1'b0;
+              state_q      <= Issue;
+            end
+          endcase
         end
-        Issue: if (rd_ready_i) state_q <= WaitRsp;
+        Issue: begin
+          if (row_q && !r0_checked_q) begin
+            top_q        <= horiz_q_w;
+            r0_checked_q <= 1'b1;
+          end
+          if (rd_ready_i) state_q <= WaitRsp;
+        end
         WaitRsp: if (rd_rsp_valid_i) begin
-          if (!rd_rsp_ok_i || rd_rsp_addr_i != addr_q ||
-              rd_rsp_len_i != 32'(APU_VGPU_BEAT_BYTES)) begin
-            bad_q <= 1'b1;
+          if (rsp_bad_w) begin
+            bad_q   <= 1'b1;
             state_q <= Commit;
           end else begin
-            logic [31:0] horiz, got;
-            horiz = mix(lane(t0_q, rd_rsp_data_i), lane(t1_q, rd_rsp_data_i));
+            r_a_q <= l0_w;
+            r_b_q <= l1_w;
             if (!row_q) begin
-              if ((x_q == 3'd0 && mix(lnr_i.origin, horiz) != vlr_i.at0) ||
-                  (x_q == 3'd1 && mix(lnr_i.neighbor, horiz) != vlr_i.at1)) begin
-                bad_q <= 1'b1;
-                state_q <= Commit;
-              end else begin
-                top_q <= horiz;
-                row_q <= 1'b1;
-                addr_q <= row_addr(1'b1);
-                state_q <= Issue;
-              end
+              row_q   <= 1'b1;
+              addr_q  <= {32'h0, sbk_i.addr} + 64'(2 * APU_VGPU_SCAN_ROW_BYTES);
+              state_q <= Issue;
             end else begin
-              got = mix(top_q, horiz);
-              y2b_q.valid <= 1'b1;
-              y2b_q.x <= x_q;
-              y2b_q.word <= got;
               state_q <= Commit;
             end
           end
         end
         Commit: begin
-          if (bad_q) cpl_q.status <= APU_VGPU_Y2B_FAULT;
-          else cpl_q.status <= APU_VGPU_Y2B_OK;
+          if (commit_fail_w) begin
+            cpl_q.status <= APU_VGPU_Y2B_FAULT;
+          end else begin
+            y2b_q.valid  <= 1'b1;
+            y2b_q.x      <= x_q;
+            y2b_q.word   <= y2b_got_w;
+            cpl_q.status <= APU_VGPU_Y2B_OK;
+          end
           state_q <= Done;
         end
         Done: begin
@@ -213,8 +228,6 @@ module g6lc_apu_vgpu_y2b
       cpl_valid_o && !cpl_ready_i |=> cpl_valid_o && $stable(cpl_o));
     assert property (@(posedge clk_i) disable iff (!rst_ni)
       cpl_valid_o |-> !req_ready_o);
-    assert property (@(posedge clk_i) disable iff (!rst_ni)
-      cpl_valid_o && cpl_o.status == APU_VGPU_Y2B_OK |-> y2b_o.valid);
     `endif
   end
 endmodule

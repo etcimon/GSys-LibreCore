@@ -54,30 +54,24 @@ module g6lc_apu_vgpu_cxk
         cxk_q <= '0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (cxk_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(cxk_q.valid), ((!cxr_i.valid || !fet_i.valid) || (!drd_i.valid || (!qdr_i.valid || !vwx_i.valid))), (((cxr_i.width != 16'd640 || (cxr_i.height != 16'd480 || cxr_i.width == cxr_i.height)) || ((vwx_i.x_pos != cxr_i.width || vwx_i.y_pos != cxr_i.height) || (vwx_i.x_neg != 16'd0 || vwx_i.y_neg != 16'd0))) || ((drd_i.count != APU_VIRGL_VERT_COUNT || (drd_i.prim != APU_VIRGL_PRIM_STRIP || qdr_i.x0 != APU_VIRGL_F32_NEG_ONE)) || ((qdr_i.last != APU_VIRGL_F32_ONE || fet_i.kind != VGPU_CMD_SUBMIT_3D) || (fet_i.cmd0 != Cmd0 || fet_i.beats != APU_VGPU_EXEC_BEATS))))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_CXK_FAULT;
-          end else if (!cxr_i.valid || !fet_i.valid || !drd_i.valid ||
-                       !qdr_i.valid || !vwx_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_CXK_EMPTY;
-          end else if (cxr_i.width != 16'd640 || cxr_i.height != 16'd480 ||
-                       cxr_i.width == cxr_i.height ||
-                       vwx_i.x_pos != cxr_i.width || vwx_i.y_pos != cxr_i.height ||
-                       vwx_i.x_neg != 16'd0 || vwx_i.y_neg != 16'd0 ||
-                       drd_i.count != APU_VIRGL_VERT_COUNT ||
-                       drd_i.prim != APU_VIRGL_PRIM_STRIP ||
-                       qdr_i.x0 != APU_VIRGL_F32_NEG_ONE ||
-                       qdr_i.last != APU_VIRGL_F32_ONE ||
-                       fet_i.kind != VGPU_CMD_SUBMIT_3D ||
-                       fet_i.cmd0 != Cmd0 ||
-                       fet_i.beats != APU_VGPU_EXEC_BEATS) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_CXK_FAULT;
-          end else begin
+          end
+            default: begin
             cxk_q.valid <= 1'b1;
             cxk_q.width <= cxr_i.width;
             cxk_q.height <= cxr_i.height;
             cpl_q.status <= APU_VGPU_CXK_OK;
           end
+          endcase
           state_q <= Done;
         end
         Done: begin

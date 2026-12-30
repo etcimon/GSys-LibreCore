@@ -66,6 +66,7 @@ module g6lc_apu_vgpu_rpr
     assign cpl_o = cpl_valid_o ? cpl_q : apu_vgpu_rpr_cpl_t'('0);
     assign rpr_o = rpr_q;
 
+    wire ff_g1_w = ((!rd_rsp_ok_i || ((rd_rsp_addr_i[63:32] != addr_q[63:32]) || (rd_rsp_addr_i[31:0] != addr_q[31:0]))) || (rd_rsp_len_i != 32'(APU_VGPU_BEAT_BYTES) || rd_rsp_data_i[31:0] != origin_q)) || ((rd_rsp_data_i[63:32] != neighbor_q || rd_rsp_data_i[31:0] == APU_VGPU_CLEAR_WORD) || (rd_rsp_data_i[63:32] == APU_VGPU_CLEAR_WORD || rd_rsp_data_i[31:0] == rd_rsp_data_i[63:32]));
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q <= Idle;
@@ -77,44 +78,32 @@ module g6lc_apu_vgpu_rpr
         bad_q <= 1'b0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (rpr_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(rpr_q.valid), (!rpw_i.valid || (!cox_i.valid || !cxr_i.valid)), (((rpw_i.src != APU_VGPU_CSW_DST || (rpw_i.dst != APU_VGPU_RPW_DST || rpw_i.dst == APU_VGPU_CSW_DST)) || (rpw_i.dst == APU_VGPU_GBW_ADDR || (rpw_i.beats != APU_VGPU_GPW_BEATS || rpw_i.cmd != VGPU_CMD_TRANSFER_FROM_HOST_3D))) || ((rpw_i.resource_id != APU_VIRGL_RES_RT || (rpw_i.origin != cox_i.word || rpw_i.origin == APU_VGPU_CLEAR_WORD)) || ((rpw_i.neighbor == APU_VGPU_CLEAR_WORD || rpw_i.origin == rpw_i.neighbor) || (cxr_i.width != 16'd640 || cxr_i.height != 16'd480))))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_RPR_FAULT;
             state_q <= Done;
-          end else if (!rpw_i.valid || !cox_i.valid || !cxr_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_RPR_EMPTY;
             state_q <= Done;
-          end else if (rpw_i.src != APU_VGPU_CSW_DST ||
-                       rpw_i.dst != APU_VGPU_RPW_DST ||
-                       rpw_i.dst == APU_VGPU_CSW_DST ||
-                       rpw_i.dst == APU_VGPU_GBW_ADDR ||
-                       rpw_i.beats != APU_VGPU_GPW_BEATS ||
-                       rpw_i.cmd != VGPU_CMD_TRANSFER_FROM_HOST_3D ||
-                       rpw_i.resource_id != APU_VIRGL_RES_RT ||
-                       rpw_i.origin != cox_i.word ||
-                       rpw_i.origin == APU_VGPU_CLEAR_WORD ||
-                       rpw_i.neighbor == APU_VGPU_CLEAR_WORD ||
-                       rpw_i.origin == rpw_i.neighbor ||
-                       cxr_i.width != 16'd640 || cxr_i.height != 16'd480) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_RPR_FAULT;
             state_q <= Done;
-          end else begin
+          end
+            default: begin
             bad_q <= 1'b0;
             origin_q <= rpw_i.origin;
             neighbor_q <= rpw_i.neighbor;
             addr_q <= APU_VGPU_RPW_DST;
             state_q <= Issue;
           end
+          endcase
         end
         Issue: if (rd_ready_i) state_q <= WaitRsp;
         WaitRsp: if (rd_rsp_valid_i) begin
-          if (!rd_rsp_ok_i || rd_rsp_addr_i != addr_q ||
-              rd_rsp_len_i != 32'(APU_VGPU_BEAT_BYTES) ||
-              rd_rsp_data_i[31:0] != origin_q ||
-              rd_rsp_data_i[63:32] != neighbor_q ||
-              rd_rsp_data_i[31:0] == APU_VGPU_CLEAR_WORD ||
-              rd_rsp_data_i[63:32] == APU_VGPU_CLEAR_WORD ||
-              rd_rsp_data_i[31:0] == rd_rsp_data_i[63:32])
+          if (ff_g1_w)
             bad_q <= 1'b1;
           state_q <= Commit;
         end

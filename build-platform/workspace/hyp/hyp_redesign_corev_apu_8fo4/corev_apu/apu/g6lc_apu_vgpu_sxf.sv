@@ -81,30 +81,26 @@ module g6lc_apu_vgpu_sxf
         bad_q <= 1'b0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (sxf_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(sxf_q.valid), ((!buf_i.valid || !s2d_i.valid) || (!sbk_i.valid || !den_i.valid)), (((!den_i.refused || den_i.word != APU_VGPU_CLEAR_WORD) || (den_i.samples != APU_VGPU_FILL_N || (den_i.resource_id != APU_VIRGL_RES_SCAN || s2d_i.width != APU_VGPU_SCAN_W))) || ((s2d_i.height != APU_VGPU_SCAN_H || sbk_i.resource_id != APU_VIRGL_RES_SCAN) || (sbk_i.length != APU_VGPU_SCAN_BYTES || (sbk_i.addr == 32'h0 || buf_i.size < (APU_VGPU_SCAN_XF_AT + 32'd56)))))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_SXF_FAULT;
             state_q <= Done;
-          end else if (!buf_i.valid || !s2d_i.valid || !sbk_i.valid ||
-                       !den_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_SXF_EMPTY;
             state_q <= Done;
-          end else if (!den_i.refused || den_i.word != APU_VGPU_CLEAR_WORD ||
-                       den_i.samples != APU_VGPU_FILL_N ||
-                       den_i.resource_id != APU_VIRGL_RES_SCAN ||
-                       s2d_i.width != APU_VGPU_SCAN_W ||
-                       s2d_i.height != APU_VGPU_SCAN_H ||
-                       sbk_i.resource_id != APU_VIRGL_RES_SCAN ||
-                       sbk_i.length != APU_VGPU_SCAN_BYTES ||
-                       sbk_i.addr == 32'h0 ||
-                       buf_i.size < (APU_VGPU_SCAN_XF_AT + 32'd56)) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_SXF_FAULT;
             state_q <= Done;
-          end else begin
+          end
+            default: begin
             idx_q <= '0;
             bad_q <= 1'b0;
             state_q <= Read;
           end
+          endcase
         end
         Read: begin
           if (peek_word_i != sxf_word(idx_q)) bad_q <= 1'b1;

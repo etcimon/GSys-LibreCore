@@ -68,6 +68,7 @@ module g6lc_apu_vgpu_pbw
     assign cpl_o = cpl_valid_o ? cpl_q : apu_vgpu_pbw_cpl_t'('0);
     assign pbw_o = pbw_q;
 
+    wire ff_g1_w = (!wr_rsp_ok_i || ((wr_rsp_addr_i[63:32] != addr_q[63:32]) || (wr_rsp_addr_i[31:0] != addr_q[31:0]))) || (wr_rsp_addr_i == APU_VGPU_OCW_ADDR || wr_rsp_addr_i == APU_VGPU_ACW_ADDR);
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q <= Idle;
@@ -79,36 +80,32 @@ module g6lc_apu_vgpu_pbw
         bad_q <= 1'b0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (pbw_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(pbw_q.valid), (!ocx_i.valid || !cxr_i.valid), (((ocx_i.origin != APU_VGPU_FTX_ORIGIN || ocx_i.neighbor != APU_VGPU_FTX_NEIGHBOR) || (ocx_i.origin == APU_VGPU_CLEAR_WORD || ocx_i.neighbor == APU_VGPU_CLEAR_WORD)) || ((ocx_i.origin == ocx_i.neighbor || ocx_i.b0 != ocx_i.origin[7:0]) || (ocx_i.b0 == APU_VGPU_CLEAR_R || (cxr_i.width != 16'd640 || cxr_i.height != 16'd480))))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_PBW_FAULT;
             state_q <= Done;
-          end else if (!ocx_i.valid || !cxr_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_PBW_EMPTY;
             state_q <= Done;
-          end else if (ocx_i.origin != APU_VGPU_FTX_ORIGIN ||
-                       ocx_i.neighbor != APU_VGPU_FTX_NEIGHBOR ||
-                       ocx_i.origin == APU_VGPU_CLEAR_WORD ||
-                       ocx_i.neighbor == APU_VGPU_CLEAR_WORD ||
-                       ocx_i.origin == ocx_i.neighbor ||
-                       ocx_i.b0 != ocx_i.origin[7:0] ||
-                       ocx_i.b0 == APU_VGPU_CLEAR_R ||
-                       cxr_i.width != 16'd640 || cxr_i.height != 16'd480) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_PBW_FAULT;
             state_q <= Done;
-          end else begin
+          end
+            default: begin
             bad_q <= 1'b0;
             origin_q <= ocx_i.origin;
             neighbor_q <= ocx_i.neighbor;
             addr_q <= APU_VGPU_PBW_ADDR;
             state_q <= Issue;
           end
+          endcase
         end
         Issue: if (wr_ready_i) state_q <= WaitRsp;
         WaitRsp: if (wr_rsp_valid_i) begin
-          if (!wr_rsp_ok_i || wr_rsp_addr_i != addr_q ||
-              wr_rsp_addr_i == APU_VGPU_OCW_ADDR ||
-              wr_rsp_addr_i == APU_VGPU_ACW_ADDR)
+          if (ff_g1_w)
             bad_q <= 1'b1;
           state_q <= Commit;
         end

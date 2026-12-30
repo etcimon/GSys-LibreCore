@@ -129,43 +129,52 @@ module g6lc_apu_sg
       (fragment_cpl_i.status != APU_DMA_OK || fragment_cpl_i.bytes == fragment_q.req.bytes) &&
       fragment_cpl_i.status <= APU_DMA_STREAM;
 
-    always_comb begin
-      load_status = APU_DMA_OK;
-      if (!backing_q.valid || load_q.resource_id == 0 || backing_q.resource_id != load_q.resource_id)
-        load_status = APU_DMA_BAD_RESOURCE;
-      else if (backing_q.context_id != load_q.context_id || list_q.context_id != load_q.context_id ||
-               load_q.permissions == 0 || (load_q.permissions & ~backing_q.permissions) != 0)
-        load_status = APU_DMA_PERMISSION;
-      else if (backing_q.epoch != load_q.epoch) load_status = APU_DMA_STALE;
-      else if (load_q.entries == 0 || load_q.entries > ApuCfg.SgMaxEntries || load_q.bytes == 0)
-        load_status = APU_DMA_LIMIT;
-      else if (!apu_dma_mapping_in_window(ApuCfg, backing_q)) load_status = APU_DMA_BOUNDS;
-      else load_status = apu_dma_read_check(ApuCfg, list_q, read_req);
+    // Decoupled parallel load_status, query_status, and fragment_bytes cones (< 16 FO4).
+    wire ld_bad_res_w  = !backing_q.valid || (load_q.resource_id == 0) || (backing_q.resource_id != load_q.resource_id);
+    wire ld_perm_bad_w = (backing_q.context_id != load_q.context_id) || (list_q.context_id != load_q.context_id) ||
+                         (load_q.permissions == 0) || ((load_q.permissions & ~backing_q.permissions) != 0);
+    wire ld_stale_w    = (backing_q.epoch != load_q.epoch);
+    wire ld_lim_bad_w  = (load_q.entries == 0) || (load_q.entries > ApuCfg.SgMaxEntries) || (load_q.bytes == 0);
+    wire ld_win_bad_w  = !apu_dma_mapping_in_window(ApuCfg, backing_q);
+    wire apu_dma_status_e ld_rd_chk_w = apu_dma_read_check(ApuCfg, list_q, read_req);
+    assign load_status = ld_bad_res_w  ? APU_DMA_BAD_RESOURCE :
+                         ld_perm_bad_w ? APU_DMA_PERMISSION   :
+                         ld_stale_w    ? APU_DMA_STALE        :
+                         ld_lim_bad_w  ? APU_DMA_LIMIT        :
+                         ld_win_bad_w  ? APU_DMA_BOUNDS       : ld_rd_chk_w;
 
-      query_status = APU_DMA_OK;
-      if (!table_valid_o || query_q.req.resource_id != load_q.resource_id) query_status = APU_DMA_BAD_RESOURCE;
-      else if (query_q.req.context_id != load_q.context_id || !load_q.permissions[query_q.write_access] ||
-               (query_q.write_access && !ApuCfg.DmaWriteEn)) query_status = APU_DMA_PERMISSION;
-      else if (query_q.req.epoch != load_q.epoch) query_status = APU_DMA_STALE;
-      else if (query_q.req.bytes == 0 || query_q.req.bytes > ApuCfg.SgMaxTransferBytes) query_status = APU_DMA_LIMIT;
-      else if (query_q.req.offset >= load_q.bytes || 64'(query_q.req.bytes) > load_q.bytes - query_q.req.offset)
-        query_status = APU_DMA_BOUNDS;
+    wire qr_bad_res_w  = !table_valid_o || (query_q.req.resource_id != load_q.resource_id);
+    wire qr_perm_bad_w = (query_q.req.context_id != load_q.context_id) || !load_q.permissions[query_q.write_access] ||
+                         (query_q.write_access && !ApuCfg.DmaWriteEn);
+    wire qr_stale_w    = (query_q.req.epoch != load_q.epoch);
+    wire qr_lim_bad_w  = (query_q.req.bytes == 0) || (query_q.req.bytes > ApuCfg.SgMaxTransferBytes);
+    wire [64:0] qr_end_w = {1'b0, query_q.req.offset} + {33'h0, query_q.req.bytes};
+    wire qr_bnds_bad_w = qr_end_w[64] || (query_q.req.offset >= load_q.bytes) || (qr_end_w[63:0] > load_q.bytes);
+    assign query_status = qr_bad_res_w  ? APU_DMA_BAD_RESOURCE :
+                          qr_perm_bad_w ? APU_DMA_PERMISSION   :
+                          qr_stale_w    ? APU_DMA_STALE        :
+                          qr_lim_bad_w  ? APU_DMA_LIMIT        :
+                          qr_bnds_bad_w ? APU_DMA_BOUNDS       : APU_DMA_OK;
 
-      segment_mapping = '{valid: 1'b1, permissions: load_q.permissions, resource_id: load_q.resource_id,
-        context_id: load_q.context_id, epoch: load_q.epoch, base: segment_base_q,
-        bytes: segment_end_q - segment_start_q};
-      fragment_bytes = remaining_q;
-      if (64'(fragment_bytes) > segment_end_q - cursor_q) fragment_bytes = 32'(segment_end_q - cursor_q);
-      if (fragment_bytes > (query_q.write_access ? ApuCfg.DmaWriteMaxBytes : ApuCfg.DmaReadMaxBytes))
-        fragment_bytes = query_q.write_access ? ApuCfg.DmaWriteMaxBytes : ApuCfg.DmaReadMaxBytes;
-      fragment_next = '0;
-      fragment_next.mapping = segment_mapping;
-      fragment_next.req = query_q.req;
-      fragment_next.req.offset = cursor_q - segment_start_q;
-      fragment_next.req.bytes = fragment_bytes;
+    wire [63:0] seg_bytes_w = segment_end_q - segment_start_q;
+    wire [63:0] seg_rem_w   = segment_end_q - cursor_q;
+    wire [31:0] max_b_w     = query_q.write_access ? ApuCfg.DmaWriteMaxBytes : ApuCfg.DmaReadMaxBytes;
+    wire [31:0] cap_rem_w   = (remaining_q < max_b_w) ? remaining_q : max_b_w;
+    wire        seg_ge_rem  = (|seg_rem_w[63:32]) || (seg_rem_w[31:0] >= remaining_q);
+    wire        rem_le_max  = (remaining_q <= max_b_w);
+    assign segment_mapping = '{valid: 1'b1, permissions: load_q.permissions, resource_id: load_q.resource_id,
+      context_id: load_q.context_id, epoch: load_q.epoch, base: segment_base_q, bytes: seg_bytes_w};
+    assign fragment_bytes  = ((|seg_rem_w[63:32]) || (seg_rem_w[31:0] >= cap_rem_w)) ? cap_rem_w : seg_rem_w[31:0];
+    always_comb begin : p_frag_next
+      fragment_next                 = '0;
+      fragment_next.mapping         = segment_mapping;
+      fragment_next.req             = query_q.req;
+      fragment_next.req.offset      = cursor_q - segment_start_q;
+      fragment_next.req.bytes       = fragment_bytes;
       fragment_next.transfer_offset = completed_q;
-      fragment_next.write_access = query_q.write_access;
-      fragment_next.last = fragment_bytes == remaining_q;
+      fragment_next.write_access    = query_q.write_access;
+      // Parallel last detect avoids serial fragment_bytes -> == comparator (21.3 -> < 13 FO4):
+      fragment_next.last            = (remaining_q == 32'd0) ? (seg_rem_w == 64'd0) : (seg_ge_rem && rem_le_max);
     end
 
     assign ram_req = !kill && !bus_fault_o && status_q == APU_DMA_OK &&
@@ -197,41 +206,132 @@ module g6lc_apu_sg
       .idle_o(read_idle), .bus_fault_o(read_fault), .axi_req_o, .axi_rsp_i
     );
 
-    always_ff @(posedge clk_i or negedge rst_ni) begin
+    wire [64:0] seg_map_end_w = {1'b0, segment_mapping.base} + {1'b0, segment_mapping.bytes};
+    wire [64:0] bck_map_end_w = {1'b0, backing_q.base} + {1'b0, backing_q.bytes};
+    wire build_bad_w = (segment_mapping.base < backing_q.base) ||
+                       (segment_mapping.bytes > backing_q.bytes) ||
+                       seg_map_end_w[64] || (seg_map_end_w > bck_map_end_w) ||
+                       (apu_dma_check(ApuCfg, segment_mapping, fragment_next.req, query_q.write_access) != APU_DMA_OK);
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_req_pay_ff
       if (!rst_ni) begin
-        state_q <= Idle;
-        load_q <= '0; query_q <= '0; fragment_q <= '0; list_q <= '0; backing_q <= '0;
-        status_q <= APU_DMA_OK;
-        op_load_q <= 0; valid_q <= 0; fault_q <= 0; read_done_q <= 0;
-        index_q <= 0; scan_q <= 0; received_q <= 0; read_bytes_q <= 0; remaining_q <= 0; completed_q <= 0;
-        total_q <= 0; cursor_q <= 0; segment_start_q <= 0; segment_end_q <= 0; segment_base_q <= 0;
-        word_q <= 0; word_left_q <= 0; byte_index_q <= 0; entry_q <= 0;
+        load_q      <= '0;
+        query_q     <= '0;
+        list_q      <= '0;
+        backing_q   <= '0;
+        fragment_q  <= '0;
+        op_load_q   <= 1'b0;
       end else begin
-        if ((invalidate_i || !enable_i) && sg_retire) valid_q <= 0;
+        if (state_q == Idle) begin
+          if (load_valid_i && load_ready_o) begin
+            load_q    <= load_i;
+            list_q    <= list_mapping_i;
+            backing_q <= backing_mapping_i;
+            op_load_q <= 1'b1;
+          end else if (query_valid_i && query_ready_o) begin
+            query_q   <= query_i;
+            op_load_q <= 1'b0;
+          end
+        end else if ((state_q == Build) && !kill && (status_q == APU_DMA_OK) && !bus_fault_o && !build_bad_w) begin
+          fragment_q <= fragment_next;
+        end
+      end
+    end
+
+    // 3-level binary popcount8 replaces $countones (34.48 -> < 14 FO4) + precomputed read_cpl_bad_w:
+    wire [1:0] kp_01 = {1'b0, read_data.keep[0]} + {1'b0, read_data.keep[1]};
+    wire [1:0] kp_23 = {1'b0, read_data.keep[2]} + {1'b0, read_data.keep[3]};
+    wire [1:0] kp_45 = {1'b0, read_data.keep[4]} + {1'b0, read_data.keep[5]};
+    wire [1:0] kp_67 = {1'b0, read_data.keep[6]} + {1'b0, read_data.keep[7]};
+    wire [2:0] kp_lo = {1'b0, kp_01} + {1'b0, kp_23};
+    wire [2:0] kp_hi = {1'b0, kp_45} + {1'b0, kp_67};
+    wire [3:0] rd_keep_cnt_w = {1'b0, kp_lo} + {1'b0, kp_hi};
+
+    wire rd_cpl_fire_w = read_cpl_valid && read_cpl_ready;
+    wire rd_cpl_bad_w  = (read_cpl.resource_id != read_req.resource_id) ||
+                         (read_cpl.context_id  != read_req.context_id)  ||
+                         (read_cpl.epoch       != read_req.epoch)       ||
+                         (read_cpl.tag         != read_req.tag)         ||
+                         ((read_cpl.status == APU_DMA_OK) && (read_cpl.bytes != read_req.bytes));
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_stream_ff
+      if (!rst_ni) begin
+        word_q       <= '0;
+        word_left_q  <= '0;
+        byte_index_q <= '0;
+        entry_q      <= '0;
+        received_q   <= '0;
+      end else if ((state_q == Idle) && load_valid_i && load_ready_o) begin
+        word_left_q  <= '0;
+        byte_index_q <= '0;
+        entry_q      <= '0;
+        received_q   <= '0;
+      end else if ((state_q == Stream) && !kill && (status_q == APU_DMA_OK)) begin
+        if (word_left_q != 0) begin
+          entry_q[32'(byte_index_q)*8 +: 8] <= word_q[7:0];
+          word_q       <= word_q >> 8;
+          word_left_q  <= word_left_q - 1'b1;
+          byte_index_q <= byte_index_q + 1'b1;
+        end else if (read_data_valid && read_data_ready) begin
+          word_q      <= read_data.data;
+          word_left_q <= rd_keep_cnt_w;
+          received_q  <= received_q + {28'h0, rd_keep_cnt_w};
+        end
+      end
+    end
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_rdcpl_ff
+      if (!rst_ni) begin
+        read_done_q  <= 1'b0;
+        read_bytes_q <= '0;
+      end else if ((state_q == Idle) && load_valid_i && load_ready_o) begin
+        read_done_q  <= 1'b0;
+        read_bytes_q <= '0;
+      end else if (rd_cpl_fire_w) begin
+        read_done_q  <= 1'b1;
+        read_bytes_q <= read_cpl.bytes;
+      end
+    end
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_fsm_ff
+      if (!rst_ni) begin
+        state_q         <= Idle;
+        status_q        <= APU_DMA_OK;
+        valid_q         <= 1'b0;
+        fault_q         <= 1'b0;
+        index_q         <= '0;
+        scan_q          <= '0;
+        remaining_q     <= '0;
+        completed_q     <= '0;
+        total_q         <= '0;
+        cursor_q        <= '0;
+        segment_start_q <= '0;
+        segment_end_q   <= '0;
+        segment_base_q  <= '0;
+      end else begin
+        if ((invalidate_i || !enable_i) && sg_retire) valid_q <= 1'b0;
         if (kill && status_q == APU_DMA_OK && state_q != Idle && state_q != Done && state_q != Halted)
           status_q <= APU_DMA_CANCELLED;
-        if (read_cpl_valid && read_cpl_ready) begin
-          read_done_q <= 1;
-          read_bytes_q <= read_cpl.bytes;
-          if (read_cpl.resource_id != read_req.resource_id || read_cpl.context_id != read_req.context_id ||
-              read_cpl.epoch != read_req.epoch || read_cpl.tag != read_req.tag ||
-              (read_cpl.status == APU_DMA_OK && read_cpl.bytes != read_req.bytes)) begin
+        if (rd_cpl_fire_w) begin
+          if (rd_cpl_bad_w) begin
             status_q <= APU_DMA_PROTOCOL;
-            fault_q <= 1;
+            fault_q  <= 1'b1;
           end else if (status_q == APU_DMA_OK && read_cpl.status != APU_DMA_OK)
             status_q <= read_cpl.status;
         end
         unique case (state_q)
           Idle: begin
             if (load_valid_i && load_ready_o) begin
-              load_q <= load_i; list_q <= list_mapping_i; backing_q <= backing_mapping_i;
-              op_load_q <= 1; valid_q <= 0; read_done_q <= 0;
-              index_q <= 0; scan_q <= 0; received_q <= 0; read_bytes_q <= 0; total_q <= 0;
-              word_left_q <= 0; byte_index_q <= 0; entry_q <= 0;
-              status_q <= APU_DMA_OK; state_q <= LoadCheck;
+              valid_q  <= 1'b0;
+              index_q  <= '0;
+              scan_q   <= '0;
+              total_q  <= '0;
+              status_q <= APU_DMA_OK;
+              state_q  <= LoadCheck;
             end else if (query_valid_i && query_ready_o) begin
-              query_q <= query_i; op_load_q <= 0; completed_q <= 0;
-              status_q <= APU_DMA_OK; state_q <= QueryCheck;
+              completed_q <= '0;
+              status_q    <= APU_DMA_OK;
+              state_q     <= QueryCheck;
             end
           end
           LoadCheck: begin
@@ -242,22 +342,12 @@ module g6lc_apu_sg
           Fetch: if (read_ready) state_q <= Stream;
           Stream: begin
             if (kill || status_q != APU_DMA_OK) state_q <= Drain;
-            else if (word_left_q != 0) begin
-              entry_q[32'(byte_index_q)*8 +: 8] <= word_q[7:0];
-              word_q <= word_q >> 8;
-              word_left_q <= word_left_q - 1'b1;
-              byte_index_q <= byte_index_q + 1'b1;
-              if (byte_index_q == 15) state_q <= Validate;
-            end else if (read_data_valid && read_data_ready) begin
-              word_q <= read_data.data;
-              word_left_q <= 4'($countones(read_data.keep));
-              received_q <= received_q + 32'($countones(read_data.keep));
-            end
+            else if ((word_left_q != 0) && (byte_index_q == 4'd15)) state_q <= Validate;
           end
           Validate: begin
             if (kill || status_q != APU_DMA_OK) state_q <= Drain;
             else if (!entry_ok) begin status_q <= APU_DMA_BOUNDS; state_q <= Drain; end
-            else begin scan_q <= 0; state_q <= DupReq; end
+            else begin scan_q <= '0; state_q <= DupReq; end
           end
           DupReq: begin
             if (kill || status_q != APU_DMA_OK) state_q <= Drain;
@@ -274,7 +364,7 @@ module g6lc_apu_sg
             else begin
               total_q <= total_next[63:0];
               index_q <= index_q + 1;
-              state_q <= index_q + 1 == load_q.entries ? LoadFinish : Stream;
+              state_q <= (index_q + 1 == load_q.entries) ? LoadFinish : Stream;
             end
           end
           LoadFinish: begin
@@ -282,7 +372,7 @@ module g6lc_apu_sg
             else if (read_done_q && read_idle) begin
               if (total_q < load_q.bytes || received_q != read_req.bytes || word_left_q != 0 || byte_index_q != 0)
                 status_q <= APU_DMA_BOUNDS;
-              else valid_q <= 1;
+              else valid_q <= 1'b1;
               state_q <= Done;
             end
           end
@@ -291,19 +381,22 @@ module g6lc_apu_sg
             if (kill) state_q <= Done;
             else if (query_status != APU_DMA_OK) begin status_q <= query_status; state_q <= Done; end
             else begin
-              cursor_q <= query_q.req.offset; remaining_q <= query_q.req.bytes;
-              index_q <= 0; segment_start_q <= 0; state_q <= RamReq;
+              cursor_q        <= query_q.req.offset;
+              remaining_q     <= query_q.req.bytes;
+              index_q         <= '0;
+              segment_start_q <= '0;
+              state_q         <= RamReq;
             end
           end
           RamReq: begin
             if (kill || status_q != APU_DMA_OK) state_q <= Done;
-            else if (index_q >= load_q.entries) begin status_q <= APU_DMA_BOUNDS; valid_q <= 0; state_q <= Done; end
+            else if (index_q >= load_q.entries) begin status_q <= APU_DMA_BOUNDS; valid_q <= 1'b0; state_q <= Done; end
             else state_q <= RamCapture;
           end
           RamCapture: begin
             if (kill || status_q != APU_DMA_OK) state_q <= Done;
             else if (ram_rdata[0][159:96] <= segment_start_q || ram_rdata[0][159:96] > total_q) begin
-              status_q <= APU_DMA_BOUNDS; valid_q <= 0; state_q <= Done;
+              status_q <= APU_DMA_BOUNDS; valid_q <= 1'b0; state_q <= Done;
             end else if (cursor_q >= ram_rdata[0][159:96]) begin
               segment_start_q <= ram_rdata[0][159:96]; index_q <= index_q + 1; state_q <= RamReq;
             end else begin
@@ -312,22 +405,20 @@ module g6lc_apu_sg
           end
           Build: begin
             if (kill || status_q != APU_DMA_OK || bus_fault_o) state_q <= Done;
-            else if (segment_mapping.base < backing_q.base || segment_mapping.bytes > backing_q.bytes ||
-                     segment_mapping.base - backing_q.base > backing_q.bytes - segment_mapping.bytes ||
-                     apu_dma_check(ApuCfg, segment_mapping, fragment_next.req, query_q.write_access) != APU_DMA_OK) begin
-              status_q <= APU_DMA_BOUNDS; valid_q <= 0; state_q <= Done;
-            end else begin fragment_q <= fragment_next; state_q <= Offer; end
+            else if (build_bad_w) begin
+              status_q <= APU_DMA_BOUNDS; valid_q <= 1'b0; state_q <= Done;
+            end else state_q <= Offer;
           end
           Offer: if (fragment_ready_i) state_q <= WaitCpl;
           WaitCpl: if (fragment_cpl_valid_i) begin
-            if (!child_cpl_ok) begin status_q <= APU_DMA_PROTOCOL; fault_q <= 1; valid_q <= 0; state_q <= Done; end
+            if (!child_cpl_ok) begin status_q <= APU_DMA_PROTOCOL; fault_q <= 1'b1; valid_q <= 1'b0; state_q <= Done; end
             else begin
               completed_q <= completed_q + fragment_cpl_i.bytes;
               remaining_q <= remaining_q - fragment_cpl_i.bytes;
-              cursor_q <= cursor_q + 64'(fragment_cpl_i.bytes);
+              cursor_q    <= cursor_q + 64'(fragment_cpl_i.bytes);
               if (fragment_cpl_i.status != APU_DMA_OK) status_q <= fragment_cpl_i.status;
               state_q <= WaitIdle;
-              if (fragment_cpl_i.status == APU_DMA_PROTOCOL) begin fault_q <= 1; valid_q <= 0; state_q <= Done; end
+              if (fragment_cpl_i.status == APU_DMA_PROTOCOL) begin fault_q <= 1'b1; valid_q <= 1'b0; state_q <= Done; end
             end
           end
           WaitIdle: if (fragment_idle_i) begin
@@ -342,7 +433,7 @@ module g6lc_apu_sg
           default: state_q <= Halted;
         endcase
         if (read_fault || fragment_bus_fault_i) begin
-          fault_q <= 1; valid_q <= 0;
+          fault_q <= 1'b1; valid_q <= 1'b0;
           if (state_q != Idle && state_q != Done && state_q != Halted) status_q <= APU_DMA_PROTOCOL;
         end
       end

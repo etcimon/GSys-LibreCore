@@ -52,22 +52,18 @@ module g6lc_apu_vgpu_snk
         snk_q <= '0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (snk_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(snk_q.valid), (!snw_i.valid || !qgx_i.valid), (((snw_i.head != 16'd0 || snw_i.avail_idx != APU_VGPU_QSU_IDXV) || (snw_i.avail_idx == APU_VGPU_TUW_IDXV || snw_i.device_idx != APU_VGPU_QSU_IDXV)) || ((snw_i.att_addr != APU_VGPU_HDR_ADDR || snw_i.att_addr == APU_VGPU_RAB_CMD) || (snw_i.xfer_addr != APU_VGPU_EXEC_ADDR || (snw_i.rsp_addr != APU_VGPU_RSP_ADDR || snw_i.avail_idx != qgx_i.used_idx))))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_SNK_FAULT;
-          end else if (!snw_i.valid || !qgx_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_SNK_EMPTY;
-          end else if (snw_i.head != 16'd0 ||
-                       snw_i.avail_idx != APU_VGPU_QSU_IDXV ||
-                       snw_i.avail_idx == APU_VGPU_TUW_IDXV ||
-                       snw_i.device_idx != APU_VGPU_QSU_IDXV ||
-                       snw_i.att_addr != APU_VGPU_HDR_ADDR ||
-                       snw_i.att_addr == APU_VGPU_RAB_CMD ||
-                       snw_i.xfer_addr != APU_VGPU_EXEC_ADDR ||
-                       snw_i.rsp_addr != APU_VGPU_RSP_ADDR ||
-                       snw_i.avail_idx != qgx_i.used_idx) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_SNK_FAULT;
-          end else begin
+          end
+            default: begin
             snk_q.valid <= 1'b1;
             snk_q.head <= snw_i.head;
             snk_q.avail_idx <= snw_i.avail_idx;
@@ -77,6 +73,7 @@ module g6lc_apu_vgpu_snk
             snk_q.rsp_addr <= snw_i.rsp_addr;
             cpl_q.status <= APU_VGPU_SNK_OK;
           end
+          endcase
           state_q <= Done;
         end
         Done: begin

@@ -289,38 +289,48 @@ module g6lc_apu_fpnew_fma #(
   logic signed [EXP_WIDTH-1:0] tentative_exponent;
 
   // Zero-extend exponents into signed container - implicit width extension
+  // OR-in subnormal/non-normal LSB (when subnormal/!is_normal, raw exponent is 0) and
+  // compute exponent_difference & addend_shamt in parallel via 3:2 CSA (< 15 FO4)!
+  wire [EXP_BITS-1:0] ea_adj_u = {operand_a.exponent[EXP_BITS-1:1], operand_a.exponent[0] | info_a.is_subnormal};
+  wire [EXP_BITS-1:0] eb_adj_u = {operand_b.exponent[EXP_BITS-1:1], operand_b.exponent[0] | info_b.is_subnormal};
+  wire [EXP_BITS-1:0] ec_adj_u = {operand_c.exponent[EXP_BITS-1:1], operand_c.exponent[0] | ~info_c.is_normal};
   assign exponent_a = signed'({1'b0, operand_a.exponent});
   assign exponent_b = signed'({1'b0, operand_b.exponent});
   assign exponent_c = signed'({1'b0, operand_c.exponent});
+  assign exponent_addend = signed'({{(EXP_WIDTH-EXP_BITS){1'b0}}, ec_adj_u});
 
-  // Calculate internal exponents from encoded values. Real exponents are (ex = Ex - bias + 1 - nx)
-  // with Ex the encoded exponent and nx the implicit bit. Internal exponents stay biased.
-  assign exponent_addend = signed'(exponent_c + $signed({1'b0, ~info_c.is_normal})); // 0 as subnorm
-  // Biased product exponent is the sum of encoded exponents minus the bias.
-  assign exponent_product = (info_a.is_zero || info_b.is_zero)
-                            ? 2 - signed'(BIAS) // in case the product is zero, set minimum exp.
-                            : signed'(exponent_a + info_a.is_subnormal
-                                      + exponent_b + info_b.is_subnormal
-                                      - signed'(BIAS));
-  // Exponent difference is the addend exponent minus the product exponent
-  assign exponent_difference = exponent_addend - exponent_product;
-  // The tentative exponent will be the larger of the product or addend exponent
-  assign tentative_exponent = (exponent_difference > 0) ? exponent_addend : exponent_product;
+  wire prod_is_zero_w = info_a.is_zero || info_b.is_zero;
+  localparam logic signed [EXP_WIDTH-1:0] MIN_PROD_EXP = 2 - signed'(BIAS);
+  localparam logic signed [EXP_WIDTH-1:0] NEG_BIAS_S   = -signed'(BIAS);
+  wire signed [EXP_WIDTH-1:0] ea_s = signed'({{(EXP_WIDTH-EXP_BITS){1'b0}}, ea_adj_u});
+  wire signed [EXP_WIDTH-1:0] eb_s = signed'({{(EXP_WIDTH-EXP_BITS){1'b0}}, eb_adj_u});
+  // 3:2 CSA for ea_s + eb_s + (-BIAS):
+  wire [EXP_WIDTH-1:0] ep_csa_s = ea_s ^ eb_s ^ NEG_BIAS_S;
+  wire [EXP_WIDTH-1:0] ep_csa_c = ((ea_s & eb_s) | (ea_s & NEG_BIAS_S) | (eb_s & NEG_BIAS_S)) << 1;
+  wire signed [EXP_WIDTH-1:0] exp_prod_nz = signed'(ep_csa_s + ep_csa_c);
+  assign exponent_product = prod_is_zero_w ? MIN_PROD_EXP : exp_prod_nz;
 
-  // Shift amount for addend based on exponents (unsigned as only right shifts)
+  // Parallel exponent_difference for zero vs non-zero product (no serial exponent_product -> subtractor chain):
+  localparam logic signed [EXP_WIDTH-1:0] BIAS_S = signed'(BIAS);
+  wire signed [EXP_WIDTH-1:0] ec_plus_bias = exponent_addend + BIAS_S;
+  wire signed [EXP_WIDTH-1:0] ea_plus_eb   = ea_s + eb_s;
+  wire signed [EXP_WIDTH-1:0] ediff_nz     = ec_plus_bias - ea_plus_eb;
+  wire signed [EXP_WIDTH-1:0] ediff_z      = exponent_addend - MIN_PROD_EXP;
+  assign exponent_difference = prod_is_zero_w ? ediff_z : ediff_nz;
+  assign tentative_exponent  = (exponent_difference > 0) ? exponent_addend : exponent_product;
+
+  // Shift amount for addend computed in parallel for zero/non-zero product:
   logic [SHIFT_AMOUNT_WIDTH-1:0] addend_shamt;
-
-  always_comb begin : addend_shift_amount
-    // Product-anchored case, saturated shift (addend is only in the sticky bit)
-    if (exponent_difference <= signed'(-2 * PRECISION_BITS - 1))
-      addend_shamt = 3 * PRECISION_BITS + 4;
-    // Addend and product will have mutual bits to add
-    else if (exponent_difference <= signed'(PRECISION_BITS + 2))
-      addend_shamt = unsigned'(signed'(PRECISION_BITS) + 3 - exponent_difference);
-    // Addend-anchored case, saturated shift (product is only in the sticky bit)
-    else
-      addend_shamt = 0;
-  end
+  localparam logic signed [EXP_WIDTH-1:0] SHAMT_BASE_S = signed'(PRECISION_BITS) + 3;
+  wire [SHIFT_AMOUNT_WIDTH-1:0] shamt_mid_nz = SHIFT_AMOUNT_WIDTH'(unsigned'((SHAMT_BASE_S + ea_plus_eb) - ec_plus_bias));
+  wire [SHIFT_AMOUNT_WIDTH-1:0] shamt_mid_z  = SHIFT_AMOUNT_WIDTH'(unsigned'((SHAMT_BASE_S + MIN_PROD_EXP) - exponent_addend));
+  wire [SHIFT_AMOUNT_WIDTH-1:0] shamt_mid    = prod_is_zero_w ? shamt_mid_z : shamt_mid_nz;
+  wire ediff_le_lo = prod_is_zero_w ? (ediff_z  <= signed'(-2 * PRECISION_BITS - 1))
+                                    : (ediff_nz <= signed'(-2 * PRECISION_BITS - 1));
+  wire ediff_le_hi = prod_is_zero_w ? (ediff_z  <= signed'(PRECISION_BITS + 2))
+                                    : (ediff_nz <= signed'(PRECISION_BITS + 2));
+  assign addend_shamt = ediff_le_lo ? SHIFT_AMOUNT_WIDTH'(3 * PRECISION_BITS + 4) :
+                        ediff_le_hi ? shamt_mid : '0;
 
   // ------------------
   // Product data path

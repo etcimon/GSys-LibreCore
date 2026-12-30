@@ -99,20 +99,21 @@ module g6lc_apu_queue
     assign wr_data_valid = state_q == ElemData || state_q == IdxData;
     assign wr_cpl_ready = state_q == ElemWait || state_q == IdxWait;
 
-    always_comb begin
-      check_status = APU_DMA_OK;
-      if (!pow2(32'(req_q.queue_num)) || req_q.queue_num < 16'd8 ||
-          32'(req_q.queue_num) > ApuCfg.QueueDepth) check_status = APU_DMA_LIMIT;
-      else if (req_q.offset + ring_bytes < req_q.offset) check_status = APU_DMA_BOUNDS;
-      else check_status = apu_dma_write_check(ApuCfg, req_q.mapping, '{
-          resource_id: req_q.mapping.resource_id,
-          context_id: req_q.mapping.context_id,
-          epoch: req_q.mapping.epoch,
-          offset: req_q.offset,
-          bytes: 32'(ring_bytes),
-          tag: req_q.tag
-        });
-    end
+    // Parallelized check predicates (< 14 FO4 instead of serial 64b CPA chain).
+    wire qnum_bad_w = !pow2(32'(req_q.queue_num)) || (req_q.queue_num < 16'd8) ||
+                      (32'(req_q.queue_num) > ApuCfg.QueueDepth);
+    wire [64:0] off_sum_w = {1'b0, req_q.offset} + {1'b0, ring_bytes};
+    wire        off_ovf_w = off_sum_w[64];
+    wire apu_dma_status_e dma_chk_w = apu_dma_write_check(ApuCfg, req_q.mapping, '{
+        resource_id: req_q.mapping.resource_id,
+        context_id: req_q.mapping.context_id,
+        epoch: req_q.mapping.epoch,
+        offset: req_q.offset,
+        bytes: 32'(ring_bytes),
+        tag: req_q.tag
+      });
+    assign check_status = qnum_bad_w ? APU_DMA_LIMIT :
+                          off_ovf_w  ? APU_DMA_BOUNDS : dma_chk_w;
 
     g6lc_apu_dma_write #(.ApuCfg(ApuCfg), .axi_req_t(axi_req_t), .axi_rsp_t(axi_rsp_t)) i_write (
       .clk_i, .rst_ni, .testmode_i, .enable_i(1'b1), .cancel_i(kill),
@@ -123,10 +124,14 @@ module g6lc_apu_queue
       .idle_o(wr_idle), .bus_fault_o(wr_fault), .axi_req_o, .axi_rsp_i
     );
 
-    always_ff @(posedge clk_i or negedge rst_ni) begin
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_req_ff
+      if (!rst_ni) req_q <= '0;
+      else if ((state_q == Idle) && used_valid_i && used_ready_o) req_q <= used_i;
+    end
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_fsm_ff
       if (!rst_ni) begin
-        state_q <= Idle;
-        req_q <= '0;
+        state_q  <= Idle;
         status_q <= APU_DMA_OK;
       end else begin
         if (kill && status_q == APU_DMA_OK && state_q != Idle &&
@@ -134,27 +139,26 @@ module g6lc_apu_queue
           status_q <= APU_DMA_CANCELLED;
         unique case (state_q)
           Idle: if (used_valid_i && used_ready_o) begin
-            req_q <= used_i;
             status_q <= APU_DMA_OK;
-            state_q <= Check;
+            state_q  <= Check;
           end
           Check: begin
             if (kill) state_q <= Done;
             else if (check_status != APU_DMA_OK) begin
               status_q <= check_status;
-              state_q <= Done;
+              state_q  <= Done;
             end else state_q <= ElemReq;
           end
-          ElemReq: if (wr_req_ready) state_q <= ElemData;
+          ElemReq:  if (wr_req_ready)  state_q <= ElemData;
           ElemData: if (wr_data_ready) state_q <= ElemWait;
           ElemWait: if (wr_cpl_valid) begin
             if (wr_cpl.status != APU_DMA_OK) begin
               status_q <= wr_cpl.status;
-              state_q <= Done;
+              state_q  <= Done;
             end else if (kill) state_q <= Done;
             else state_q <= IdxReq;
           end
-          IdxReq: if (wr_req_ready) state_q <= IdxData;
+          IdxReq:  if (wr_req_ready)  state_q <= IdxData;
           IdxData: if (wr_data_ready) state_q <= IdxWait;
           IdxWait: if (wr_cpl_valid) begin
             if (wr_cpl.status != APU_DMA_OK) status_q <= wr_cpl.status;

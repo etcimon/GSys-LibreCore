@@ -77,6 +77,22 @@ module g6lc_apu_vgpu_gef
     assign cpl_o = cpl_valid_o ? cpl_q : apu_vgpu_gef_cpl_t'('0);
     assign gef_o = gef_q;
 
+    logic [31:0] c1_kind;
+    assign c1_kind = rd_rsp_data_i[31:0];
+    logic [31:0] c1_flags;
+    assign c1_flags = rd_rsp_data_i[63:32];
+    logic [31:0] c1_ctx;
+    assign c1_ctx = rd_rsp_data_i[159:128];
+    logic [31:0] c1_pad;
+    assign c1_pad = rd_rsp_data_i[191:160];
+    logic [31:0] c1_size;
+    assign c1_size = rd_rsp_data_i[223:192];
+    logic [31:0] c1_tail;
+    assign c1_tail = rd_rsp_data_i[255:224];
+    logic c1_bad_hdr;
+    assign c1_bad_hdr = (c1_kind != VGPU_CMD_SUBMIT_3D || (|c1_flags[31:1] || c1_ctx != 32'd1)) || (c1_pad != 32'h0 || (c1_tail != 32'h0 || c1_size != APU_VGPU_SCENE_BYTES));
+
+    wire ff_g1_w = bad_q || cmd0_q != Cmd0;
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q <= Idle;
@@ -89,21 +105,21 @@ module g6lc_apu_vgpu_gef
         bad_q <= 1'b0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (gef_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(gef_q.valid), (!gnx_i.valid), ((gnx_i.avail_idx != 16'd1 || gnx_i.device_idx != 16'd1) || (gnx_i.avail_idx == APU_VGPU_TUW_IDXV || (gnx_i.buf_addr != APU_VGPU_EXEC_ADDR || gnx_i.buf_addr == APU_VGPU_TFB_CMD)))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_GEF_FAULT;
             state_q <= Done;
-          end else if (!gnx_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_GEF_EMPTY;
             state_q <= Done;
-          end else if (gnx_i.avail_idx != 16'd1 ||
-                       gnx_i.device_idx != 16'd1 ||
-                       gnx_i.avail_idx == APU_VGPU_TUW_IDXV ||
-                       gnx_i.buf_addr != APU_VGPU_EXEC_ADDR ||
-                       gnx_i.buf_addr == APU_VGPU_TFB_CMD) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_GEF_FAULT;
             state_q <= Done;
-          end else begin
+          end
+            default: begin
             hdr_q <= 1'b1;
             beat_q <= '0;
             cmd0_q <= '0;
@@ -111,38 +127,31 @@ module g6lc_apu_vgpu_gef
             addr_q <= APU_VGPU_HDR_ADDR;
             state_q <= Issue;
           end
+          endcase
         end
         Issue: if (rd_ready_i) state_q <= WaitRsp;
         WaitRsp: if (rd_rsp_valid_i) begin
-          logic [31:0] kind, flags, ctx, pad, size, tail;
-          logic bad_hdr;
-          kind = rd_rsp_data_i[31:0];
-          flags = rd_rsp_data_i[63:32];
-          ctx = rd_rsp_data_i[159:128];
-          pad = rd_rsp_data_i[191:160];
-          size = rd_rsp_data_i[223:192];
-          tail = rd_rsp_data_i[255:224];
-          bad_hdr = kind != VGPU_CMD_SUBMIT_3D || |flags[31:1] ||
-                    ctx != 32'd1 || pad != 32'h0 || tail != 32'h0 ||
-                    size != APU_VGPU_SCENE_BYTES;
-          if (!rd_rsp_ok_i || rd_rsp_addr_i != addr_q ||
-              rd_rsp_len_i != 32'(APU_VGPU_BEAT_BYTES) ||
-              rd_rsp_addr_i == APU_VGPU_TFB_CMD) begin
+          unique casez ({((!rd_rsp_ok_i || ((rd_rsp_addr_i[63:32] != addr_q[63:32]) || (rd_rsp_addr_i[31:0] != addr_q[31:0]))) || (rd_rsp_len_i != 32'(APU_VGPU_BEAT_BYTES) || rd_rsp_addr_i == APU_VGPU_TFB_CMD)), (hdr_q && c1_bad_hdr), (!hdr_q && (beat_q == 6'd0 && c1_kind != Cmd0)), (hdr_q)})
+            4'b1???: begin
             bad_q <= 1'b1;
             state_q <= Commit;
-          end else if (hdr_q && bad_hdr) begin
+          end
+            4'b01??: begin
             bad_q <= 1'b1;
             state_q <= Commit;
-          end else if (!hdr_q && beat_q == 6'd0 && kind != Cmd0) begin
+          end
+            4'b001?: begin
             bad_q <= 1'b1;
             state_q <= Commit;
-          end else if (hdr_q) begin
+          end
+            4'b0001: begin
             hdr_q <= 1'b0;
             beat_q <= '0;
             addr_q <= exec_addr(6'd0);
             state_q <= Issue;
-          end else begin
-            if (beat_q == 6'd0) cmd0_q <= kind;
+          end
+            default: begin
+            if (beat_q == 6'd0) cmd0_q <= c1_kind;
             if (beat_q == APU_VGPU_EXEC_BEATS - 6'd1) state_q <= Commit;
             else begin
               beat_q <= beat_q + 6'd1;
@@ -150,9 +159,10 @@ module g6lc_apu_vgpu_gef
               state_q <= Issue;
             end
           end
+          endcase
         end
         Commit: begin
-          if (bad_q || cmd0_q != Cmd0) cpl_q.status <= APU_VGPU_GEF_FAULT;
+          if (ff_g1_w) cpl_q.status <= APU_VGPU_GEF_FAULT;
           else begin
             gef_q.valid <= 1'b1;
             gef_q.kind <= VGPU_CMD_SUBMIT_3D;

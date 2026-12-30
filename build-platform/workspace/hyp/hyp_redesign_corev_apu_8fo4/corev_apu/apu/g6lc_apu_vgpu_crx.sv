@@ -52,23 +52,18 @@ module g6lc_apu_vgpu_crx
         crx_q <= '0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (crx_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(crx_q.valid), (!crl_i.valid || !crd_i.valid), (((crl_i.x != 7'd1 || crl_i.y != 7'd0) || (crl_i.addr != APU_VGPU_CSW_DST || (crl_i.addr == APU_VGPU_GBW_ADDR || crl_i.word == APU_VGPU_CLEAR_WORD))) || ((crl_i.word != crd_i.neighbor || (crd_i.base != APU_VGPU_CSW_DST || b0_i != crl_i.word[7:0])) || (b0_i == APU_VGPU_CLEAR_R || (b0_i == APU_VGPU_CLEAR_B || b0_i == APU_VGPU_CLEAR_A))))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_CRX_FAULT;
-          end else if (!crl_i.valid || !crd_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_CRX_EMPTY;
-          end else if (crl_i.x != 7'd1 || crl_i.y != 7'd0 ||
-                       crl_i.addr != APU_VGPU_CSW_DST ||
-                       crl_i.addr == APU_VGPU_GBW_ADDR ||
-                       crl_i.word == APU_VGPU_CLEAR_WORD ||
-                       crl_i.word != crd_i.neighbor ||
-                       crd_i.base != APU_VGPU_CSW_DST ||
-                       b0_i != crl_i.word[7:0] ||
-                       b0_i == APU_VGPU_CLEAR_R ||
-                       b0_i == APU_VGPU_CLEAR_B ||
-                       b0_i == APU_VGPU_CLEAR_A) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_CRX_FAULT;
-          end else begin
+          end
+            default: begin
             crx_q.valid <= 1'b1;
             crx_q.b0 <= b0_i;
             crx_q.word <= crl_i.word;
@@ -77,6 +72,7 @@ module g6lc_apu_vgpu_crx
             crx_q.addr <= crl_i.addr;
             cpl_q.status <= APU_VGPU_CRX_OK;
           end
+          endcase
           state_q <= Done;
         end
         Done: begin

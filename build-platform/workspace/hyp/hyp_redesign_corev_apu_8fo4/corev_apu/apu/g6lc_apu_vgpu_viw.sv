@@ -74,6 +74,9 @@ module g6lc_apu_vgpu_viw
     assign viw_o = viw_q;
     assign irq_o = irq_q;
 
+    wire ff_g1_w = (!gck_i.valid || (!gpk_i.valid || !ols_i.valid)) || (!nxc_i.valid || (!cwr_i.valid || !cxr_i.valid));
+    wire ff_g2_w = (((cancel_i || gck_i.resp != VGPU_RESP_OK_NODATA) || (gck_i.fence != APU_VGPU_SCENE_FENCE || gck_i.elem_id != 32'd0)) || ((gck_i.elem_len != VGPU_RESP_HDR_BYTES || gck_i.used_idx != 16'd1) || (gpk_i.word != APU_VGPU_CLEAR_WORD || (gpk_i.first != APU_VGPU_GPW_ADDR || gpk_i.last != APU_VGPU_GPW_TAIL)))) || (((gpk_i.word != cwr_i.word || cxr_i.width != 16'd640) || (cxr_i.height != 16'd480 || ols_i.count != 32'h0)) || ((ols_i.capset_id != 32'h0 || ols_i.resp != VGPU_RESP_OK_NODATA) || (nxc_i.head != 16'd0 || (nxc_i.avail_idx != 16'd1 || nxc_i.rsp_addr != APU_VGPU_RSP_ADDR))));
+    wire ff_g3_w = (cancel_i || (!wr_rsp_ok_i || wr_rsp_addr_i != APU_VGPU_VIW_ADDR)) || (gck_i.used_idx != 16'd1 || (gck_i.resp != VGPU_RESP_OK_NODATA || cxr_i.height != 16'd480));
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q <= Idle;
@@ -85,29 +88,14 @@ module g6lc_apu_vgpu_viw
         if (state_q == Publish) irq_q <= 1'b1;
         else if (irq_ack_i) irq_q <= 1'b0;
         unique case (state_q)
-          Idle: if (req_valid_i && req_ready_o) begin
+          Idle: if (req_valid_i) begin
             if (viw_q.valid) begin
               cpl_q.status <= APU_VGPU_VIW_FAULT;
               state_q <= Done;
-            end else if (!gck_i.valid || !gpk_i.valid || !ols_i.valid ||
-                         !nxc_i.valid || !cwr_i.valid || !cxr_i.valid) begin
+            end else if (ff_g1_w) begin
               cpl_q.status <= APU_VGPU_VIW_EMPTY;
               state_q <= Done;
-            end else if (cancel_i ||
-                         gck_i.resp != VGPU_RESP_OK_NODATA ||
-                         gck_i.fence != APU_VGPU_SCENE_FENCE ||
-                         gck_i.elem_id != 32'd0 ||
-                         gck_i.elem_len != VGPU_RESP_HDR_BYTES ||
-                         gck_i.used_idx != 16'd1 ||
-                         gpk_i.word != APU_VGPU_CLEAR_WORD ||
-                         gpk_i.first != APU_VGPU_GPW_ADDR ||
-                         gpk_i.last != APU_VGPU_GPW_TAIL ||
-                         gpk_i.word != cwr_i.word ||
-                         cxr_i.width != 16'd640 || cxr_i.height != 16'd480 ||
-                         ols_i.count != 32'h0 || ols_i.capset_id != 32'h0 ||
-                         ols_i.resp != VGPU_RESP_OK_NODATA ||
-                         nxc_i.head != 16'd0 || nxc_i.avail_idx != 16'd1 ||
-                         nxc_i.rsp_addr != APU_VGPU_RSP_ADDR) begin
+            end else if (ff_g2_w) begin
               cpl_q.status <= APU_VGPU_VIW_FAULT;
               state_q <= Done;
             end else state_q <= Issue;
@@ -117,9 +105,7 @@ module g6lc_apu_vgpu_viw
             state_q <= Done;
           end else if (wr_ready_i) state_q <= WaitRsp;
           WaitRsp: if (wr_rsp_valid_i) begin
-            if (cancel_i || !wr_rsp_ok_i || wr_rsp_addr_i != APU_VGPU_VIW_ADDR ||
-                gck_i.used_idx != 16'd1 || gck_i.resp != VGPU_RESP_OK_NODATA ||
-                cxr_i.height != 16'd480)
+            if (ff_g3_w)
               begin
                 cpl_q.status <= APU_VGPU_VIW_FAULT;
                 state_q <= Done;

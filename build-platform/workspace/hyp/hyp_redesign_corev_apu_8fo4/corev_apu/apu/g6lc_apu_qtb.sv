@@ -110,14 +110,13 @@ module g6lc_apu_qtb
     apu_qbn_cpl_t qbn_c;
     apu_qbn_t qbn_rec;
 
-    assign req_ready_o = state_q == Idle && rst_ni && gcs_rdy && qbn_rdy && avn_rdy;
+    assign req_ready_o = (state_q == Idle && rst_ni) && (gcs_rdy && (qbn_rdy && avn_rdy));
     assign cpl_valid_o = state_q == Done;
     assign cpl_o = cpl_valid_o ? cpl_q : apu_qtb_cpl_t'('0);
     assign qtb_o = rec_q;
     assign peek_rd = state_q == RdType;
     assign avn_busy = (state_q == FireAvn) || (state_q == WaitAvn);
-    assign child_busy = (state_q == FireGcs) || (state_q == WaitGcs) ||
-                        (state_q == FireQbn) || (state_q == WaitQbn);
+    assign child_busy = ((state_q == FireGcs) || (state_q == WaitGcs)) || ((state_q == FireQbn) || (state_q == WaitQbn));
     assign irq_o = capset_q ? gcs_irq : qbn_irq;
     assign isr_o = capset_q ? gcs_isr : qbn_isr;
     assign avn_req_v = state_q == FireAvn;
@@ -137,7 +136,7 @@ module g6lc_apu_qtb
                      (avn_rec.first_addr[1:0] == 2'd0);
     assign gcs_ack_v = ack_valid_i && capset_q;
     assign qbn_ack_v = ack_valid_i && !capset_q;
-    assign rd_valid_o = peek_rd || avn_rd_v || (capset_q ? gcs_rd_v : qbn_rd_v);
+    assign rd_valid_o = peek_rd || (avn_rd_v || (capset_q ? gcs_rd_v : qbn_rd_v));
     assign rd_addr_o = peek_rd ? type_addr_q :
                        (avn_busy ? avn_rd_addr : (capset_q ? gcs_rd_addr : qbn_rd_addr));
     assign rd_len_o = peek_rd ? 32'd4 :
@@ -145,11 +144,11 @@ module g6lc_apu_qtb
     assign rd_rsp_ready_o = (state_q == WaitType) ||
                             (avn_busy ? avn_rsp_r : (capset_q ? gcs_rsp_r : qbn_rsp_r));
     assign avn_rd_r = rd_ready_i && avn_busy;
-    assign gcs_rd_r = rd_ready_i && child_busy && capset_q;
-    assign qbn_rd_r = rd_ready_i && child_busy && !capset_q;
+    assign gcs_rd_r = rd_ready_i && (child_busy && capset_q);
+    assign qbn_rd_r = rd_ready_i && (child_busy && !capset_q);
     assign avn_rsp_v = rd_rsp_valid_i && (state_q == WaitAvn);
-    assign gcs_rsp_v = rd_rsp_valid_i && child_busy && capset_q;
-    assign qbn_rsp_v = rd_rsp_valid_i && child_busy && !capset_q;
+    assign gcs_rsp_v = rd_rsp_valid_i && (child_busy && capset_q);
+    assign qbn_rsp_v = rd_rsp_valid_i && (child_busy && !capset_q);
     assign wr_valid_o = capset_q ? gcs_wr_v : qbn_wr_v;
     assign wr_addr_o = capset_q ? gcs_wr_addr : qbn_wr_addr;
     assign wr_len_o = capset_q ? gcs_wr_len : qbn_wr_len;
@@ -201,6 +200,10 @@ module g6lc_apu_qtb
       .wr_rsp_ok_i
     );
 
+    wire ff_g1_w = req_valid_i && req_ready_o;
+    wire ff_g2_w = !rd_rsp_ok_i || (((rd_rsp_addr_i[63:32] != type_addr_q[63:32]) || (rd_rsp_addr_i[31:0] != type_addr_q[31:0])) || rd_rsp_len_i != 32'd4);
+    wire ff_g3_w = (rd_rsp_data_i[31:0] == VGPU_CMD_GET_CAPSET_INFO) ||
+                (rd_rsp_data_i[31:0] == VGPU_CMD_GET_CAPSET);
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q <= Idle;
@@ -211,7 +214,7 @@ module g6lc_apu_qtb
         type_q <= '0;
         capset_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
+        Idle: if (ff_g1_w) begin
           rec_q <= '0;
           req_q <= req_i;
           type_q <= '0;
@@ -222,29 +225,31 @@ module g6lc_apu_qtb
         end
         FireAvn: if (avn_rdy) state_q <= WaitAvn;
         WaitAvn: if (avn_cpl) begin
-          if (avn_c.status == APU_AVN_EMPTY) begin
+          unique casez ({(avn_c.status == APU_AVN_EMPTY), (avn_c.status != APU_AVN_OK || (!avn_rec.valid || !type_ok))})
+            2'b1?: begin
             cpl_q <= '{status: APU_QTB_EMPTY};
             state_q <= Done;
-          end else if (avn_c.status != APU_AVN_OK || !avn_rec.valid || !type_ok) begin
+          end
+            2'b01: begin
             cpl_q <= '{status: APU_QTB_FAULT};
             state_q <= Done;
-          end else begin
+          end
+            default: begin
             type_addr_q <= avn_rec.first_addr;
             state_q <= RdType;
           end
+          endcase
         end
         RdType: if (rd_ready_i) state_q <= WaitType;
         WaitType: if (rd_rsp_valid_i) begin
-          if (!rd_rsp_ok_i || rd_rsp_addr_i != type_addr_q ||
-              rd_rsp_len_i != 32'd4) begin
+          if (ff_g2_w) begin
             cpl_q <= '{status: APU_QTB_FAULT};
             state_q <= Done;
           end else begin
             type_q <= rd_rsp_data_i[31:0];
             capset_q <= (rd_rsp_data_i[31:0] == VGPU_CMD_GET_CAPSET_INFO) ||
                         (rd_rsp_data_i[31:0] == VGPU_CMD_GET_CAPSET);
-            if ((rd_rsp_data_i[31:0] == VGPU_CMD_GET_CAPSET_INFO) ||
-                (rd_rsp_data_i[31:0] == VGPU_CMD_GET_CAPSET))
+            if (ff_g3_w)
               state_q <= FireGcs;
             else state_q <= FireQbn;
           end

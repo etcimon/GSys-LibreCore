@@ -125,9 +125,10 @@ module tb_g6lc_apu_gcs;
         rsp_addr <= rd_addr;
         rsp_len <= rd_len;
         rsp_data <= lookup(rd_addr);
+        if (rd_addr == Pay0 && rd_len != 32'd32)
+          $fatal(1, "unexpected capset payload read length %0d", rd_len);
         rsp_ok <= (rd_len == 32'd4) || (rd_len == 32'(APU_CHAIN_DESC_BYTES)) ||
-                  (rd_len == 32'(APU_CMS_BYTES)) ||
-                  (rd_len == 32'(APU_CMS_BYTES + 4));
+                  (rd_len == 32'(APU_CMS_BYTES));
         rsp_v <= 1'b1;
       end
       if (wr_rsp_v && wr_rsp_rdy) wr_rsp_v <= 1'b0;
@@ -253,7 +254,7 @@ module tb_g6lc_apu_gcs;
     req_type = VGPU_CMD_GET_CAPSET;
     req_arg = APU_VGPU_CAPSET_VENUS;
     req_ver = 32'd0;
-    req_len = 32'(APU_CMS_BYTES + 4);
+    req_len = 32'd32;
     write_len = 32'(APU_GCS_GET_BYTES);
     w0 = nwrite;
     prep_req(r);
@@ -275,10 +276,19 @@ module tb_g6lc_apu_gcs;
 
     cases++;
     do_reset;
+    req_len = 32'd36;
+    prep_req(r);
+    fire(r);
+    check("oversized get faults before DMA", cpl.status == APU_GCS_FAULT &&
+          !rec.valid && !irq && nwrite == 0);
+    ack_cpl();
+
+    cases++;
+    do_reset;
     req_type = VGPU_CMD_GET_CAPSET;
     req_arg = APU_VGPU_CAPSET_VIRGL;
     req_ver = 32'd0;
-    req_len = 32'(APU_CMS_BYTES + 4);
+    req_len = 32'd32;
     write_len = 32'(APU_GCS_GET_BYTES);
     w0 = nwrite;
     prep_req(r);

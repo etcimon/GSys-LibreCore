@@ -11,6 +11,7 @@ import argparse
 import hashlib
 import json
 import math
+import os
 import subprocess
 from pathlib import Path
 
@@ -34,9 +35,10 @@ TEST_ONLY_MODULES = frozenset({
     "SimJTAG",
     "SimDTM",
     "mock_uart",
+    "g6lc_Storamic_sim_mem",
     "g6lc_storamic_sim_mem",
-    "sram_cache",
-    "sram",
+    "g6lc_apu_th",
+    "g6lc_apu_th_load",
     "copro_alu",
     "instr_decoder",
     "cva6_cvxif_example",
@@ -86,19 +88,28 @@ def is_test_only_module(module):
         return True
     parts = Path(norm).parts
     return ("verif" in parts or "tb" in parts or "cvxif_example" in parts
-            or "instr_tracing" in parts)
+            or name.endswith("_fixture"))
 
 
-def is_config_selectable_module(module):
+def is_config_selectable_module(module, off_flist_files=frozenset()):
     name = module["name"]
     norm = module["file"].replace("\\", "/")
     parts = Path(norm).parts
     return (name in CONFIG_SELECTABLE_MODULES
-            or "dp" in parts or "hdmi" in parts)
+            or Path(module["file"]).resolve() in off_flist_files
+            or "apu" in parts or "dp" in parts or "hdmi" in parts)
 
 
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def venus_entries():
+    for raw in (HYP_APU / "Flist.hyp8_venus_dp").read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if line and not line.startswith(("//", "#")):
+            yield line.replace("${HYP_APU_DIR}", HYP_APU.as_posix()).replace(
+                "${HYP_CORE_DIR}", HYP_CORE.as_posix())
 
 
 def inputs():
@@ -118,26 +129,65 @@ def inputs():
             raise ValueError(f"unresolved MC8 input: {line}")
     if not {"-DG6LC_NET", "-DG6LC_FETCH_B"}.issubset(flags):
         raise ValueError("missing MC8 network or fetch define")
-    # Keep the manifest order. Include independent peripheral/display blocks and
-    # off-flist g6lc/Storamic config-selectable synthesizable leaves.
-    selectable_candidates = {
-        p for d in ("ai_island", "can", "net", "usb", "pcie", "dp", "hdmi")
-        for p in (APU / d).glob("*.sv")
-    } | {
-        HYP_CORE / "core/g6lc_pma_zi.sv",
-        HYP_CORE / "core/g6lc_za64rs.sv",
-        HYP_CORE / "third_party/common/local/util/find_first_one.sv",
-        HYP_CORE / "third_party/common/local/util/hpdcache_sram_1rw.sv",
-        HYP_CORE / "third_party/common/local/util/hpdcache_sram_wbyteenable_1rw.sv",
-        HYP_CORE / "third_party/common/local/util/tc_sram_fpga_wrapper.sv",
-        APU / "register_interface/src/axi_lite_to_reg.sv",
-    }
-    src_resolved = {p.resolve() for p in sources}
-    extra = sorted(
-        {p for p in selectable_candidates if p.is_file() and p.resolve() not in src_resolved},
-        key=lambda p: (not p.name.endswith("_pkg.sv"), p),
+
+    # Preserve ordered Venus-DP / APU dependency manifest + off-flist selectable RTL.
+    ordered_extra = []
+    seen = {p.resolve() for p in sources}
+
+    def add_extra(p: Path):
+        rp = p.resolve()
+        if p.is_file() and rp not in seen:
+            seen.add(rp)
+            ordered_extra.append(p)
+
+    for inc in (
+        APU / "apu/include",
+        APU / "register_interface/include",
+    ):
+        inc_flag = "-I" + inc.as_posix()
+        if inc_flag not in flags:
+            flags.append(inc_flag)
+
+    for raw in (HYP_APU / "Flist.hyp8_sim_venus_dp").read_text(encoding="utf-8").splitlines():
+        if raw.strip().startswith("+define+"):
+            flag = "-D" + raw.strip()[8:]
+            if flag not in flags:
+                flags.append(flag)
+
+    for line in venus_entries():
+        if line.startswith("+incdir+"):
+            inc_flag = "-I" + line[8:].rstrip("/")
+            if inc_flag not in flags:
+                flags.append(inc_flag)
+        else:
+            if not Path(line).is_file():
+                raise ValueError(f"unresolved Venus input: {line}")
+            add_extra(Path(line))
+
+    # Short names and vgpu prefixes also identify real engines (MMU, rsurf dependencies).
+    for p in sorted((APU / "apu").rglob("*.sv")):
+        add_extra(p)
+
+    # Independent peripheral/display blocks + off-flist g6lc/Storamic/common_cells leaves:
+    cc_dir = HYP_CORE / "third_party/vendor/pulp-platform/common_cells/src"
+    selectable_candidates = (
+        sorted(cc_dir.glob("*_pkg.sv"))
+        + sorted(p for d in ("ai_island", "can", "net", "usb", "pcie", "dp", "hdmi") for p in (APU / d).glob("*_pkg.sv"))
+        + sorted(p for d in ("ai_island", "can", "net", "usb", "pcie", "dp", "hdmi") for p in (APU / d).glob("*.sv"))
+        + [
+            HYP_CORE / "core/g6lc_pma_zi.sv",
+            HYP_CORE / "core/g6lc_za64rs.sv",
+            HYP_CORE / "third_party/common/local/util/find_first_one.sv",
+            HYP_CORE / "third_party/common/local/util/hpdcache_sram_1rw.sv",
+            HYP_CORE / "third_party/common/local/util/hpdcache_sram_wbyteenable_1rw.sv",
+            HYP_CORE / "third_party/common/local/util/tc_sram_fpga_wrapper.sv",
+            APU / "register_interface/src/axi_lite_to_reg.sv",
+        ]
+        + sorted(cc_dir.glob("*.sv"))
     )
-    return sources, extra, flags
+    for p in selectable_candidates:
+        add_extra(p)
+    return sources, ordered_extra, flags
 
 
 def summarize_bucket(paths):
@@ -150,12 +200,21 @@ def summarize_bucket(paths):
     return dict(paths=len(paths), peak=worst, at_least_20=over)
 
 
-def report(board):
+def report(board, off_flist_files=frozenset()):
     modules = {m["id"]: m for m in board["modules"]}
+    # File ownership, not instance reachability. Keep both partitions gated.
+    venus = {Path(line).resolve() for line in venus_entries() if not line.startswith("+")}
+    apu_bucket = {
+        mid: "apu_venus_flist" if Path(m["file"]).resolve() in venus else "apu_off_flist"
+        for mid, m in modules.items() if "apu" in Path(m["file"].replace("\\", "/")).parts
+    }
     groups = {
         "synthesizable_all": [],
         "silicon_live": [],
         "config_selectable": [],
+        "apu": [],
+        "apu_venus_flist": [],
+        "apu_off_flist": [],
         "pmu": [],
         "ai": [],
         "net": [],
@@ -177,12 +236,14 @@ def report(board):
             excluded_test_only.append(entry)
             continue
         groups["synthesizable_all"].append(entry)
-        if is_config_selectable_module(module):
+        if path["module_id"] in apu_bucket:
+            groups[apu_bucket[path["module_id"]]].append(entry)
+        if is_config_selectable_module(module, off_flist_files):
             groups["config_selectable"].append(entry)
         else:
             groups["silicon_live"].append(entry)
         parts = Path(module["file"].replace("\\", "/")).parts
-        for group in ("net", "usb", "can", "pcie", "l2_cache", "l3_cache"):
+        for group in ("apu", "net", "usb", "can", "pcie", "l2_cache", "l3_cache"):
             if group in parts:
                 groups[group].append(entry)
         if "ai_island" in parts or "cvxif_g6lc_ai" in parts or name.startswith("g6lc_ai_"):
@@ -244,16 +305,32 @@ def main():
            str(args.param_map.resolve()), "--stages", "--assume-xlen", "64",
            "--package-mode", "packages", "--target-mhz", "5000", "--fo4-ps", "20",
            "--budget-margin", "0.2", *flags, "--files-from", str(manifest), "--json-out", str(board)]
+    manifests = [HERE / "Flist.hyp8_mc_sim", HYP_APU / "Flist.hyp8_sim_venus_dp",
+                 HYP_APU / "Flist.hyp8_venus_dp"]
+    # The expanded Venus syntax trees overflow Rust's default worker stack
+    # on Windows (STATUS_STACK_OVERFLOW, before the first report line).
+    env = os.environ.copy()
+    env.setdefault("RUST_MIN_STACK", str(64 * 1024 * 1024))
     identity = dict(argv=cmd, tool=digest(args.tool), params=digest(args.param_map),
+                    rust_min_stack=env["RUST_MIN_STACK"],
+                    manifests={p.relative_to(ROOT).as_posix(): digest(p) for p in manifests},
                     flist_count=len(sources), additional=[p.name for p in extra],
                     inputs={p.relative_to(ROOT).as_posix(): digest(p) for p in sources + extra})
     (out / "identity.json").write_text(json.dumps(identity, indent=2))
     with (out / "screen.log").open("wb") as log:
-        subprocess.run(cmd, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, check=True)
+        subprocess.run(cmd, cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
+    changed = [name for kind in ("inputs", "manifests") for name, sha in identity[kind].items()
+               if not (ROOT / name).is_file() or digest(ROOT / name) != sha]
+    if changed or digest(args.param_map) != identity["params"] or digest(args.tool) != identity["tool"]:
+        raise ValueError(f"timing inputs, parameters or tool changed during analysis: {changed}")
     data = json.loads(board.read_bytes())
     if data["skipped_files"] or len(data["files"]) != len(sources + extra):
         raise ValueError("partial timing board")
-    result, info = report(data)
+    off_flist = frozenset(
+        p.resolve() for p in extra
+        if not any(seg in p.parts for seg in ("ai_island", "can", "net", "usb", "pcie"))
+    )
+    result, info = report(data, off_flist)
     (out / "summary.json").write_text(
         json.dumps(dict(board_sha256=digest(board), groups=result, informational=info), indent=2)
     )

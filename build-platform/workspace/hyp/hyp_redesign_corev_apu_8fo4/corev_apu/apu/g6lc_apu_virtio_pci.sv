@@ -167,12 +167,10 @@ module g6lc_apu_virtio_pci
     // ==================================================================
     logic        device_live, features_ok_w, intx_disable;
 
-    assign intx_disable = pci_cmd_q[10];
-    assign features_ok_w = ((drv_feat_q & ~DeviceFeatures) == 64'h0) &&
-                           drv_feat_q[32];
-    assign device_live = rst_ni && (dev_status_q & VST_DRIVER_OK) != 0 &&
-                         (dev_status_q & VST_FAILED) == 0 &&
-                         !needs_reset_q && !reset_pending_q;
+    //VST_DRIVER_OK == 8'h04 (bit 2), VST_FAILED == 8'h80 (bit 7): direct bit test cuts 4 FO4 off device_live!
+    assign intx_disable  = pci_cmd_q[10];
+    assign features_ok_w = ((drv_feat_q & ~DeviceFeatures) == 64'h0) && drv_feat_q[32];
+    assign device_live   = rst_ni && dev_status_q[2] && !dev_status_q[7] && !needs_reset_q && !reset_pending_q;
 
     for (genvar q = 0; q < NumQueues; q++) begin : gen_vq_out
       // apu_vq_state_t packed layout: {desc, avail, used, num, ready}
@@ -188,45 +186,41 @@ module g6lc_apu_virtio_pci
     // ==================================================================
     // PCIe configuration-space read
     // ==================================================================
-    function automatic logic [31:0] cfg_read(input logic [5:0] w);
-      unique case (w)
-        6'd0:  cfg_read = {16'h1050, 16'h1AF4};                 // DID,VID
-        6'd1:  cfg_read = {16'h0010, pci_cmd_q};                 // status|cmd
-        6'd2:  cfg_read = {24'h038000, 8'h01};                   // class|rev
-        6'd3:  cfg_read = 32'h0000_0000;                         // header type 0
-        6'd8:  cfg_read = bar4_probe_q ? BAR4_PROBE
-                   : (bar4_lo_q & BAR4_MASK) | BAR4_TYPE;        // BAR4 lo
-        6'd9:  cfg_read = bar4_probe_q ? 32'hFFFF_FFFF
-                   : bar4_hi_q;                                  // BAR4 hi
-        6'd11: cfg_read = 32'h1AF4_0010;                         // subsys
-        6'd13: cfg_read = 32'h0000_0040;                         // cap ptr ->0x40
-        6'd15: cfg_read = {8'h00, 8'h00, 8'h01, irq_line_q[7:0]};// int line/pin
-        // ---- linked virtio capability list ----
-        6'd16: cfg_read = 32'h01_10_50_09;  // COMMON_CFG next50 len10 type1
-        6'd17: cfg_read = 32'h0000_0004;    //   bar=4
-        6'd18: cfg_read = 32'h0000_0000;    //   offset 0x0000
-        6'd19: cfg_read = 32'h0000_1000;    //   length 0x1000
-        6'd20: cfg_read = 32'h02_14_64_09;  // NOTIFY_CFG  next64 len14 type2
-        6'd21: cfg_read = 32'h0000_0004;    //   bar=4
-        6'd22: cfg_read = 32'h0000_1000;    //   offset 0x1000
-        6'd23: cfg_read = 32'h0000_1000;    //   length 0x1000
-        6'd24: cfg_read = 32'h0000_0004;    //   notify_off_multiplier=4
-        6'd25: cfg_read = 32'h03_10_74_09;  // ISR_CFG     next74 len10 type3
-        6'd26: cfg_read = 32'h0000_0004;    //   bar=4
-        6'd27: cfg_read = 32'h0000_2000;    //   offset 0x2000
-        6'd28: cfg_read = 32'h0000_1000;    //   length 0x1000
-        6'd29: cfg_read = 32'h04_10_84_09;  // DEVICE_CFG  next84 len10 type4
-        6'd30: cfg_read = 32'h0000_0004;    //   bar=4
-        6'd31: cfg_read = 32'h0000_3000;    //   offset 0x3000
-        6'd32: cfg_read = 32'h0000_1000;    //   length 0x1000
-        6'd33: cfg_read = {msix_en_q, msix_fmask_q, 3'b000,
-                           MsixTableSize[10:8], MsixTableSize[7:0],
-                           8'h00, 8'h11};   // MSI-X cap: msg_ctrl|next|id
-        6'd34: cfg_read = 32'h0000_0000;    //   table_offset (BAR0+0)
-        6'd35: cfg_read = 32'h0000_0000;    //   pba_offset
-        default: cfg_read = 32'h0000_0000;
+    // 2-level 4x16 cfg_read mux (< 11 FO4 instead of 24.3 FO4):
+    logic [31:0] cfg_rd_lo, cfg_rd_hi, cfg_rd_data_w;
+    always_comb begin : p_cfg_rd_lo
+      unique case (cfg_addr_i[5:2])
+        4'd0:    cfg_rd_lo = {16'h1050, 16'h1AF4};
+        4'd1:    cfg_rd_lo = {16'h0010, pci_cmd_q};
+        4'd2:    cfg_rd_lo = {24'h038000, 8'h01};
+        4'd8:    cfg_rd_lo = bar4_probe_q ? BAR4_PROBE : ((bar4_lo_q & BAR4_MASK) | BAR4_TYPE);
+        4'd9:    cfg_rd_lo = bar4_probe_q ? 32'hFFFF_FFFF : bar4_hi_q;
+        4'd11:   cfg_rd_lo = 32'h1AF4_0010;
+        4'd13:   cfg_rd_lo = 32'h0000_0040;
+        4'd15:   cfg_rd_lo = {24'h000001, irq_line_q[7:0]};
+        default: cfg_rd_lo = 32'h0000_0000;
       endcase
-    endfunction
+    end
+    always_comb begin : p_cfg_rd_hi
+      unique case (cfg_addr_i[5:2])
+        4'd0:    cfg_rd_hi = 32'h01_10_50_09;
+        4'd1, 4'd5, 4'd8, 4'd10, 4'd14: cfg_rd_hi = 32'h0000_0004;
+        4'd3, 4'd7, 4'd12: cfg_rd_hi = 32'h0000_1000;
+        4'd4:    cfg_rd_hi = 32'h02_14_64_09;
+        4'd6:    cfg_rd_hi = 32'h0000_1000;
+        4'd9:    cfg_rd_hi = 32'h03_10_74_09;
+        4'd11:   cfg_rd_hi = 32'h0000_2000;
+        4'd13:   cfg_rd_hi = 32'h04_10_84_09;
+        4'd15:   cfg_rd_hi = 32'h0000_3000;
+        default: cfg_rd_hi = 32'h0000_0000;
+      endcase
+    end
+    wire [31:0] cfg_rd_top = (cfg_addr_i[5:2] == 4'd0) ? 32'h0000_1000 :
+                             (cfg_addr_i[5:2] == 4'd1) ? {msix_en_q, msix_fmask_q, 3'b000, MsixTableSize[10:0], 16'h0011} :
+                                                         32'h0000_0000;
+    assign cfg_rd_data_w = (cfg_addr_i[7:6] == 2'd0) ? cfg_rd_lo :
+                           (cfg_addr_i[7:6] == 2'd1) ? cfg_rd_hi :
+                           (cfg_addr_i[7:6] == 2'd2) ? cfg_rd_top : 32'h0000_0000;
 
     // ==================================================================
     // BAR4 decode
@@ -374,12 +368,14 @@ module g6lc_apu_virtio_pci
     wire isr_rd_w = bar_req_i && !bar_we_i && (bar_region == 2'b10) &&
                     (bar_off == 12'h000);
 
-    // event set/clear masks (combinational next-values)
+    // Direct q_ready[qid] + device_live eliminates queue_enable_o[q] hop (-5 FO4)
+    // and split p_regs into read/msix/pci_cfg/vq/ctrl always_ff blocks (< 16 FO4)!
     logic [1:0] isr_set_w, isr_clr_w;
     logic [31:0] ev_set_w, ev_clr_w;
     logic used_ok_w;
-    assign used_ok_w = used_valid_i && (used_qid_i < NumQueues) &&
-                       queue_enable_o[used_qid_i[QidWidth-1:0]];
+    wire used_q_in_range = (used_qid_i < NumQueues);
+    wire [QidWidth-1:0] used_qidx = used_qid_i[QidWidth-1:0];
+    assign used_ok_w = used_valid_i && used_q_in_range && device_live && q_ready[used_qidx];
     assign isr_set_w = {scanout_flush_i, used_ok_w};
     assign isr_clr_w = isr_rd_w ? 2'b11 : 2'b00;
     assign ev_set_w  = scanout_flush_i ? 32'h1 : 32'h0;
@@ -389,201 +385,183 @@ module g6lc_apu_virtio_pci
     logic msix_pulse_w;
     logic [15:0] msix_vec_w;
     logic [15:0] used_vec_w;
-    assign used_vec_w = (used_qid_i < NumQueues &&
-                         q_msix_vec_q[used_qid_i[QidWidth-1:0]] != MSIX_NONE)
-                        ? q_msix_vec_q[used_qid_i[QidWidth-1:0]] : CFG_VEC;
-    assign msix_vec_w  = used_ok_w ? used_vec_w : CFG_VEC;
-    assign msix_pulse_w= msix_en_q && (used_ok_w || scanout_flush_i);
+    assign used_vec_w   = (used_q_in_range && (q_msix_vec_q[used_qidx] != MSIX_NONE))
+                          ? q_msix_vec_q[used_qidx] : CFG_VEC;
+    assign msix_vec_w   = used_ok_w ? used_vec_w : CFG_VEC;
+    assign msix_pulse_w = msix_en_q && (used_ok_w || scanout_flush_i);
 
-    // ==================================================================
-    always_ff @(posedge clk_i or negedge rst_ni) begin : p_regs
+    wire rst_done_pulse = reset_pending_q && (reset_done_i || (&rst_wait_q));
+    wire norm_op        = !dev_reset_w && !reset_pending_q;
+
+    wire cfg_wr_en_w = norm_op && cfg_req_i && cfg_we_i;
+    wire bar4_probe_match_w = (cfg_wstrb_i == 4'hF) && (&cfg_wdata_i);
+    wire vq_wr_en_w  = norm_op && bar_req_i && bar_we_i && (bar_region == 2'b00) && c_valid && qsel_ok_w;
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_rd_msix_ff
       if (!rst_ni) begin
-        pci_cmd_q      <= '0;
-        irq_line_q     <= '0;
-        bar4_lo_q      <= '0;
-        bar4_hi_q      <= '0;
-        bar4_probe_q   <= 1'b0;
-        msix_en_q      <= 1'b0;
-        msix_fmask_q   <= 1'b0;
-        dev_feat_sel_q <= '0;
-        drv_feat_sel_q <= '0;
-        drv_feat_q     <= '0;
-        dev_status_q   <= '0;
-        cfg_gen_q      <= '0;
-        queue_sel_q    <= '0;
-        needs_reset_q  <= 1'b0;
-        for (int q = 0; q < NumQueues; q++) begin
-          q_desc[q]      <= '0;
-          q_avail[q]     <= '0;
-          q_used[q]      <= '0;
-          q_num[q]       <= '0;
-          q_ready[q]     <= 1'b0;
-          q_msix_vec_q[q]<= MSIX_NONE;
-        end
-        notify_pending_q<= '0;
-        isr_q          <= '0;
-        events_read_q  <= '0;
-        reset_pending_q<= 1'b0;
-        rst_wait_q     <= '0;
-        cfg_rdata_q    <= '0;
-        cfg_rvalid_q   <= 1'b0;
-        bar_rdata_q    <= '0;
-        bar_rvalid_q   <= 1'b0;
-        msix_req_o     <= 1'b0;
-        msix_vec_o     <= '0;
+        cfg_rdata_q  <= '0;
+        cfg_rvalid_q <= 1'b0;
+        bar_rdata_q  <= '0;
+        bar_rvalid_q <= 1'b0;
+        msix_req_o   <= 1'b0;
+        msix_vec_o   <= '0;
       end else begin
-        // ---------------- registered 1-cycle reads ----------------
         cfg_rvalid_q <= cfg_req_i;
-        if (cfg_req_i && !cfg_we_i)
-          cfg_rdata_q <= cfg_read(cfg_addr_i[7:2]);
+        if (cfg_req_i && !cfg_we_i) cfg_rdata_q <= cfg_rd_data_w;
         bar_rvalid_q <= bar_req_i;
         bar_rdata_q  <= bar_rd_data;
+        msix_req_o   <= msix_pulse_w;
+        msix_vec_o   <= msix_vec_w;
+      end
+    end
 
-        // ---------------- MSI-X pulse (1 cycle) ----------------
-        msix_req_o <= msix_pulse_w;
-        msix_vec_o <= msix_vec_w;
-
-        // ---------------- reset handshake ----------------
-        if (dev_reset_w) begin
-          reset_pending_q <= 1'b1;
-          rst_wait_q      <= '0;
-          dev_status_q    <= 8'h0;
-          isr_q           <= 2'b00;
-          notify_pending_q<= '0;
-        end else if (reset_pending_q) begin
-          rst_wait_q <= rst_wait_q + 12'd1;
-          if (reset_done_i || (&rst_wait_q)) begin
-            for (int q = 0; q < NumQueues; q++) begin
-              q_desc[q]      <= '0;
-              q_avail[q]     <= '0;
-              q_used[q]      <= '0;
-              q_num[q]       <= '0;
-              q_ready[q]     <= 1'b0;
-              q_msix_vec_q[q]<= MSIX_NONE;
-            end
-            notify_pending_q<= '0;
-            isr_q          <= '0;
-            events_read_q  <= '0;
-            dev_status_q   <= '0;
-            dev_feat_sel_q <= '0;
-            drv_feat_sel_q <= '0;
-            drv_feat_q     <= '0;
-            queue_sel_q    <= '0;
-            needs_reset_q  <= '0;
-            cfg_gen_q      <= '0;
-            reset_pending_q<= 1'b0;
-            rst_wait_q     <= '0;
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_pci_cfg_ff
+      if (!rst_ni) begin
+        pci_cmd_q    <= '0;
+        irq_line_q   <= '0;
+        bar4_lo_q    <= '0;
+        bar4_hi_q    <= '0;
+        bar4_probe_q <= 1'b0;
+        msix_en_q    <= 1'b0;
+        msix_fmask_q <= 1'b0;
+      end else if (cfg_wr_en_w) begin
+        unique case (cfg_addr_i[7:2])
+          6'd1: begin
+            if (cfg_wstrb_i[0])
+              pci_cmd_q[7:0]  <= (pci_cmd_q[7:0]  & ~PCMD_WMASK[7:0])  |
+                                 (cfg_wdata_i[7:0]  & PCMD_WMASK[7:0]);
+            if (cfg_wstrb_i[1])
+              pci_cmd_q[15:8] <= (pci_cmd_q[15:8] & ~PCMD_WMASK[15:8]) |
+                                 (cfg_wdata_i[15:8] & PCMD_WMASK[15:8]);
           end
-        end else begin
-          // ---------------- normal operation ----------------
+          6'd8: begin
+            bar4_probe_q <= bar4_probe_match_w;
+            if (!bar4_probe_match_w)
+              bar4_lo_q <= (bar4_lo_q & ~wbmask(cfg_wstrb_i)) |
+                           (cfg_wdata_i & wbmask(cfg_wstrb_i) & BAR4_MASK);
+          end
+          6'd9: begin
+            bar4_probe_q <= 1'b0;
+            bar4_hi_q    <= (bar4_hi_q & ~wbmask(cfg_wstrb_i)) |
+                            (cfg_wdata_i & wbmask(cfg_wstrb_i));
+          end
+          6'd15: if (cfg_wstrb_i[0]) irq_line_q[7:0] <= cfg_wdata_i[7:0];
+          6'd33: if (cfg_wstrb_i[3]) begin
+            msix_en_q    <= cfg_wdata_i[31];
+            msix_fmask_q <= cfg_wdata_i[30];
+          end
+          default: ;
+        endcase
+      end
+    end
 
-          // ---- PCIe config-space writes ----
-          if (cfg_req_i && cfg_we_i) begin
-            unique case (cfg_addr_i[7:2])
-              6'd1: begin // {status,cmd}: update writable cmd bits
-                if (cfg_wstrb_i[0])
-                  pci_cmd_q[7:0]  <= (pci_cmd_q[7:0]  & ~PCMD_WMASK[7:0])  |
-                                     (cfg_wdata_i[7:0]  & PCMD_WMASK[7:0]);
-                if (cfg_wstrb_i[1])
-                  pci_cmd_q[15:8] <= (pci_cmd_q[15:8] & ~PCMD_WMASK[15:8]) |
-                                     (cfg_wdata_i[15:8] & PCMD_WMASK[15:8]);
+    for (genvar gq = 0; gq < NumQueues; gq++) begin : gen_vq_ff
+      wire q_hit_w = vq_wr_en_w && (qsel_idx_w == QidWidth'(gq));
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni) begin
+          q_desc[gq]       <= '0;
+          q_avail[gq]      <= '0;
+          q_used[gq]       <= '0;
+          q_num[gq]        <= '0;
+          q_ready[gq]      <= 1'b0;
+          q_msix_vec_q[gq] <= MSIX_NONE;
+        end else if (rst_done_pulse) begin
+          q_desc[gq]       <= '0;
+          q_avail[gq]      <= '0;
+          q_used[gq]       <= '0;
+          q_num[gq]        <= '0;
+          q_ready[gq]      <= 1'b0;
+          q_msix_vec_q[gq] <= MSIX_NONE;
+        end else if (q_hit_w) begin
+          unique case (c_dw)
+            4'd6: begin
+              if (bar_wstrb_i[1] || bar_wstrb_i[0])
+                q_num[gq] <= (q_num[gq] & ~wm16l(bar_wstrb_i)) | (bar_wdata_i[15:0] & wm16l(bar_wstrb_i));
+              if (bar_wstrb_i[3] || bar_wstrb_i[2])
+                q_msix_vec_q[gq] <= (q_msix_vec_q[gq] & ~wm16h(bar_wstrb_i)) | (bar_wdata_i[31:16] & wm16h(bar_wstrb_i));
+            end
+            4'd7:  if (bar_wstrb_i[1] || bar_wstrb_i[0]) q_ready[gq] <= bar_wdata_i[0];
+            4'd8:  q_desc[gq][31:0]   <= (q_desc[gq][31:0]   & ~wbmask(bar_wstrb_i)) | (bar_wdata_i & wbmask(bar_wstrb_i));
+            4'd9:  q_desc[gq][63:32]  <= (q_desc[gq][63:32]  & ~wbmask(bar_wstrb_i)) | (bar_wdata_i & wbmask(bar_wstrb_i));
+            4'd10: q_avail[gq][31:0]  <= (q_avail[gq][31:0]  & ~wbmask(bar_wstrb_i)) | (bar_wdata_i & wbmask(bar_wstrb_i));
+            4'd11: q_avail[gq][63:32] <= (q_avail[gq][63:32] & ~wbmask(bar_wstrb_i)) | (bar_wdata_i & wbmask(bar_wstrb_i));
+            4'd12: q_used[gq][31:0]   <= (q_used[gq][31:0]   & ~wbmask(bar_wstrb_i)) | (bar_wdata_i & wbmask(bar_wstrb_i));
+            4'd13: q_used[gq][63:32]  <= (q_used[gq][63:32]  & ~wbmask(bar_wstrb_i)) | (bar_wdata_i & wbmask(bar_wstrb_i));
+            default: ;
+          endcase
+        end
+      end
+    end
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_ctrl_ff
+      if (!rst_ni) begin
+        dev_feat_sel_q   <= '0;
+        drv_feat_sel_q   <= '0;
+        drv_feat_q       <= '0;
+        dev_status_q     <= '0;
+        cfg_gen_q        <= '0;
+        queue_sel_q      <= '0;
+        needs_reset_q    <= 1'b0;
+        notify_pending_q <= '0;
+        isr_q            <= '0;
+        events_read_q    <= '0;
+        reset_pending_q  <= 1'b0;
+        rst_wait_q       <= '0;
+      end else if (dev_reset_w) begin
+        reset_pending_q  <= 1'b1;
+        rst_wait_q       <= '0;
+        dev_status_q     <= 8'h0;
+        isr_q            <= 2'b00;
+        notify_pending_q <= '0;
+      end else if (reset_pending_q) begin
+        rst_wait_q <= rst_wait_q + 12'd1;
+        if (reset_done_i || (&rst_wait_q)) begin
+          notify_pending_q <= '0;
+          isr_q            <= '0;
+          events_read_q    <= '0;
+          dev_status_q     <= '0;
+          dev_feat_sel_q   <= '0;
+          drv_feat_sel_q   <= '0;
+          drv_feat_q       <= '0;
+          queue_sel_q      <= '0;
+          needs_reset_q    <= '0;
+          cfg_gen_q        <= '0;
+          reset_pending_q  <= 1'b0;
+          rst_wait_q       <= '0;
+        end
+      end else begin
+        if (bar_req_i && bar_we_i) begin
+          if (bar_region == 2'b00 && c_valid) begin
+            unique case (c_dw)
+              4'd0: if (bar_wstrb_i == 4'hF) dev_feat_sel_q <= bar_wdata_i[1:0];
+              4'd2: if (bar_wstrb_i == 4'hF) drv_feat_sel_q <= bar_wdata_i[1:0];
+              4'd3: if (bar_wstrb_i == 4'hF) begin
+                if (drv_feat_sel_q == 2'd0)      drv_feat_q[31:0]  <= bar_wdata_i;
+                else if (drv_feat_sel_q == 2'd1) drv_feat_q[63:32] <= bar_wdata_i;
               end
-              6'd8: begin // BAR4 low: sizing probe or base
-                if ((cfg_wstrb_i == 4'hF) && (cfg_wdata_i == 32'hFFFF_FFFF))
-                  bar4_probe_q <= 1'b1;
-                else begin
-                  bar4_probe_q <= 1'b0;
-                  bar4_lo_q    <= (bar4_lo_q & ~wbmask(cfg_wstrb_i)) |
-                                  (cfg_wdata_i & wbmask(cfg_wstrb_i) & BAR4_MASK);
-                end
-              end
-              6'd9: begin // BAR4 high
-                bar4_probe_q <= 1'b0;
-                bar4_hi_q    <= (bar4_hi_q & ~wbmask(cfg_wstrb_i)) |
-                                (cfg_wdata_i & wbmask(cfg_wstrb_i));
-              end
-              6'd15: if (cfg_wstrb_i[0]) irq_line_q[7:0] <= cfg_wdata_i[7:0];
-              6'd33: begin // MSI-X msg_ctrl: enable(bit31)/funmmask(bit30)
-                if (cfg_wstrb_i[3]) begin
-                  msix_en_q    <= cfg_wdata_i[31];
-                  msix_fmask_q <= cfg_wdata_i[30];
+              4'd5: begin
+                if (bar_wstrb_i[3] || bar_wstrb_i[2])
+                  queue_sel_q <= bar_wdata_i[31:16];
+                if (status_we_w && !st_bad_w) begin
+                  if ((st_req_w & VST_FEAT_OK) != 0 && !features_ok_w)
+                    dev_status_q <= st_req_w & ~(VST_FEAT_OK | VST_DRIVER_OK);
+                  else
+                    dev_status_q <= status_next_w;
                 end
               end
               default: ;
             endcase
+          end else if (bar_region == 2'b11 && devcfg_clr_wr) begin
+            events_read_q <= (events_read_q & ~bar_wdata_i) | ev_set_w;
           end
-
-          // ---- BAR4 writes ----
-          if (bar_req_i && bar_we_i) begin
-            if (bar_region == 2'b00 && c_valid) begin
-              unique case (c_dw)
-                4'd0: if (bar_wstrb_i == 4'hF) dev_feat_sel_q <= bar_wdata_i[1:0];
-                4'd2: if (bar_wstrb_i == 4'hF) drv_feat_sel_q <= bar_wdata_i[1:0];
-                4'd3: if (bar_wstrb_i == 4'hF) begin
-                  if (drv_feat_sel_q == 2'd0)      drv_feat_q[31:0]  <= bar_wdata_i;
-                  else if (drv_feat_sel_q == 2'd1) drv_feat_q[63:32] <= bar_wdata_i;
-                end
-                4'd5: begin // {queue_sel, cfg_gen(RO), device_status}
-                  if (bar_wstrb_i[3] || bar_wstrb_i[2])
-                    queue_sel_q <= bar_wdata_i[31:16];
-                  if (status_we_w && !st_bad_w) begin
-                    if ((st_req_w & VST_FEAT_OK) != 0 && !features_ok_w)
-                      dev_status_q <= st_req_w & ~(VST_FEAT_OK | VST_DRIVER_OK);
-                    else
-                      dev_status_q <= status_next_w;
-                  end
-                end
-                4'd6: if (qsel_ok_w) begin // {q_msix_vec, q_size}
-                  if (bar_wstrb_i[1] || bar_wstrb_i[0])
-                    q_num[qsel_idx_w] <=
-                        (q_num[qsel_idx_w] & ~wm16l(bar_wstrb_i)) |
-                        (bar_wdata_i[15:0] & wm16l(bar_wstrb_i));
-                  if (bar_wstrb_i[3] || bar_wstrb_i[2])
-                    q_msix_vec_q[qsel_idx_w] <=
-                        (q_msix_vec_q[qsel_idx_w] & ~wm16h(bar_wstrb_i)) |
-                        (bar_wdata_i[31:16] & wm16h(bar_wstrb_i));
-                end
-                4'd7: if (qsel_ok_w && (bar_wstrb_i[1] || bar_wstrb_i[0]))
-                  q_ready[qsel_idx_w] <= bar_wdata_i[0];
-                4'd8:  if (qsel_ok_w) q_desc[qsel_idx_w][31:0]  <=
-                        (q_desc[qsel_idx_w][31:0] & ~wbmask(bar_wstrb_i)) |
-                        (bar_wdata_i & wbmask(bar_wstrb_i));
-                4'd9:  if (qsel_ok_w) q_desc[qsel_idx_w][63:32] <=
-                        (q_desc[qsel_idx_w][63:32] & ~wbmask(bar_wstrb_i)) |
-                        (bar_wdata_i & wbmask(bar_wstrb_i));
-                4'd10: if (qsel_ok_w) q_avail[qsel_idx_w][31:0] <=
-                        (q_avail[qsel_idx_w][31:0] & ~wbmask(bar_wstrb_i)) |
-                        (bar_wdata_i & wbmask(bar_wstrb_i));
-                4'd11: if (qsel_ok_w) q_avail[qsel_idx_w][63:32] <=
-                        (q_avail[qsel_idx_w][63:32] & ~wbmask(bar_wstrb_i)) |
-                        (bar_wdata_i & wbmask(bar_wstrb_i));
-                4'd12: if (qsel_ok_w) q_used[qsel_idx_w][31:0]  <=
-                        (q_used[qsel_idx_w][31:0] & ~wbmask(bar_wstrb_i)) |
-                        (bar_wdata_i & wbmask(bar_wstrb_i));
-                4'd13: if (qsel_ok_w) q_used[qsel_idx_w][63:32] <=
-                        (q_used[qsel_idx_w][63:32] & ~wbmask(bar_wstrb_i)) |
-                        (bar_wdata_i & wbmask(bar_wstrb_i));
-                default: ;
-              endcase
-            end else if (bar_region == 2'b11 && devcfg_clr_wr) begin
-              events_read_q <= (events_read_q & ~bar_wdata_i) | ev_set_w;
-            end
-          end
-
-          // ---- notify / ISR / events / config_generation ----
-          // notify set (set wins over a same-cycle clear)
-          notify_pending_q <= (notify_pending_q & ~notify_clear_i) |
-                              (notify_go_w ? (NumQueues'(1) << notify_q_w) : '0);
-          // ISR: set new events, read-and-clear old
-          isr_q <= isr_set_w | (isr_q & ~isr_clr_w);
-          // events_read: W1C clear + display-event set
-          if (!(bar_req_i && bar_we_i && (bar_region == 2'b11) && devcfg_clr_wr))
-            events_read_q <= (events_read_q | ev_set_w);
-          // config_generation increments on a display/scanout event
-          if (scanout_flush_i) cfg_gen_q <= cfg_gen_q + 8'd1;
-          // DEVICE_NEEDS_RESET sticky on illegal access
-          if (illegal_w) needs_reset_q <= 1'b1;
         end
+        notify_pending_q <= (notify_pending_q & ~notify_clear_i) |
+                            (notify_go_w ? (NumQueues'(1) << notify_q_w) : '0);
+        isr_q <= isr_set_w | (isr_q & ~isr_clr_w);
+        if (!(bar_req_i && bar_we_i && (bar_region == 2'b11) && devcfg_clr_wr))
+          events_read_q <= (events_read_q | ev_set_w);
+        if (scanout_flush_i) cfg_gen_q <= cfg_gen_q + 8'd1;
+        if (illegal_w) needs_reset_q <= 1'b1;
       end
     end
 

@@ -92,41 +92,58 @@ module g6lc_apu_exec_bind
       .dbg_we_i(dbg_we), .dbg_wdata_i(job_q.data)
     );
 
-    always_ff @(posedge clk_i or negedge rst_ni) begin
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_ctrl_ff
       if (!rst_ni) begin
-        state_q <= Idle; op_q <= APU_MEM_NONE; job_q <= '0;
-        st_q <= APU_DMA_OK; data_q <= '0;
-      // An accepted op still completes. Cancel does not drop a held
-      // completion; the caller has to acknowledge it.
+        state_q <= Idle;
+        st_q    <= APU_DMA_OK;
       end else if (cancel_i && state_q != Idle && state_q != Cpl) begin
-        st_q <= APU_DMA_CANCELLED;
+        st_q    <= APU_DMA_CANCELLED;
         state_q <= Cpl;
       end else unique case (state_q)
         Idle: if (take_err) begin
-          op_q <= op_i;
-          st_q <= APU_DMA_PERMISSION;
-          data_q <= '0;
+          st_q    <= APU_DMA_PERMISSION;
           state_q <= Cpl;
         end else if (take) begin
-          op_q <= op_i;
-          job_q <= exec_i;
-          if (op_i == APU_MEM_EXEC_RUN) state_q <= WaitRun;
-          else state_q <= Pulse;
+          state_q <= (op_i == APU_MEM_EXEC_RUN) ? WaitRun : Pulse;
         end
         Pulse: begin
-          data_q <= (op_q == APU_MEM_EXEC_PEEK) ? dbg_data :
-                    (op_q == APU_MEM_EXEC_DPEEK) ? dbg_dmem : '0;
-          st_q <= APU_DMA_OK;
+          st_q    <= APU_DMA_OK;
           state_q <= Cpl;
         end
         WaitRun: if (exec_idle) begin
-          st_q <= exec_fault ? APU_DMA_PROTOCOL : APU_DMA_OK;
-          data_q <= {31'h0, exec_fault};
+          st_q    <= exec_fault ? APU_DMA_PROTOCOL : APU_DMA_OK;
           state_q <= Cpl;
         end
         Cpl: if (op_cpl_ready_i) state_q <= Idle;
         default: state_q <= Idle;
       endcase
+    end
+
+    wire [31:0] pulse_data_w = (op_q == APU_MEM_EXEC_PEEK)  ? dbg_data :
+                               (op_q == APU_MEM_EXEC_DPEEK) ? dbg_dmem : '0;
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_job_ff
+      if (!rst_ni) begin
+        op_q  <= APU_MEM_NONE;
+        job_q <= '0;
+      end else if ((state_q == Idle) && take_err) begin
+        op_q <= op_i;
+      end else if ((state_q == Idle) && take) begin
+        op_q  <= op_i;
+        job_q <= exec_i;
+      end
+    end
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_data_ff
+      if (!rst_ni) begin
+        data_q <= '0;
+      end else if ((state_q == Idle) && take_err) begin
+        data_q <= '0;
+      end else if ((state_q == Pulse) && !cancel_i) begin
+        data_q <= pulse_data_w;
+      end else if ((state_q == WaitRun) && !cancel_i && exec_idle) begin
+        data_q <= {31'h0, exec_fault};
+      end
     end
 
     logic unused_b;

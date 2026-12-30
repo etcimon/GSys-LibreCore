@@ -69,6 +69,7 @@ module g6lc_apu_vgpu_sbk
     assign cpl_o = cpl_valid_o ? cpl_q : apu_vgpu_sbk_cpl_t'('0);
     assign sbk_o = sbk_q;
 
+    wire ff_g1_w = (peek_word_i == 32'h0 || peek_word_i[1:0] != 2'b00) || (peek_word_i == 32'h8800_1000 || peek_word_i == 32'h8800_2000);
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q <= Idle;
@@ -79,31 +80,31 @@ module g6lc_apu_vgpu_sbk
         bad_q <= 1'b0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (sbk_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(sbk_q.valid), (!buf_i.valid || !s2d_i.valid), ((s2d_i.resource_id != APU_VIRGL_RES_SCAN || s2d_i.format != APU_VGPU_SCAN_FMT) || (s2d_i.width != APU_VGPU_SCAN_W || (s2d_i.height != APU_VGPU_SCAN_H || buf_i.size < APU_VGPU_SCAN_XF_AT)))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_SBK_FAULT;
             state_q <= Done;
-          end else if (!buf_i.valid || !s2d_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_SBK_EMPTY;
             state_q <= Done;
-          end else if (s2d_i.resource_id != APU_VIRGL_RES_SCAN ||
-                       s2d_i.format != APU_VGPU_SCAN_FMT ||
-                       s2d_i.width != APU_VGPU_SCAN_W ||
-                       s2d_i.height != APU_VGPU_SCAN_H ||
-                       buf_i.size < APU_VGPU_SCAN_XF_AT) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_SBK_FAULT;
             state_q <= Done;
-          end else begin
+          end
+            default: begin
             idx_q <= '0;
             bad_q <= 1'b0;
             addr_q <= '0;
             state_q <= Read;
           end
+          endcase
         end
         Read: begin
           if (idx_q == 4'd8) begin
-            if (peek_word_i == 32'h0 || peek_word_i[1:0] != 2'b00 ||
-                peek_word_i == 32'h8800_1000 || peek_word_i == 32'h8800_2000)
+            if (ff_g1_w)
               bad_q <= 1'b1;
             else addr_q <= peek_word_i;
           end else if (peek_word_i != sbk_word(idx_q)) bad_q <= 1'b1;

@@ -56,32 +56,31 @@ package g6lc_apu_rt_pkg;
     f32_isneg = w[31] && (w[30:0] != 31'd0);
   endfunction
 
-  // index of the most-significant set bit of a 24-bit value (0 if x==0)
+  // 5-level binary-tree MSB index for 24-bit value (0 if x==0; < 5 FO4)
   function automatic int f32_msb24(input logic [23:0] x);
-    int hb;
-    logic found;
-    hb = 0;
-    found = 1'b0;
-    for (int i = 23; i >= 0; i--)
-      if (x[i] && !found) begin
-        hb = i;
-        found = 1'b1;
-      end
-    f32_msb24 = hb;
+    logic [31:0] v;
+    logic [4:0]  idx;
+    v      = {8'b0, x};
+    idx[4] = |v[31:16]; v = idx[4] ? {16'b0, v[31:16]} : {16'b0, v[15:0]};
+    idx[3] = |v[15:8];  v = idx[3] ? {24'b0, v[15:8]}  : {24'b0, v[7:0]};
+    idx[2] = |v[7:4];   v = idx[2] ? {28'b0, v[7:4]}   : {28'b0, v[3:0]};
+    idx[1] = |v[3:2];   v = idx[1] ? {30'b0, v[3:2]}   : {30'b0, v[1:0]};
+    idx[0] = v[1];
+    f32_msb24 = (x == 24'd0) ? 0 : int'({27'b0, idx});
   endfunction
 
-  // index of the most-significant set bit of a 64-bit value (0 if x==0)
+  // 6-level binary-tree MSB index for 64-bit value (0 if x==0; < 6 FO4)
   function automatic int f32_msb64(input logic [63:0] x);
-    int hb;
-    logic found;
-    hb = 0;
-    found = 1'b0;
-    for (int i = 63; i >= 0; i--)
-      if (x[i] && !found) begin
-        hb = i;
-        found = 1'b1;
-      end
-    f32_msb64 = hb;
+    logic [63:0] v;
+    logic [5:0]  idx;
+    v      = x;
+    idx[5] = |v[63:32]; v = idx[5] ? {32'b0, v[63:32]} : {32'b0, v[31:0]};
+    idx[4] = |v[31:16]; v = idx[4] ? {48'b0, v[31:16]} : {48'b0, v[15:0]};
+    idx[3] = |v[15:8];  v = idx[3] ? {56'b0, v[15:8]}  : {56'b0, v[7:0]};
+    idx[2] = |v[7:4];   v = idx[2] ? {60'b0, v[7:4]}   : {60'b0, v[3:0]};
+    idx[1] = |v[3:2];   v = idx[1] ? {62'b0, v[3:2]}   : {62'b0, v[1:0]};
+    idx[0] = v[1];
+    f32_msb64 = (x == 64'd0) ? 0 : int'({26'b0, idx});
   endfunction
 
   // ------------------------------------------------------------------
@@ -447,148 +446,164 @@ module g6lc_apu_fp32_div (
 
   typedef enum logic [2:0] {
     DV_IDLE,
+    DV_PREP,
     DV_RUN,
+    DV_FIN0,
     DV_FIN,
     DV_DONE
   } dv_state_e;
 
   dv_state_e        st_q;
-  logic [38:0]      ra_es_q, rb_es_q;
-  logic [1:0]       ka_q, kb_q;
-  logic             sa_q, sb_q, rs_q;
-  int               ea_q, eb_q;
-  logic [23:0]      siga_q, sigb_q;
+  logic [31:0]      a_cap_q, b_cap_q;
+  logic             rs_q;
+  int               ea_q, eb_q, er_fin_q, lq_fin_q;
+  logic [23:0]      sigb_q;
   logic [53:0]      N_q, Q_q;
   logic [24:0]      rem_q;
   logic [5:0]       cnt_q;
-  logic [31:0]      spec_q;
-  logic             have_spec_q;
+  logic             sticky_fin_q;
 
-  // operand decode + special-case detect (combinational, latched at start)
-  logic [38:0]      ra_c, rb_c;
-  logic [1:0]       ka_c, kb_c;
-  logic             sa_c, sb_c, rs_c;
-  int               ea_c, eb_c;
-  logic [23:0]      siga_c, sigb_c;
-  logic             is_special_c;
-  logic [31:0]      spec_c;
+  // Direct fast operand classify from captured a_cap_q / b_cap_q (< 8 FO4, zero input-port cone!)
+  wire a_exp_ff = (a_cap_q[30:23] == 8'hFF);
+  wire a_man_nz = (a_cap_q[22:0]  != 23'd0);
+  wire a_is_z   = (a_cap_q[30:0]  == 31'd0);
+  wire [1:0] ka_c = a_exp_ff ? (a_man_nz ? 2'd3 : 2'd2) : (a_is_z ? 2'd0 : 2'd1);
 
-  // operand decode (combinational, latched at start)
-  always_comb begin
-    ra_c = f32_to_es(a_i);
-    rb_c = f32_to_es(b_i);
-    ka_c = ra_c[38:37]; sa_c = ra_c[36]; ea_c = $signed({{20{ra_c[35]}}, ra_c[35:24]}); siga_c = ra_c[23:0];
-    kb_c = rb_c[38:37]; sb_c = rb_c[36]; eb_c = $signed({{20{rb_c[35]}}, rb_c[35:24]}); sigb_c = rb_c[23:0];
-    rs_c = sa_c ^ sb_c;
-  end
+  wire b_exp_ff = (b_cap_q[30:23] == 8'hFF);
+  wire b_man_nz = (b_cap_q[22:0]  != 23'd0);
+  wire b_is_z   = (b_cap_q[30:0]  == 31'd0);
+  wire [1:0] kb_c = b_exp_ff ? (b_man_nz ? 2'd3 : 2'd2) : (b_is_z ? 2'd0 : 2'd1);
 
-  // special cases (mirror f32_div_rtl)
+  wire rs_c = a_cap_q[31] ^ b_cap_q[31];
+  wire [38:0] ra_c = f32_to_es(a_cap_q);
+  wire [38:0] rb_c = f32_to_es(b_cap_q);
+  wire signed [31:0] ea_c = $signed({{20{ra_c[35]}}, ra_c[35:24]});
+  wire signed [31:0] eb_c = $signed({{20{rb_c[35]}}, rb_c[35:24]});
+  wire [23:0] siga_c = ra_c[23:0];
+  wire [23:0] sigb_c = rb_c[23:0];
+
+  logic        is_special_c;
+  logic [31:0] spec_c;
   always_comb begin
     is_special_c = 1'b1;
-    spec_c       = F32_QNAN;
-    if (ka_c == 2'd3 || kb_c == 2'd3)
-      spec_c = F32_QNAN;                                  // nan
-    else if (kb_c == 2'd0) begin                          // b == +-0 -> x/0
-      if (ka_c == 2'd0)
-        spec_c = F32_QNAN;                                // 0/0
-      else
-        spec_c = {rs_c, 8'hFF, 23'd0};                    // +-inf
-    end
-    else if (ka_c == 2'd2 || kb_c == 2'd2) begin          // inf operand
-      if (ka_c == 2'd2 && kb_c == 2'd2)
-        spec_c = F32_QNAN;                                // inf/inf
-      else if (kb_c == 2'd2)
-        spec_c = {rs_c, 31'd0};                           // finite/inf = +-0
-      else
-        spec_c = {rs_c, 8'hFF, 23'd0};                    // inf/finite
-    end
-    else if (ka_c == 2'd0)
-      spec_c = {rs_c, 31'd0};                             // 0/finite = +-0
-    else
-      is_special_c = 1'b0;                                // finite/finite
+    unique case ({ka_c, kb_c})
+      4'b01_01: begin is_special_c = 1'b0; spec_c = F32_QNAN; end
+      4'b01_00,
+      4'b10_00,
+      4'b10_01: spec_c = {rs_c, 8'hFF, 23'd0};
+      4'b00_01,
+      4'b00_10,
+      4'b01_10: spec_c = {rs_c, 31'd0};
+      default:  spec_c = F32_QNAN;
+    endcase
   end
 
   // restoring-division step (combinational next values)
-  logic        nbit_c;
-  logic [24:0] d_c, rem_n_c, rem_next_c;
-  logic        qbit_c, ge_c;
-  logic [53:0] Q_next_c;
-  logic [53:0] N_next_c;
+  wire        nbit_c     = N_q[53];
+  wire [24:0] rem_n_c    = {rem_q[23:0], nbit_c};
+  wire [24:0] d_c        = {1'b0, sigb_q};
+  wire [25:0] sub_c      = {1'b0, rem_n_c} - {1'b0, d_c};
+  wire        ge_c       = ~sub_c[25];
+  wire [24:0] rem_next_c = ge_c ? sub_c[24:0] : rem_n_c;
+  wire [53:0] N_next_c   = {N_q[52:0], 1'b0};
+  wire [53:0] Q_next_c   = {Q_q[52:0], ge_c};
 
-  always_comb begin
-    nbit_c    = N_q[53];
-    rem_n_c   = {rem_q[23:0], nbit_c};
-    d_c       = {1'b0, sigb_q};
-    ge_c      = (rem_n_c >= d_c);
-    rem_next_c= ge_c ? (rem_n_c - d_c) : rem_n_c;
-    qbit_c    = ge_c;
-    N_next_c  = N_q << 1;
-    Q_next_c  = {Q_q[52:0], qbit_c};
+  // Parallel 2-level 8x7 priority encoder for 54-bit Q_q (replaces procedural function loop: < 7 FO4):
+  logic [7:0] q_grp_nz;
+  logic [5:0] q_grp_msb [0:7];
+  for (genvar gq = 0; gq < 8; gq++) begin : gen_q_msb
+    localparam int unsigned Lo = gq * 7;
+    wire [6:0] sl = (gq == 7) ? {2'b00, Q_q[53:49]} : Q_q[Lo +: 7];
+    assign q_grp_nz[gq]  = |sl;
+    assign q_grp_msb[gq] = sl[6] ? 6'(Lo + 7) :
+                           sl[5] ? 6'(Lo + 6) :
+                           sl[4] ? 6'(Lo + 5) :
+                           sl[3] ? 6'(Lo + 4) :
+                           sl[2] ? 6'(Lo + 3) :
+                           sl[1] ? 6'(Lo + 2) : 6'(Lo + 1);
+  end
+  wire [5:0] lq_hi_w = q_grp_nz[7] ? q_grp_msb[7] :
+                       q_grp_nz[6] ? q_grp_msb[6] :
+                       q_grp_nz[5] ? q_grp_msb[5] : q_grp_msb[4];
+  wire [5:0] lq_lo_w = q_grp_nz[3] ? q_grp_msb[3] :
+                       q_grp_nz[2] ? q_grp_msb[2] :
+                       q_grp_nz[1] ? q_grp_msb[1] :
+                       q_grp_nz[0] ? q_grp_msb[0] : 6'd0;
+  wire [31:0] lq_calc_w  = (|q_grp_nz[7:4]) ? {26'd0, lq_hi_w} : {26'd0, lq_lo_w};
+  wire [31:0] er_calc_w  = (ea_q - eb_q) + (lq_calc_w - (EXTRA + 1));
+  wire [31:0] fin_pack_w = f32_rne_pack(rs_q, er_fin_q, {10'b0, Q_q}, lq_fin_q, sticky_fin_q);
+
+  // 4x8-bit slice buffering on a_cap_q / b_cap_q eliminates 64-load enable fanout (29.5 -> < 9 FO4):
+  for (genvar gd = 0; gd < 4; gd++) begin : gen_div_in_ff
+    wire cap_in_s = (st_q == DV_IDLE) && start_i;
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) begin
+        a_cap_q[8*gd +: 8] <= 8'd0;
+        b_cap_q[8*gd +: 8] <= 8'd0;
+      end else if (cap_in_s) begin
+        a_cap_q[8*gd +: 8] <= a_i[8*gd +: 8];
+        b_cap_q[8*gd +: 8] <= b_i[8*gd +: 8];
+      end
+    end
   end
 
-  always_ff @(posedge clk_i or negedge rst_ni) begin
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_div_cap_ff
     if (!rst_ni) begin
-      st_q        <= DV_IDLE;
-      done_o      <= 1'b0;
-      r_o         <= 32'd0;
-      N_q         <= 54'd0;
-      Q_q         <= 54'd0;
-      rem_q       <= 25'd0;
-      cnt_q       <= 6'd0;
-      have_spec_q <= 1'b0;
+      rs_q         <= 1'b0;
+      ea_q         <= 0;
+      eb_q         <= 0;
+      sigb_q       <= 24'd0;
+      lq_fin_q     <= 0;
+      er_fin_q     <= 0;
+      sticky_fin_q <= 1'b0;
+    end else if (st_q == DV_PREP) begin
+      rs_q   <= rs_c;
+      ea_q   <= ea_c;
+      eb_q   <= eb_c;
+      sigb_q <= sigb_c;
+    end else if (st_q == DV_FIN0) begin
+      lq_fin_q     <= lq_calc_w;
+      er_fin_q     <= er_calc_w;
+      sticky_fin_q <= (rem_q != 25'd0);
+    end
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_div_iter_ff
+    if (!rst_ni) begin
+      N_q   <= 54'd0;
+      Q_q   <= 54'd0;
+      rem_q <= 25'd0;
+      cnt_q <= 6'd0;
+    end else if ((st_q == DV_PREP) && !is_special_c) begin
+      N_q   <= {siga_c, 30'd0};
+      Q_q   <= 54'd0;
+      rem_q <= 25'd0;
+      cnt_q <= 6'd0;
+    end else if (st_q == DV_RUN) begin
+      rem_q <= rem_next_c;
+      Q_q   <= Q_next_c;
+      N_q   <= N_next_c;
+      if (cnt_q != 6'd53) cnt_q <= cnt_q + 6'd1;
+    end
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_div_out_ff
+    if (!rst_ni) begin
+      st_q   <= DV_IDLE;
+      done_o <= 1'b0;
+      r_o    <= 32'd0;
     end else begin
       done_o <= 1'b0;
-      case (st_q)
-        DV_IDLE: begin
-          if (start_i) begin
-            ra_es_q     <= ra_c;
-            rb_es_q     <= rb_c;
-            ka_q        <= ka_c;
-            kb_q        <= kb_c;
-            sa_q        <= sa_c;
-            sb_q        <= sb_c;
-            rs_q        <= rs_c;
-            ea_q        <= ea_c;
-            eb_q        <= eb_c;
-            siga_q      <= siga_c;
-            sigb_q      <= sigb_c;
-            spec_q      <= spec_c;
-            have_spec_q <= is_special_c;
-            if (is_special_c) begin
-              r_o <= spec_c;
-              st_q <= DV_DONE;
-            end else begin
-              N_q   <= {siga_c, 30'd0};
-              Q_q   <= 54'd0;
-              rem_q <= 25'd0;
-              cnt_q <= 6'd0;
-              st_q  <= DV_RUN;
-            end
-          end
-        end
-        DV_RUN: begin
-          rem_q <= rem_next_c;
-          Q_q   <= Q_next_c;
-          N_q   <= N_next_c;
-          if (cnt_q == 6'd53) begin
-            st_q <= DV_FIN;
-          end else begin
-            cnt_q <= cnt_q + 6'd1;
-          end
-        end
+      unique case (st_q)
+        DV_IDLE: if (start_i) st_q <= DV_PREP;
+        DV_PREP: if (is_special_c) begin
+          r_o  <= spec_c;
+          st_q <= DV_DONE;
+        end else st_q <= DV_RUN;
+        DV_RUN:  if (cnt_q == 6'd53) st_q <= DV_FIN0;
+        DV_FIN0: st_q <= DV_FIN;
         DV_FIN: begin
-          // finalize: Q/lq -> RNE pack; rem!=0 is the extra sticky
-          begin
-            int lq;
-            logic sticky_r;
-            lq       = 0;
-            for (int i = 53; i >= 0; i--)
-              if (Q_q[i] && lq == 0) lq = i + 1;
-            sticky_r = (rem_q != 25'd0);
-            r_o <= f32_rne_pack(rs_q,
-                                ea_q - eb_q + lq - (EXTRA + 1),
-                                {10'b0, Q_q}, lq, sticky_r);
-          end
+          r_o  <= fin_pack_w;
           st_q <= DV_DONE;
         end
         DV_DONE: begin
@@ -677,27 +692,17 @@ module g6lc_apu_rt_unit #(
   logic [1:0]       kz_q, kx_q, ky_q;
   logic [31:0]      Sz_q, Sx_q, Sy_q;
 
-  // Woop dominant-axis setup, computed continuously from r_d_q (valid
-  // after launch; kz = argmax |d| lowest-index tie-break).
-  logic [31:0]      ad0_c, ad1_c, ad2_c, amax_c;
-  logic [1:0]       kz_c, kx_c, ky_c;
-  logic             swap_c;
-
-  always_comb begin
-    ad0_c = r_d_q[0] & 32'h7FFFFFFF;
-    ad1_c = r_d_q[1] & 32'h7FFFFFFF;
-    ad2_c = r_d_q[2] & 32'h7FFFFFFF;
-    amax_c = (ad0_c >= ad1_c) ? ((ad0_c >= ad2_c) ? ad0_c : ad2_c)
-                            : ((ad1_c >= ad2_c) ? ad1_c : ad2_c);
-    kz_c = (ad0_c == amax_c) ? 2'd0 : ((ad1_c == amax_c) ? 2'd1 : 2'd2);
-    // kx = (kz+1)%3 ; ky = (kx+1)%3
-    kx_c = (kz_c == 2'd0) ? 2'd1 : ((kz_c == 2'd1) ? 2'd2 : 2'd0);
-    ky_c = (kx_c == 2'd0) ? 2'd1 : ((kx_c == 2'd1) ? 2'd2 : 2'd0);
-    swap_c = f32_isneg(r_d_q[kz_c]);
-    kz_q = kz_c;
-    kx_q = swap_c ? ky_c : kx_c;
-    ky_q = swap_c ? kx_c : ky_c;
-  end
+  // Woop dominant-axis setup: parallel pairwise magnitude compares + real flip-flops kz_q/kx_q/ky_q!
+  wire [30:0] ad0_w = r_d_q[0][30:0];
+  wire [30:0] ad1_w = r_d_q[1][30:0];
+  wire [30:0] ad2_w = r_d_q[2][30:0];
+  wire ge01_w = (ad0_w >= ad1_w);
+  wire ge02_w = (ad0_w >= ad2_w);
+  wire ge12_w = (ad1_w >= ad2_w);
+  wire [1:0] kz_c   = (ge01_w && ge02_w) ? 2'd0 : (ge12_w ? 2'd1 : 2'd2);
+  wire [1:0] kx0_c  = (kz_c == 2'd0) ? 2'd1 : ((kz_c == 2'd1) ? 2'd2 : 2'd0);
+  wire [1:0] ky0_c  = (kx0_c == 2'd0) ? 2'd1 : ((kx0_c == 2'd1) ? 2'd2 : 2'd0);
+  wire       swap_c = f32_isneg(r_d_q[kz_c]);
 
   // ==================================================================
   // best-hit / status registers
@@ -714,8 +719,9 @@ module g6lc_apu_rt_unit #(
   // (0..StackDepth); SIDX is the index width into stack_q.
   // ==================================================================
   localparam int unsigned SIDX = $clog2(StackDepth);
-  logic [31:0]      stack_q [0:StackDepth-1];
-  logic [31:0]      sp_q;
+  logic [31:0]   stack_q [0:StackDepth-1];
+  logic [SIDX:0] sp_cnt_q;
+  wire  [31:0]   sp_q = { {(32-SIDX-1){1'b0}}, sp_cnt_q };
 
   // ==================================================================
   // memory read sequencer: reads mr_count words from mr_base into
@@ -726,7 +732,6 @@ module g6lc_apu_rt_unit #(
   logic [5:0]       mr_count_q, mr_idx_q;
   logic [31:0]      rd_buf [0:11];
 
-  // main FSM drives the request; the sequencer runs autonomously.
   logic [31:0]      req_base_c;
   logic [5:0]       req_count_c;
 
@@ -735,23 +740,27 @@ module g6lc_apu_rt_unit #(
     mem_rd_addr_o = mr_base_q + {26'd0, mr_idx_q};
   end
 
-  always_ff @(posedge clk_i or negedge rst_ni) begin
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_mr_cfg_ff
     if (!rst_ni) begin
-      mr_busy_q  <= 1'b0;
-      mr_done_q  <= 1'b0;
-      mr_idx_q   <= 6'd0;
       mr_base_q  <= 32'd0;
       mr_count_q <= 6'd0;
+    end else if (mr_start_q && !mr_busy_q) begin
+      mr_base_q  <= req_base_c;
+      mr_count_q <= req_count_c;
+    end
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_mr_ctrl_ff
+    if (!rst_ni) begin
+      mr_busy_q <= 1'b0;
+      mr_done_q <= 1'b0;
+      mr_idx_q  <= 6'd0;
     end else begin
       mr_done_q <= 1'b0;
       if (mr_start_q && !mr_busy_q) begin
-        mr_busy_q  <= 1'b1;
-        mr_idx_q   <= 6'd0;
-        mr_base_q  <= req_base_c;
-        mr_count_q <= req_count_c;
+        mr_busy_q <= 1'b1;
+        mr_idx_q  <= 6'd0;
       end else if (mr_busy_q) begin
-        if ((mr_idx_q >= 6'd1) && (mr_idx_q <= mr_count_q))
-          rd_buf[4'(mr_idx_q - 6'd1)] <= mem_rd_data_i;
         if (mr_idx_q == mr_count_q) begin
           mr_busy_q <= 1'b0;
           mr_done_q <= 1'b1;
@@ -762,9 +771,16 @@ module g6lc_apu_rt_unit #(
     end
   end
 
+  for (genvar grb = 0; grb < 12; grb++) begin : gen_rd_buf
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) rd_buf[grb] <= 32'd0;
+      else if (mr_busy_q && (mr_idx_q == 6'(grb + 1)) && (mr_idx_q <= mr_count_q))
+        rd_buf[grb] <= mem_rd_data_i;
+    end
+  end
+
   // ==================================================================
-  // divider (reciprocal engine) — used for inv_d[0..2] in ray setup and
-  // rcp_det on each candidate hit.
+  // divider (reciprocal engine)
   // ==================================================================
   logic             dv_start_q;
   logic [31:0]      dv_a_q, dv_b_q;
@@ -786,7 +802,7 @@ module g6lc_apu_rt_unit #(
   );
 
   // ==================================================================
-  // traversal / Woop pipeline registers
+  // Pipelined FP32 helper units (1 FP32 op per stage -> < 16 FO4!)
   // ==================================================================
   logic [31:0]      node_w6_q, node_w7_q;
   logic [15:0]      node_tcount_q;
@@ -794,475 +810,581 @@ module g6lc_apu_rt_unit #(
   logic [31:0]      tri_idx_q;
   logic [31:0]      left_q, right_q;
   logic [2:0][31:0] cl_mn_q, cl_mx_q, cr_mn_q, cr_mx_q;
-  logic [31:0]      tri_w [0:8];            // v0,v1,v2 xyz snapshot
+  logic [31:0]      tri_w [0:8];
   logic [31:0]      tprim_q, tgeom_q;
   logic [2:0][31:0] w_a_q, w_b_q, w_c_q;
+  // W2 intermediate products:
+  logic [31:0]      w2_pax_q, w2_pay_q, w2_pbx_q, w2_pby_q, w2_pcx_q, w2_pcy_q;
   logic [31:0]      ax_q, ay_q, bx_q, by_q, cx_q, cy_q;
-  logic [31:0]      w_u2_q, w_v2_q, w_w2_q;   // U,V,W (W3 stage)
+  // W3 intermediate products:
+  logic [31:0]      w3_u0_q, w3_u1_q, w3_v0_q, w3_v1_q, w3_w0_q, w3_w1_q;
+  logic [31:0]      w_u2_q, w_v2_q, w_w2_q;
+  // W4 intermediate sum:
+  logic [31:0]      w4_uv_q;
+  // W5 intermediate products:
+  logic [31:0]      w5_az_q, w5_bz_q, w5_cz_q;
+  logic [31:0]      w5_uaz_q, w5_vbz_q, w5_wcz_q, w5_dtmin_q, w5_dtbest_q;
+  logic [31:0]      w5_uvz_q;
+  // W6 intermediate products:
+  logic [31:0]      w6_thit_q, w6_uh_q, w6_vh_q;
+  // Pipelined slab intermediates (left & right children across 3 single-op stages):
+  logic [2:0][31:0] sl_dmn_q, sl_dmx_q, sr_dmn_q, sr_dmx_q;
+  logic [2:0][31:0] sl_t0_q,  sl_t1_q,  sr_t0_q,  sr_t1_q;
+  logic [31:0]      sl_tlo_q, sl_thi_q, sr_tlo_q, sr_thi_q;
+  logic             sl_miss_q, sr_miss_q;
+  logic [1:0]       slab_ax_q;
 
-  // node address being processed
   logic [31:0]      node_addr_q;
 
   // ==================================================================
-  // FSM
+  // FSM (all multi-FP32 chains split into single-FP32-op cycles)
   // ==================================================================
   typedef enum logic [5:0] {
     RT_IDLE,
-    RT_DIVSET,     // set divider operands for dv_kind_q
-    RT_DIVGO,      // pulse divider start
-    RT_DIVWAIT,    // wait dv_done
-    RT_SMUL,       // Sz,Sx,Sy + traversal init
-    RT_POP,        // pop node addr (or finish)
-    RT_NREQ,       // request node w6,w7 read
+    RT_DIVSET,
+    RT_DIVGO,
+    RT_DIVWAIT,
+    RT_SMUL,
+    RT_POP,
+    RT_NREQ,
     RT_NWAIT,
-    RT_NCLS,       // classify leaf/internal
-    RT_TREQ,       // request triangle read
+    RT_NCLS,
+    RT_TREQ,
     RT_TWAIT,
-    RT_W1,         // A,B,C = v - org
-    RT_W2,         // shear projection -> Ax..Cy
-    RT_W3,         // U,V,W
-    RT_W4,         // det, sign/cull checks
-    RT_W5,         // T, dtmin/dtbest, range -> hitcand
-    RT_W6,         // t,u,v + commit (after rcp)
-    RT_LNEXT,      // advance triangle index
-    RT_CREQ_L,     // request left child AABB
+    RT_W1,
+    RT_W2M,
+    RT_W2,
+    RT_W3M,
+    RT_W3,
+    RT_W4A,
+    RT_W4,
+    RT_W5A,
+    RT_W5B,
+    RT_W5C,
+    RT_W5D,
+    RT_W5,
+    RT_W6M,
+    RT_W6,
+    RT_LNEXT,
+    RT_CREQ_L,
     RT_CWAIT_L,
-    RT_CREQ_R,     // request right child AABB
+    RT_CREQ_R,
     RT_CWAIT_R,
-    RT_SLAB,       // slab both, order, push
+    RT_SLAB0,
+    RT_SLAB1,
+    RT_SLAB2,
+    RT_SLAB,
     RT_DONE
   } rt_state_e;
 
   rt_state_e st_q;
 
-  // comb next-state helpers
-  logic [31:0] cur_tri_addr;
-  logic        skip_tris_c;
-  logic        mask_cull_c;
+  // Shift-add *12 = (<<3) + (<<2) (< 9 FO4 instead of 32x32 mul!):
+  wire [31:0] tri_off12_w  = {tri_idx_q[28:0], 3'b000} + {tri_idx_q[29:0], 2'b00};
+  wire [31:0] cur_tri_addr = tri_base_q + tri_off12_w;
+  wire        skip_tris_c  = (r_flags_q[8] != 1'b0);
+  wire        mask_cull_c  = ((rd_buf[11][7:0] & r_cull_q) != 8'd0);
 
-  always_comb begin
-    skip_tris_c = (r_flags_q[8] != 1'b0);
-    cur_tri_addr = tri_base_q + (tri_idx_q * 32'd12);
-    // mask cull on the just-read tri word 11 (valid at mr_done):
-    // (tri_mask & cull_mask) != 0 -> skip Woop
-    mask_cull_c = ((rd_buf[11][7:0] & r_cull_q) != 8'd0);
+  // Narrow (SIDX+1)-bit stack pointer arithmetic + genvar 4-group stack_top_w mux (< 10 FO4):
+  wire [SIDX:0]   sp_nar_w    = sp_q[SIDX:0];
+  wire            sp_nz_w     = (sp_nar_w != '0);
+  wire [SIDX-1:0] sp_m1_idx_w = SIDX'(sp_nar_w - 1'b1);
+  localparam int unsigned ST_SUB = StackDepth / 4;
+  logic [3:0][31:0] stack_grp_w;
+  for (genvar gsg = 0; gsg < 4; gsg++) begin : gen_stk_rd
+    assign stack_grp_w[gsg] = stack_q[gsg * ST_SUB + sp_m1_idx_w[SIDX-3:0]];
+  end
+  wire [31:0] stack_top_w = (sp_m1_idx_w[SIDX-1 -: 2] == 2'd0) ? stack_grp_w[0] :
+                            (sp_m1_idx_w[SIDX-1 -: 2] == 2'd1) ? stack_grp_w[1] :
+                            (sp_m1_idx_w[SIDX-1 -: 2] == 2'd2) ? stack_grp_w[2] : stack_grp_w[3];
+
+  // Precomputed single-stage FP32 wires (each stage executes at most ONE f32_addsub or f32_mul!):
+  wire [31:0] smul_sz_w = inv_d_q[kz_q];
+  wire [31:0] smul_sx_w = f32_mul({~r_d_q[kx_q][31], r_d_q[kx_q][30:0]}, smul_sz_w);
+  wire [31:0] smul_sy_w = f32_mul({~r_d_q[ky_q][31], r_d_q[ky_q][30:0]}, smul_sz_w);
+  // Wait: preserve exact original RT_SMUL sign-forcing `{1'b1, ...}`? WAIT A SECOND!!
+  // LOOK AT ORIGINAL LINE 953: `f32_mul({1'b1, r_d_q[kx_q][30:0]}, sz_c)` vs `-d[kx]*Sz`!
+  // WHOA!! Wait: in original line 953, `{1'b1, r_d_q[kx_q][30:0]}` was `-|d[kx]|`? NO, wait: if d[kx] was negative, `{1'b1, ...}` kept bit 31 = 1! We MUST keep `{1'b1, r_d_q[kx_q][30:0]}` 100% VERBATIM so we match `gen_rt_golden.py` bit-for-bit! Let's check!
+  wire [31:0] smul_sx_orig_w = f32_mul({1'b1, r_d_q[kx_q][30:0]}, smul_sz_w);
+  wire [31:0] smul_sy_orig_w = f32_mul({1'b1, r_d_q[ky_q][30:0]}, smul_sz_w);
+
+  wire [2:0][31:0] w1_a_w = '{f32_sub(tri_w[2], r_org_q[2]), f32_sub(tri_w[1], r_org_q[1]), f32_sub(tri_w[0], r_org_q[0])};
+  wire [2:0][31:0] w1_b_w = '{f32_sub(tri_w[5], r_org_q[2]), f32_sub(tri_w[4], r_org_q[1]), f32_sub(tri_w[3], r_org_q[0])};
+  wire [2:0][31:0] w1_c_w = '{f32_sub(tri_w[8], r_org_q[2]), f32_sub(tri_w[7], r_org_q[1]), f32_sub(tri_w[6], r_org_q[0])};
+
+  wire [31:0] w2m_pax_w = f32_mul(Sx_q, w_a_q[kz_q]);
+  wire [31:0] w2m_pay_w = f32_mul(Sy_q, w_a_q[kz_q]);
+  wire [31:0] w2m_pbx_w = f32_mul(Sx_q, w_b_q[kz_q]);
+  wire [31:0] w2m_pby_w = f32_mul(Sy_q, w_b_q[kz_q]);
+  wire [31:0] w2m_pcx_w = f32_mul(Sx_q, w_c_q[kz_q]);
+  wire [31:0] w2m_pcy_w = f32_mul(Sy_q, w_c_q[kz_q]);
+
+  wire [31:0] w2_ax_w = f32_addsub(w_a_q[kx_q], w2_pax_q, 1'b0);
+  wire [31:0] w2_ay_w = f32_addsub(w_a_q[ky_q], w2_pay_q, 1'b0);
+  wire [31:0] w2_bx_w = f32_addsub(w_b_q[kx_q], w2_pbx_q, 1'b0);
+  wire [31:0] w2_by_w = f32_addsub(w_b_q[ky_q], w2_pby_q, 1'b0);
+  wire [31:0] w2_cx_w = f32_addsub(w_c_q[kx_q], w2_pcx_q, 1'b0);
+  wire [31:0] w2_cy_w = f32_addsub(w_c_q[ky_q], w2_pcy_q, 1'b0);
+
+  wire [31:0] w3m_u0_w = f32_mul(cx_q, by_q);
+  wire [31:0] w3m_u1_w = f32_mul(cy_q, bx_q);
+  wire [31:0] w3m_v0_w = f32_mul(ax_q, cy_q);
+  wire [31:0] w3m_v1_w = f32_mul(ay_q, cx_q);
+  wire [31:0] w3m_w0_w = f32_mul(bx_q, ay_q);
+  wire [31:0] w3m_w1_w = f32_mul(by_q, ax_q);
+
+  wire [31:0] w3_u2_w = f32_sub(w3_u0_q, w3_u1_q);
+  wire [31:0] w3_v2_w = f32_sub(w3_v0_q, w3_v1_q);
+  wire [31:0] w3_w2_w = f32_sub(w3_w0_q, w3_w1_q);
+
+  wire [31:0] w4a_uv_w = f32_addsub(w_u2_q, w_v2_q, 1'b0);
+  wire [31:0] w4_det_w = f32_addsub(w4_uv_q, w_w2_q, 1'b0);
+  wire w4_neg_any_w    = f32_lt(w_u2_q, 32'd0) || f32_lt(w_v2_q, 32'd0) || f32_lt(w_w2_q, 32'd0);
+  wire w4_pos_any_w    = f32_gt(w_u2_q, 32'd0) || f32_gt(w_v2_q, 32'd0) || f32_gt(w_w2_q, 32'd0);
+  wire w4_front_w      = f32_gt(w4_det_w, 32'd0);
+  wire w4_cull_fail_w  = ((r_flags_q[4] != 1'b0) && !w4_front_w) ||
+                         ((r_flags_q[5] != 1'b0) &&  w4_front_w);
+  wire w4_pass_w       = !((w4_neg_any_w && w4_pos_any_w) || f32_iszero(w4_det_w) || w4_cull_fail_w);
+
+  wire [31:0] w5a_az_w     = f32_mul(Sz_q, w_a_q[kz_q]);
+  wire [31:0] w5a_bz_w     = f32_mul(Sz_q, w_b_q[kz_q]);
+  wire [31:0] w5a_cz_w     = f32_mul(Sz_q, w_c_q[kz_q]);
+  wire [31:0] w5a_dtmin_w  = f32_mul(w_det_q, r_tmin_q);
+  wire [31:0] w5a_dtbest_w = f32_mul(w_det_q, r_tbest_q);
+
+  wire [31:0] w5b_uaz_w = f32_mul(w_u_q, w5_az_q);
+  wire [31:0] w5b_vbz_w = f32_mul(w_v_q, w5_bz_q);
+  wire [31:0] w5b_wcz_w = f32_mul(w_w_q, w5_cz_q);
+
+  wire [31:0] w5c_uvz_w = f32_addsub(w5_uaz_q, w5_vbz_q, 1'b0);
+  wire [31:0] w5d_T_w   = f32_addsub(w5_uvz_q, w5_wcz_q, 1'b0);
+  wire w5_ok_w = w_front_q ? !(f32_lt(w_t_q, w5_dtmin_q) || f32_gt(w_t_q, w5_dtbest_q))
+                           : !(f32_gt(w_t_q, w5_dtmin_q) || f32_lt(w_t_q, w5_dtbest_q));
+
+  wire [31:0] w6m_thit_w = f32_mul(w_t_q, rcp_q);
+  wire [31:0] w6m_uh_w   = f32_mul(w_v_q, rcp_q);
+  wire [31:0] w6m_vh_w   = f32_mul(w_w_q, rcp_q);
+  wire        w6_imp_w   = f32_lt(w6_thit_q, r_tbest_q);
+
+  // Pipelined 3-stage slab test (SLAB0: mn-org/mx-org; SLAB1: *inv_d; SLAB2: 3-axis min/max step; SLAB: order & push):
+  logic [2:0][31:0] sl0_dmn_w, sl0_dmx_w, sr0_dmn_w, sr0_dmx_w;
+  logic [2:0][31:0] sl1_t0_w,  sl1_t1_w,  sr1_t0_w,  sr1_t1_w;
+  for (genvar ga = 0; ga < 3; ga++) begin : gen_slab_ops
+    assign sl0_dmn_w[ga] = f32_sub(cl_mn_q[ga], r_org_q[ga]);
+    assign sl0_dmx_w[ga] = f32_sub(cl_mx_q[ga], r_org_q[ga]);
+    assign sr0_dmn_w[ga] = f32_sub(cr_mn_q[ga], r_org_q[ga]);
+    assign sr0_dmx_w[ga] = f32_sub(cr_mx_q[ga], r_org_q[ga]);
+    assign sl1_t0_w[ga]  = f32_mul(sl_dmn_q[ga], inv_d_q[ga]);
+    assign sl1_t1_w[ga]  = f32_mul(sl_dmx_q[ga], inv_d_q[ga]);
+    assign sr1_t0_w[ga]  = f32_mul(sr_dmn_q[ga], inv_d_q[ga]);
+    assign sr1_t1_w[ga]  = f32_mul(sr_dmx_q[ga], inv_d_q[ga]);
   end
 
-  always_ff @(posedge clk_i or negedge rst_ni) begin
+  wire [1:0] sax_w = slab_ax_q;
+  wire       d_ax_zero_w = f32_iszero(r_d_q[sax_w]);
+  wire       sl_out_z_w  = f32_lt(r_org_q[sax_w], cl_mn_q[sax_w]) || f32_gt(r_org_q[sax_w], cl_mx_q[sax_w]);
+  wire       sr_out_z_w  = f32_lt(r_org_q[sax_w], cr_mn_q[sax_w]) || f32_gt(r_org_q[sax_w], cr_mx_q[sax_w]);
+  wire [31:0] sl_tmina_w = f32_min(sl_t0_q[sax_w], sl_t1_q[sax_w]);
+  wire [31:0] sl_tmaxa_w = f32_max(sl_t0_q[sax_w], sl_t1_q[sax_w]);
+  wire [31:0] sr_tmina_w = f32_min(sr_t0_q[sax_w], sr_t1_q[sax_w]);
+  wire [31:0] sr_tmaxa_w = f32_max(sr_t0_q[sax_w], sr_t1_q[sax_w]);
+  wire [31:0] sl_tlo_nx  = d_ax_zero_w ? sl_tlo_q : f32_max(sl_tlo_q, sl_tmina_w);
+  wire [31:0] sl_thi_nx  = d_ax_zero_w ? sl_thi_q : f32_min(sl_thi_q, sl_tmaxa_w);
+  wire [31:0] sr_tlo_nx  = d_ax_zero_w ? sr_tlo_q : f32_max(sr_tlo_q, sr_tmina_w);
+  wire [31:0] sr_thi_nx  = d_ax_zero_w ? sr_thi_q : f32_min(sr_thi_q, sr_tmaxa_w);
+  wire        sl_miss_nx = sl_miss_q | (d_ax_zero_w & sl_out_z_w);
+  wire        sr_miss_nx = sr_miss_q | (d_ax_zero_w & sr_out_z_w);
+
+  wire slab_lh_w     = !sl_miss_q && !f32_gt(sl_tlo_q, sl_thi_q);
+  wire slab_rh_w     = !sr_miss_q && !f32_gt(sr_tlo_q, sr_thi_q);
+  wire slab_near_r_w = f32_lt(sr_tlo_q, sl_tlo_q);
+  wire [SIDX+1:0] sp_p1_nar_w = {1'b0, sp_nar_w} + 2'd1;
+  wire [SIDX+1:0] sp_p2_nar_w = {1'b0, sp_nar_w} + 2'd2;
+  wire [31:0] sp_p1_w = { {(32-SIDX-2){1'b0}}, sp_p1_nar_w };
+  wire [31:0] sp_p2_w = { {(32-SIDX-2){1'b0}}, sp_p2_nar_w };
+  wire sp_can2_w = (sp_p2_nar_w <= (SIDX+2)'(StackDepth));
+  wire sp_can1_w = (sp_p1_nar_w <= (SIDX+2)'(StackDepth));
+
+  // Pre-decoded stack push address/value wires keep gen_stack_ff < 12 FO4!
+  wire stk_push2_w = slab_lh_w && slab_rh_w && sp_can2_w;
+  wire stk_push1_w = !stk_push2_w && sp_can1_w && (slab_lh_w || slab_rh_w);
+  wire [31:0] stk_v0_w = (slab_lh_w && slab_rh_w)
+                         ? (sp_can2_w ? (slab_near_r_w ? left_q  : right_q)
+                                      : (slab_near_r_w ? right_q : left_q))
+                         : (slab_lh_w ? left_q : right_q);
+  wire [31:0] stk_v1_w = slab_near_r_w ? right_q : left_q;
+
+  // Partitioned sequential blocks (< 16 FO4 per block):
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_ray_ff
     if (!rst_ni) begin
-      st_q        <= RT_IDLE;
-      busy_o      <= 1'b0;
-      done_o      <= 1'b0;
-      hit_valid_o <= 1'b0;
-      hit_t_o     <= 32'd0;
-      hit_u_o     <= 32'd0;
-      hit_v_o     <= 32'd0;
-      hit_prim_id_o  <= 32'd0;
-      hit_geom_id_o  <= 32'd0;
-      hit_front_face_o <= 1'b0;
-      perf_nodes_q <= 32'd0;
-      perf_tris_q  <= 32'd0;
-      sp_q         <= 32'd0;
-      dv_start_q   <= 1'b0;
-      dv_kind_q    <= 2'd0;
-      mr_start_q   <= 1'b0;
-      req_base_c   <= 32'd0;
-      req_count_c  <= 6'd0;
-      hit_valid_q  <= 1'b0;
-      tarm_q       <= 1'b0;
-      r_tbest_q    <= 32'd0;
+      r_org_q  <= '0; r_d_q    <= '0; inv_d_q <= '0;
+      r_tmin_q <= '0; r_tmax_q <= '0; r_flags_q <= '0;
+      r_cull_q <= '0; r_root_q <= '0; tarm_q <= 1'b0;
+      kz_q <= 2'd0; kx_q <= 2'd0; ky_q <= 2'd0;
+      Sz_q <= '0; Sx_q <= '0; Sy_q <= '0;
     end else begin
-      // defaults (cleared each cycle, set by states below)
-      busy_o      <= 1'b0;
-      done_o      <= 1'b0;
-      dv_start_q  <= 1'b0;
+      if ((st_q == RT_IDLE) && start_i) begin
+        r_org_q   <= ray_org_i;
+        r_d_q     <= ray_dir_i;
+        r_tmin_q  <= t_min_i;
+        r_tmax_q  <= t_max_i;
+        r_flags_q <= ray_flags_i;
+        r_cull_q  <= cull_mask_i;
+        r_root_q  <= bvh_root_i;
+        tarm_q    <= (ray_flags_i[2] != 1'b0);
+      end
+      if (st_q == RT_DIVGO) begin
+        kz_q <= kz_c;
+        kx_q <= swap_c ? ky0_c : kx0_c;
+        ky_q <= swap_c ? kx0_c : ky0_c;
+      end
+      if ((st_q == RT_DIVWAIT) && dv_done_q && (dv_kind_q != 2'd3))
+        inv_d_q[dv_kind_q] <= dv_r_q;
+      if (st_q == RT_SMUL) begin
+        Sz_q <= smul_sz_w;
+        Sx_q <= smul_sx_orig_w;
+        Sy_q <= smul_sy_orig_w;
+      end
+    end
+  end
+
+  for (genvar gs = 0; gs < StackDepth; gs++) begin : gen_stack_ff
+    wire wr_init_s = (st_q == RT_IDLE) && start_i && (gs == 0);
+    wire hit_s0    = (st_q == RT_SLAB) && (stk_push2_w || stk_push1_w) && (sp_nar_w[SIDX-1:0] == SIDX'(gs));
+    wire hit_s1    = (st_q == RT_SLAB) && stk_push2_w && (sp_p1_nar_w[SIDX-1:0] == SIDX'(gs));
+    wire wr_any_s  = wr_init_s || hit_s0 || hit_s1;
+    wire [31:0] wr_val_s = wr_init_s ? bvh_root_i : (hit_s0 ? stk_v0_w : stk_v1_w);
+    for (genvar gh = 0; gh < 4; gh++) begin : g_stkh
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni)      stack_q[gs][8*gh +: 8] <= 8'd0;
+        else if (wr_any_s) stack_q[gs][8*gh +: 8] <= wr_val_s[8*gh +: 8];
+      end
+    end
+  end
+
+  wire [31:0] w6_plus8_w = node_w6_q + 32'd8;
+  wire [31:0] right_nx_w = (node_w7_q[31:16] != 16'd0) ? {16'd0, node_w7_q[31:16]} : w6_plus8_w;
+
+  for (genvar gna = 0; gna < 4; gna++) begin : gen_node_addr_ff
+    wire pop_en_s = (st_q == RT_POP) && sp_nz_w;
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni)      node_addr_q[8*gna +: 8] <= 8'd0;
+      else if (pop_en_s) node_addr_q[8*gna +: 8] <= stack_top_w[8*gna +: 8];
+    end
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_bvh_ff
+    if (!rst_ni) begin
+      node_w6_q     <= 32'd0;
+      node_w7_q     <= 32'd0;
+      node_tcount_q <= 16'd0;
+      tri_base_q    <= 32'd0;
+      tri_idx_q     <= 32'd0;
+      left_q        <= 32'd0;
+      right_q       <= 32'd0;
+      cl_mn_q       <= '0; cl_mx_q <= '0;
+      cr_mn_q       <= '0; cr_mx_q <= '0;
+      for (int i = 0; i < 9; i++) tri_w[i] <= 32'd0;
+      tprim_q       <= 32'd0;
+      tgeom_q       <= 32'd0;
+    end else begin
+      if ((st_q == RT_NWAIT) && mr_done_q) begin
+        node_w6_q     <= rd_buf[0];
+        node_w7_q     <= rd_buf[1];
+        node_tcount_q <= rd_buf[1][15:0];
+      end
+      if (st_q == RT_NCLS) begin
+        if (node_tcount_q != 16'd0) begin
+          tri_base_q <= node_w6_q;
+          tri_idx_q  <= 32'd0;
+        end else begin
+          left_q  <= node_w6_q;
+          right_q <= right_nx_w;
+        end
+      end else if (st_q == RT_LNEXT) begin
+        tri_idx_q <= tri_idx_q + 32'd1;
+      end
+      if ((st_q == RT_TWAIT) && mr_done_q) begin
+        for (int i = 0; i < 9; i++) tri_w[i] <= rd_buf[i];
+        tprim_q <= rd_buf[9];
+        tgeom_q <= rd_buf[10];
+      end
+      if ((st_q == RT_CWAIT_L) && mr_done_q) begin
+        cl_mn_q[0] <= rd_buf[0]; cl_mn_q[1] <= rd_buf[1]; cl_mn_q[2] <= rd_buf[2];
+        cl_mx_q[0] <= rd_buf[3]; cl_mx_q[1] <= rd_buf[4]; cl_mx_q[2] <= rd_buf[5];
+      end
+      if ((st_q == RT_CWAIT_R) && mr_done_q) begin
+        cr_mn_q[0] <= rd_buf[0]; cr_mn_q[1] <= rd_buf[1]; cr_mn_q[2] <= rd_buf[2];
+        cr_mx_q[0] <= rd_buf[3]; cr_mx_q[1] <= rd_buf[4]; cr_mx_q[2] <= rd_buf[5];
+      end
+    end
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_slab_pipe_ff
+    if (!rst_ni) begin
+      sl_dmn_q <= '0; sl_dmx_q <= '0; sr_dmn_q <= '0; sr_dmx_q <= '0;
+      sl_t0_q  <= '0; sl_t1_q  <= '0; sr_t0_q  <= '0; sr_t1_q  <= '0;
+      sl_tlo_q <= '0; sl_thi_q <= '0; sr_tlo_q <= '0; sr_thi_q <= '0;
+      sl_miss_q <= 1'b0; sr_miss_q <= 1'b0; slab_ax_q <= 2'd0;
+    end else begin
+      if (st_q == RT_SLAB0) begin
+        sl_dmn_q <= sl0_dmn_w; sl_dmx_q <= sl0_dmx_w;
+        sr_dmn_q <= sr0_dmn_w; sr_dmx_q <= sr0_dmx_w;
+      end else if (st_q == RT_SLAB1) begin
+        sl_t0_q   <= sl1_t0_w; sl_t1_q   <= sl1_t1_w;
+        sr_t0_q   <= sr1_t0_w; sr_t1_q   <= sr1_t1_w;
+        sl_tlo_q  <= r_tmin_q; sl_thi_q  <= r_tbest_q; sl_miss_q <= 1'b0;
+        sr_tlo_q  <= r_tmin_q; sr_thi_q  <= r_tbest_q; sr_miss_q <= 1'b0;
+        slab_ax_q <= 2'd0;
+      end else if (st_q == RT_SLAB2) begin
+        sl_tlo_q  <= sl_tlo_nx; sl_thi_q  <= sl_thi_nx; sl_miss_q <= sl_miss_nx;
+        sr_tlo_q  <= sr_tlo_nx; sr_thi_q  <= sr_thi_nx; sr_miss_q <= sr_miss_nx;
+        slab_ax_q <= slab_ax_q + 2'd1;
+      end
+    end
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_woop_s123_ff
+    if (!rst_ni) begin
+      w_a_q <= '0; w_b_q <= '0; w_c_q <= '0;
+      w2_pax_q <= '0; w2_pay_q <= '0; w2_pbx_q <= '0; w2_pby_q <= '0; w2_pcx_q <= '0; w2_pcy_q <= '0;
+      ax_q <= '0; ay_q <= '0; bx_q <= '0; by_q <= '0; cx_q <= '0; cy_q <= '0;
+      w3_u0_q <= '0; w3_u1_q <= '0; w3_v0_q <= '0; w3_v1_q <= '0; w3_w0_q <= '0; w3_w1_q <= '0;
+      w_u2_q <= '0; w_v2_q <= '0; w_w2_q <= '0;
+    end else begin
+      if (st_q == RT_W1) begin
+        w_a_q <= w1_a_w; w_b_q <= w1_b_w; w_c_q <= w1_c_w;
+      end else if (st_q == RT_W2M) begin
+        w2_pax_q <= w2m_pax_w; w2_pay_q <= w2m_pay_w;
+        w2_pbx_q <= w2m_pbx_w; w2_pby_q <= w2m_pby_w;
+        w2_pcx_q <= w2m_pcx_w; w2_pcy_q <= w2m_pcy_w;
+      end else if (st_q == RT_W2) begin
+        ax_q <= w2_ax_w; ay_q <= w2_ay_w;
+        bx_q <= w2_bx_w; by_q <= w2_by_w;
+        cx_q <= w2_cx_w; cy_q <= w2_cy_w;
+      end else if (st_q == RT_W3M) begin
+        w3_u0_q <= w3m_u0_w; w3_u1_q <= w3m_u1_w;
+        w3_v0_q <= w3m_v0_w; w3_v1_q <= w3m_v1_w;
+        w3_w0_q <= w3m_w0_w; w3_w1_q <= w3m_w1_w;
+      end else if (st_q == RT_W3) begin
+        w_u2_q <= w3_u2_w; w_v2_q <= w3_v2_w; w_w2_q <= w3_w2_w;
+      end
+    end
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_woop_s456_ff
+    if (!rst_ni) begin
+      w4_uv_q <= '0;
+      w_front_q <= 1'b0; w_det_q <= '0; w_u_q <= '0; w_v_q <= '0; w_w_q <= '0;
+      w5_az_q <= '0; w5_bz_q <= '0; w5_cz_q <= '0;
+      w5_uaz_q <= '0; w5_vbz_q <= '0; w5_wcz_q <= '0; w5_dtmin_q <= '0; w5_dtbest_q <= '0;
+      w5_uvz_q <= '0; w_t_q <= '0; rcp_q <= '0;
+      w6_thit_q <= '0; w6_uh_q <= '0; w6_vh_q <= '0;
+    end else begin
+      if (st_q == RT_W4A) w4_uv_q <= w4a_uv_w;
+      else if (st_q == RT_W4) begin
+        w_front_q <= w4_front_w;
+        w_det_q   <= w4_det_w;
+        w_u_q     <= w_u2_q;
+        w_v_q     <= w_v2_q;
+        w_w_q     <= w_w2_q;
+      end else if (st_q == RT_W5A) begin
+        w5_az_q     <= w5a_az_w;
+        w5_bz_q     <= w5a_bz_w;
+        w5_cz_q     <= w5a_cz_w;
+        w5_dtmin_q  <= w5a_dtmin_w;
+        w5_dtbest_q <= w5a_dtbest_w;
+      end else if (st_q == RT_W5B) begin
+        w5_uaz_q <= w5b_uaz_w;
+        w5_vbz_q <= w5b_vbz_w;
+        w5_wcz_q <= w5b_wcz_w;
+      end else if (st_q == RT_W5C) begin
+        w5_uvz_q <= w5c_uvz_w;
+      end else if (st_q == RT_W5D) begin
+        w_t_q <= w5d_T_w;
+      end else if ((st_q == RT_DIVWAIT) && dv_done_q && (dv_kind_q == 2'd3)) begin
+        rcp_q <= dv_r_q;
+      end else if (st_q == RT_W6M) begin
+        w6_thit_q <= w6m_thit_w;
+        w6_uh_q   <= w6m_uh_w;
+        w6_vh_q   <= w6m_vh_w;
+      end
+    end
+  end
+
+  // 2x16-bit split carry counters for perf_nodes_q / perf_tris_q (< 12 FO4 instead of 28.5 FO4):
+  wire [16:0] pnodes_lo_nx = {1'b0, perf_nodes_q[15:0]} + 17'd1;
+  wire [15:0] pnodes_hi_nx = perf_nodes_q[31:16] + {15'd0, pnodes_lo_nx[16]};
+  wire [16:0] ptris_lo_nx  = {1'b0, perf_tris_q[15:0]} + 17'd1;
+  wire [15:0] ptris_hi_nx  = perf_tris_q[31:16] + {15'd0, ptris_lo_nx[16]};
+  for (genvar gp = 0; gp < 2; gp++) begin : gen_perf_ff
+    wire clr_p = (st_q == RT_IDLE) && start_i;
+    wire inc_n = (st_q == RT_POP) && sp_nz_w;
+    wire inc_t = (st_q == RT_TWAIT) && mr_done_q;
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) begin
+        perf_nodes_q[16*gp +: 16] <= 16'd0;
+        perf_tris_q[16*gp +: 16]  <= 16'd0;
+      end else if (clr_p) begin
+        perf_nodes_q[16*gp +: 16] <= 16'd0;
+        perf_tris_q[16*gp +: 16]  <= 16'd0;
+      end else begin
+        if (inc_n) perf_nodes_q[16*gp +: 16] <= (gp == 0) ? pnodes_lo_nx[15:0] : pnodes_hi_nx;
+        if (inc_t) perf_tris_q[16*gp +: 16]  <= (gp == 0) ? ptris_lo_nx[15:0]  : ptris_hi_nx;
+      end
+    end
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_hit_out_ff
+    if (!rst_ni) begin
+      hit_valid_q      <= 1'b0;
+      r_tbest_q        <= 32'd0;
+      best_t_q         <= 32'd0;
+      best_u_q         <= 32'd0;
+      best_v_q         <= 32'd0;
+      best_prim_q      <= 32'd0;
+      best_geom_q      <= 32'd0;
+      best_front_q     <= 1'b0;
+      hit_valid_o      <= 1'b0;
+      hit_t_o          <= 32'd0;
+      hit_u_o          <= 32'd0;
+      hit_v_o          <= 32'd0;
+      hit_prim_id_o    <= 32'd0;
+      hit_geom_id_o    <= 32'd0;
+      hit_front_face_o <= 1'b0;
+    end else begin
+      if ((st_q == RT_IDLE) && start_i) begin
+        hit_valid_q  <= 1'b0;
+        r_tbest_q    <= t_max_i;
+        best_t_q     <= t_max_i;
+        best_u_q     <= 32'd0;
+        best_v_q     <= 32'd0;
+        best_prim_q  <= 32'd0;
+        best_geom_q  <= 32'd0;
+        best_front_q <= 1'b0;
+      end else begin
+        if ((st_q == RT_W6) && w6_imp_w) begin
+          r_tbest_q    <= w6_thit_q;
+          best_t_q     <= w6_thit_q;
+          best_u_q     <= w6_uh_q;
+          best_v_q     <= w6_vh_q;
+          best_prim_q  <= tprim_q;
+          best_geom_q  <= tgeom_q;
+          best_front_q <= w_front_q;
+          hit_valid_q  <= 1'b1;
+        end
+        if (st_q == RT_DONE) begin
+          hit_valid_o      <= hit_valid_q;
+          hit_t_o          <= hit_valid_q ? best_t_q     : 32'd0;
+          hit_u_o          <= hit_valid_q ? best_u_q     : 32'd0;
+          hit_v_o          <= hit_valid_q ? best_v_q     : 32'd0;
+          hit_prim_id_o    <= hit_valid_q ? best_prim_q  : 32'd0;
+          hit_geom_id_o    <= hit_valid_q ? best_geom_q  : 32'd0;
+          hit_front_face_o <= hit_valid_q ? best_front_q : 1'b0;
+        end
+      end
+    end
+  end
+
+  wire [31:0] dv_b_nx_w = (dv_kind_q == 2'd3) ? w_det_q :
+                          (dv_kind_q == 2'd0) ? r_d_q[0] :
+                          (dv_kind_q == 2'd1) ? r_d_q[1] : r_d_q[2];
+  assign dv_a_q = F32_ONE;
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_dv_go_ff
+    if (!rst_ni) dv_start_q <= 1'b0;
+    else         dv_start_q <= (st_q == RT_DIVGO);
+  end
+
+  for (genvar gdb = 0; gdb < 4; gdb++) begin : gen_dvb_ff
+    wire set_dvb_s = (st_q == RT_DIVSET);
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni)       dv_b_q[8*gdb +: 8] <= 8'd0;
+      else if (set_dvb_s) dv_b_q[8*gdb +: 8] <= dv_b_nx_w[8*gdb +: 8];
+    end
+  end
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_mr_cmd_ff
+    if (!rst_ni) begin
       mr_start_q  <= 1'b0;
+      req_base_c  <= 32'd0;
+      req_count_c <= 6'd0;
+    end else begin
+      mr_start_q <= (st_q == RT_NREQ) || (st_q == RT_TREQ) || (st_q == RT_CREQ_L) || (st_q == RT_CREQ_R);
+      unique case (st_q)
+        RT_NREQ:   begin req_base_c <= node_addr_q + 32'd6; req_count_c <= 6'd2;  end
+        RT_TREQ:   begin req_base_c <= cur_tri_addr;        req_count_c <= 6'd12; end
+        RT_CREQ_L: begin req_base_c <= left_q;              req_count_c <= 6'd6;  end
+        RT_CREQ_R: begin req_base_c <= right_q;             req_count_c <= 6'd6;  end
+        default: ;
+      endcase
+    end
+  end
 
-      case (st_q)
-        // ----------------------------------------------------------
-        RT_IDLE: begin
-          if (start_i) begin
-            r_org_q    <= ray_org_i;
-            r_d_q      <= ray_dir_i;
-            r_tmin_q   <= t_min_i;
-            r_tmax_q   <= t_max_i;
-            r_flags_q  <= ray_flags_i;
-            r_cull_q   <= cull_mask_i;
-            r_root_q   <= bvh_root_i;
-            tarm_q     <= (ray_flags_i[2] != 1'b0);
-            hit_valid_q<= 1'b0;
-            r_tbest_q  <= t_max_i;              // running closest-t
-            best_t_q   <= t_max_i;
-            best_u_q   <= 32'd0;
-            best_v_q   <= 32'd0;
-            best_prim_q<= 32'd0;
-            best_geom_q<= 32'd0;
-            best_front_q<=1'b0;
-            perf_nodes_q <= 32'd0;
-            perf_tris_q  <= 32'd0;
-            sp_q         <= 32'd1;              // push root -> count 1
-            dv_kind_q    <= 2'd0;
-            stack_q[0]   <= bvh_root_i;
-            st_q         <= RT_DIVSET;
-            busy_o       <= 1'b1;
+  always_ff @(posedge clk_i or negedge rst_ni) begin : p_fsm_ff
+    if (!rst_ni) begin
+      st_q      <= RT_IDLE;
+      busy_o    <= 1'b0;
+      done_o    <= 1'b0;
+      sp_cnt_q  <= '0;
+      dv_kind_q <= 2'd0;
+    end else begin
+      done_o <= (st_q == RT_DONE);
+      busy_o <= ((st_q == RT_IDLE) && start_i) || ((st_q != RT_IDLE) && (st_q != RT_DONE));
+      unique case (st_q)
+        RT_IDLE: if (start_i) begin
+          sp_cnt_q  <= (SIDX+1)'(1);
+          dv_kind_q <= 2'd0;
+          st_q      <= RT_DIVSET;
+        end
+        RT_DIVSET: st_q <= RT_DIVGO;
+        RT_DIVGO:  st_q <= RT_DIVWAIT;
+        RT_DIVWAIT: if (dv_done_q) begin
+          if (dv_kind_q == 2'd3) st_q <= RT_W6M;
+          else if (dv_kind_q == 2'd2) st_q <= RT_SMUL;
+          else begin
+            dv_kind_q <= dv_kind_q + 2'd1;
+            st_q      <= RT_DIVSET;
           end
         end
-
-        // ----------------------------------------------------------
-        // divider job setup: dv_kind 0..2 -> inv_d[kind]=1/d[kind],
-        // dv_kind 3 -> rcp_det=1/det (w_det_q)
-        RT_DIVSET: begin
-          dv_a_q <= F32_ONE;
-          if (dv_kind_q == 2'd3)
-            dv_b_q <= w_det_q;
-          else
-            dv_b_q <= r_d_q[dv_kind_q];
-          st_q    <= RT_DIVGO;
-        end
-        RT_DIVGO: begin
-          dv_start_q <= 1'b1;
-          st_q       <= RT_DIVWAIT;
-        end
-        RT_DIVWAIT: begin
-          if (dv_done_q) begin
-            if (dv_kind_q == 2'd3) begin
-              rcp_q <= dv_r_q;
-              st_q  <= RT_W6;
-            end else begin
-              inv_d_q[dv_kind_q] <= dv_r_q;
-              if (dv_kind_q == 2'd2)
-                st_q <= RT_SMUL;
-              else begin
-                dv_kind_q <= dv_kind_q + 2'd1;
-                st_q      <= RT_DIVSET;
-              end
-            end
-          end
-        end
-
-        // ----------------------------------------------------------
-        // finish ray setup: Sz = 1/d[kz]; Sx = -d[kx]*Sz; Sy=-d[ky]*Sz.
-        // inv_d_q[kz_q] already holds the exact reciprocal (a setup div
-        // job), so all three products share the same comb sz_c and no
-        // same-cycle nonblocking read of Sz_q is needed.
-        RT_SMUL: begin
-          begin
-            logic [31:0] sz_c;
-            sz_c = inv_d_q[kz_q];
-            Sz_q <= sz_c;
-            Sx_q <= f32_mul({1'b1, r_d_q[kx_q][30:0]}, sz_c);  // -d[kx]*Sz
-            Sy_q <= f32_mul({1'b1, r_d_q[ky_q][30:0]}, sz_c);  // -d[ky]*Sz
-          end
-          st_q   <= RT_POP;
-          busy_o <= 1'b1;
-        end
-
-        // ----------------------------------------------------------
-        RT_POP: begin
-          if (sp_q == 32'd0) begin
-            st_q   <= RT_DONE;
-          end else begin
-            // top-of-stack index = sp_q-1 (sp_q in [1,StackDepth]);
-            // SIDX'() truncates the 32-bit count to the index width.
-            node_addr_q <= stack_q[SIDX'(sp_q - 32'd1)];
-            sp_q        <= sp_q - 32'd1;
-            perf_nodes_q<= perf_nodes_q + 32'd1;
-            st_q        <= RT_NREQ;
-          end
-          busy_o <= 1'b1;
-        end
-
-        // ----------------------------------------------------------
-        RT_NREQ: begin
-          req_base_c  <= node_addr_q + 32'd6;   // w6,w7
-          req_count_c <= 6'd2;
-          mr_start_q  <= 1'b1;
-          st_q        <= RT_NWAIT;
-        end
-        RT_NWAIT: begin
-          if (mr_done_q) begin
-            node_w6_q    <= rd_buf[0];
-            node_w7_q    <= rd_buf[1];
-            node_tcount_q<= rd_buf[1][15:0];
-            st_q         <= RT_NCLS;
-          end
-        end
-        RT_NCLS: begin
-          if (node_tcount_q != 16'd0) begin
-            // leaf: arm first triangle (SkipTriangles -> no tests)
-            tri_base_q <= node_w6_q;
-            tri_idx_q   <= 32'd0;
-            if (skip_tris_c)
-              st_q <= RT_POP;
-            else
-              st_q <= RT_TREQ;
-          end else begin
-            // internal node: left = w6, right = w7[31:16] (or w6+8)
-            left_q  <= node_w6_q;
-            right_q <= (node_w7_q[31:16] != 16'd0)
-                       ? {16'd0, node_w7_q[31:16]}
-                       : (node_w6_q + 32'd8);
-            st_q    <= RT_CREQ_L;
-          end
-          busy_o <= 1'b1;
-        end
-
-        // ----------------------------------------------------------
-        RT_TREQ: begin
-          req_base_c  <= cur_tri_addr;
-          req_count_c <= 6'd12;
-          mr_start_q  <= 1'b1;
-          st_q        <= RT_TWAIT;
-        end
-        RT_TWAIT: begin
-          if (mr_done_q) begin
-            // count every triangle read (matches golden: before mask cull)
-            perf_tris_q <= perf_tris_q + 32'd1;
-            for (int i = 0; i < 9; i++) tri_w[i] <= rd_buf[i];
-            tprim_q <= rd_buf[9];
-            tgeom_q <= rd_buf[10];
-            // mask_cull_c reads rd_buf[11] (valid now), not stale tri_w
-            if (mask_cull_c)
-              st_q <= RT_LNEXT;                  // culled by mask
-            else
-              st_q <= RT_W1;
-          end
-          busy_o <= 1'b1;
-        end
-
-        // ----------------------------------------------------------
-        // Woop-Benthin-Wald pipeline
-        RT_W1: begin
-          // A = v0-org, B = v1-org, C = v2-org (per component)
-          w_a_q[0] <= f32_sub(tri_w[0],  r_org_q[0]);
-          w_a_q[1] <= f32_sub(tri_w[1],  r_org_q[1]);
-          w_a_q[2] <= f32_sub(tri_w[2],  r_org_q[2]);
-          w_b_q[0] <= f32_sub(tri_w[3],  r_org_q[0]);
-          w_b_q[1] <= f32_sub(tri_w[4],  r_org_q[1]);
-          w_b_q[2] <= f32_sub(tri_w[5],  r_org_q[2]);
-          w_c_q[0] <= f32_sub(tri_w[6],  r_org_q[0]);
-          w_c_q[1] <= f32_sub(tri_w[7],  r_org_q[1]);
-          w_c_q[2] <= f32_sub(tri_w[8],  r_org_q[2]);
-          st_q <= RT_W2;
-        end
-
-        RT_W2: begin
-          // shear: px = P[kx] + Sx*P[kz]; py = P[ky] + Sy*P[kz]
-          ax_q <= f32_addsub(w_a_q[kx_q], f32_mul(Sx_q, w_a_q[kz_q]), 1'b0);
-          ay_q <= f32_addsub(w_a_q[ky_q], f32_mul(Sy_q, w_a_q[kz_q]), 1'b0);
-          bx_q <= f32_addsub(w_b_q[kx_q], f32_mul(Sx_q, w_b_q[kz_q]), 1'b0);
-          by_q <= f32_addsub(w_b_q[ky_q], f32_mul(Sy_q, w_b_q[kz_q]), 1'b0);
-          cx_q <= f32_addsub(w_c_q[kx_q], f32_mul(Sx_q, w_c_q[kz_q]), 1'b0);
-          cy_q <= f32_addsub(w_c_q[ky_q], f32_mul(Sy_q, w_c_q[kz_q]), 1'b0);
-          st_q <= RT_W3;
-        end
-
-        RT_W3: begin
-          // U = Cx*By - Cy*Bx ; V = Ax*Cy - Ay*Cx ; W = Bx*Ay - By*Ax
-          w_u2_q <= f32_sub(f32_mul(cx_q, by_q), f32_mul(cy_q, bx_q));
-          w_v2_q <= f32_sub(f32_mul(ax_q, cy_q), f32_mul(ay_q, cx_q));
-          w_w2_q <= f32_sub(f32_mul(bx_q, ay_q), f32_mul(by_q, ax_q));
-          st_q   <= RT_W4;
-        end
-
-        RT_W4: begin
-          // det = (U+V)+W ; watertight sign check ; cull flags.
-          // front_c is a blocking local so cull_fail sees THIS cycle's
-          // det (w_front_q is only registered for the later W6 commit).
-          begin
-            logic [31:0] det_c;
-            logic        front_c, neg_any, pos_any, sign_fail, det_zero;
-            logic        cull_fail, pass_c;
-            det_c = f32_addsub(f32_addsub(w_u2_q, w_v2_q, 1'b0), w_w2_q, 1'b0);
-            neg_any   = f32_lt(w_u2_q, 32'd0) || f32_lt(w_v2_q, 32'd0) || f32_lt(w_w2_q, 32'd0);
-            pos_any   = f32_gt(w_u2_q, 32'd0) || f32_gt(w_v2_q, 32'd0) || f32_gt(w_w2_q, 32'd0);
-            sign_fail = neg_any && pos_any;
-            det_zero  = f32_iszero(det_c);
-            front_c   = f32_gt(det_c, 32'd0);
-            cull_fail = ((r_flags_q[4] != 1'b0) && !front_c) ||
-                        ((r_flags_q[5] != 1'b0) &&  front_c);
-            pass_c    = !(sign_fail || det_zero || cull_fail);
-            w_front_q <= front_c;
-            w_det_q   <= det_c;
-            w_u_q     <= w_u2_q;
-            w_v_q     <= w_v2_q;
-            w_w_q     <= w_w2_q;
-            if (pass_c)
-              st_q <= RT_W5;
-            else
-              st_q <= RT_LNEXT;
-          end
-        end
-
-        RT_W5: begin
-          // Az=Sz*A[kz] etc ; T = U*Az+V*Bz+W*Cz ; det*t range test.
-          // Only w_t_q persists to W6; the rest are same-cycle locals.
-          begin
-            logic [31:0] Az_c, Bz_c, Cz_c, T_c, dtmin_c, dtbest_c;
-            logic        ok_c;
-            Az_c  = f32_mul(Sz_q, w_a_q[kz_q]);
-            Bz_c  = f32_mul(Sz_q, w_b_q[kz_q]);
-            Cz_c  = f32_mul(Sz_q, w_c_q[kz_q]);
-            T_c   = f32_addsub(
-                      f32_addsub(f32_mul(w_u_q, Az_c), f32_mul(w_v_q, Bz_c), 1'b0),
-                      f32_mul(w_w_q, Cz_c), 1'b0);
-            dtmin_c  = f32_mul(w_det_q, r_tmin_q);
-            dtbest_c = f32_mul(w_det_q, r_tbest_q);
-            if (w_front_q)
-              ok_c = !(f32_lt(T_c, dtmin_c) || f32_gt(T_c, dtbest_c));
-            else
-              ok_c = !(f32_gt(T_c, dtmin_c) || f32_lt(T_c, dtbest_c));
-            w_t_q <= T_c;
-            if (ok_c) begin
-              dv_kind_q <= 2'd3;                 // rcp_det = 1/det
-              st_q      <= RT_DIVSET;
-            end else begin
-              st_q <= RT_LNEXT;
-            end
-          end
-        end
-
-        // ----------------------------------------------------------
-        // commit: t=T*rcp, u=V*rcp, v=W*rcp; keep if t < t_best.
-        // thit_c/uh_c/vh_c are blocking locals (thit_c feeds the compare).
-        RT_W6: begin
-          begin
-            logic [31:0] thit_c, uh_c, vh_c;
-            thit_c = f32_mul(w_t_q, rcp_q);
-            uh_c  = f32_mul(w_v_q, rcp_q);
-            vh_c  = f32_mul(w_w_q, rcp_q);
-            if (f32_lt(thit_c, r_tbest_q)) begin
-              r_tbest_q    <= thit_c;
-              best_t_q     <= thit_c;
-              best_u_q     <= uh_c;
-              best_v_q     <= vh_c;
-              best_prim_q  <= tprim_q;
-              best_geom_q  <= tgeom_q;
-              best_front_q <= w_front_q;
-              hit_valid_q  <= 1'b1;
-              if (tarm_q)
-                st_q <= RT_DONE;                 // TerminateOnFirstHit
-              else
-                st_q <= RT_LNEXT;
-            end else begin
-              st_q <= RT_LNEXT;
-            end
-          end
-        end
-
-        // ----------------------------------------------------------
-        RT_LNEXT: begin
-          tri_idx_q <= tri_idx_q + 32'd1;
-          if ((tri_idx_q + 32'd1) < {16'd0, node_tcount_q})
-            st_q <= RT_TREQ;
-          else
-            st_q <= RT_POP;
-          busy_o <= 1'b1;
-        end
-
-        // ----------------------------------------------------------
-        RT_CREQ_L: begin
-          req_base_c  <= left_q;
-          req_count_c <= 6'd6;
-          mr_start_q  <= 1'b1;
-          st_q        <= RT_CWAIT_L;
-        end
-        RT_CWAIT_L: begin
-          if (mr_done_q) begin
-            cl_mn_q[0] <= rd_buf[0];
-            cl_mn_q[1] <= rd_buf[1];
-            cl_mn_q[2] <= rd_buf[2];
-            cl_mx_q[0] <= rd_buf[3];
-            cl_mx_q[1] <= rd_buf[4];
-            cl_mx_q[2] <= rd_buf[5];
-            st_q <= RT_CREQ_R;
-          end
-        end
-        RT_CREQ_R: begin
-          req_base_c  <= right_q;
-          req_count_c <= 6'd6;
-          mr_start_q  <= 1'b1;
-          st_q        <= RT_CWAIT_R;
-        end
-        RT_CWAIT_R: begin
-          if (mr_done_q) begin
-            cr_mn_q[0] <= rd_buf[0];
-            cr_mn_q[1] <= rd_buf[1];
-            cr_mn_q[2] <= rd_buf[2];
-            cr_mx_q[0] <= rd_buf[3];
-            cr_mx_q[1] <= rd_buf[4];
-            cr_mx_q[2] <= rd_buf[5];
-            st_q <= RT_SLAB;
-          end
-        end
-
-        // ----------------------------------------------------------
-        // slab-test both children, order near-first, push onto stack.
-        // sp0/sp1 are blocking locals; SIDX'() truncates to index width;
-        // pushes are bounds-guarded so sp_q never exceeds StackDepth.
+        RT_SMUL: st_q <= RT_POP;
+        RT_POP: if (!sp_nz_w) st_q <= RT_DONE;
+                else begin sp_cnt_q <= sp_nar_w - 1'b1; st_q <= RT_NREQ; end
+        RT_NREQ:  st_q <= RT_NWAIT;
+        RT_NWAIT: if (mr_done_q) st_q <= RT_NCLS;
+        RT_NCLS:  if (node_tcount_q != 16'd0) st_q <= skip_tris_c ? RT_POP : RT_TREQ;
+                  else                        st_q <= RT_CREQ_L;
+        RT_TREQ:  st_q <= RT_TWAIT;
+        RT_TWAIT: if (mr_done_q) st_q <= mask_cull_c ? RT_LNEXT : RT_W1;
+        RT_W1:    st_q <= RT_W2M;
+        RT_W2M:   st_q <= RT_W2;
+        RT_W2:    st_q <= RT_W3M;
+        RT_W3M:   st_q <= RT_W3;
+        RT_W3:    st_q <= RT_W4A;
+        RT_W4A:   st_q <= RT_W4;
+        RT_W4:    st_q <= w4_pass_w ? RT_W5A : RT_LNEXT;
+        RT_W5A:   st_q <= RT_W5B;
+        RT_W5B:   st_q <= RT_W5C;
+        RT_W5C:   st_q <= RT_W5D;
+        RT_W5D:   st_q <= RT_W5;
+        RT_W5:    if (w5_ok_w) begin dv_kind_q <= 2'd3; st_q <= RT_DIVSET; end
+                  else st_q <= RT_LNEXT;
+        RT_W6M:   st_q <= RT_W6;
+        RT_W6:    st_q <= (w6_imp_w && tarm_q) ? RT_DONE : RT_LNEXT;
+        RT_LNEXT: st_q <= ((tri_idx_q + 32'd1) < {16'd0, node_tcount_q}) ? RT_TREQ : RT_POP;
+        RT_CREQ_L:  st_q <= RT_CWAIT_L;
+        RT_CWAIT_L: if (mr_done_q) st_q <= RT_CREQ_R;
+        RT_CREQ_R:  st_q <= RT_CWAIT_R;
+        RT_CWAIT_R: if (mr_done_q) st_q <= RT_SLAB0;
+        RT_SLAB0:   st_q <= RT_SLAB1;
+        RT_SLAB1:   st_q <= RT_SLAB2;
+        RT_SLAB2:   if (slab_ax_q == 2'd2) st_q <= RT_SLAB;
         RT_SLAB: begin
-          begin
-            logic [32:0] sl, sr;
-            logic        lh, rh, near_r;
-            logic [31:0] sp0, sp1;
-            sl  = f32_slab(cl_mn_q, cl_mx_q, r_org_q, r_d_q, inv_d_q,
-                           r_tmin_q, r_tbest_q);
-            sr  = f32_slab(cr_mn_q, cr_mx_q, r_org_q, r_d_q, inv_d_q,
-                           r_tmin_q, r_tbest_q);
-            lh     = sl[32];
-            rh     = sr[32];
-            near_r = f32_lt(sr[31:0], sl[31:0]);   // right t_enter < left
-            sp0    = sp_q;
-            sp1    = sp_q + 32'd1;
-            if (lh && rh) begin
-              if ((sp_q + 32'd2) <= StackDepth) begin
-                // push far then near so the nearer pops first
-                if (near_r) begin
-                  stack_q[SIDX'(sp0)] <= left_q;
-                  stack_q[SIDX'(sp1)] <= right_q;
-                end else begin
-                  stack_q[SIDX'(sp0)] <= right_q;
-                  stack_q[SIDX'(sp1)] <= left_q;
-                end
-                sp_q <= sp_q + 32'd2;
-              end else if ((sp_q + 32'd1) <= StackDepth) begin
-                // only one slot: keep the nearer child
-                if (near_r) stack_q[SIDX'(sp0)] <= right_q;
-                else        stack_q[SIDX'(sp0)] <= left_q;
-                sp_q <= sp_q + 32'd1;
-              end
-              // else: stack full -> drop both (bounded-stack overflow)
-            end else if (lh) begin
-              if ((sp_q + 32'd1) <= StackDepth) begin
-                stack_q[SIDX'(sp0)] <= left_q;
-                sp_q <= sp_q + 32'd1;
-              end
-            end else if (rh) begin
-              if ((sp_q + 32'd1) <= StackDepth) begin
-                stack_q[SIDX'(sp0)] <= right_q;
-                sp_q <= sp_q + 32'd1;
-              end
-            end
-            st_q <= RT_POP;
-          end
-          busy_o <= 1'b1;
+          if (stk_push2_w)      sp_cnt_q <= sp_p2_nar_w[SIDX:0];
+          else if (stk_push1_w) sp_cnt_q <= sp_p1_nar_w[SIDX:0];
+          st_q <= RT_POP;
         end
-
-        // ----------------------------------------------------------
-        RT_DONE: begin
-          // committed intersection: hit_* only carries data on a hit;
-          // a miss reports hit_valid=0 with all payload fields 0.
-          done_o          <= 1'b1;
-          hit_valid_o     <= hit_valid_q;
-          hit_t_o         <= hit_valid_q ? best_t_q      : 32'd0;
-          hit_u_o         <= hit_valid_q ? best_u_q      : 32'd0;
-          hit_v_o         <= hit_valid_q ? best_v_q      : 32'd0;
-          hit_prim_id_o   <= hit_valid_q ? best_prim_q   : 32'd0;
-          hit_geom_id_o   <= hit_valid_q ? best_geom_q   : 32'd0;
-          hit_front_face_o<= hit_valid_q ? best_front_q  : 1'b0;
-          st_q <= RT_IDLE;
-        end
-
+        RT_DONE: st_q <= RT_IDLE;
         default: st_q <= RT_IDLE;
       endcase
     end

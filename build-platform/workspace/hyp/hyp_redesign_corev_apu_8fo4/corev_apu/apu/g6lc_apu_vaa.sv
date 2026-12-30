@@ -143,6 +143,7 @@ module g6lc_apu_vaa
       resp_addr:   vqa_rec.resp_addr
     };
 
+    wire ff_g1_w = axi_rsp_i.r.last || (beat_q + 3'd1) == nbeat;
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         xfer_q <= Idle;
@@ -175,11 +176,16 @@ module g6lc_apu_vaa
             data_q[31:0] <= addr_q[2] ? axi_rsp_i.r.data[63:32] :
                                         axi_rsp_i.r.data[31:0];
           else
-            data_q[{beat_q[1:0], 6'd0} +: 64] <= axi_rsp_i.r.data;
+            unique case (beat_q[1:0])
+              2'd0: data_q[63:0]    <= axi_rsp_i.r.data;
+              2'd1: data_q[127:64]  <= axi_rsp_i.r.data;
+              2'd2: data_q[191:128] <= axi_rsp_i.r.data;
+              default: data_q[255:192] <= axi_rsp_i.r.data;
+            endcase
           if (axi_rsp_i.r.resp != axi_pkg::RESP_OKAY) begin
             rsp_ok <= 1'b0;
             xfer_q <= RdHold;
-          end else if (axi_rsp_i.r.last || (beat_q + 3'd1) == nbeat) begin
+          end else if (ff_g1_w) begin
             beat_q <= '0;
             xfer_q <= RdHold;
           end else beat_q <= beat_q + 3'd1;

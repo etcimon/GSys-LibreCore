@@ -57,27 +57,18 @@ module g6lc_apu_vgpu_rab
         rab_q <= '0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (rab_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(rab_q.valid), ((!tfx_i.valid || !rpw_i.valid) || (!grd_i.valid || !c3d_i.rt_valid)), (((tfx_i.stride != APU_VGPU_TFB_STRIDE || (tfx_i.x != 16'd0 || tfx_i.res_w != APU_VGPU_RT_W)) || ((rpw_i.dst != APU_VGPU_RPW_DST || rpw_i.cmd != VGPU_CMD_TRANSFER_FROM_HOST_3D) || (rpw_i.resource_id != APU_VIRGL_RES_RT || grd_i.base != APU_VGPU_RPW_DST))) || ((grd_i.bytes != APU_VGPU_GBD_BYTES || (c3d_i.rt_w != APU_VGPU_RT_W || c3d_i.rt_h != APU_VGPU_RT_H)) || ((want_addr_i != APU_VGPU_RPW_DST || want_addr_i == APU_VGPU_CSW_DST) || (want_len_i != APU_VGPU_GBD_BYTES || want_len_i == APU_VGPU_SCAN_BYTES))))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_RAB_FAULT;
-          end else if (!tfx_i.valid || !rpw_i.valid || !grd_i.valid ||
-                       !c3d_i.rt_valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_RAB_EMPTY;
-          end else if (tfx_i.stride != APU_VGPU_TFB_STRIDE ||
-                       tfx_i.x != 16'd0 || tfx_i.res_w != APU_VGPU_RT_W ||
-                       rpw_i.dst != APU_VGPU_RPW_DST ||
-                       rpw_i.cmd != VGPU_CMD_TRANSFER_FROM_HOST_3D ||
-                       rpw_i.resource_id != APU_VIRGL_RES_RT ||
-                       grd_i.base != APU_VGPU_RPW_DST ||
-                       grd_i.bytes != APU_VGPU_GBD_BYTES ||
-                       c3d_i.rt_w != APU_VGPU_RT_W ||
-                       c3d_i.rt_h != APU_VGPU_RT_H ||
-                       want_addr_i != APU_VGPU_RPW_DST ||
-                       want_addr_i == APU_VGPU_CSW_DST ||
-                       want_len_i != APU_VGPU_GBD_BYTES ||
-                       want_len_i == APU_VGPU_SCAN_BYTES) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_RAB_FAULT;
-          end else begin
+          end
+            default: begin
             rab_q.valid <= 1'b1;
             rab_q.addr <= APU_VGPU_RPW_DST;
             rab_q.length <= APU_VGPU_GBD_BYTES;
@@ -85,6 +76,7 @@ module g6lc_apu_vgpu_rab
             rab_q.cmd <= VGPU_CMD_RESOURCE_ATTACH_BACKING;
             cpl_q.status <= APU_VGPU_RAB_OK;
           end
+          endcase
           state_q <= Done;
         end
         Done: begin

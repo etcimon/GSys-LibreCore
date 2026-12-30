@@ -69,6 +69,7 @@ module g6lc_apu_vgpu_hcr
     assign cpl_o = cpl_valid_o ? cpl_q : apu_vgpu_hcr_cpl_t'('0);
     assign hcr_o = hcr_q;
 
+    wire ff_g1_w = ((!rd_rsp_ok_i || ((rd_rsp_addr_i[63:32] != addr_q[63:32]) || (rd_rsp_addr_i[31:0] != addr_q[31:0]))) || (rd_rsp_addr_i == APU_VGPU_ACW_ADDR || (rd_rsp_addr_i == APU_VGPU_OCW_ADDR || rd_rsp_len_i != 32'(APU_VGPU_BEAT_BYTES)))) || ((rd_rsp_data_i[31:0] != origin_q || rd_rsp_data_i[63:32] != neighbor_q) || (rd_rsp_data_i[31:0] == APU_VGPU_CLEAR_WORD || (rd_rsp_data_i[63:32] == APU_VGPU_CLEAR_WORD || rd_rsp_data_i[31:0] == rd_rsp_data_i[63:32])));
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q <= Idle;
@@ -80,47 +81,32 @@ module g6lc_apu_vgpu_hcr
         bad_q <= 1'b0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (hcr_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(hcr_q.valid), (!hcw_i.valid || (!gtr_i.valid || !cxr_i.valid)), (((hcw_i.base != APU_VGPU_RPW_DST || (hcw_i.base == APU_VGPU_ACW_ADDR || hcw_i.off0 != APU_VGPU_ACW_AT0)) || ((hcw_i.off1 != APU_VGPU_ACW_AT1 || hcw_i.x0 != 7'd0) || (hcw_i.x1 != 7'd1 || hcw_i.origin != gtr_i.origin))) || (((hcw_i.neighbor != gtr_i.neighbor || hcw_i.origin == APU_VGPU_CLEAR_WORD) || (hcw_i.neighbor == APU_VGPU_CLEAR_WORD || hcw_i.origin == hcw_i.neighbor)) || ((hcw_i.format != APU_VIRGL_FMT_B8G8R8X8 || gtr_i.refused == 1'b1) || (cxr_i.width != 16'd640 || cxr_i.height != 16'd480))))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_HCR_FAULT;
             state_q <= Done;
-          end else if (!hcw_i.valid || !gtr_i.valid || !cxr_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_HCR_EMPTY;
             state_q <= Done;
-          end else if (hcw_i.base != APU_VGPU_RPW_DST ||
-                       hcw_i.base == APU_VGPU_ACW_ADDR ||
-                       hcw_i.off0 != APU_VGPU_ACW_AT0 ||
-                       hcw_i.off1 != APU_VGPU_ACW_AT1 ||
-                       hcw_i.x0 != 7'd0 || hcw_i.x1 != 7'd1 ||
-                       hcw_i.origin != gtr_i.origin ||
-                       hcw_i.neighbor != gtr_i.neighbor ||
-                       hcw_i.origin == APU_VGPU_CLEAR_WORD ||
-                       hcw_i.neighbor == APU_VGPU_CLEAR_WORD ||
-                       hcw_i.origin == hcw_i.neighbor ||
-                       hcw_i.format != APU_VIRGL_FMT_B8G8R8X8 ||
-                       gtr_i.refused == 1'b1 ||
-                       cxr_i.width != 16'd640 || cxr_i.height != 16'd480) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_HCR_FAULT;
             state_q <= Done;
-          end else begin
+          end
+            default: begin
             bad_q <= 1'b0;
             origin_q <= hcw_i.origin;
             neighbor_q <= hcw_i.neighbor;
             addr_q <= APU_VGPU_RPW_DST;
             state_q <= Issue;
           end
+          endcase
         end
         Issue: if (rd_ready_i) state_q <= WaitRsp;
         WaitRsp: if (rd_rsp_valid_i) begin
-          if (!rd_rsp_ok_i || rd_rsp_addr_i != addr_q ||
-              rd_rsp_addr_i == APU_VGPU_ACW_ADDR ||
-              rd_rsp_addr_i == APU_VGPU_OCW_ADDR ||
-              rd_rsp_len_i != 32'(APU_VGPU_BEAT_BYTES) ||
-              rd_rsp_data_i[31:0] != origin_q ||
-              rd_rsp_data_i[63:32] != neighbor_q ||
-              rd_rsp_data_i[31:0] == APU_VGPU_CLEAR_WORD ||
-              rd_rsp_data_i[63:32] == APU_VGPU_CLEAR_WORD ||
-              rd_rsp_data_i[31:0] == rd_rsp_data_i[63:32])
+          if (ff_g1_w)
             bad_q <= 1'b1;
           state_q <= Commit;
         end

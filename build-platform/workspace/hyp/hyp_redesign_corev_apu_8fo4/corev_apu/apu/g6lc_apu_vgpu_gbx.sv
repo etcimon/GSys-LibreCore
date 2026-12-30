@@ -49,22 +49,18 @@ module g6lc_apu_vgpu_gbx
         gbx_q <= '0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (gbx_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(gbx_q.valid), (!gbl_i.valid || (!gbd_i.valid || !gbk_i.valid)), (((gbl_i.word != APU_VGPU_CLEAR_WORD || gbl_i.word != gbk_i.word) || (gbl_i.x >= 7'd64 || (gbl_i.y >= 7'd64 || gbd_i.width != APU_VGPU_GBD_W))) || ((gbd_i.height != APU_VGPU_GBD_H || gbd_i.bytes != APU_VGPU_GBD_BYTES) || (gbd_i.format != APU_VIRGL_FMT_B8G8R8X8 || (gbd_i.base != APU_VGPU_GBW_ADDR || gbl_i.addr < gbd_i.base))))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_GBX_FAULT;
-          end else if (!gbl_i.valid || !gbd_i.valid || !gbk_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_GBX_EMPTY;
-          end else if (gbl_i.word != APU_VGPU_CLEAR_WORD ||
-                       gbl_i.word != gbk_i.word ||
-                       gbl_i.x >= 7'd64 || gbl_i.y >= 7'd64 ||
-                       gbd_i.width != APU_VGPU_GBD_W ||
-                       gbd_i.height != APU_VGPU_GBD_H ||
-                       gbd_i.bytes != APU_VGPU_GBD_BYTES ||
-                       gbd_i.format != APU_VIRGL_FMT_B8G8R8X8 ||
-                       gbd_i.base != APU_VGPU_GBW_ADDR ||
-                       gbl_i.addr < gbd_i.base) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_GBX_FAULT;
-          end else begin
+          end
+            default: begin
             gbx_q.valid <= 1'b1;
             gbx_q.width <= gbd_i.width;
             gbx_q.height <= gbd_i.height;
@@ -74,6 +70,7 @@ module g6lc_apu_vgpu_gbx
             gbx_q.y <= gbl_i.y;
             cpl_q.status <= APU_VGPU_GBX_OK;
           end
+          endcase
           state_q <= Done;
         end
         Done: begin

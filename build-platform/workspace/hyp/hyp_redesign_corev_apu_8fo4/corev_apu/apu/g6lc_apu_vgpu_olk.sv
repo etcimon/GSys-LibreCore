@@ -55,32 +55,25 @@ module g6lc_apu_vgpu_olk
         olk_q <= '0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (olk_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(olk_q.valid), (!ols_i.valid || (!nxc_i.valid || !fet_i.valid)), (((ols_i.count != 32'h0 || (ols_i.capset_id != 32'h0 || ols_i.resp != VGPU_RESP_OK_NODATA)) || ((ols_i.capset_id == APU_VGPU_CAPSET_VIRGL || ols_i.count == ols_i.resp) || (nxc_i.head != 16'd0 || nxc_i.avail_idx != 16'd1))) || (((nxc_i.buf_addr != APU_VGPU_EXEC_ADDR || !cap_i.refused) || (cap_i.resp != VGPU_RESP_ERR_INVALID_PARAMETER || !nfo_i.refused)) || ((nfo_i.resp != VGPU_RESP_ERR_INVALID_PARAMETER || fet_i.kind != VGPU_CMD_SUBMIT_3D) || (fet_i.cmd0 != Cmd0 || fet_i.beats != APU_VGPU_EXEC_BEATS))))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_OLK_FAULT;
-          end else if (!ols_i.valid || !nxc_i.valid || !fet_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_OLK_EMPTY;
-          end else if (ols_i.count != 32'h0 || ols_i.capset_id != 32'h0 ||
-                       ols_i.resp != VGPU_RESP_OK_NODATA ||
-                       ols_i.capset_id == APU_VGPU_CAPSET_VIRGL ||
-                       ols_i.count == ols_i.resp ||
-                       nxc_i.head != 16'd0 || nxc_i.avail_idx != 16'd1 ||
-                       nxc_i.buf_addr != APU_VGPU_EXEC_ADDR ||
-                       !cap_i.refused ||
-                       cap_i.resp != VGPU_RESP_ERR_INVALID_PARAMETER ||
-                       !nfo_i.refused ||
-                       nfo_i.resp != VGPU_RESP_ERR_INVALID_PARAMETER ||
-                       fet_i.kind != VGPU_CMD_SUBMIT_3D ||
-                       fet_i.cmd0 != Cmd0 ||
-                       fet_i.beats != APU_VGPU_EXEC_BEATS) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_OLK_FAULT;
-          end else begin
+          end
+            default: begin
             olk_q.valid <= 1'b1;
             olk_q.count <= ols_i.count;
             olk_q.capset_id <= ols_i.capset_id;
             olk_q.resp <= ols_i.resp;
             cpl_q.status <= APU_VGPU_OLK_OK;
           end
+          endcase
           state_q <= Done;
         end
         Done: begin

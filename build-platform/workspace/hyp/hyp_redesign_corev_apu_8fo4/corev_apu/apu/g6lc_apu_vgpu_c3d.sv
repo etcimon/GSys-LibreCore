@@ -41,18 +41,30 @@ module g6lc_apu_vgpu_c3d
     apu_vgpu_c3d_t c3d_q;
     logic [31:0] body_q [0:17];
     logic [4:0] idx_q;
-    logic [31:0] base_q;
+    logic [31:0] base_q, commit_next_q;
     logic armed_q;
     logic [31:0] byte_at;
 
-    assign byte_at = base_q + (32'(idx_q) << 2);
-    assign peek_addr_o = state_q == ReadBody ? byte_at[APU_VGPU_BUF_ADDRW-1:0] :
-                         APU_VGPU_BUF_ADDRW'('0);
+    logic [APU_VGPU_BUF_ADDRW-1:0] peek_ptr_q;
+    assign byte_at = '0;
+    assign peek_addr_o = (state_q == ReadBody) ? peek_ptr_q : APU_VGPU_BUF_ADDRW'('0);
     assign req_ready_o = state_q == Idle && rst_ni;
     assign cpl_valid_o = state_q == Done;
     assign cpl_o = cpl_valid_o ? cpl_q : apu_vgpu_c3d_cpl_t'('0);
     assign c3d_o = c3d_q;
 
+    logic [31:0] c1_base;
+    assign c1_base = c3d_q.rt_valid ? (ctx_i.next + APU_VGPU_C3D_BYTES) : ctx_i.next;
+    logic [31:0] c1_need;
+    assign c1_need = c1_base + APU_VGPU_C3D_BYTES;
+    logic c2_hdr_ok;
+    assign c2_hdr_ok = ((body_q[0] == VGPU_CMD_RESOURCE_CREATE_3D && body_q[1] == 32'h0) && (body_q[2] == 32'h0 && (body_q[3] == 32'h0 && body_q[4] == APU_VGPU_CTX_ID))) && ((body_q[5] == 32'h0 && (body_q[12] == 32'd1 && body_q[13] == 32'd1)) && (body_q[14] == 32'h0 && (body_q[15] == 32'h0 && body_q[17] == 32'h0)));
+    logic c2_rt_ok;
+    assign c2_rt_ok = ((!c3d_q.rt_valid && body_q[6] == APU_VGPU_RES_RT) && (body_q[7] == APU_VGPU_PIPE_TEX_2D && body_q[8] == APU_VIRGL_FMT_B8G8R8X8)) && ((body_q[9] == APU_VGPU_BIND_RT && body_q[10] == APU_VGPU_RT_W) && (body_q[11] == APU_VGPU_RT_H && body_q[16] == APU_VGPU_Y0_TOP));
+    logic c2_vbo_ok;
+    assign c2_vbo_ok = ((c3d_q.rt_valid && !c3d_q.vbo_valid) && (body_q[6] == APU_VGPU_RES_VBO && body_q[7] == APU_VGPU_PIPE_BUFFER)) && ((body_q[8] == 32'h0 && body_q[9] == APU_VGPU_BIND_VBO) && (body_q[10] == APU_VIRGL_VBO_BYTES && (body_q[11] == 32'd1 && body_q[16] == 32'h0)));
+
+    wire ff_g1_w = !c2_hdr_ok || (!c2_rt_ok && !c2_vbo_ok);
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q <= Idle;
@@ -61,50 +73,42 @@ module g6lc_apu_vgpu_c3d
         body_q <= '{default: '0};
         idx_q <= '0;
         base_q <= '0;
+        commit_next_q <= '0;
+        peek_ptr_q <= '0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          logic [31:0] base, need;
-          base = c3d_q.rt_valid ? (ctx_i.next + APU_VGPU_C3D_BYTES) : ctx_i.next;
-          need = base + APU_VGPU_C3D_BYTES;
-          if (c3d_q.rt_valid && c3d_q.vbo_valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(c3d_q.rt_valid && c3d_q.vbo_valid), (!buf_i.valid || !ctx_i.valid), (ctx_i.next[1:0] != 2'b00 || (c1_need < c1_base || c1_need > buf_i.size))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_C3D_FAULT;
             state_q <= Done;
-          end else if (!buf_i.valid || !ctx_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_C3D_EMPTY;
             state_q <= Done;
-          end else if (ctx_i.next[1:0] != 2'b00 || need < base || need > buf_i.size) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_C3D_FAULT;
             state_q <= Done;
-          end else begin
-            base_q <= base;
+          end
+            default: begin
+            base_q <= c1_base;
             idx_q <= '0;
+            peek_ptr_q <= APU_VGPU_BUF_ADDRW'(c1_base);
             state_q <= ReadBody;
           end
+          endcase
         end
         ReadBody: begin
           body_q[idx_q] <= peek_word_i;
-          if (idx_q == 5'd17) state_q <= Commit;
-          else idx_q <= idx_q + 5'd1;
+          if (idx_q == 5'd17) begin commit_next_q <= base_q + APU_VGPU_C3D_BYTES; state_q <= Commit; end
+          else begin idx_q <= idx_q + 5'd1; peek_ptr_q <= peek_ptr_q + APU_VGPU_BUF_ADDRW'(4); end
         end
         Commit: begin
-          logic hdr_ok, rt_ok, vbo_ok;
-          hdr_ok = body_q[0] == VGPU_CMD_RESOURCE_CREATE_3D && body_q[1] == 32'h0 &&
-                   body_q[2] == 32'h0 && body_q[3] == 32'h0 && body_q[4] == APU_VGPU_CTX_ID &&
-                   body_q[5] == 32'h0 && body_q[12] == 32'd1 && body_q[13] == 32'd1 &&
-                   body_q[14] == 32'h0 && body_q[15] == 32'h0 && body_q[17] == 32'h0;
-          rt_ok = !c3d_q.rt_valid && body_q[6] == APU_VGPU_RES_RT &&
-                  body_q[7] == APU_VGPU_PIPE_TEX_2D && body_q[8] == APU_VIRGL_FMT_B8G8R8X8 &&
-                  body_q[9] == APU_VGPU_BIND_RT && body_q[10] == APU_VGPU_RT_W &&
-                  body_q[11] == APU_VGPU_RT_H && body_q[16] == APU_VGPU_Y0_TOP;
-          vbo_ok = c3d_q.rt_valid && !c3d_q.vbo_valid && body_q[6] == APU_VGPU_RES_VBO &&
-                   body_q[7] == APU_VGPU_PIPE_BUFFER && body_q[8] == 32'h0 &&
-                   body_q[9] == APU_VGPU_BIND_VBO && body_q[10] == APU_VIRGL_VBO_BYTES &&
-                   body_q[11] == 32'd1 && body_q[16] == 32'h0;
-          if (!hdr_ok || (!rt_ok && !vbo_ok)) begin
+          if (ff_g1_w) begin
             cpl_q.status <= APU_VGPU_C3D_FAULT;
           end else begin
-            if (rt_ok) begin
+            if (c2_rt_ok) begin
               c3d_q.rt_valid <= 1'b1;
               c3d_q.rt_w <= body_q[10];
               c3d_q.rt_h <= body_q[11];
@@ -112,7 +116,7 @@ module g6lc_apu_vgpu_c3d
               c3d_q.vbo_valid <= 1'b1;
               c3d_q.vbo_bytes <= body_q[10];
             end
-            c3d_q.next <= base_q + APU_VGPU_C3D_BYTES;
+            c3d_q.next <= commit_next_q;
             cpl_q.status <= APU_VGPU_C3D_OK;
           end
           state_q <= Done;

@@ -48,14 +48,24 @@ module g6lc_apu_vgpu_dec
     logic armed_q;
     logic [31:0] byte_at;
 
-    assign byte_at = (32'(idx_q) + 32'd1) << 2;
-    assign peek_addr_o = state_q == ReadBody ? byte_at[APU_VGPU_BUF_ADDRW-1:0] :
-                         APU_VGPU_BUF_ADDRW'('0);
+    logic [APU_VGPU_BUF_ADDRW-1:0] peek_ptr_q;
+    assign byte_at = '0;
+    assign peek_addr_o = (state_q == ReadBody) ? peek_ptr_q : APU_VGPU_BUF_ADDRW'('0);
     assign req_ready_o = state_q == Idle && rst_ni;
     assign cpl_valid_o = state_q == Done;
     assign cpl_o = cpl_valid_o ? cpl_q : apu_vgpu_dec_cpl_t'('0);
     assign dec_o = dec_q;
 
+    logic [7:0] c1_cmd;
+    assign c1_cmd = hdr_q[7:0];
+    logic [7:0] c1_obj;
+    assign c1_obj = hdr_q[15:8];
+    logic [15:0] c1_nbody;
+    assign c1_nbody = hdr_q[31:16];
+    logic [31:0] c1_bytes;
+    assign c1_bytes = (32'(c1_nbody) + 32'd1) << 2;
+
+    wire ff_g1_w = body_q[0] != 32'h0 && (body_q[3] == 32'h0 && body_q[4] == 32'h0);
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q <= Idle;
@@ -64,69 +74,73 @@ module g6lc_apu_vgpu_dec
         hdr_q <= '0;
         body_q <= '{default: '0};
         idx_q <= '0;
+        peek_ptr_q <= '0;
         nbody_q <= '0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (dec_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(dec_q.valid), (!buf_i.valid), (buf_i.size < 32'd4)})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_DEC_FAULT;
             state_q <= Done;
-          end else if (!buf_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_DEC_EMPTY;
             state_q <= Done;
-          end else if (buf_i.size < 32'd4) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_DEC_FAULT;
             state_q <= Done;
-          end else begin
+          end
+            default: begin
             state_q <= ReadHdr;
           end
+          endcase
         end
         ReadHdr: begin
           hdr_q <= peek_word_i;
           state_q <= Decide;
         end
         Decide: begin
-          logic [7:0] cmd, obj;
-          logic [15:0] nbody;
-          logic [31:0] bytes;
-          cmd = hdr_q[7:0];
-          obj = hdr_q[15:8];
-          nbody = hdr_q[31:16];
-          bytes = (32'(nbody) + 32'd1) << 2;
-          if (bytes > buf_i.size || bytes > APU_VGPU_SUB_MAX) begin
+          unique casez ({(c1_bytes > buf_i.size || c1_bytes > APU_VGPU_SUB_MAX), (c1_cmd == APU_VIRGL_CREATE_OBJECT &&
+                       c1_obj == APU_VIRGL_OBJ_SURFACE)})
+            2'b1?: begin
             cpl_q.status <= APU_VGPU_DEC_FAULT;
             state_q <= Done;
-          end else if (cmd == APU_VIRGL_CREATE_OBJECT &&
-                       obj == APU_VIRGL_OBJ_SURFACE) begin
-            if (nbody != APU_VIRGL_SURFACE_DWORDS) begin
+          end
+            2'b01: begin
+            if (c1_nbody != APU_VIRGL_SURFACE_DWORDS) begin
               cpl_q.status <= APU_VGPU_DEC_FAULT;
               state_q <= Done;
             end else begin
-              nbody_q <= nbody;
+              nbody_q <= c1_nbody;
               idx_q <= '0;
+              peek_ptr_q <= APU_VGPU_BUF_ADDRW'(4);
               state_q <= ReadBody;
             end
-          end else begin
+          end
+            default: begin
             dec_q.valid <= 1'b1;
             dec_q.surface <= 1'b0;
-            dec_q.cmd <= cmd;
-            dec_q.obj <= obj;
-            dec_q.nbody <= nbody;
+            dec_q.cmd <= c1_cmd;
+            dec_q.obj <= c1_obj;
+            dec_q.nbody <= c1_nbody;
             dec_q.handle <= '0;
             dec_q.resource_id <= '0;
             dec_q.format <= '0;
-            dec_q.next <= bytes;
+            dec_q.next <= c1_bytes;
             cpl_q.status <= APU_VGPU_DEC_OK;
             state_q <= Done;
           end
+          endcase
         end
         ReadBody: begin
           body_q[idx_q] <= peek_word_i;
           if (idx_q == 3'd4) state_q <= Commit;
-          else idx_q <= idx_q + 3'd1;
+          else begin idx_q <= idx_q + 3'd1; peek_ptr_q <= peek_ptr_q + APU_VGPU_BUF_ADDRW'(4); end
         end
         Commit: begin
-          if (body_q[0] != 32'h0 && body_q[3] == 32'h0 && body_q[4] == 32'h0) begin
+          if (ff_g1_w) begin
             dec_q.valid <= 1'b1;
             dec_q.surface <= 1'b1;
             dec_q.cmd <= APU_VIRGL_CREATE_OBJECT;

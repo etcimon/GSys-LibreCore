@@ -53,28 +53,18 @@ module g6lc_apu_vgpu_txk
         txk_q <= '0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (txk_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(txk_q.valid), ((!txc_i.valid || !tax_i.valid) || (!rax_i.valid || !tfx_i.valid)), (((txc_i.head != 16'd0 || (txc_i.avail_idx != APU_VGPU_TUW_IDXV || txc_i.avail_idx == 16'd1)) || ((txc_i.att_len != APU_VGPU_RAB_BYTES || txc_i.att_addr != APU_VGPU_RAB_CMD) || (txc_i.att_addr == APU_VGPU_NXC_DESC || txc_i.xfer_addr != APU_VGPU_TFB_CMD))) || ((txc_i.rsp_addr != APU_VGPU_RFW_ADDR || (txc_i.rsp_addr == APU_VGPU_RSP_ADDR || txc_i.head == txc_i.avail_idx)) || ((txc_i.att_addr == txc_i.rsp_addr || tax_i.used_idx != APU_VGPU_TUW_IDXV) || (rax_i.length != APU_VGPU_GBD_BYTES || tfx_i.stride != APU_VGPU_TFB_STRIDE))))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_TXK_FAULT;
-          end else if (!txc_i.valid || !tax_i.valid || !rax_i.valid ||
-                       !tfx_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_TXK_EMPTY;
-          end else if (txc_i.head != 16'd0 ||
-                       txc_i.avail_idx != APU_VGPU_TUW_IDXV ||
-                       txc_i.avail_idx == 16'd1 ||
-                       txc_i.att_len != APU_VGPU_RAB_BYTES ||
-                       txc_i.att_addr != APU_VGPU_RAB_CMD ||
-                       txc_i.att_addr == APU_VGPU_NXC_DESC ||
-                       txc_i.xfer_addr != APU_VGPU_TFB_CMD ||
-                       txc_i.rsp_addr != APU_VGPU_RFW_ADDR ||
-                       txc_i.rsp_addr == APU_VGPU_RSP_ADDR ||
-                       txc_i.head == txc_i.avail_idx ||
-                       txc_i.att_addr == txc_i.rsp_addr ||
-                       tax_i.used_idx != APU_VGPU_TUW_IDXV ||
-                       rax_i.length != APU_VGPU_GBD_BYTES ||
-                       tfx_i.stride != APU_VGPU_TFB_STRIDE) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_TXK_FAULT;
-          end else begin
+          end
+            default: begin
             txk_q.valid <= 1'b1;
             txk_q.head <= txc_i.head;
             txk_q.avail_idx <= txc_i.avail_idx;
@@ -84,6 +74,7 @@ module g6lc_apu_vgpu_txk
             txk_q.rsp_addr <= txc_i.rsp_addr;
             cpl_q.status <= APU_VGPU_TXK_OK;
           end
+          endcase
           state_q <= Done;
         end
         Done: begin

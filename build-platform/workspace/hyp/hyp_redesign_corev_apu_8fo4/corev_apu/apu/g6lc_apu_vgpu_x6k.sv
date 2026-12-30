@@ -48,24 +48,18 @@ module g6lc_apu_vgpu_x6k
         x6k_q <= '0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (x6k_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(x6k_q.valid), (!x6r_i.valid || !gbd_i.valid), (((x6r_i.r != APU_VGPU_CLEAR_R || (x6r_i.g != APU_VGPU_CLEAR_G || x6r_i.b != APU_VGPU_CLEAR_B)) || (x6r_i.a != APU_VGPU_CLEAR_A || ({x6r_i.a, x6r_i.b, x6r_i.g, x6r_i.r} != APU_VGPU_CLEAR_WORD || x6r_i.format != APU_VIRGL_FMT_B8G8R8X8))) || ((x6r_i.offset != APU_VGPU_X6R_AT || (x6r_i.offset == APU_VGPU_TPR_AT063 || x6r_i.x != 7'd63)) || (x6r_i.y != 7'd0 || (gbd_i.base != APU_VGPU_GBW_ADDR || gbd_i.bytes != APU_VGPU_GBD_BYTES))))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_X6K_FAULT;
-          end else if (!x6r_i.valid || !gbd_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_X6K_EMPTY;
-          end else if (x6r_i.r != APU_VGPU_CLEAR_R ||
-                       x6r_i.g != APU_VGPU_CLEAR_G ||
-                       x6r_i.b != APU_VGPU_CLEAR_B ||
-                       x6r_i.a != APU_VGPU_CLEAR_A ||
-                       {x6r_i.a, x6r_i.b, x6r_i.g, x6r_i.r} != APU_VGPU_CLEAR_WORD ||
-                       x6r_i.format != APU_VIRGL_FMT_B8G8R8X8 ||
-                       x6r_i.offset != APU_VGPU_X6R_AT ||
-                       x6r_i.offset == APU_VGPU_TPR_AT063 ||
-                       x6r_i.x != 7'd63 || x6r_i.y != 7'd0 ||
-                       gbd_i.base != APU_VGPU_GBW_ADDR ||
-                       gbd_i.bytes != APU_VGPU_GBD_BYTES) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_X6K_FAULT;
-          end else begin
+          end
+            default: begin
             x6k_q.valid <= 1'b1;
             x6k_q.format <= x6r_i.format;
             x6k_q.offset <= x6r_i.offset;
@@ -77,6 +71,7 @@ module g6lc_apu_vgpu_x6k
             x6k_q.a <= x6r_i.a;
             cpl_q.status <= APU_VGPU_X6K_OK;
           end
+          endcase
           state_q <= Done;
         end
         Done: begin

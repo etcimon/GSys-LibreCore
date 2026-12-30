@@ -53,25 +53,18 @@ module g6lc_apu_vgpu_vwk
         vwk_q <= '0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (vwk_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(vwk_q.valid), ((!vwx_i.valid || !fet_i.valid) || (!drd_i.valid || !qdr_i.valid)), (((vwx_i.scale_x != APU_VIRGL_F32_HALF_W || (vwx_i.scale_y != APU_VIRGL_F32_HALF_H || vwx_i.x_neg != 16'd0)) || ((vwx_i.y_neg != 16'd0 || vwx_i.x_pos != 16'd640) || (vwx_i.y_pos != 16'd480 || vwx_i.x_pos == vwx_i.y_pos))) || ((drd_i.count != APU_VIRGL_VERT_COUNT || (drd_i.prim != APU_VIRGL_PRIM_STRIP || qdr_i.x0 != APU_VIRGL_F32_NEG_ONE)) || ((qdr_i.last != APU_VIRGL_F32_ONE || fet_i.kind != VGPU_CMD_SUBMIT_3D) || (fet_i.cmd0 != Cmd0 || fet_i.beats != APU_VGPU_EXEC_BEATS))))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_VWK_FAULT;
-          end else if (!vwx_i.valid || !fet_i.valid || !drd_i.valid || !qdr_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_VWK_EMPTY;
-          end else if (vwx_i.scale_x != APU_VIRGL_F32_HALF_W ||
-                       vwx_i.scale_y != APU_VIRGL_F32_HALF_H ||
-                       vwx_i.x_neg != 16'd0 || vwx_i.y_neg != 16'd0 ||
-                       vwx_i.x_pos != 16'd640 || vwx_i.y_pos != 16'd480 ||
-                       vwx_i.x_pos == vwx_i.y_pos ||
-                       drd_i.count != APU_VIRGL_VERT_COUNT ||
-                       drd_i.prim != APU_VIRGL_PRIM_STRIP ||
-                       qdr_i.x0 != APU_VIRGL_F32_NEG_ONE ||
-                       qdr_i.last != APU_VIRGL_F32_ONE ||
-                       fet_i.kind != VGPU_CMD_SUBMIT_3D ||
-                       fet_i.cmd0 != Cmd0 ||
-                       fet_i.beats != APU_VGPU_EXEC_BEATS) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_VWK_FAULT;
-          end else begin
+          end
+            default: begin
             vwk_q.valid <= 1'b1;
             vwk_q.scale_x <= vwx_i.scale_x;
             vwk_q.scale_y <= vwx_i.scale_y;
@@ -81,6 +74,7 @@ module g6lc_apu_vgpu_vwk
             vwk_q.y_pos <= vwx_i.y_pos;
             cpl_q.status <= APU_VGPU_VWK_OK;
           end
+          endcase
           state_q <= Done;
         end
         Done: begin

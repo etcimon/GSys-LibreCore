@@ -83,7 +83,7 @@ module g6lc_apu_gcs
     logic [31:0] pay_len_q;
     logic [15:0] uidx_q, desc_q, next_idx;
     logic [7:0] qsize_q, uslot;
-    logic info_q, info_now, wr_busy, pay_rd, len_ok, cmd_len_ok;
+    logic info_q, info_now, wr_busy, pay_rd, len_ok;
     logic avn_req_v, avn_rdy, avn_cpl, avn_ack;
     logic avn_rd_v, avn_rd_r, avn_rsp_v, avn_rsp_r;
     logic [63:0] avn_rd_addr;
@@ -118,7 +118,7 @@ module g6lc_apu_gcs
     assign len_ok = (info_now && ulen_q == 32'(APU_GCS_INFO_BYTES)) ||
                     (snap_q[3'd0] == VGPU_CMD_GET_CAPSET &&
                      ulen_q == 32'(APU_GCS_GET_BYTES));
-    assign vcap_req_v = state_q == FireVcap && type_ok && len_ok;
+    assign vcap_req_v = state_q == FireVcap && (type_ok && len_ok);
     assign vcap_ack = state_q == WaitVcap;
     assign vcap_req.op = info_now ? APU_VCAP_INFO : APU_VCAP_GET;
     assign vcap_req.capset_id = info_now ? APU_VGPU_CAPSET_VENUS : snap_q[3'd6];
@@ -132,28 +132,19 @@ module g6lc_apu_gcs
     assign rd_rsp_ready_o = (state_q == WaitPay) || avn_rsp_r;
     assign avn_rd_r = rd_ready_i && !pay_rd;
     assign avn_rsp_v = rd_rsp_valid_i && (state_q == WaitAvn);
-    assign wr_busy = (state_q == WrPay) || (state_q == WrElem) || (state_q == WrIdx);
+    assign wr_busy = (state_q == WrPay) || ((state_q == WrElem) || (state_q == WrIdx));
     assign wr_valid_o = wr_busy;
-    assign wr_rsp_ready_o = (state_q == WaitPayWr) || (state_q == WaitElem) ||
-                            (state_q == WaitIdx);
-    assign remain = (off_q < rlen_q) ? (rlen_q - off_q) : 32'd0;
-    assign beat = (remain > 32'(APU_VGPU_BEAT_BYTES)) ? 32'(APU_VGPU_BEAT_BYTES)
-                                                      : remain;
+    assign wr_rsp_ready_o = (state_q == WaitPayWr) || ((state_q == WaitElem) || (state_q == WaitIdx));
+    logic [31:0] beat_q, rem_q;
+    logic [63:0] wr_ptr_q;
+    assign remain = rem_q;
+    assign beat = beat_q;
     assign wbase = 6'(off_q[7:2]);
-    // Legal command lengths differ per request: GET_CAPSET_INFO is
-    // hdr + cap_set_id + padding (APU_CMS_BYTES), GET_CAPSET additionally
-    // carries cap_set_version (APU_CMS_BYTES + 4). The exact per-command
-    // length is re-checked at FireVcap once the opcode is decoded.
-    assign chain_ok = (avn_rec.last_flags & VIRTQ_DESC_F_WRITE) != 16'd0 &&
-                      (avn_rec.last_len != 32'd0) &&
-                      (avn_rec.last_len[1:0] == 2'd0) &&
-                      (avn_rec.last_addr[1:0] == 2'd0) &&
-                      ((avn_rec.first_len == 32'(APU_CMS_BYTES)) ||
-                       (avn_rec.first_len == 32'(APU_CMS_BYTES) + 32'd4)) &&
-                      (avn_rec.first_addr[1:0] == 2'd0) &&
-                      (req_q.used_base[1:0] == 2'd0);
-    assign cmd_len_ok = info_now ? (pay_len_q == 32'(APU_CMS_BYTES))
-                                 : (pay_len_q == 32'(APU_CMS_BYTES) + 32'd4);
+    // GET uses the INFO padding word for the version, not an extra word.
+    assign chain_ok = (((avn_rec.last_flags & VIRTQ_DESC_F_WRITE) != 16'd0) &&
+                       (avn_rec.last_len != 32'd0 && avn_rec.last_len[1:0] == 2'd0)) &&
+                      ((avn_rec.last_addr[1:0] == 2'd0 && avn_rec.first_len == 32'(APU_CMS_BYTES)) &&
+                       (avn_rec.first_addr[1:0] == 2'd0 && req_q.used_base[1:0] == 2'd0));
     assign type_ok = (snap_q[3'd0] == VGPU_CMD_GET_CAPSET_INFO &&
                       snap_q[3'd6] == 32'd0) ||
                      (snap_q[3'd0] == VGPU_CMD_GET_CAPSET);
@@ -180,16 +171,16 @@ module g6lc_apu_gcs
       wr_data_o = '0;
       unique case (state_q)
         WrPay, WaitPayWr: begin
-          wr_addr_o = resp_addr_q + 64'(off_q);
+          wr_addr_o = wr_ptr_q;
           wr_len_o = beat;
           wr_data_o[31:0]    = gcs_word(wbase);
-          wr_data_o[63:32]   = gcs_word(wbase + 6'd1);
-          wr_data_o[95:64]   = gcs_word(wbase + 6'd2);
-          wr_data_o[127:96]  = gcs_word(wbase + 6'd3);
-          wr_data_o[159:128] = gcs_word(wbase + 6'd4);
-          wr_data_o[191:160] = gcs_word(wbase + 6'd5);
-          wr_data_o[223:192] = gcs_word(wbase + 6'd6);
-          wr_data_o[255:224] = gcs_word(wbase + 6'd7);
+          wr_data_o[63:32]   = gcs_word({wbase[5:3], 3'd1});
+          wr_data_o[95:64]   = gcs_word({wbase[5:3], 3'd2});
+          wr_data_o[127:96]  = gcs_word({wbase[5:3], 3'd3});
+          wr_data_o[159:128] = gcs_word({wbase[5:3], 3'd4});
+          wr_data_o[191:160] = gcs_word({wbase[5:3], 3'd5});
+          wr_data_o[223:192] = gcs_word({wbase[5:3], 3'd6});
+          wr_data_o[255:224] = gcs_word({wbase[5:3], 3'd7});
         end
         WrElem, WaitElem: begin
           wr_addr_o = elem_addr_q;
@@ -225,6 +216,9 @@ module g6lc_apu_gcs
       .blob_idx_i(6'd0), .blob_word_o(vcap_blob_unused)
     );
 
+    wire ff_g1_w = ack_valid_i && ack_i[0];
+    wire ff_g2_w = !rd_rsp_ok_i || (((rd_rsp_addr_i[63:32] != pay_addr_q[63:32]) || (rd_rsp_addr_i[31:0] != pay_addr_q[31:0])) || rd_rsp_len_i != pay_len_q);
+    wire ff_g3_w = !type_ok || !len_ok;
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q <= Idle;
@@ -235,6 +229,9 @@ module g6lc_apu_gcs
         rlen_q <= '0;
         ulen_q <= '0;
         off_q <= '0;
+        beat_q <= '0;
+        rem_q <= '0;
+        wr_ptr_q <= '0;
         used_q <= '0;
         resp_addr_q <= '0;
         elem_addr_q <= '0;
@@ -246,9 +243,9 @@ module g6lc_apu_gcs
         info_q <= 1'b0;
         req_q <= '0;
       end else begin
-        if (ack_valid_i && ack_i[0]) isr_q[0] <= 1'b0;
+        if (ff_g1_w) isr_q[0] <= 1'b0;
         unique case (state_q)
-          Idle: if (req_valid_i && req_ready_o) begin
+          Idle: if (req_valid_i) begin
             rec_q <= '0;
             req_q <= req_i;
             used_q <= req_i.used_base;
@@ -260,33 +257,35 @@ module g6lc_apu_gcs
           end
           FireAvn: if (avn_rdy) state_q <= WaitAvn;
           WaitAvn: if (avn_cpl) begin
-            if (avn_c.status == APU_AVN_EMPTY) begin
+            unique casez ({(avn_c.status == APU_AVN_EMPTY), (avn_c.status != APU_AVN_OK || (!avn_rec.valid || !chain_ok))})
+              2'b1?: begin
               cpl_q.status <= APU_GCS_EMPTY;
               rec_q.irq <= isr_q[0];
               rec_q.isr <= isr_q;
               state_q <= Done;
-            end else if (avn_c.status != APU_AVN_OK || !avn_rec.valid ||
-                         !chain_ok) begin
+            end
+              2'b01: begin
               cpl_q.status <= APU_GCS_FAULT;
               rec_q.irq <= isr_q[0];
               rec_q.isr <= isr_q;
               state_q <= Done;
-            end else begin
+            end
+              default: begin
               pay_addr_q <= avn_rec.first_addr;
               pay_len_q <= avn_rec.first_len;
               resp_addr_q <= avn_rec.last_addr;
               ulen_q <= avn_rec.last_len;
               desc_q <= avn_rec.desc_id;
-              elem_addr_q <= used_q + 64'd4 + (64'(uslot) << 3);
+              elem_addr_q <= used_q + {53'd0, uslot, 3'b100};
               rec_q.desc_id <= avn_rec.desc_id;
               rec_q.resp_addr <= avn_rec.last_addr;
               state_q <= RdPay;
             end
+            endcase
           end
           RdPay: if (rd_ready_i) state_q <= WaitPay;
           WaitPay: if (rd_rsp_valid_i) begin
-            if (!rd_rsp_ok_i || rd_rsp_addr_i != pay_addr_q ||
-                rd_rsp_len_i != pay_len_q) begin
+            if (ff_g2_w) begin
               cpl_q.status <= APU_GCS_FAULT;
               rec_q.irq <= isr_q[0];
               rec_q.isr <= isr_q;
@@ -304,7 +303,7 @@ module g6lc_apu_gcs
             end
           end
           FireVcap: begin
-            if (!type_ok || !len_ok || !cmd_len_ok) begin
+            if (ff_g3_w) begin
               cpl_q.status <= APU_GCS_FAULT;
               rec_q.irq <= isr_q[0];
               rec_q.isr <= isr_q;
@@ -332,21 +331,31 @@ module g6lc_apu_gcs
               state_q <= Done;
             end else begin
               off_q <= '0;
+              wr_ptr_q <= resp_addr_q;
+              beat_q <= 32'd32;
+              rem_q <= rlen_q - 32'd32;
               state_q <= WrPay;
             end
           end
           WrPay: if (wr_ready_i) state_q <= WaitPayWr;
           WaitPayWr: if (wr_rsp_valid_i) begin
-            if (!wr_rsp_ok_i) begin
+            unique casez ({(!wr_rsp_ok_i), (rem_q == 32'd0)})
+              2'b1?: begin
               cpl_q.status <= APU_GCS_FAULT;
               rec_q.valid <= 1'b0;
               state_q <= Done;
-            end else if ((off_q + beat) == rlen_q) begin
+            end
+              2'b01: begin
               state_q <= WrElem;
-            end else begin
-              off_q <= off_q + beat;
+            end
+              default: begin
+              off_q <= off_q + beat_q;
+              wr_ptr_q <= wr_ptr_q + 64'd32;
+              beat_q <= ((|rem_q[31:6]) || (rem_q[5] && (|rem_q[4:0]))) ? 32'd32 : rem_q;
+              rem_q <= ((|rem_q[31:6]) || (rem_q[5] && (|rem_q[4:0]))) ? (rem_q - 32'd32) : 32'd0;
               state_q <= WrPay;
             end
+            endcase
           end
           WrElem: if (wr_ready_i) state_q <= WaitElem;
           WaitElem: if (wr_rsp_valid_i) begin

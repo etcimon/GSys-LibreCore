@@ -111,38 +111,42 @@ module g6lc_apu_mbox
   assign cmd_rd_offset_o = '0;
   assign cmd_rd_data_ready_o = 1'b0;
 
-  always_comb begin
-    rsp_o = '0;
-    rsp_o.ready = req_i.valid;
-    if (req_i.valid) begin
-      rsp_o.error = req_i.addr[1:0] != 0 || (req_i.write && req_i.wstrb != 4'hf) || !enable_i;
-      if (req_i.write) begin
-        unique case (req_i.addr[15:0])
-          ACTRL_MAIL_IDX: rsp_o.error |= req_i.wdata >= APU_MAIL_WORDS;
-          ACTRL_MAIL_DATA: rsp_o.error |= busy_q || idx_q >= APU_MAIL_WORDS;
-          ACTRL_MAIL_GO: rsp_o.error |= busy_q || req_i.wdata == 0 ||
-                           req_i.wdata > (ApuCfg.ExecEn ? 32'(APU_MEM_EXEC_DPEEK)
-                                                        : 32'(APU_MEM_USED)) ||
-                           (apu_op_is_exec(apu_mem_op_e'(req_i.wdata[3:0])) &&
-                            !ApuCfg.ExecEn);
-          default: rsp_o.error = 1'b1;
-        endcase
-      end else begin
-        unique case (req_i.addr[15:0])
-          ACTRL_MAIL_IDX:  rsp_o.rdata = idx_q;
-          ACTRL_MAIL_DATA: rsp_o.rdata = (idx_q < APU_MAIL_WORDS) ? mail_q[idx_q] : '0;
-          ACTRL_MAIL_GO:   rsp_o.rdata = 32'(op_q);
-          ACTRL_MAIL_STAT: rsp_o.rdata = {busy_q, cmd_held_i, 26'h0, stat_q[3:0]};
-          ACTRL_MAIL_CPL0: rsp_o.rdata = cpl0_q;
-          ACTRL_MAIL_CPL1: rsp_o.rdata = cpl1_q;
-          ACTRL_MAIL_CPL2: rsp_o.rdata = cpl2_q;
-          ACTRL_MAIL_CPL3: rsp_o.rdata = cpl3_q;
-          default: rsp_o.error = 1'b1;
-        endcase
-      end
-      if (rsp_o.error) rsp_o.rdata = '0;
-    end
+  logic wr_err_w, rd_err_w;
+  logic [31:0] rd_data_w;
+  localparam logic [31:0] MAX_GO_OP = ApuCfg.ExecEn ? 32'(APU_MEM_EXEC_DPEEK) : 32'(APU_MEM_USED);
+  wire base_bad_w = (req_i.addr[1:0] != 2'b00) || !enable_i;
+
+  always_comb begin : p_wr_err
+    wr_err_w = base_bad_w || (req_i.wstrb != 4'hf);
+    unique case (req_i.addr[15:0])
+      ACTRL_MAIL_IDX:  wr_err_w |= (req_i.wdata >= APU_MAIL_WORDS);
+      ACTRL_MAIL_DATA: wr_err_w |= busy_q || (idx_q >= APU_MAIL_WORDS);
+      ACTRL_MAIL_GO:   wr_err_w |= busy_q || (req_i.wdata == 32'd0) ||
+                                   (req_i.wdata > MAX_GO_OP) ||
+                                   (!ApuCfg.ExecEn && apu_op_is_exec(apu_mem_op_e'(req_i.wdata[3:0])));
+      default:         wr_err_w  = 1'b1;
+    endcase
   end
+
+  always_comb begin : p_rd_mux
+    rd_data_w = '0;
+    rd_err_w  = base_bad_w;
+    unique case (req_i.addr[15:0])
+      ACTRL_MAIL_IDX:  rd_data_w = idx_q;
+      ACTRL_MAIL_DATA: rd_data_w = (idx_q < APU_MAIL_WORDS) ? mail_q[idx_q] : '0;
+      ACTRL_MAIL_GO:   rd_data_w = 32'(op_q);
+      ACTRL_MAIL_STAT: rd_data_w = {busy_q, cmd_held_i, 26'h0, stat_q[3:0]};
+      ACTRL_MAIL_CPL0: rd_data_w = cpl0_q;
+      ACTRL_MAIL_CPL1: rd_data_w = cpl1_q;
+      ACTRL_MAIL_CPL2: rd_data_w = cpl2_q;
+      ACTRL_MAIL_CPL3: rd_data_w = cpl3_q;
+      default:         rd_err_w  = 1'b1;
+    endcase
+  end
+
+  assign rsp_o.ready = req_i.valid;
+  assign rsp_o.error = req_i.valid && (req_i.write ? wr_err_w : rd_err_w);
+  assign rsp_o.rdata = (req_i.valid && !req_i.write && !rd_err_w) ? rd_data_w : '0;
 
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin

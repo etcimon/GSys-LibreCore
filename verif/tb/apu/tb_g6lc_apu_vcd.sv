@@ -155,6 +155,16 @@ module tb_g6lc_apu_vcd;
     cases++;
     do_reset;
     load_device(APU_VCD_GENERATE_REPLY, 64'hA2);
+    // An out-of-window write must not steal the simultaneous request.
+    @(negedge clk);
+    cs_idx = 6'd52;
+    cs_we = 1'b1;
+    req_v = 1'b1;
+    @(negedge clk);
+    cs_we = 1'b0;
+    req_v = 1'b0;
+    check("ignored write preserves request", cpl_v && cpl.status == APU_VCD_OK);
+    if (cpl_v) ack();
     fire();
     check("reply device", cpl.status == APU_VCD_OK && rec.valid && rec.reply);
     peek(APU_VCD_REPLY, t0);

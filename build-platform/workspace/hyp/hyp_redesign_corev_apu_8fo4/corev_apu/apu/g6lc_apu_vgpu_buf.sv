@@ -68,7 +68,7 @@ module g6lc_apu_vgpu_buf
     logic [7:0] mem [0:BufBytes-1];
     logic armed_q;
     logic [63:0] base_q, addr_q;
-    logic [31:0] ctx_q, total_q, off_q, len_q;
+    logic [31:0] ctx_q, total_q, off_q, len_q, rem_q;
 
     function automatic logic range_ok(
       input logic [63:0] addr, input logic [31:0] len
@@ -118,6 +118,14 @@ module g6lc_apu_vgpu_buf
     assign rd_len_o = len_q;
     assign rd_rsp_ready_o = state_q == WaitRsp;
 
+    dec_t c1_got;
+    assign c1_got = decode(sub_i, buf_q.valid);
+    logic [31:0] c2_next_off;
+    assign c2_next_off = off_q + len_q;
+
+    wire ff_g1_w = !rd_rsp_ok_i || (((rd_rsp_addr_i[63:32] != addr_q[63:32]) || (rd_rsp_addr_i[31:0] != addr_q[31:0])) || rd_rsp_len_i != len_q);
+    wire rem_gt32_w = (|rem_q[10:6]) || (rem_q[5] && (|rem_q[4:0]));
+    wire [31:0] rem_sub32_w = {21'd0, rem_q[10:5] - 6'd1, rem_q[4:0]};
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q <= Idle;
@@ -129,42 +137,37 @@ module g6lc_apu_vgpu_buf
         addr_q <= '0;
         ctx_q <= '0;
         total_q <= '0;
+        rem_q <= '0;
         off_q <= '0;
         len_q <= '0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          dec_t got;
-          got = decode(sub_i, buf_q.valid);
-          if (!got.do_read) begin
-            cpl_q <= '{status: got.status, ctx_id: '0, size: '0};
+        Idle: if (req_valid_i) begin
+          if (!c1_got.do_read) begin
+            cpl_q <= '{status: c1_got.status, ctx_id: '0, size: '0};
             state_q <= Done;
           end else begin
-            ctx_q <= got.ctx_id;
-            total_q <= got.size;
-            base_q <= got.addr;
+            ctx_q <= c1_got.ctx_id;
+            total_q <= c1_got.size;
+            base_q <= c1_got.addr;
             off_q <= '0;
-            addr_q <= got.addr;
-            len_q <= beat_len(32'h0, got.size);
+            addr_q <= c1_got.addr;
+            len_q <= beat_len(32'h0, c1_got.size);
+            rem_q <= (c1_got.size > 32'd32) ? (c1_got.size - 32'd32) : 32'd0;
             state_q <= Issue;
           end
         end
         Issue: if (rd_ready_i) state_q <= WaitRsp;
         WaitRsp: if (rd_rsp_valid_i) begin
-          logic [31:0] next_off, sum;
-          logic [BufAddrW-1:0] ia;
-          next_off = off_q + len_q;
-          if (!rd_rsp_ok_i || rd_rsp_addr_i != addr_q || rd_rsp_len_i != len_q) begin
+          if (ff_g1_w) begin
             cpl_q <= '{status: APU_VGPU_BUF_BUS, ctx_id: '0, size: '0};
             state_q <= Done;
           end else begin
             for (int i = 0; i < APU_VGPU_BEAT_BYTES; i++) begin
               if (32'(i) < len_q) begin
-                sum = off_q + 32'(i);
-                ia = sum[BufAddrW-1:0];
-                mem[ia] <= rd_rsp_data_i[i*8 +: 8];
+                mem[off_q[BufAddrW-1:0] + BufAddrW'(i)] <= rd_rsp_data_i[i*8 +: 8];
               end
             end
-            if (next_off >= total_q) begin
+            if (rem_q == 32'd0) begin
               buf_q.valid <= 1'b1;
               buf_q.ctx_id <= ctx_q;
               buf_q.size <= total_q;
@@ -172,9 +175,10 @@ module g6lc_apu_vgpu_buf
               cpl_q <= '{status: APU_VGPU_BUF_OK, ctx_id: ctx_q, size: total_q};
               state_q <= Done;
             end else begin
-              off_q <= next_off;
-              addr_q <= base_q + next_off;
-              len_q <= beat_len(next_off, total_q);
+              off_q <= c2_next_off;
+              addr_q <= base_q + c2_next_off;
+              len_q <= rem_gt32_w ? 32'd32 : rem_q;
+              rem_q <= rem_gt32_w ? rem_sub32_w : 32'd0;
               state_q <= Issue;
             end
           end

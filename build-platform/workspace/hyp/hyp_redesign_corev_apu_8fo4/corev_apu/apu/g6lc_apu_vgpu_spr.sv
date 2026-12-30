@@ -40,33 +40,35 @@ module g6lc_apu_vgpu_spr
     assign cpl_valid_o = state_q == Done;
     assign cpl_o = cpl_valid_o ? cpl_q : apu_vgpu_spr_cpl_t'('0);
 
+    logic [13:0] c1_row;
+    assign c1_row = {y_i[5:0], 8'b0};
+    logic [13:0] c1_col;
+    assign c1_col = {6'b0, x_i[5:0], 2'b0};
+    logic [13:0] c1_addr;
+    assign c1_addr = c1_row + c1_col;
+
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q <= Idle;
         cpl_q <= '0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          logic [13:0] row, col, addr;
-          row = {y_i[5:0], 8'b0};
-          col = {6'b0, x_i[5:0], 2'b0};
-          addr = row + col;
-          if (!sfl_i.valid || !sxf_i.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(!sfl_i.valid || !sxf_i.valid), (((sfl_i.shown || sxf_i.copied) || (sfl_i.resource_id != APU_VIRGL_RES_SCAN || sfl_i.width != APU_VGPU_SCAN_W)) || ((sfl_i.height != APU_VGPU_SCAN_BAND || sxf_i.word != APU_VGPU_CLEAR_WORD) || (sxf_i.width != APU_VGPU_SCAN_W || sxf_i.height != APU_VGPU_SCAN_BAND))), (x_i > 16'd63 || y_i > 16'd63)})
+            3'b1??: begin
             cpl_q <= '{status: APU_VGPU_SPR_EMPTY, shown: 1'b0, word: '0, addr: '0};
-          end else if (sfl_i.shown || sxf_i.copied ||
-                       sfl_i.resource_id != APU_VIRGL_RES_SCAN ||
-                       sfl_i.width != APU_VGPU_SCAN_W ||
-                       sfl_i.height != APU_VGPU_SCAN_BAND ||
-                       sxf_i.word != APU_VGPU_CLEAR_WORD ||
-                       sxf_i.width != APU_VGPU_SCAN_W ||
-                       sxf_i.height != APU_VGPU_SCAN_BAND) begin
-            cpl_q <= '{status: APU_VGPU_SPR_FAULT, shown: 1'b0, word: '0, addr: '0};
-          end else if (x_i > 16'd63 || y_i > 16'd63) begin
-            cpl_q <= '{status: APU_VGPU_SPR_FAULT, shown: 1'b0, word: '0, addr: '0};
-          end else begin
-            cpl_q <= '{status: APU_VGPU_SPR_OK, shown: 1'b0,
-                       word: sxf_i.word, addr: addr};
           end
+            3'b01?: begin
+            cpl_q <= '{status: APU_VGPU_SPR_FAULT, shown: 1'b0, word: '0, addr: '0};
+          end
+            3'b001: begin
+            cpl_q <= '{status: APU_VGPU_SPR_FAULT, shown: 1'b0, word: '0, addr: '0};
+          end
+            default: begin
+            cpl_q <= '{status: APU_VGPU_SPR_OK, shown: 1'b0,
+                       word: sxf_i.word, addr: c1_addr};
+          end
+          endcase
           state_q <= Done;
         end
         Done: begin

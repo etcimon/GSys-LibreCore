@@ -68,17 +68,7 @@ module g6lc_apu_vac
     assign asz = {cs_q[14], cs_q[13]};
     assign guest = {cs_q[16], cs_q[15]};
     assign want_reply = flags == APU_VAC_GENERATE_REPLY;
-    assign decode_ok = (cmd == APU_VAC_CMD_ALLOC) &&
-                       ((flags == 32'd0) || (flags == APU_VAC_GENERATE_REPLY)) &&
-                       (pinfo != 64'd0) &&
-                       (stype == APU_VAC_STYPE_ALLOC) &&
-                       (pnext == 64'd0) &&
-                       (pool != 64'd0) &&
-                       (level == APU_VAC_LEVEL_PRIMARY) &&
-                       (count == 32'd1) &&
-                       (asz == 64'd1) &&
-                       (guest[63:32] == 32'd0) &&
-                       (guest[31:0] != 32'd0);
+    assign decode_ok = (((cmd == APU_VAC_CMD_ALLOC) && ((flags == 32'd0) || (flags == APU_VAC_GENERATE_REPLY))) && ((pinfo != 64'd0) && ((stype == APU_VAC_STYPE_ALLOC) && (pnext == 64'd0)))) && (((pool != 64'd0) && ((level == APU_VAC_LEVEL_PRIMARY) && (count == 32'd1))) && ((asz == 64'd1) && ((guest[63:32] == 32'd0) && (guest[31:0] != 32'd0))));
     assign gnh_req_v = state_q == FireGnh;
     assign gnh_ack = state_q == WaitGnh;
 
@@ -88,6 +78,9 @@ module g6lc_apu_vac
       .cpl_valid_o(gnh_cpl), .cpl_ready_i(gnh_ack), .cpl_o(gnh_c), .gnh_o(gnh_rec)
     );
 
+    wire ff_g1_w = cs_we_i && (cs_idx_i < 5'(APU_VAC_WORDS));
+    wire ff_g2_w = req_valid_i && req_ready_o;
+    wire ff_g3_w = gnh_c.status != APU_GNH_OK || (!gnh_rec.valid || gnh_rec.kind != APU_GNH_CMDBUF);
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q <= Idle;
@@ -97,9 +90,9 @@ module g6lc_apu_vac
         gnh_req_q <= '0;
       end else unique case (state_q)
         Idle: begin
-          if (cs_we_i && (cs_idx_i < 5'(APU_VAC_WORDS)))
+          if (ff_g1_w)
             cs_q[cs_idx_i] <= cs_wdata_i;
-          else if (req_valid_i && req_ready_o) begin
+          else if (ff_g2_w) begin
             rec_q <= '0;
             if (!decode_ok) begin
               cpl_q <= '{status: APU_VAC_FAULT};
@@ -132,8 +125,7 @@ module g6lc_apu_vac
         end
         FireGnh: if (gnh_rdy) state_q <= WaitGnh;
         WaitGnh: if (gnh_cpl) begin
-          if (gnh_c.status != APU_GNH_OK || !gnh_rec.valid ||
-              gnh_rec.kind != APU_GNH_CMDBUF) begin
+          if (ff_g3_w) begin
             rec_q <= '0;
             cpl_q <= '{status: APU_VAC_FAULT};
           end else begin

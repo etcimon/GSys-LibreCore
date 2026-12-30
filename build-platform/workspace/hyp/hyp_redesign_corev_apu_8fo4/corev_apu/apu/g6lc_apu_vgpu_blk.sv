@@ -54,37 +54,25 @@ module g6lc_apu_vgpu_blk
         blk_q <= '0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (blk_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(blk_q.valid), ((!blr_i.valid || !dcr_i.valid) || (!iwr_i.valid || (!fet_i.valid || !qdr_i.valid))), ((((blr_i.hdr != APU_VIRGL_BL_HDR || blr_i.handle != APU_VIRGL_BL_HANDLE) || (blr_i.s2 != APU_VIRGL_BLEND_S2 || blr_i.hdr == blr_i.handle)) || ((blr_i.hdr == APU_VIRGL_BB_HDR || blr_i.s2 == blr_i.handle) || (blr_i.handle == dcr_i.handle || dcr_i.hdr != APU_VIRGL_DS_HDR))) || (((dcr_i.handle != APU_VIRGL_DS_HANDLE || dcr_i.hdr == dcr_i.handle) || (iwr_i.resource != APU_VIRGL_RES_VBO || iwr_i.nbytes != APU_VIRGL_VBO_BYTES)) || ((iwr_i.resource == iwr_i.nbytes || qdr_i.x0 != APU_VIRGL_F32_NEG_ONE) || (fet_i.kind != VGPU_CMD_SUBMIT_3D || (fet_i.cmd0 != Cmd0 || fet_i.beats != APU_VGPU_EXEC_BEATS)))))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_BLK_FAULT;
-          end else if (!blr_i.valid || !dcr_i.valid || !iwr_i.valid ||
-                       !fet_i.valid || !qdr_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_BLK_EMPTY;
-          end else if (blr_i.hdr != APU_VIRGL_BL_HDR ||
-                       blr_i.handle != APU_VIRGL_BL_HANDLE ||
-                       blr_i.s2 != APU_VIRGL_BLEND_S2 ||
-                       blr_i.hdr == blr_i.handle ||
-                       blr_i.hdr == APU_VIRGL_BB_HDR ||
-                       blr_i.s2 == blr_i.handle ||
-                       blr_i.handle == dcr_i.handle ||
-                       dcr_i.hdr != APU_VIRGL_DS_HDR ||
-                       dcr_i.handle != APU_VIRGL_DS_HANDLE ||
-                       dcr_i.hdr == dcr_i.handle ||
-                       iwr_i.resource != APU_VIRGL_RES_VBO ||
-                       iwr_i.nbytes != APU_VIRGL_VBO_BYTES ||
-                       iwr_i.resource == iwr_i.nbytes ||
-                       qdr_i.x0 != APU_VIRGL_F32_NEG_ONE ||
-                       fet_i.kind != VGPU_CMD_SUBMIT_3D ||
-                       fet_i.cmd0 != Cmd0 ||
-                       fet_i.beats != APU_VGPU_EXEC_BEATS) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_BLK_FAULT;
-          end else begin
+          end
+            default: begin
             blk_q.valid <= 1'b1;
             blk_q.hdr <= blr_i.hdr;
             blk_q.handle <= blr_i.handle;
             blk_q.s2 <= blr_i.s2;
             cpl_q.status <= APU_VGPU_BLK_OK;
           end
+          endcase
           state_q <= Done;
         end
         Done: begin

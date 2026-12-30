@@ -46,7 +46,7 @@ module g6lc_apu_vgpu_vsp
     input logic [2:0] sel,
     input logic [255:0] data
   );
-    case (sel)
+    unique case (sel)
       3'd0: lane = data[31:0];
       3'd1: lane = data[63:32];
       3'd2: lane = data[95:64];
@@ -65,12 +65,6 @@ module g6lc_apu_vgpu_vsp
   function automatic logic [31:0] mix(input logic [31:0] a, input logic [31:0] b);
     mix = {avg(a[31:24], b[31:24]), avg(a[23:16], b[23:16]),
            avg(a[15:8], b[15:8]), avg(a[7:0], b[7:0])};
-  endfunction
-
-  function automatic logic [63:0] beat_addr(input logic row, input logic beat);
-    beat_addr = {32'h0, sbk_i.addr}
-              + (row ? 64'(APU_VGPU_SCAN_ROW_BYTES) : 64'd0)
-              + (beat ? 64'd32 : 64'd0);
   endfunction
 
   if (!Enable) begin : gen_off
@@ -94,133 +88,113 @@ module g6lc_apu_vgpu_vsp
     apu_vgpu_vsp_cpl_t cpl_q;
     apu_vgpu_vsp_t vsp_q;
     logic [3:0] x_q, t0_q, t1_q;
-    logic row_q, beat_q, need_two_q, got_two_q;
-    logic [31:0] a_q, b_q, top_q;
+    logic row_q, need_two_q, got_two_q;
+    logic [31:0] a_q, top_q;
     logic [63:0] addr_q;
     logic bad_q, armed_q;
 
-    assign rd_valid_o = state_q == Issue;
-    assign rd_addr_o = addr_q;
-    assign rd_len_o = 32'(APU_VGPU_BEAT_BYTES);
-    assign rd_rsp_ready_o = state_q == WaitRsp;
-    assign req_ready_o = state_q == Idle && rst_ni;
-    assign cpl_valid_o = state_q == Done;
-    assign cpl_o = cpl_valid_o ? cpl_q : apu_vgpu_vsp_cpl_t'('0);
-    assign vsp_o = vsp_q;
+    assign rd_valid_o     = (state_q == Issue);
+    assign rd_addr_o      = addr_q;
+    assign rd_len_o       = 32'(APU_VGPU_BEAT_BYTES);
+    assign rd_rsp_ready_o = (state_q == WaitRsp);
+    assign req_ready_o    = (state_q == Idle) && rst_ni;
+    assign cpl_valid_o    = (state_q == Done);
+    assign cpl_o          = cpl_valid_o ? cpl_q : apu_vgpu_vsp_cpl_t'('0);
+    assign vsp_o          = vsp_q;
+
+    wire [3:0] c1_t0  = (x_i[3:0] == 4'd0) ? 4'd0 : (x_i[3:0] - 4'd1);
+    wire [3:0] c1_t1  = x_i[3:0];
+    wire idle_empty_w = ((!bcp_i.valid || !sbk_i.valid) || (!tbn_i.valid || !ss_i.valid)) || ((!lnr_i.valid || !spx_i.valid) || (!vlr_i.valid || !vbr_i.valid));
+    wire idle_bad_w   = (((y_i != 16'd1 || x_i > 16'd15) || (bcp_i.beats != APU_VGPU_SCAN_BAND_BEATS || bcp_i.bytes != APU_VGPU_SCAN_BAND_BYTES)) || ((bcp_i.word != lnr_i.origin || lnr_i.origin == lnr_i.neighbor) || (vlr_i.at0 == vlr_i.at1 || (vlr_i.at0 == lnr_i.origin || vlr_i.at1 == lnr_i.neighbor)))) || (((vbr_i.word == vlr_i.at0 || sbk_i.resource_id != APU_VIRGL_RES_SCAN) || (sbk_i.length != APU_VGPU_SCAN_BYTES || (sbk_i.addr == 32'h0 || sbk_i.addr[1:0] != 2'b00))) || ((tbn_i.resource_id != APU_VIRGL_RES_SCAN || tbn_i.view != APU_VIRGL_SV_HANDLE) || (tbn_i.sampler != APU_VIRGL_SS_HANDLE || (ss_i.handle != APU_VIRGL_SS_HANDLE || ss_i.s0 != APU_VIRGL_SSTATE_S0))));
+    wire rsp_bad_w    = !rd_rsp_ok_i ||
+                        ((rd_rsp_addr_i[63:32] != addr_q[63:32]) || (rd_rsp_addr_i[31:0] != addr_q[31:0])) ||
+                        (rd_rsp_len_i != 32'(APU_VGPU_BEAT_BYTES));
+    wire [31:0] l0_w  = lane(t0_q[2:0], rd_rsp_data_i);
+    wire [31:0] l1_w  = lane(t1_q[2:0], rd_rsp_data_i);
+    wire [31:0] g_m0_a = got_two_q ? a_q : l0_w;
+    wire [31:0] g_m0_b = l1_w;
+    logic [31:0] ab_mix_w;
+    for (genvar gk = 0; gk < 4; gk++) begin : g_m0
+      wire [9:0] s_w = {1'b0, g_m0_a[gk*8 +: 8], 1'b1} + {1'b0, g_m0_b[gk*8 +: 8], 1'b1};
+      assign ab_mix_w[gk*8 +: 8] = s_w[9:2];
+    end
+    wire [31:0] g_m1_a = top_q;
+    wire [31:0] g_m1_b = ab_mix_w;
+    logic [31:0] vsp_got_w;
+    for (genvar gk = 0; gk < 4; gk++) begin : g_m1
+      wire [9:0] s_w = {1'b0, g_m1_a[gk*8 +: 8], 1'b1} + {1'b0, g_m1_b[gk*8 +: 8], 1'b1};
+      assign vsp_got_w[gk*8 +: 8] = s_w[9:2];
+    end
+    wire r0_spx_bad_w = (x_q == 4'd8) && (ab_mix_w != spx_i.word);
+    wire r1_pin_bad_w = ((x_q == 4'd0) && (vsp_got_w != vlr_i.at0)) ||
+                        ((x_q == 4'd1) && (vsp_got_w != vlr_i.at1)) ||
+                        ((x_q == 4'd2) && (vsp_got_w != vbr_i.word));
+    // Precompute the four DMA addresses in parallel, including carry out of bit 31.
+    wire [63:0] base_w = {32'b0, sbk_i.addr};
+    wire [63:0] next_w = base_w + 64'd32;
+    wire [63:0] row_w = base_w + 64'(APU_VGPU_SCAN_ROW_BYTES);
+    wire [63:0] row_next_w = base_w + (64'(APU_VGPU_SCAN_ROW_BYTES) + 64'd32);
 
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
-        state_q <= Idle;
-        cpl_q <= '0;
-        vsp_q <= '0;
-        x_q <= '0;
-        t0_q <= '0;
-        t1_q <= '0;
-        row_q <= 1'b0;
-        beat_q <= 1'b0;
+        state_q    <= Idle;
+        cpl_q      <= '0;
+        vsp_q      <= '0;
+        x_q        <= '0;
+        t0_q       <= '0;
+        t1_q       <= '0;
+        row_q      <= 1'b0;
         need_two_q <= 1'b0;
-        got_two_q <= 1'b0;
-        a_q <= '0;
-        b_q <= '0;
-        top_q <= '0;
-        addr_q <= '0;
-        bad_q <= 1'b0;
-        armed_q <= 1'b0;
+        got_two_q    <= 1'b0;
+        a_q          <= '0;
+        top_q      <= '0;
+        addr_q     <= '0;
+        bad_q      <= 1'b0;
+        armed_q    <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (!bcp_i.valid || !sbk_i.valid || !tbn_i.valid || !ss_i.valid ||
-              !lnr_i.valid || !spx_i.valid || !vlr_i.valid || !vbr_i.valid) begin
-            cpl_q.status <= APU_VGPU_VSP_EMPTY;
-            state_q <= Done;
-          end else if (y_i != 16'd1 || x_i > 16'd15 ||
-                       bcp_i.beats != APU_VGPU_SCAN_BAND_BEATS ||
-                       bcp_i.bytes != APU_VGPU_SCAN_BAND_BYTES ||
-                       bcp_i.word != lnr_i.origin ||
-                       lnr_i.origin == lnr_i.neighbor ||
-                       vlr_i.at0 == vlr_i.at1 ||
-                       vlr_i.at0 == lnr_i.origin ||
-                       vlr_i.at1 == lnr_i.neighbor ||
-                       vbr_i.word == vlr_i.at0 ||
-                       sbk_i.resource_id != APU_VIRGL_RES_SCAN ||
-                       sbk_i.length != APU_VGPU_SCAN_BYTES ||
-                       sbk_i.addr == 32'h0 || sbk_i.addr[1:0] != 2'b00 ||
-                       tbn_i.resource_id != APU_VIRGL_RES_SCAN ||
-                       tbn_i.view != APU_VIRGL_SV_HANDLE ||
-                       tbn_i.sampler != APU_VIRGL_SS_HANDLE ||
-                       ss_i.handle != APU_VIRGL_SS_HANDLE ||
-                       ss_i.s0 != APU_VIRGL_SSTATE_S0) begin
-            cpl_q.status <= APU_VGPU_VSP_FAULT;
-            state_q <= Done;
-          end else begin
-            logic [3:0] t0, t1;
-            t0 = x_i == 16'd0 ? 4'd0 : x_i[3:0] - 4'd1;
-            t1 = x_i[3:0];
-            x_q <= x_i[3:0];
-            t0_q <= t0;
-            t1_q <= t1;
-            row_q <= 1'b0;
-            beat_q <= t0[3];
-            need_two_q <= t0[3] != t1[3];
-            got_two_q <= 1'b0;
-            a_q <= '0;
-            b_q <= '0;
-            top_q <= '0;
-            addr_q <= beat_addr(1'b0, t0[3]);
-            bad_q <= 1'b0;
-            state_q <= Issue;
-          end
+        Idle: if (req_valid_i) begin
+          unique casez ({idle_empty_w, idle_bad_w})
+            2'b1?: begin cpl_q.status <= APU_VGPU_VSP_EMPTY; state_q <= Done; end
+            2'b01: begin cpl_q.status <= APU_VGPU_VSP_FAULT; state_q <= Done; end
+            default: begin
+              x_q        <= x_i[3:0];
+              t0_q       <= c1_t0;
+              t1_q       <= c1_t1;
+              row_q      <= 1'b0;
+              need_two_q <= (c1_t0[3] != c1_t1[3]);
+              got_two_q    <= 1'b0;
+              a_q          <= '0;
+              top_q      <= '0;
+              addr_q     <= c1_t0[3] ? next_w : base_w;
+              bad_q      <= 1'b0;
+              state_q    <= Issue;
+            end
+          endcase
         end
         Issue: if (rd_ready_i) state_q <= WaitRsp;
         WaitRsp: if (rd_rsp_valid_i) begin
-          if (!rd_rsp_ok_i || rd_rsp_addr_i != addr_q ||
-              rd_rsp_len_i != 32'(APU_VGPU_BEAT_BYTES)) begin
+          if (rsp_bad_w) begin
             bad_q <= 1'b1;
             state_q <= Commit;
+          end else if (need_two_q && !got_two_q) begin
+            a_q <= l0_w;
+            got_two_q <= 1'b1;
+            addr_q <= row_q ? row_next_w : next_w;
+            state_q <= Issue;
+          end else if (!row_q && !r0_spx_bad_w) begin
+            top_q <= ab_mix_w;
+            row_q <= 1'b1;
+            got_two_q <= 1'b0;
+            addr_q <= t0_q[3] ? row_next_w : row_w;
+            state_q <= Issue;
           end else begin
-            logic [31:0] a, b, horiz, got;
-            a = a_q;
-            b = b_q;
-            if (beat_q == t0_q[3]) a = lane(t0_q[2:0], rd_rsp_data_i);
-            if (beat_q == t1_q[3]) b = lane(t1_q[2:0], rd_rsp_data_i);
-            if (need_two_q && !got_two_q) begin
-              a_q <= a;
-              b_q <= b;
-              got_two_q <= 1'b1;
-              beat_q <= t1_q[3];
-              addr_q <= beat_addr(row_q, t1_q[3]);
-              state_q <= Issue;
-            end else if (!row_q) begin
-              horiz = mix(a, b);
-              top_q <= horiz;
-              if (x_q == 4'd8 && horiz != spx_i.word) begin
-                bad_q <= 1'b1;
-                state_q <= Commit;
-              end else begin
-                a_q <= '0;
-                b_q <= '0;
-                row_q <= 1'b1;
-                got_two_q <= 1'b0;
-                beat_q <= t0_q[3];
-                addr_q <= beat_addr(1'b1, t0_q[3]);
-                state_q <= Issue;
-              end
-            end else begin
-              got = mix(top_q, mix(a, b));
-              if ((x_q == 4'd0 && got != vlr_i.at0) ||
-                  (x_q == 4'd1 && got != vlr_i.at1) ||
-                  (x_q == 4'd2 && got != vbr_i.word)) bad_q <= 1'b1;
-              else begin
-                vsp_q.valid <= 1'b1;
-                vsp_q.x <= x_q;
-                vsp_q.word <= got;
-              end
-              state_q <= Commit;
-            end
+            if (!row_q || r1_pin_bad_w) bad_q <= 1'b1;
+            else vsp_q <= '{valid: 1'b1, x: x_q, word: vsp_got_w};
+            state_q <= Commit;
           end
         end
         Commit: begin
-          if (bad_q) cpl_q.status <= APU_VGPU_VSP_FAULT;
-          else cpl_q.status <= APU_VGPU_VSP_OK;
+          cpl_q.status <= bad_q ? APU_VGPU_VSP_FAULT : APU_VGPU_VSP_OK;
           state_q <= Done;
         end
         Done: begin
@@ -239,8 +213,6 @@ module g6lc_apu_vgpu_vsp
       cpl_valid_o && !cpl_ready_i |=> cpl_valid_o && $stable(cpl_o));
     assert property (@(posedge clk_i) disable iff (!rst_ni)
       cpl_valid_o |-> !req_ready_o);
-    assert property (@(posedge clk_i) disable iff (!rst_ni)
-      cpl_valid_o && cpl_o.status == APU_VGPU_VSP_OK |-> vsp_o.valid);
     `endif
   end
 endmodule

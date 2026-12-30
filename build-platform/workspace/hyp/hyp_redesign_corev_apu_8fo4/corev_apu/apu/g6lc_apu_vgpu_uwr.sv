@@ -72,8 +72,7 @@ module g6lc_apu_vgpu_uwr
       decode = '0;
       if (used_idx == 16'h0) begin
         decode.status = APU_VGPU_UWR_EMPTY;
-      end else if (wrote || addr == 64'h0 || addr[2:0] != 3'b000 ||
-                   (addr + 64'(VGPU_USED_ELEM_BYTES)) < addr) begin
+      end else if ((wrote || addr == 64'h0) || (addr[2:0] != 3'b000 || (addr + 64'(VGPU_USED_ELEM_BYTES)) < addr)) begin
         decode.status = APU_VGPU_UWR_FAULT;
       end else begin
         decode.status = APU_VGPU_UWR_OK;
@@ -93,6 +92,63 @@ module g6lc_apu_vgpu_uwr
     assign wr_data_o = {len_q, id_q};
     assign wr_rsp_ready_o = state_q == WaitRsp;
 
+    dec_t c1_got;
+    assign c1_got = decode(addr_i, used_idx_i, elem_id_i, elem_len_i, wrote_q);
+
+    state_e state_d;
+    apu_vgpu_uwr_cpl_t cpl_d;
+    logic wrote_d;
+    logic armed_d;
+    logic [31:0] id_d;
+    logic [31:0] len_d;
+    logic [63:0] addr_d;
+    always_comb begin
+      state_d = state_q;
+      cpl_d = cpl_q;
+      wrote_d = wrote_q;
+      armed_d = armed_q;
+      id_d = id_q;
+      len_d = len_q;
+      addr_d = addr_q;
+      unique case (state_q)
+        Idle: if (req_valid_i) begin
+          if (!c1_got.do_write) begin
+            cpl_d  = '{status: c1_got.status, elem_id: '0, elem_len: '0, addr: '0};
+            state_d  = Done;
+          end else begin
+            id_d  = c1_got.elem_id;
+            len_d  = c1_got.elem_len;
+            addr_d  = c1_got.addr;
+            state_d  = Issue;
+          end
+        end
+        Issue: if (wr_ready_i) state_d  = WaitRsp;
+        WaitRsp: if (wr_rsp_valid_i) begin
+          apu_vgpu_uwr_cpl_t nxt;
+          nxt = '0;
+          if (!wr_rsp_ok_i || ((wr_rsp_addr_i[63:32] != addr_q[63:32]) || (wr_rsp_addr_i[31:0] != addr_q[31:0]))) begin
+            nxt.status = APU_VGPU_UWR_BUS;
+          end else begin
+            nxt.status = APU_VGPU_UWR_OK;
+            nxt.elem_id = id_q;
+            nxt.elem_len = len_q;
+            nxt.addr = addr_q;
+            wrote_d  = 1'b1;
+          end
+          cpl_d  = nxt;
+          state_d  = Done;
+        end
+        Done: begin
+          if (!armed_q) armed_d  = 1'b1;
+          else if (cpl_ready_i) begin
+            armed_d  = 1'b0;
+            state_d  = Idle;
+          end
+        end
+        default: state_d  = Idle;
+      endcase
+    end
+
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q <= Idle;
@@ -102,45 +158,15 @@ module g6lc_apu_vgpu_uwr
         id_q <= '0;
         len_q <= '0;
         addr_q <= '0;
-      end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          dec_t got;
-          got = decode(addr_i, used_idx_i, elem_id_i, elem_len_i, wrote_q);
-          if (!got.do_write) begin
-            cpl_q <= '{status: got.status, elem_id: '0, elem_len: '0, addr: '0};
-            state_q <= Done;
-          end else begin
-            id_q <= got.elem_id;
-            len_q <= got.elem_len;
-            addr_q <= got.addr;
-            state_q <= Issue;
-          end
-        end
-        Issue: if (wr_ready_i) state_q <= WaitRsp;
-        WaitRsp: if (wr_rsp_valid_i) begin
-          apu_vgpu_uwr_cpl_t nxt;
-          nxt = '0;
-          if (!wr_rsp_ok_i || wr_rsp_addr_i != addr_q) begin
-            nxt.status = APU_VGPU_UWR_BUS;
-          end else begin
-            nxt.status = APU_VGPU_UWR_OK;
-            nxt.elem_id = id_q;
-            nxt.elem_len = len_q;
-            nxt.addr = addr_q;
-            wrote_q <= 1'b1;
-          end
-          cpl_q <= nxt;
-          state_q <= Done;
-        end
-        Done: begin
-          if (!armed_q) armed_q <= 1'b1;
-          else if (cpl_ready_i) begin
-            armed_q <= 1'b0;
-            state_q <= Idle;
-          end
-        end
-        default: state_q <= Idle;
-      endcase
+      end else begin
+        state_q <= state_d;
+        cpl_q <= cpl_d;
+        wrote_q <= wrote_d;
+        armed_q <= armed_d;
+        id_q <= id_d;
+        len_q <= len_d;
+        addr_q <= addr_d;
+      end
     end
 
     `ifndef SYNTHESIS

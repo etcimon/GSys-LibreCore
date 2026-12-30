@@ -640,6 +640,9 @@ def parse_log(run):
     # A held-only directed test can pass the ELF check, never an SMP boot.
     if run.verdict in ('pass', 'fail(tohost=125)') and run.peer_failed:
         run.verdict = 'fail(mc-peer)'
+    elif (run.kind == 'training' and run.verdict == 'fail(tohost=125)' and
+          run.peer_held and run.prog_exit == 0):
+        run.verdict = 'trained-held'
     elif (run.kind in ('smoke', 'probe') and run.verdict == 'fail(tohost=125)' and
           run.peer_held and run.prog_exit is not None):
         run.verdict = 'pass' if run.prog_exit == 0 else f'fail(progExit={run.prog_exit})'
@@ -972,6 +975,10 @@ def ingest_run(db, tag, test, kind, log, out_dir, meta, args):
         run.verdict = f'fail(storamic-{why or "failed"})'
     elif meta.get('ckpt_pass') is True and run.verdict in (None, 'pass'):
         run.verdict = 'pass'
+    # An abort can end an IPC log before HTIF prints a banner. The runner
+    # may still have a stale 'pass' or 'in-flight' receipt for the test.
+    if kind in ('smoke', 'probe', 'training') and any(row[5] == 'assert' for row in run.rows):
+        run.verdict = 'fail(model-assert)'
     if run.verdict is None and kind not in ('witness', 'snapshot'):
         # no harness end-of-test line: a runner wall-clock kill ('timeout') or
         # a log still being written. Never a pass.
@@ -1102,7 +1109,7 @@ def ingest_run(db, tag, test, kind, log, out_dir, meta, args):
         db.execute('UPDATE run SET verdict=? WHERE id=?', (run.verdict, rid))
         db.execute('UPDATE run SET last_cycle=? WHERE id=?', (run.max_cycle, rid))
     db.executemany('INSERT INTO uart VALUES(?,?,?,?,?)', [(rid,) + u for u in run.uart])
-    files = rvfi_files(out_dir, test)
+    files = rvfi_files(log.parent if kind == 'training' else out_dir, test)
     harts = sorted({h for (_, h) in run.threads if h is not None}) or [0]
     for (core, hart), t in sorted(run.threads.items(), key=lambda kv: str(kv[0])):
         db.execute('INSERT INTO thread VALUES(?,?,?,?,?,?,?,?)',
@@ -1301,6 +1308,19 @@ def discover(root, tag):
             if gcc_log.is_file() and test not in seen:
                 seen.add(test)
                 found.append((test, 'build_fail', gcc_log, meta))
+    # IPC smokes use prebuilt ELFs from the integration directory, not
+    # output/elf. Older and interrupted suites can lack the final receipt.
+    ipc_file = out / 'ipc_suite_results.json'
+    ipc = json.loads(ipc_file.read_text()) if ipc_file.is_file() else {}
+    for log in sorted(out.glob('smoke_*.log')):
+        if log.stem in seen or log.name.endswith('.gcc.log') or not log.is_file() or not log.stat().st_size:
+            continue
+        seen.add(log.stem)
+        found.append((log.stem, 'smoke', log, {'intTag': ipc.get('tag')}))
+    # Keep instrumented PGO executions separate from final-model tests.
+    for log in sorted((out / 'model/pgo-train').glob('train*.log')):
+        if re.fullmatch(r'train\d+', log.stem) and log.is_file() and log.stat().st_size:
+            found.append(('pgo-' + log.stem, 'training', log, {'intTag': tag}))
     # A test in flight when its runner died has a model log and no entry.
     if (out / 'elf').is_dir():
         for elf in sorted((out / 'elf').glob('*.elf')):
@@ -1308,7 +1328,7 @@ def discover(root, tag):
             if elf.stem not in seen and log.is_file() and log.stat().st_size:
                 seen.add(elf.stem)
                 found.append((elf.stem, 'smoke', log,
-                              {'intTag': res.get('intTag'), 'modelSha256': res.get('modelSha256'),
+                              {'intTag': res.get('intTag') or ipc.get('tag'), 'modelSha256': res.get('modelSha256'),
                                'elf': str(elf), 'state': 'in-flight'}))
     return out, found
 

@@ -81,14 +81,7 @@ module g6lc_apu_avu
 
     assign pow2_qsize = (req_i.queue_size != 8'd0) &&
                         ((req_i.queue_size & (req_i.queue_size - 8'd1)) == 8'd0);
-    assign req_bad = (req_i.avail_base[1:0] != 2'd0) ||
-                     (req_i.desc_base[3:0] != 4'd0) ||
-                     (req_i.used_base[1:0] != 2'd0) ||
-                     !pow2_qsize ||
-                     (req_i.queue_size < 8'd2) ||
-                     (req_i.queue_size > 8'(APU_CHAIN_QMAX)) ||
-                     (req_i.max_chain == 4'd0) ||
-                     (req_i.max_chain > 4'(APU_CHAIN_MAX));
+    assign req_bad = (((req_i.avail_base[1:0] != 2'd0) || (req_i.desc_base[3:0] != 4'd0)) || ((req_i.used_base[1:0] != 2'd0) || !pow2_qsize)) || (((req_i.queue_size < 8'd2) || (req_i.queue_size > 8'(APU_CHAIN_QMAX))) || ((req_i.max_chain == 4'd0) || (req_i.max_chain > 4'(APU_CHAIN_MAX))));
     assign req_ready_o = state_q == Idle && rst_ni;
     assign cpl_valid_o = state_q == Done;
     assign cpl_o = cpl_valid_o ? cpl_q : apu_avu_cpl_t'('0);
@@ -103,18 +96,15 @@ module g6lc_apu_avu
     assign uslot = 8'(uidx_q) & (qsize_q - 8'd1);
     assign next_idx = uidx_q + 16'd1;
     assign wr_valid_o = (state_q == WrElem) || (state_q == WrIdx);
-    assign wr_addr_o = (state_q == WrIdx) ? used_q : elem_addr_q;
+    wire [3:0] wr_idx_sel_w;
+    for (genvar gs = 0; gs < 4; gs++) begin : g_waddr
+      assign wr_idx_sel_w[gs] = (state_q == WrIdx);
+      assign wr_addr_o[gs*16 +: 16] = wr_idx_sel_w[gs] ? used_q[gs*16 +: 16] : elem_addr_q[gs*16 +: 16];
+    end
     assign wr_len_o = (state_q == WrIdx) ? 32'd4 : 32'd8;
     assign wr_rsp_ready_o = (state_q == WaitElem) || (state_q == WaitIdx);
 
-    always_comb begin
-      wr_data_o = '0;
-      if (state_q == WrIdx) wr_data_o[31:0] = {next_idx, 16'h0};
-      else begin
-        wr_data_o[31:0] = {16'h0, rec_q.desc_id};
-        wr_data_o[63:32] = ulen_q;
-      end
-    end
+    assign wr_data_o = (state_q == WrIdx) ? {32'h0, next_idx, 16'h0} : {ulen_q, 16'h0, rec_q.desc_id};
 
     g6lc_apu_avn #(.Enable(1'b1)) i_avn (
       .clk_i, .rst_ni,
@@ -137,7 +127,7 @@ module g6lc_apu_avu
         ulen_q <= '0;
         req_q <= '0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
+        Idle: if (req_valid_i) begin
           rec_q <= '0;
           req_q <= req_i;
           if (req_bad) begin
@@ -152,13 +142,16 @@ module g6lc_apu_avu
         end
         FireAvn: if (avn_rdy) state_q <= WaitAvn;
         WaitAvn: if (avn_cpl) begin
-          if (avn_c.status == APU_AVN_EMPTY) begin
+          unique casez ({(avn_c.status == APU_AVN_EMPTY), (avn_c.status != APU_AVN_OK || !avn_rec.valid)})
+            2'b1?: begin
             cpl_q.status <= APU_AVU_EMPTY;
             state_q <= Done;
-          end else if (avn_c.status != APU_AVN_OK || !avn_rec.valid) begin
+          end
+            2'b01: begin
             cpl_q.status <= APU_AVU_FAULT;
             state_q <= Done;
-          end else begin
+          end
+            default: begin
             rec_q.valid <= 1'b1;
             rec_q.avail_idx <= avn_rec.avail_idx;
             rec_q.device_idx <= avn_rec.device_idx;
@@ -168,9 +161,10 @@ module g6lc_apu_avu
             rec_q.last_addr <= avn_rec.last_addr;
             ulen_q <= ((avn_rec.last_flags & VIRTQ_DESC_F_WRITE) != 16'd0)
                       ? avn_rec.last_len : 32'd0;
-            elem_addr_q <= used_q + 64'd4 + (64'(uslot) << 3);
+            elem_addr_q <= used_q + {53'd0, uslot, 3'b100};
             state_q <= WrElem;
           end
+          endcase
         end
         WrElem: if (wr_ready_i) state_q <= WaitElem;
         WaitElem: if (wr_rsp_valid_i) begin

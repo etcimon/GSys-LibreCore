@@ -54,25 +54,18 @@ module g6lc_apu_vgpu_ftx
         ftx_q <= '0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (ftx_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(ftx_q.valid), (!tbn_i.valid || !acx_i.valid), (((tbn_i.resource_id != APU_VIRGL_RES_SCAN || (tbn_i.view != APU_VIRGL_SV_HANDLE || tbn_i.sampler != APU_VIRGL_SS_HANDLE)) || (acx_i.origin != APU_VGPU_FTX_ORIGIN || (acx_i.neighbor != APU_VGPU_FTX_NEIGHBOR || acx_i.origin == APU_VGPU_CLEAR_WORD))) || ((acx_i.neighbor == APU_VGPU_CLEAR_WORD || (acx_i.origin == acx_i.neighbor || acx_i.b0 != acx_i.neighbor[7:0])) || (acx_i.b0 == APU_VGPU_CLEAR_R || (acx_i.b0 == APU_VGPU_CLEAR_B || acx_i.b0 == APU_VGPU_CLEAR_A))))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_FTX_FAULT;
-          end else if (!tbn_i.valid || !acx_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_FTX_EMPTY;
-          end else if (tbn_i.resource_id != APU_VIRGL_RES_SCAN ||
-                       tbn_i.view != APU_VIRGL_SV_HANDLE ||
-                       tbn_i.sampler != APU_VIRGL_SS_HANDLE ||
-                       acx_i.origin != APU_VGPU_FTX_ORIGIN ||
-                       acx_i.neighbor != APU_VGPU_FTX_NEIGHBOR ||
-                       acx_i.origin == APU_VGPU_CLEAR_WORD ||
-                       acx_i.neighbor == APU_VGPU_CLEAR_WORD ||
-                       acx_i.origin == acx_i.neighbor ||
-                       acx_i.b0 != acx_i.neighbor[7:0] ||
-                       acx_i.b0 == APU_VGPU_CLEAR_R ||
-                       acx_i.b0 == APU_VGPU_CLEAR_B ||
-                       acx_i.b0 == APU_VGPU_CLEAR_A) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_FTX_FAULT;
-          end else begin
+          end
+            default: begin
             ftx_q.valid <= 1'b1;
             ftx_q.refused <= 1'b0;
             ftx_q.resource_id <= tbn_i.resource_id;
@@ -81,6 +74,7 @@ module g6lc_apu_vgpu_ftx
             ftx_q.neighbor <= acx_i.neighbor;
             cpl_q.status <= APU_VGPU_FTX_OK;
           end
+          endcase
           state_q <= Done;
         end
         Done: begin

@@ -51,25 +51,18 @@ module g6lc_apu_vgpu_acx
         acx_q <= '0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (acx_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(acx_q.valid), (!acr_i.valid), (((acr_i.base != APU_VGPU_ACW_ADDR || (acr_i.off0 != APU_VGPU_ACW_AT0 || acr_i.off1 != APU_VGPU_ACW_AT1)) || (acr_i.x0 != 7'd0 || (acr_i.x1 != 7'd1 || acr_i.origin == APU_VGPU_CLEAR_WORD))) || ((acr_i.neighbor == APU_VGPU_CLEAR_WORD || (acr_i.origin == acr_i.neighbor || acr_i.format != APU_VIRGL_FMT_B8G8R8X8)) || ((b0_i != acr_i.neighbor[7:0] || b0_i == APU_VGPU_CLEAR_R) || (b0_i == APU_VGPU_CLEAR_B || b0_i == APU_VGPU_CLEAR_A))))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_ACX_FAULT;
-          end else if (!acr_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_ACX_EMPTY;
-          end else if (acr_i.base != APU_VGPU_ACW_ADDR ||
-                       acr_i.off0 != APU_VGPU_ACW_AT0 ||
-                       acr_i.off1 != APU_VGPU_ACW_AT1 ||
-                       acr_i.x0 != 7'd0 || acr_i.x1 != 7'd1 ||
-                       acr_i.origin == APU_VGPU_CLEAR_WORD ||
-                       acr_i.neighbor == APU_VGPU_CLEAR_WORD ||
-                       acr_i.origin == acr_i.neighbor ||
-                       acr_i.format != APU_VIRGL_FMT_B8G8R8X8 ||
-                       b0_i != acr_i.neighbor[7:0] ||
-                       b0_i == APU_VGPU_CLEAR_R ||
-                       b0_i == APU_VGPU_CLEAR_B ||
-                       b0_i == APU_VGPU_CLEAR_A) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_ACX_FAULT;
-          end else begin
+          end
+            default: begin
             acx_q.valid <= 1'b1;
             acx_q.format <= acr_i.format;
             acx_q.off0 <= acr_i.off0;
@@ -81,6 +74,7 @@ module g6lc_apu_vgpu_acx
             acx_q.neighbor <= acr_i.neighbor;
             cpl_q.status <= APU_VGPU_ACX_OK;
           end
+          endcase
           state_q <= Done;
         end
         Done: begin

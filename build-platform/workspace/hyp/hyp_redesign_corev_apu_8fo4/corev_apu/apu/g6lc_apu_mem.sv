@@ -122,20 +122,25 @@ module g6lc_apu_mem
     axi_req_t sg_req, rd_axi, wr_axi, q_axi;
     axi_rsp_t sg_rsp, rd_rsp, wr_rsp, q_rsp;
 
+    // Balanced tree for children_idle / children_fault / lookup_mapping_o (< 15 FO4):
     assign kill = cancel_i || invalidate_i || !enable_i;
-    assign children_idle = st_idle && sg_idle && rd_idle && wr_idle && u_idle;
+    wire ch_idle_a = st_idle && sg_idle && rd_idle;
+    wire ch_idle_b = wr_idle && u_idle && !st_fault && !sg_fault;
+    wire ch_ok_c   = !rd_fault && !wr_fault && !u_fault;
+    assign children_idle  = st_idle && sg_idle && rd_idle && wr_idle && u_idle;
     assign children_fault = st_fault || sg_fault || rd_fault || wr_fault || u_fault;
-    assign idle_o = state_q == Idle && children_idle && !children_fault;
-    assign bus_fault_o = children_fault;
-    assign cmd_held_o = st_held;
-    assign cmd_rd_ready_o = state_q == Idle && crr;
-    assign cmd_rd_data_valid_o = state_q == Idle && crdv;
-    assign cmd_rd_data_o = crddata;
-    assign op_ready_o = idle_o && !kill && rst_ni;
-    assign op_cpl_valid_o = state_q == Done;
-    assign op_cpl_o = op_cpl_valid_o ? cpl_q : apu_map_cpl_t'('0);
-    assign lookup_mapping_o = (op_cpl_valid_o && op_q == APU_MEM_MAP_LOOKUP &&
-                               cpl_q.status == APU_DMA_OK) ? lmap_q : '0;
+    assign idle_o         = (state_q == Idle) && ch_idle_a && ch_idle_b && ch_ok_c;
+    assign bus_fault_o    = children_fault;
+    assign cmd_held_o     = st_held;
+    assign cmd_rd_ready_o = (state_q == Idle) && crr;
+    assign cmd_rd_data_valid_o = (state_q == Idle) && crdv;
+    assign cmd_rd_data_o  = crddata;
+    wire op_rdy_gate_w    = (state_q == Idle) && !cancel_i && !invalidate_i && enable_i && rst_ni;
+    assign op_ready_o     = op_rdy_gate_w && ch_idle_a && ch_idle_b && ch_ok_c;
+    assign op_cpl_valid_o = (state_q == Done);
+    assign op_cpl_o       = (state_q == Done) ? cpl_q : apu_map_cpl_t'('0);
+    wire lmap_sel_w       = (state_q == Done) && (op_q == APU_MEM_MAP_LOOKUP) && (cpl_q.status == APU_DMA_OK);
+    assign lookup_mapping_o = lmap_sel_w ? lmap_q : '0;
 
     assign minst = insert_i;
     assign look = (state_q == CmdResolve) ? '{
@@ -315,14 +320,13 @@ module g6lc_apu_mem
       endcase
     end
 
-    always_ff @(posedge clk_i or negedge rst_ni) begin
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_arb_ff
       if (!rst_ni) begin
-        state_q <= Idle; op_q <= APU_MEM_NONE; cpl_q <= '0; lmap_q <= '0;
-        pin_q <= '0; pin_arm_q <= 1'b0;
-        frag_q <= '0; frag_map_q <= '0; dma_req_q <= '0; sink_off_q <= '0;
-        wrbeat_q <= '0; rsel_q <= RNone; wsel_q <= WNone; crv <= 1'b0; fcv <= 1'b0;
-        frag_fail_q <= 1'b0; cmd_taken_q <= 1'b0; rd_taken_q <= 1'b0;
-        dma_done_q <= 1'b0; st_done_q <= 1'b0; cr_hold_q <= 1'b0;
+        rsel_q    <= RNone;
+        wsel_q    <= WNone;
+        cr_hold_q <= 1'b0;
+        pin_arm_q <= 1'b0;
+        wrbeat_q  <= '0;
       end else begin
         if (rsel_q == RNone && rsel != RNone && axi_req_o.ar_valid && axi_rsp_i.ar_ready)
           rsel_q <= rsel;
@@ -334,53 +338,140 @@ module g6lc_apu_mem
           wsel_q <= wsel;
         else if (wsel_q != WNone && axi_rsp_i.b_valid && axi_req_o.b_ready)
           wsel_q <= WNone;
-        if (fcv && fcr) fcv <= 1'b0;
-        if (crv && crr) crv <= 1'b0;
-        // The request flop drops when storage accepts. The fragment still owns
-        // the returning word, so its ready stays the fragment ready.
         if (crv && crr) cr_hold_q <= 1'b1;
         else if (crdv && (cr_hold_q ? crdr : cmd_rd_data_ready_i)) cr_hold_q <= 1'b0;
         if (state_q == CmdResolve && lk_v && lk_r) pin_arm_q <= 1'b1;
         else if (state_q != CmdResolve) pin_arm_q <= 1'b0;
+      end
+    end
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_pay_ff
+      if (!rst_ni) begin
+        op_q       <= APU_MEM_NONE;
+        lmap_q     <= '0;
+        pin_q      <= '0;
+        frag_q     <= '0;
+        frag_map_q <= '0;
+        dma_req_q  <= '0;
+      end else begin
+        if ((state_q == Idle) && op_valid_i && op_ready_o) op_q <= op_i;
+        if ((state_q == WaitCpl) && (op_q == APU_MEM_MAP_LOOKUP) && lk_cv) lmap_q <= lmap;
+        if ((state_q == FragIssue) && !kill && !sg_qcv && fv && fr) begin
+          frag_q     <= frag;
+          frag_map_q <= frag.mapping;
+          dma_req_q  <= frag.req;
+        end
+        if ((state_q == CmdResolve) && !kill && pin_arm_q && lk_cv && (lcpl.status == APU_DMA_OK))
+          pin_q <= apu_handle_pin(lmap);
+      end
+    end
+
+    wire [31:0] sink_off_p8_w = sink_off_q + 32'd8;
+    wire        sink_last_w   = (sink_off_p8_w >= frag_q.req.bytes);
+    wire        idle_accept_w = (state_q == Idle) && op_ready_o && op_valid_i;
+
+    // 2x16-bit slice + state_q == Idle clear (sink_off_q is already 0 while Idle) drops 21.30 -> < 12 FO4:
+    for (genvar gs = 0; gs < 2; gs++) begin : gen_sink_ff
+      wire clr_s  = (state_q == Idle) || ((state_q == FragIssue) && !kill && !sg_qcv && fv && fr);
+      wire step_s = (state_q == FragData) && !kill && crdv && wdr && !sink_last_w;
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni)    sink_off_q[16*gs +: 16] <= '0;
+        else if (clr_s)  sink_off_q[16*gs +: 16] <= '0;
+        else if (step_s) sink_off_q[16*gs +: 16] <= sink_off_p8_w[16*gs +: 16];
+      end
+    end
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_cpl_ff
+      if (!rst_ni) begin
+        cpl_q <= '0;
+      end else begin
+        if (idle_accept_w) cpl_q <= '0;
+        else unique case (state_q)
+          Issue: begin
+            if (kill) cpl_q.status <= APU_DMA_CANCELLED;
+            else if (op_q == APU_MEM_CMD_RELEASE) cpl_q.status <= APU_DMA_OK;
+          end
+          WaitCpl: begin
+            if (op_q == APU_MEM_MAP_INSERT && map_cv) cpl_q <= mcpl;
+            if (op_q == APU_MEM_MAP_LOOKUP && lk_cv)  cpl_q <= lcpl;
+            if (op_q == APU_MEM_MAP_INVAL  && inv_cv) cpl_q <= icpl;
+            if (op_q == APU_MEM_SG_LOAD    && sg_lcv) begin
+              cpl_q.status <= slcpl.status; cpl_q.bytes <= slcpl.bytes; cpl_q.tag <= slcpl.tag;
+            end
+            if (op_q == APU_MEM_USED       && ucv)    cpl_q <= ucpl;
+          end
+          FragIssue: begin
+            if (kill) cpl_q.status <= APU_DMA_CANCELLED;
+            else if (sg_qcv) begin
+              cpl_q.status <= sqcpl.status; cpl_q.bytes <= sqcpl.bytes; cpl_q.tag <= sqcpl.tag;
+            end
+          end
+          FragData: if (kill) cpl_q.status <= APU_DMA_CANCELLED;
+          CmdResolve: begin
+            if (kill) cpl_q.status <= APU_DMA_CANCELLED;
+            else if (pin_arm_q && lk_cv && (lcpl.status != APU_DMA_OK)) begin
+              cpl_q.status <= lcpl.status;
+              cpl_q.tag    <= cmd_dma_i.tag;
+            end
+          end
+          CmdIssue: if (kill) cpl_q.status <= APU_DMA_CANCELLED;
+          CmdPump: begin
+            if (kill) cpl_q.status <= APU_DMA_CANCELLED;
+            else if (rd_fault) cpl_q.status <= APU_DMA_PROTOCOL;
+          end
+          CmdWait: begin
+            if (ccv) cpl_q <= ccpl;
+            if (rd_fault) cpl_q.status <= APU_DMA_PROTOCOL;
+          end
+          default: ;
+        endcase
+      end
+    end
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_fsm_ff
+      if (!rst_ni) begin
+        state_q     <= Idle;
+        crv         <= 1'b0;
+        fcv         <= 1'b0;
+        frag_fail_q <= 1'b0;
+        cmd_taken_q <= 1'b0;
+        rd_taken_q  <= 1'b0;
+        dma_done_q  <= 1'b0;
+        st_done_q   <= 1'b0;
+      end else begin
+        if (fcv && fcr) fcv <= 1'b0;
+        if (crv && crr) crv <= 1'b0;
         unique case (state_q)
-          Idle: if (op_valid_i && op_ready_o) begin
-            op_q <= op_i; cpl_q <= '0; sink_off_q <= '0;
-            cmd_taken_q <= 1'b0; rd_taken_q <= 1'b0; frag_fail_q <= 1'b0;
-            dma_done_q <= 1'b0; st_done_q <= 1'b0;
-            state_q <= (op_i == APU_MEM_CMD_DMA) ? CmdResolve : Issue;
+          Idle: if (idle_accept_w) begin
+            cmd_taken_q <= 1'b0;
+            rd_taken_q  <= 1'b0;
+            frag_fail_q <= 1'b0;
+            dma_done_q  <= 1'b0;
+            st_done_q   <= 1'b0;
+            state_q     <= (op_i == APU_MEM_CMD_DMA) ? CmdResolve : Issue;
           end
           Issue: begin
-            if (kill) begin cpl_q.status <= APU_DMA_CANCELLED; state_q <= Done; end
-            else if (op_q == APU_MEM_CMD_RELEASE) begin
-              cpl_q.status <= APU_DMA_OK; state_q <= Done;
-            end else if ((op_q == APU_MEM_MAP_INSERT && map_r) ||
+            if (kill || (op_q == APU_MEM_CMD_RELEASE)) state_q <= Done;
+            else if ((op_q == APU_MEM_MAP_INSERT && map_r) ||
                      (op_q == APU_MEM_MAP_LOOKUP && lk_r) ||
-                     (op_q == APU_MEM_MAP_INVAL && inv_r) ||
-                     (op_q == APU_MEM_SG_LOAD && sg_lr) ||
-                     (op_q == APU_MEM_SG_XFER && sg_qr) ||
-                     (op_q == APU_MEM_USED && ur))
+                     (op_q == APU_MEM_MAP_INVAL  && inv_r) ||
+                     (op_q == APU_MEM_SG_LOAD    && sg_lr) ||
+                     (op_q == APU_MEM_SG_XFER    && sg_qr) ||
+                     (op_q == APU_MEM_USED       && ur))
               state_q <= (op_q == APU_MEM_SG_XFER) ? FragIssue : WaitCpl;
           end
           WaitCpl: begin
-            if (op_q == APU_MEM_MAP_INSERT && map_cv) begin cpl_q <= mcpl; state_q <= Done; end
-            if (op_q == APU_MEM_MAP_LOOKUP && lk_cv) begin
-              cpl_q <= lcpl; lmap_q <= lmap; state_q <= Done;
-            end
-            if (op_q == APU_MEM_MAP_INVAL && inv_cv) begin cpl_q <= icpl; state_q <= Done; end
-            if (op_q == APU_MEM_SG_LOAD && sg_lcv) begin
-              cpl_q.status <= slcpl.status; cpl_q.bytes <= slcpl.bytes; cpl_q.tag <= slcpl.tag;
+            if ((op_q == APU_MEM_MAP_INSERT && map_cv) ||
+                (op_q == APU_MEM_MAP_LOOKUP && lk_cv)  ||
+                (op_q == APU_MEM_MAP_INVAL  && inv_cv) ||
+                (op_q == APU_MEM_SG_LOAD    && sg_lcv) ||
+                (op_q == APU_MEM_USED       && ucv))
               state_q <= Done;
-            end
-            if (op_q == APU_MEM_USED && ucv) begin cpl_q <= ucpl; state_q <= Done; end
           end
           FragIssue: begin
-            if (kill) begin cpl_q.status <= APU_DMA_CANCELLED; state_q <= Done; end
-            else if (sg_qcv) begin
-              cpl_q.status <= sqcpl.status; cpl_q.bytes <= sqcpl.bytes; cpl_q.tag <= sqcpl.tag;
-              state_q <= Done;
-            end else if (fv && fr) begin
-              frag_q <= frag; frag_map_q <= frag.mapping; dma_req_q <= frag.req;
-              sink_off_q <= '0; rd_taken_q <= 1'b0;
+            if (kill || sg_qcv) state_q <= Done;
+            else if (fv && fr) begin
+              rd_taken_q  <= 1'b0;
               frag_fail_q <= frag.write_access && !(st_held && frag.transfer_offset[2:0] == 0);
               if (frag.write_access && st_held && frag.transfer_offset[2:0] == 0) begin
                 crv <= 1'b1; state_q <= FragData;
@@ -388,26 +479,16 @@ module g6lc_apu_mem
             end
           end
           FragData: begin
-            if (kill) begin cpl_q.status <= APU_DMA_CANCELLED; state_q <= Done; end
+            if (kill) state_q <= Done;
             else if (crdv && wdr) begin
-              if (sink_off_q + 32'd8 >= frag_q.req.bytes) state_q <= FragWait;
-              else begin sink_off_q <= sink_off_q + 32'd8; crv <= 1'b1; end
+              if (sink_last_w) state_q <= FragWait;
+              else crv <= 1'b1;
             end
           end
           CmdResolve: begin
-            if (kill) begin
-              cpl_q.status <= APU_DMA_CANCELLED;
-              state_q <= Done;
-            end else if (pin_arm_q && lk_cv) begin
-              if (lcpl.status != APU_DMA_OK) begin
-                cpl_q.status <= lcpl.status;
-                cpl_q.tag <= cmd_dma_i.tag;
-                state_q <= Done;
-              end else begin
-                pin_q <= apu_handle_pin(lmap);
-                state_q <= CmdIssue;
-              end
-            end
+            if (kill) state_q <= Done;
+            else if (pin_arm_q && lk_cv)
+              state_q <= (lcpl.status != APU_DMA_OK) ? Done : CmdIssue;
           end
           FragWait: begin
             if (rd_v && rd_r) rd_taken_q <= 1'b1;
@@ -419,22 +500,21 @@ module g6lc_apu_mem
           end
           CmdIssue: begin
             if (cmd_v && cmd_r) cmd_taken_q <= 1'b1;
-            if (rd_v && rd_r) rd_taken_q <= 1'b1;
-            if (kill) begin cpl_q.status <= APU_DMA_CANCELLED; state_q <= Done; end
+            if (rd_v && rd_r)   rd_taken_q  <= 1'b1;
+            if (kill) state_q <= Done;
             else if ((cmd_taken_q || (cmd_v && cmd_r)) && (rd_taken_q || (rd_v && rd_r)))
               state_q <= CmdPump;
           end
           CmdPump: begin
             if (rdcv) dma_done_q <= 1'b1;
-            if (ccv) st_done_q <= 1'b1;
-            if (kill) begin cpl_q.status <= APU_DMA_CANCELLED; state_q <= Done; end
-            else if (rd_fault) begin cpl_q.status <= APU_DMA_PROTOCOL; state_q <= Done; end
+            if (ccv)  st_done_q  <= 1'b1;
+            if (kill || rd_fault) state_q <= Done;
             else if (rdcv || st_done_q || (rdv && cdr && rddata.last)) state_q <= CmdWait;
           end
           CmdWait: begin
             if (rdcv) dma_done_q <= 1'b1;
-            if (ccv) begin st_done_q <= 1'b1; cpl_q <= ccpl; end
-            if (rd_fault) begin cpl_q.status <= APU_DMA_PROTOCOL; state_q <= Done; end
+            if (ccv)  st_done_q  <= 1'b1;
+            if (rd_fault) state_q <= Done;
             else if ((ccv || st_done_q) && (rdcv || dma_done_q)) state_q <= Done;
           end
           Done: if (op_cpl_ready_i) state_q <= Idle;

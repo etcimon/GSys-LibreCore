@@ -51,25 +51,18 @@ module g6lc_apu_vgpu_csx
         csx_q <= '0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (csx_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(csx_q.valid), (!csr_i.valid), (((csr_i.base != APU_VGPU_CSW_DST || (csr_i.base == APU_VGPU_ACW_ADDR || csr_i.off0 != APU_VGPU_ACW_AT0)) || (csr_i.off1 != APU_VGPU_ACW_AT1 || (csr_i.x0 != 7'd0 || csr_i.x1 != 7'd1))) || ((csr_i.origin == APU_VGPU_CLEAR_WORD || (csr_i.neighbor == APU_VGPU_CLEAR_WORD || csr_i.origin == csr_i.neighbor)) || ((b0_i != csr_i.neighbor[7:0] || b0_i == APU_VGPU_CLEAR_R) || (b0_i == APU_VGPU_CLEAR_B || b0_i == APU_VGPU_CLEAR_A))))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_CSX_FAULT;
-          end else if (!csr_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_CSX_EMPTY;
-          end else if (csr_i.base != APU_VGPU_CSW_DST ||
-                       csr_i.base == APU_VGPU_ACW_ADDR ||
-                       csr_i.off0 != APU_VGPU_ACW_AT0 ||
-                       csr_i.off1 != APU_VGPU_ACW_AT1 ||
-                       csr_i.x0 != 7'd0 || csr_i.x1 != 7'd1 ||
-                       csr_i.origin == APU_VGPU_CLEAR_WORD ||
-                       csr_i.neighbor == APU_VGPU_CLEAR_WORD ||
-                       csr_i.origin == csr_i.neighbor ||
-                       b0_i != csr_i.neighbor[7:0] ||
-                       b0_i == APU_VGPU_CLEAR_R ||
-                       b0_i == APU_VGPU_CLEAR_B ||
-                       b0_i == APU_VGPU_CLEAR_A) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_CSX_FAULT;
-          end else begin
+          end
+            default: begin
             csx_q.valid <= 1'b1;
             csx_q.b0 <= b0_i;
             csx_q.off0 <= csr_i.off0;
@@ -80,6 +73,7 @@ module g6lc_apu_vgpu_csx
             csx_q.neighbor <= csr_i.neighbor;
             cpl_q.status <= APU_VGPU_CSX_OK;
           end
+          endcase
           state_q <= Done;
         end
         Done: begin

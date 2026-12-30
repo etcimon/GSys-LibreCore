@@ -53,26 +53,18 @@ module g6lc_apu_vgpu_crd
         crd_q <= '0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (crd_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(crd_q.valid), (!csw_i.valid || !csx_i.valid), (((csw_i.dst != APU_VGPU_CSW_DST || (csw_i.src != APU_VGPU_CSW_SRC || csw_i.beats != APU_VGPU_GPW_BEATS)) || (csw_i.origin == APU_VGPU_CLEAR_WORD || (csw_i.neighbor == APU_VGPU_CLEAR_WORD || csw_i.origin == csw_i.neighbor))) || ((csx_i.origin != csw_i.origin || (csx_i.neighbor != csw_i.neighbor || csx_i.b0 != csx_i.neighbor[7:0])) || ((csx_i.b0 == APU_VGPU_CLEAR_R || csx_i.x1 != 7'd1) || (want_w_i != APU_VGPU_GBD_W || want_h_i != APU_VGPU_GBD_H))))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_CRD_FAULT;
-          end else if (!csw_i.valid || !csx_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_CRD_EMPTY;
-          end else if (csw_i.dst != APU_VGPU_CSW_DST ||
-                       csw_i.src != APU_VGPU_CSW_SRC ||
-                       csw_i.beats != APU_VGPU_GPW_BEATS ||
-                       csw_i.origin == APU_VGPU_CLEAR_WORD ||
-                       csw_i.neighbor == APU_VGPU_CLEAR_WORD ||
-                       csw_i.origin == csw_i.neighbor ||
-                       csx_i.origin != csw_i.origin ||
-                       csx_i.neighbor != csw_i.neighbor ||
-                       csx_i.b0 != csx_i.neighbor[7:0] ||
-                       csx_i.b0 == APU_VGPU_CLEAR_R ||
-                       csx_i.x1 != 7'd1 ||
-                       want_w_i != APU_VGPU_GBD_W ||
-                       want_h_i != APU_VGPU_GBD_H) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_CRD_FAULT;
-          end else begin
+          end
+            default: begin
             crd_q.valid <= 1'b1;
             crd_q.width <= APU_VGPU_GBD_W;
             crd_q.height <= APU_VGPU_GBD_H;
@@ -84,6 +76,7 @@ module g6lc_apu_vgpu_crd
             crd_q.neighbor <= csw_i.neighbor;
             cpl_q.status <= APU_VGPU_CRD_OK;
           end
+          endcase
           state_q <= Done;
         end
         Done: begin

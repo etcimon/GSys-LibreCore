@@ -92,6 +92,13 @@ module g6lc_apu_vgpu_vaw
     assign cpl_o = cpl_valid_o ? cpl_q : apu_vgpu_vaw_cpl_t'('0);
     assign vaw_o = vaw_q;
 
+    logic c1_bad_bus;
+    assign c1_bad_bus = (!rd_rsp_ok_i || rd_rsp_addr_i != APU_VGPU_VAW_ADDR) || (rd_rsp_len_i != 32'd4 || rd_rsp_data_i[31:0] != APU_VGPU_VIW_REASON);
+
+    wire ff_g1_w = (!vik_i.valid || (!gpk_i.valid || !ols_i.valid)) || (!nxc_i.valid || (!cwr_i.valid || !cxr_i.valid));
+    wire ff_g2_w = ((cancel_i || (vik_i.reason != APU_VGPU_VIW_REASON || vik_i.used_idx != 16'd1)) || ((gpk_i.word != APU_VGPU_CLEAR_WORD || gpk_i.first != APU_VGPU_GPW_ADDR) || (gpk_i.last != APU_VGPU_GPW_TAIL || gpk_i.word != cwr_i.word))) || (((cxr_i.width != 16'd640 || cxr_i.height != 16'd480) || (ols_i.count != 32'h0 || ols_i.capset_id != 32'h0)) || ((ols_i.resp != VGPU_RESP_OK_NODATA || nxc_i.head != 16'd0) || (nxc_i.avail_idx != 16'd1 || nxc_i.rsp_addr != APU_VGPU_RSP_ADDR)));
+    wire ff_g3_w = cancel_i || (c1_bad_bus || vik_i.reason != APU_VGPU_VIW_REASON);
+    wire ff_g4_w = !wr_rsp_ok_i || (wr_rsp_addr_i != APU_VGPU_VIW_ADDR || cxr_i.height != 16'd480);
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q <= Idle;
@@ -99,26 +106,14 @@ module g6lc_apu_vgpu_vaw
         vaw_q <= '0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
+        Idle: if (req_valid_i) begin
           if (vaw_q.valid) begin
             cpl_q.status <= APU_VGPU_VAW_FAULT;
             state_q <= Done;
-          end else if (!vik_i.valid || !gpk_i.valid || !ols_i.valid ||
-                       !nxc_i.valid || !cwr_i.valid || !cxr_i.valid) begin
+          end else if (ff_g1_w) begin
             cpl_q.status <= APU_VGPU_VAW_EMPTY;
             state_q <= Done;
-          end else if (cancel_i ||
-                       vik_i.reason != APU_VGPU_VIW_REASON ||
-                       vik_i.used_idx != 16'd1 ||
-                       gpk_i.word != APU_VGPU_CLEAR_WORD ||
-                       gpk_i.first != APU_VGPU_GPW_ADDR ||
-                       gpk_i.last != APU_VGPU_GPW_TAIL ||
-                       gpk_i.word != cwr_i.word ||
-                       cxr_i.width != 16'd640 || cxr_i.height != 16'd480 ||
-                       ols_i.count != 32'h0 || ols_i.capset_id != 32'h0 ||
-                       ols_i.resp != VGPU_RESP_OK_NODATA ||
-                       nxc_i.head != 16'd0 || nxc_i.avail_idx != 16'd1 ||
-                       nxc_i.rsp_addr != APU_VGPU_RSP_ADDR) begin
+          end else if (ff_g2_w) begin
             cpl_q.status <= APU_VGPU_VAW_FAULT;
             state_q <= Done;
           end else state_q <= RdIssue;
@@ -128,19 +123,14 @@ module g6lc_apu_vgpu_vaw
           state_q <= Done;
         end else if (rd_ready_i) state_q <= RdWait;
         RdWait: if (rd_rsp_valid_i) begin
-          logic bad_bus;
-          bad_bus = !rd_rsp_ok_i || rd_rsp_addr_i != APU_VGPU_VAW_ADDR ||
-                    rd_rsp_len_i != 32'd4 ||
-                    rd_rsp_data_i[31:0] != APU_VGPU_VIW_REASON;
-          if (cancel_i || bad_bus || vik_i.reason != APU_VGPU_VIW_REASON) begin
+          if (ff_g3_w) begin
             cpl_q.status <= APU_VGPU_VAW_FAULT;
             state_q <= Done;
           end else state_q <= WrIssue;
         end
         WrIssue: if (wr_ready_i) state_q <= WrWait;
         WrWait: if (wr_rsp_valid_i) begin
-          if (!wr_rsp_ok_i || wr_rsp_addr_i != APU_VGPU_VIW_ADDR ||
-              cxr_i.height != 16'd480) begin
+          if (ff_g4_w) begin
             cpl_q.status <= APU_VGPU_VAW_FAULT;
           end else begin
             vaw_q.valid <= 1'b1;

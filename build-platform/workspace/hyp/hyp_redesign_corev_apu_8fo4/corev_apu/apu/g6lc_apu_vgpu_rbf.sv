@@ -52,7 +52,8 @@ module g6lc_apu_vgpu_rbf
   input  logic [63:0] wr_rsp_addr_i
 );
   function automatic logic [63:0] beat_addr(input logic [8:0] beat);
-    beat_addr = {32'h0, APU_VGPU_CEIL_RB} + (64'(beat) << 5);
+    // The readback window is aligned to the full 512-beat span.
+    beat_addr = {32'h0, APU_VGPU_CEIL_RB[31:14], beat, 5'b0};
   endfunction
 
   if (!Enable) begin : gen_off
@@ -119,6 +120,9 @@ module g6lc_apu_vgpu_rbf
     assign wr_data_o = pack_q;
     assign wr_rsp_ready_o = state_q == WaitWr;
 
+    wire ff_g1_w = x_q == 6'd0 && y_q == 6'd0;
+    wire ff_g2_w = word0_q != lnr_i.origin ||
+                wr_addr_q != beat_addr(9'd511);
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q <= Idle;
@@ -138,7 +142,7 @@ module g6lc_apu_vgpu_rbf
         bad_q <= 1'b0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
+        Idle: if (req_valid_i) begin
           if (rbf_q.valid) begin
             kind_q <= APU_VGPU_RBF_FAULT;
             state_q <= Commit;
@@ -165,14 +169,17 @@ module g6lc_apu_vgpu_rbf
         end
         Take: begin
           held_q <= 1'b0;
-          if (st_q == APU_VGPU_SMP_EMPTY) begin
+          unique casez ({(st_q == APU_VGPU_SMP_EMPTY), (st_q != APU_VGPU_SMP_OK || !xy_ok_q)})
+            2'b1?: begin
             kind_q <= APU_VGPU_RBF_EMPTY;
             state_q <= Commit;
-          end else if (st_q != APU_VGPU_SMP_OK || !xy_ok_q) begin
+          end
+            2'b01: begin
             kind_q <= APU_VGPU_RBF_FAULT;
             state_q <= Commit;
-          end else begin
-            if (x_q == 6'd0 && y_q == 6'd0) word0_q <= got_q;
+          end
+            default: begin
+            if (ff_g1_w) word0_q <= got_q;
             case (slot_q)
               3'd0: pack_q[31:0] <= got_q;
               3'd1: pack_q[63:32] <= got_q;
@@ -192,15 +199,17 @@ module g6lc_apu_vgpu_rbf
               state_q <= Samp;
             end
           end
+          endcase
         end
         Issue: if (wr_ready_i) state_q <= WaitWr;
         WaitWr: if (wr_rsp_valid_i) begin
-          if (!wr_rsp_ok_i || wr_rsp_addr_i != wr_addr_q) begin
+          unique casez ({(!wr_rsp_ok_i || ((wr_rsp_addr_i[63:32] != wr_addr_q[63:32]) || (wr_rsp_addr_i[31:0] != wr_addr_q[31:0]))), (x_q == 6'd63 && y_q == 6'd63)})
+            2'b1?: begin
             kind_q <= APU_VGPU_RBF_FAULT;
             state_q <= Commit;
-          end else if (x_q == 6'd63 && y_q == 6'd63) begin
-            if (word0_q != lnr_i.origin ||
-                wr_addr_q != beat_addr(9'd511)) begin
+          end
+            2'b01: begin
+            if (ff_g2_w) begin
               kind_q <= APU_VGPU_RBF_FAULT;
               state_q <= Commit;
             end else begin
@@ -212,7 +221,8 @@ module g6lc_apu_vgpu_rbf
               kind_q <= APU_VGPU_RBF_OK;
               state_q <= Commit;
             end
-          end else begin
+          end
+            default: begin
             slot_q <= '0;
             if (x_q == 6'd63) begin
               x_q <= '0;
@@ -220,6 +230,7 @@ module g6lc_apu_vgpu_rbf
             end else x_q <= x_q + 6'd1;
             state_q <= Samp;
           end
+          endcase
         end
         Commit: begin
           cpl_q.status <= kind_q;

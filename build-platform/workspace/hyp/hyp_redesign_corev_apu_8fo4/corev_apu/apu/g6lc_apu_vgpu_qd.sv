@@ -71,24 +71,27 @@ module g6lc_apu_vgpu_qd
         bad_q <= 1'b0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (qd_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(qd_q.valid), (!buf_i.valid || !iw_i.valid), ((iw_i.resource != APU_VIRGL_RES_VBO || iw_i.nbytes != APU_VIRGL_VBO_BYTES) || (iw_i.next != 32'd792 || (iw_i.next < iw_i.nbytes || buf_i.size < iw_i.next)))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_QD_FAULT;
             state_q <= Done;
-          end else if (!buf_i.valid || !iw_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_QD_EMPTY;
             state_q <= Done;
-          end else if (iw_i.resource != APU_VIRGL_RES_VBO || iw_i.nbytes != APU_VIRGL_VBO_BYTES ||
-                       iw_i.next != 32'd792 || iw_i.next < iw_i.nbytes ||
-                       buf_i.size < iw_i.next) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_QD_FAULT;
             state_q <= Done;
-          end else begin
+          end
+            default: begin
             base_q <= iw_i.next - iw_i.nbytes;
             idx_q <= '0;
             bad_q <= 1'b0;
             state_q <= Read;
           end
+          endcase
         end
         Read: begin
           if (peek_word_i != qd_word(idx_q)) bad_q <= 1'b1;

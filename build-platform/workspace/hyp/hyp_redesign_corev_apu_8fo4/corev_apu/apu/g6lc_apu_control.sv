@@ -48,65 +48,66 @@ module g6lc_apu_control
   assign qsel_idx = qsel_valid ? queue_sel_q[QidWidth-1:0] : '0;
   assign snap_valid = snap_valid_q && snap_epoch_q == epoch_i &&
                       queue_enable_i[snap_qid_q] && !reset_req_i;
-  assign write_fire = req_i.valid && req_i.write && !rsp_o.error;
+
+  // Decouple write error / write_fire from read-only snap_valid cone (< 12 FO4).
+  logic wr_err_w, rd_err_w, addr_unaligned;
+  logic [31:0] rd_data_w;
+  assign addr_unaligned = (req_i.addr[1:0] != 2'b00);
+  always_comb begin : p_wr_err
+    wr_err_w = addr_unaligned || (req_i.wstrb != 4'hf);
+    unique case (req_i.addr)
+      64'(ACTRL_QUEUE_SEL):      wr_err_w |= (req_i.wdata >= APU_NUM_QUEUES);
+      64'(ACTRL_SNAPSHOT):       wr_err_w |= (req_i.wdata != 32'd1) || !qsel_valid ||
+                                             !queue_enable_i[qsel_idx] || reset_req_i;
+      64'(ACTRL_NOTIFY_CLEAR):   wr_err_w |= ((req_i.wdata & ~32'(queue_enable_i)) != 32'd0) || reset_req_i;
+      64'(ACTRL_RESET_ACK):      wr_err_w |= (req_i.wdata != 32'd1) || !reset_req_i;
+      64'(ACTRL_QUEUE_STOP_ACK): wr_err_w |= ((req_i.wdata & ~32'(queue_stop_req_i)) != 32'd0);
+      default:                   wr_err_w  = 1'b1;
+    endcase
+  end
+
+  always_comb begin : p_rd_mux
+    rd_data_w = '0;
+    rd_err_w  = addr_unaligned;
+    unique case (req_i.addr)
+      64'(ACTRL_MAGIC):            rd_data_w = APU_CONTROL_MAGIC;
+      64'(ACTRL_VERSION):          rd_data_w = 32'd1;
+      64'(ACTRL_STATUS):           rd_data_w = {22'h0, snap_valid, backend_idle_i,
+                                                queue_enable_i, notify_pending_i, queue_stop_req_i, reset_req_i};
+      64'(ACTRL_EPOCH):            rd_data_w = epoch_i;
+      64'(ACTRL_QUEUE_SEL):        rd_data_w = queue_sel_q;
+      64'(ACTRL_SNAPSHOT):         rd_data_w = {31'h0, snap_valid};
+      64'(ACTRL_DEVICE_STATUS):    rd_data_w = device_status_i;
+      64'(ACTRL_SNAP_EPOCH):       rd_data_w = snap_epoch_q;
+      64'(ACTRL_SNAP_NUM):         rd_data_w = {16'h0, snap_vq_q.num};
+      64'(ACTRL_SNAP_DESC_LO):     rd_data_w = snap_vq_q.desc[31:0];
+      64'(ACTRL_SNAP_DESC_HI):     rd_data_w = snap_vq_q.desc[63:32];
+      64'(ACTRL_SNAP_AVAIL_LO):    rd_data_w = snap_vq_q.avail[31:0];
+      64'(ACTRL_SNAP_AVAIL_HI):    rd_data_w = snap_vq_q.avail[63:32];
+      64'(ACTRL_SNAP_USED_LO):     rd_data_w = snap_vq_q.used[31:0];
+      64'(ACTRL_SNAP_USED_HI):     rd_data_w = snap_vq_q.used[63:32];
+      64'(ACTRL_SNAP_CPL_QID):     rd_data_w = snap_cpl_qid_q;
+      64'(ACTRL_SNAP_CPL_CONTEXT): rd_data_w = snap_context_q;
+      64'(ACTRL_SNAP_CPL_FENCE_LO):rd_data_w = snap_fence_q[31:0];
+      64'(ACTRL_SNAP_CPL_FENCE_HI):rd_data_w = snap_fence_q[63:32];
+      64'(ACTRL_SNAP_CPL_LEN):     rd_data_w = snap_len_q;
+      default:                     rd_err_w  = 1'b1;
+    endcase
+    if (req_i.addr >= 64'(ACTRL_SNAP_EPOCH)) rd_err_w |= !snap_valid;
+  end
+
+  assign write_fire = req_i.valid && req_i.write && !wr_err_w;
   assign reset_ack_o = reset_req_i && reset_seen_q && epoch_q == epoch_i &&
                        backend_reset_done_i && (&backend_idle_i);
   assign queue_stop_ack_o = queue_stop_req_i & stop_seen_q & backend_idle_i &
                             {APU_NUM_QUEUES{epoch_q == epoch_i}};
-  assign notify_clear_o = write_fire && req_i.addr == 64'(ACTRL_NOTIFY_CLEAR) ?
-                          req_i.wdata[APU_NUM_QUEUES-1:0] : '0;
+  assign notify_clear_o = (write_fire && (req_i.addr == 64'(ACTRL_NOTIFY_CLEAR)))
+                          ? req_i.wdata[APU_NUM_QUEUES-1:0] : '0;
   assign irq_o = reset_req_i || (|queue_stop_req_i) || (|notify_pending_i);
 
-  always_comb begin
-    rsp_o = '0;
-    rsp_o.ready = req_i.valid;
-    if (req_i.valid) begin
-      rsp_o.error = req_i.addr[1:0] != 0 || (req_i.write && req_i.wstrb != 4'hf);
-      if (req_i.write) begin
-        unique case (req_i.addr)
-          64'(ACTRL_QUEUE_SEL):
-            rsp_o.error |= req_i.wdata >= APU_NUM_QUEUES;
-          64'(ACTRL_SNAPSHOT):
-            rsp_o.error |= req_i.wdata != 1 || !qsel_valid ||
-                           !queue_enable_i[qsel_idx] || reset_req_i;
-          64'(ACTRL_NOTIFY_CLEAR):
-            rsp_o.error |= (req_i.wdata & ~32'(queue_enable_i)) != 0 || reset_req_i;
-          64'(ACTRL_RESET_ACK):
-            rsp_o.error |= req_i.wdata != 1 || !reset_req_i;
-          64'(ACTRL_QUEUE_STOP_ACK):
-            rsp_o.error |= (req_i.wdata & ~32'(queue_stop_req_i)) != 0;
-          default: rsp_o.error = 1'b1;
-        endcase
-      end else begin
-        unique case (req_i.addr)
-          64'(ACTRL_MAGIC): rsp_o.rdata = APU_CONTROL_MAGIC;
-          64'(ACTRL_VERSION): rsp_o.rdata = 32'd1;
-          64'(ACTRL_STATUS): rsp_o.rdata = {22'h0, snap_valid, backend_idle_i,
-              queue_enable_i, notify_pending_i, queue_stop_req_i, reset_req_i};
-          64'(ACTRL_EPOCH): rsp_o.rdata = epoch_i;
-          64'(ACTRL_QUEUE_SEL): rsp_o.rdata = queue_sel_q;
-          64'(ACTRL_SNAPSHOT): rsp_o.rdata = {31'h0, snap_valid};
-          64'(ACTRL_DEVICE_STATUS): rsp_o.rdata = device_status_i;
-          64'(ACTRL_SNAP_EPOCH): rsp_o.rdata = snap_epoch_q;
-          64'(ACTRL_SNAP_NUM): rsp_o.rdata = {16'h0, snap_vq_q.num};
-          64'(ACTRL_SNAP_DESC_LO): rsp_o.rdata = snap_vq_q.desc[31:0];
-          64'(ACTRL_SNAP_DESC_HI): rsp_o.rdata = snap_vq_q.desc[63:32];
-          64'(ACTRL_SNAP_AVAIL_LO): rsp_o.rdata = snap_vq_q.avail[31:0];
-          64'(ACTRL_SNAP_AVAIL_HI): rsp_o.rdata = snap_vq_q.avail[63:32];
-          64'(ACTRL_SNAP_USED_LO): rsp_o.rdata = snap_vq_q.used[31:0];
-          64'(ACTRL_SNAP_USED_HI): rsp_o.rdata = snap_vq_q.used[63:32];
-          64'(ACTRL_SNAP_CPL_QID): rsp_o.rdata = snap_cpl_qid_q;
-          64'(ACTRL_SNAP_CPL_CONTEXT): rsp_o.rdata = snap_context_q;
-          64'(ACTRL_SNAP_CPL_FENCE_LO): rsp_o.rdata = snap_fence_q[31:0];
-          64'(ACTRL_SNAP_CPL_FENCE_HI): rsp_o.rdata = snap_fence_q[63:32];
-          64'(ACTRL_SNAP_CPL_LEN): rsp_o.rdata = snap_len_q;
-          default: rsp_o.error = 1'b1;
-        endcase
-        if (req_i.addr >= 64'(ACTRL_SNAP_EPOCH)) rsp_o.error |= !snap_valid;
-      end
-      if (rsp_o.error) rsp_o.rdata = '0;
-    end
-  end
+  assign rsp_o.ready = req_i.valid;
+  assign rsp_o.error = req_i.valid && (req_i.write ? wr_err_w : rd_err_w);
+  assign rsp_o.rdata = (req_i.valid && !req_i.write && !rd_err_w) ? rd_data_w : '0;
 
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin

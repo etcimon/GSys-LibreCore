@@ -55,35 +55,18 @@ module g6lc_apu_vgpu_vck
         vck_q <= '0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (vck_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(vck_q.valid), ((!svc_i.valid || !scr_i.valid) || (!iwr_i.valid || (!fet_i.valid || !qdr_i.valid))), ((((svc_i.hdr != APU_VIRGL_SV_HDR || svc_i.handle != APU_VIRGL_SV_HANDLE) || (svc_i.resource != APU_VIRGL_RES_SCAN || (svc_i.format != APU_VIRGL_SV_FMT || svc_i.swizzle != APU_VIRGL_SWIZZLE_IDENTITY))) || ((svc_i.hdr == svc_i.handle || svc_i.hdr == APU_VIRGL_SVB_HDR) || (svc_i.handle == scr_i.handle || (svc_i.resource == svc_i.handle || scr_i.hdr != APU_VIRGL_SS_HDR)))) || (((scr_i.handle != APU_VIRGL_SS_HANDLE || scr_i.s0 != APU_VIRGL_SSTATE_S0) || (scr_i.max_lod != APU_VIRGL_SSTATE_MAX_LOD || (scr_i.hdr == scr_i.handle || iwr_i.resource != APU_VIRGL_RES_VBO))) || ((iwr_i.nbytes != APU_VIRGL_VBO_BYTES || (iwr_i.resource == iwr_i.nbytes || qdr_i.x0 != APU_VIRGL_F32_NEG_ONE)) || (fet_i.kind != VGPU_CMD_SUBMIT_3D || (fet_i.cmd0 != Cmd0 || fet_i.beats != APU_VGPU_EXEC_BEATS)))))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_VCK_FAULT;
-          end else if (!svc_i.valid || !scr_i.valid || !iwr_i.valid ||
-                       !fet_i.valid || !qdr_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_VCK_EMPTY;
-          end else if (svc_i.hdr != APU_VIRGL_SV_HDR ||
-                       svc_i.handle != APU_VIRGL_SV_HANDLE ||
-                       svc_i.resource != APU_VIRGL_RES_SCAN ||
-                       svc_i.format != APU_VIRGL_SV_FMT ||
-                       svc_i.swizzle != APU_VIRGL_SWIZZLE_IDENTITY ||
-                       svc_i.hdr == svc_i.handle ||
-                       svc_i.hdr == APU_VIRGL_SVB_HDR ||
-                       svc_i.handle == scr_i.handle ||
-                       svc_i.resource == svc_i.handle ||
-                       scr_i.hdr != APU_VIRGL_SS_HDR ||
-                       scr_i.handle != APU_VIRGL_SS_HANDLE ||
-                       scr_i.s0 != APU_VIRGL_SSTATE_S0 ||
-                       scr_i.max_lod != APU_VIRGL_SSTATE_MAX_LOD ||
-                       scr_i.hdr == scr_i.handle ||
-                       iwr_i.resource != APU_VIRGL_RES_VBO ||
-                       iwr_i.nbytes != APU_VIRGL_VBO_BYTES ||
-                       iwr_i.resource == iwr_i.nbytes ||
-                       qdr_i.x0 != APU_VIRGL_F32_NEG_ONE ||
-                       fet_i.kind != VGPU_CMD_SUBMIT_3D ||
-                       fet_i.cmd0 != Cmd0 ||
-                       fet_i.beats != APU_VGPU_EXEC_BEATS) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_VCK_FAULT;
-          end else begin
+          end
+            default: begin
             vck_q.valid <= 1'b1;
             vck_q.hdr <= svc_i.hdr;
             vck_q.handle <= svc_i.handle;
@@ -92,6 +75,7 @@ module g6lc_apu_vgpu_vck
             vck_q.swizzle <= svc_i.swizzle;
             cpl_q.status <= APU_VGPU_VCK_OK;
           end
+          endcase
           state_q <= Done;
         end
         Done: begin

@@ -53,6 +53,7 @@ module g6lc_apu_vgpu_scn
     assign cpl_o = cpl_valid_o ? cpl_q : apu_vgpu_scn_cpl_t'('0);
     assign scn_o = scn_q;
 
+    wire ff_g1_w = ((body_q[0] != VGPU_CMD_SET_SCANOUT || (body_q[1] != 32'h0 || body_q[2] != 32'h0)) || (body_q[3] != 32'h0 || (body_q[4] != 32'h0 || body_q[5] != 32'h0))) || ((body_q[6] != 32'h0 || (body_q[7] != 32'h0 || body_q[8] != APU_VGPU_RT_W)) || (body_q[9] != APU_VGPU_RT_H || (body_q[10] != 32'h0 || body_q[11] != APU_VGPU_RES_RT)));
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q <= Idle;
@@ -62,21 +63,25 @@ module g6lc_apu_vgpu_scn
         idx_q <= '0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (scn_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(scn_q.valid), ((!buf_i.valid || (!rsp_i.valid || !att_i.rt)) || (!att_i.vbo || (!att_i.scan || att_i.next != APU_VGPU_CTL_END))), (APU_VGPU_SCN_BYTES > buf_i.size)})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_SCN_FAULT;
             state_q <= Done;
-          end else if (!buf_i.valid || !rsp_i.valid || !att_i.rt || !att_i.vbo ||
-                       !att_i.scan || att_i.next != APU_VGPU_CTL_END) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_SCN_EMPTY;
             state_q <= Done;
-          end else if (APU_VGPU_SCN_BYTES > buf_i.size) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_SCN_FAULT;
             state_q <= Done;
-          end else begin
+          end
+            default: begin
             idx_q <= '0;
             state_q <= ReadBody;
           end
+          endcase
         end
         ReadBody: begin
           body_q[idx_q] <= peek_word_i;
@@ -84,11 +89,7 @@ module g6lc_apu_vgpu_scn
           else idx_q <= idx_q + 4'd1;
         end
         Commit: begin
-          if (body_q[0] != VGPU_CMD_SET_SCANOUT || body_q[1] != 32'h0 ||
-              body_q[2] != 32'h0 || body_q[3] != 32'h0 || body_q[4] != 32'h0 ||
-              body_q[5] != 32'h0 || body_q[6] != 32'h0 || body_q[7] != 32'h0 ||
-              body_q[8] != APU_VGPU_RT_W || body_q[9] != APU_VGPU_RT_H ||
-              body_q[10] != 32'h0 || body_q[11] != APU_VGPU_RES_RT) begin
+          if (ff_g1_w) begin
             cpl_q.status <= APU_VGPU_SCN_FAULT;
           end else begin
             scn_q.valid <= 1'b1;

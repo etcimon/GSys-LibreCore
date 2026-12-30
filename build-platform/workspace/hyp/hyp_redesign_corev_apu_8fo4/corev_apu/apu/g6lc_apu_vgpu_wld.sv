@@ -57,20 +57,18 @@ module g6lc_apu_vgpu_wld
         wld_q <= '0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (wld_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(wld_q.valid), (!hcx_i.valid), ((hcx_i.origin != APU_VGPU_FTX_ORIGIN || (hcx_i.neighbor != APU_VGPU_FTX_NEIGHBOR || hcx_i.origin == APU_VGPU_CLEAR_WORD)) || ((hcx_i.neighbor == APU_VGPU_CLEAR_WORD || hcx_i.origin == hcx_i.neighbor) || (hcx_i.b0 != hcx_i.origin[7:0] || hcx_i.b0 == APU_VGPU_CLEAR_R))), (x_i == 16'd0 && y_i == 16'd0), (x_i == 16'd1 && y_i == 16'd0)})
+            5'b1????: begin
             cpl_q.status <= APU_VGPU_WLD_FAULT;
-          end else if (!hcx_i.valid) begin
+          end
+            5'b01???: begin
             cpl_q.status <= APU_VGPU_WLD_EMPTY;
-          end else if (hcx_i.origin != APU_VGPU_FTX_ORIGIN ||
-                       hcx_i.neighbor != APU_VGPU_FTX_NEIGHBOR ||
-                       hcx_i.origin == APU_VGPU_CLEAR_WORD ||
-                       hcx_i.neighbor == APU_VGPU_CLEAR_WORD ||
-                       hcx_i.origin == hcx_i.neighbor ||
-                       hcx_i.b0 != hcx_i.origin[7:0] ||
-                       hcx_i.b0 == APU_VGPU_CLEAR_R) begin
+          end
+            5'b001??: begin
             cpl_q.status <= APU_VGPU_WLD_FAULT;
-          end else if (x_i == 16'd0 && y_i == 16'd0) begin
+          end
+            5'b0001?: begin
             wld_q.valid <= 1'b1;
             wld_q.refused <= 1'b0;
             wld_q.word <= hcx_i.origin;
@@ -78,7 +76,8 @@ module g6lc_apu_vgpu_wld
             wld_q.x <= 7'd0;
             wld_q.y <= 7'd0;
             cpl_q.status <= APU_VGPU_WLD_OK;
-          end else if (x_i == 16'd1 && y_i == 16'd0) begin
+          end
+            5'b00001: begin
             wld_q.valid <= 1'b1;
             wld_q.refused <= 1'b0;
             wld_q.word <= hcx_i.neighbor;
@@ -86,9 +85,11 @@ module g6lc_apu_vgpu_wld
             wld_q.x <= 7'd1;
             wld_q.y <= 7'd0;
             cpl_q.status <= APU_VGPU_WLD_OK;
-          end else begin
+          end
+            default: begin
             cpl_q.status <= APU_VGPU_WLD_FAULT;
           end
+          endcase
           state_q <= Done;
         end
         Done: begin

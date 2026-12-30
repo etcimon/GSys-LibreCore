@@ -52,26 +52,18 @@ module g6lc_apu_vgpu_pbx
         pbx_q <= '0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (pbx_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(pbx_q.valid), (!pbr_i.valid), (((pbr_i.base != APU_VGPU_PBW_ADDR || (pbr_i.base == APU_VGPU_OCW_ADDR || pbr_i.off0 != APU_VGPU_ACW_AT0)) || ((pbr_i.off1 != APU_VGPU_ACW_AT1 || pbr_i.x0 != 7'd0) || (pbr_i.x1 != 7'd1 || pbr_i.origin == APU_VGPU_CLEAR_WORD))) || ((pbr_i.neighbor == APU_VGPU_CLEAR_WORD || (pbr_i.origin == pbr_i.neighbor || pbr_i.format != APU_VIRGL_FMT_B8G8R8X8)) || ((b0_i != pbr_i.origin[7:0] || b0_i == APU_VGPU_CLEAR_R) || (b0_i == APU_VGPU_CLEAR_B || b0_i == APU_VGPU_CLEAR_A))))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_PBX_FAULT;
-          end else if (!pbr_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_PBX_EMPTY;
-          end else if (pbr_i.base != APU_VGPU_PBW_ADDR ||
-                       pbr_i.base == APU_VGPU_OCW_ADDR ||
-                       pbr_i.off0 != APU_VGPU_ACW_AT0 ||
-                       pbr_i.off1 != APU_VGPU_ACW_AT1 ||
-                       pbr_i.x0 != 7'd0 || pbr_i.x1 != 7'd1 ||
-                       pbr_i.origin == APU_VGPU_CLEAR_WORD ||
-                       pbr_i.neighbor == APU_VGPU_CLEAR_WORD ||
-                       pbr_i.origin == pbr_i.neighbor ||
-                       pbr_i.format != APU_VIRGL_FMT_B8G8R8X8 ||
-                       b0_i != pbr_i.origin[7:0] ||
-                       b0_i == APU_VGPU_CLEAR_R ||
-                       b0_i == APU_VGPU_CLEAR_B ||
-                       b0_i == APU_VGPU_CLEAR_A) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_PBX_FAULT;
-          end else begin
+          end
+            default: begin
             pbx_q.valid <= 1'b1;
             pbx_q.format <= pbr_i.format;
             pbx_q.off0 <= pbr_i.off0;
@@ -83,6 +75,7 @@ module g6lc_apu_vgpu_pbx
             pbx_q.neighbor <= pbr_i.neighbor;
             cpl_q.status <= APU_VGPU_PBX_OK;
           end
+          endcase
           state_q <= Done;
         end
         Done: begin

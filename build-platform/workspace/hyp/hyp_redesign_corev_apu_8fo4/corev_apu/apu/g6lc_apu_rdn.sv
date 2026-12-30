@@ -88,12 +88,10 @@ module g6lc_apu_rdn
     assign hrn_ack = state_q == WaitHrn;
     assign uslot = 8'(uidx_q) & (qsize_q - 8'd1);
     assign next_idx = uidx_q + 16'd1;
-    assign wr_busy = (state_q == WrPay) || (state_q == WrElem) || (state_q == WrIdx);
+    assign wr_busy = (state_q == WrPay) || ((state_q == WrElem) || (state_q == WrIdx));
     assign wr_valid_o = wr_busy;
-    assign wr_rsp_ready_o = (state_q == WaitPay) || (state_q == WaitElem) ||
-                            (state_q == WaitIdx);
-    assign pub_ok = (resp_addr_q[1:0] == 2'd0) && (used_q[1:0] == 2'd0) &&
-                    (qsize_q != 8'd0);
+    assign wr_rsp_ready_o = (state_q == WaitPay) || ((state_q == WaitElem) || (state_q == WaitIdx));
+    assign pub_ok = (resp_addr_q[1:0] == 2'd0) && ((used_q[1:0] == 2'd0) && (qsize_q != 8'd0));
 
     always_comb begin
       wr_addr_o = resp_addr_q;
@@ -128,6 +126,7 @@ module g6lc_apu_rdn
       .hrn_o(hrn_rec), .irq_o(hrn_irq), .result_o(hrn_res)
     );
 
+    wire ff_g1_w = ack_valid_i && ack_i[0];
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q <= Idle;
@@ -143,9 +142,9 @@ module g6lc_apu_rdn
         qsize_q <= '0;
         hrn_req_q <= '0;
       end else begin
-        if (ack_valid_i && ack_i[0]) isr_q[0] <= 1'b0;
+        if (ff_g1_w) isr_q[0] <= 1'b0;
         unique case (state_q)
-          Idle: if (req_valid_i && req_ready_o) begin
+          Idle: if (req_valid_i) begin
             rec_q <= '0;
             hrn_req_q <= req_i.hrn;
             used_q <= req_i.used_base;
@@ -157,12 +156,14 @@ module g6lc_apu_rdn
           end
           FireHrn: if (hrn_rdy) state_q <= WaitHrn;
           WaitHrn: if (hrn_cpl) begin
-            if (hrn_c.status != APU_HRN_OK || !hrn_rec.valid) begin
+            unique casez ({(hrn_c.status != APU_HRN_OK || !hrn_rec.valid), (!hrn_rec.dispatch), (!pub_ok)})
+              3'b1??: begin
               cpl_q.status <= APU_RDN_FAULT;
               rec_q.irq <= isr_q[0];
               rec_q.isr <= isr_q;
               state_q <= Done;
-            end else if (!hrn_rec.dispatch) begin
+            end
+              3'b01?: begin
               rec_q.valid <= 1'b1;
               rec_q.dispatch <= 1'b0;
               rec_q.handle <= hrn_rec.handle;
@@ -171,12 +172,14 @@ module g6lc_apu_rdn
               rec_q.isr <= isr_q;
               cpl_q.status <= APU_RDN_OK;
               state_q <= Done;
-            end else if (!pub_ok) begin
+            end
+              3'b001: begin
               cpl_q.status <= APU_RDN_FAULT;
               rec_q.irq <= isr_q[0];
               rec_q.isr <= isr_q;
               state_q <= Done;
-            end else begin
+            end
+              default: begin
               result_q <= hrn_res;
               rec_q.result <= hrn_res;
               rec_q.handle <= hrn_rec.handle;
@@ -184,9 +187,10 @@ module g6lc_apu_rdn
               rec_q.desc_id <= desc_q;
               rec_q.resp_addr <= resp_addr_q;
               rec_q.resp_word0 <= hrn_res;
-              elem_addr_q <= used_q + 64'd4 + (64'(uslot) << 3);
+              elem_addr_q <= used_q + {53'd0, uslot, 3'b100};
               state_q <= WrPay;
             end
+            endcase
           end
           WrPay: if (wr_ready_i) state_q <= WaitPay;
           WaitPay: if (wr_rsp_valid_i) begin

@@ -66,6 +66,10 @@ module g6lc_apu_vgpu_vir
     assign cpl_o = cpl_valid_o ? cpl_q : apu_vgpu_vir_cpl_t'('0);
     assign vir_o = vir_q;
 
+    logic c1_bad_bus;
+    assign c1_bad_bus = (!rd_rsp_ok_i || rd_rsp_addr_i != APU_VGPU_VIW_ADDR) || (rd_rsp_len_i != 32'd4 || rd_rsp_data_i[31:0] != APU_VGPU_VIW_REASON);
+
+    wire ff_g1_w = bad_q || (reason_q != APU_VGPU_VIW_REASON || reason_q != viw_i.reason);
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q <= Idle;
@@ -75,44 +79,35 @@ module g6lc_apu_vgpu_vir
         bad_q <= 1'b0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (vir_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(vir_q.valid), ((!viw_i.valid || !gck_i.valid) || (!gpk_i.valid || (!ols_i.valid || !nxc_i.valid))), (((viw_i.reason != APU_VGPU_VIW_REASON || viw_i.used_idx != 16'd1) || (viw_i.used_idx != gck_i.used_idx || (gck_i.resp != VGPU_RESP_OK_NODATA || gck_i.fence != APU_VGPU_SCENE_FENCE))) || ((gpk_i.word != APU_VGPU_CLEAR_WORD || gpk_i.first != APU_VGPU_GPW_ADDR) || (ols_i.count != 32'h0 || (ols_i.capset_id != 32'h0 || nxc_i.rsp_addr != APU_VGPU_RSP_ADDR))))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_VIR_FAULT;
             state_q <= Done;
-          end else if (!viw_i.valid || !gck_i.valid || !gpk_i.valid ||
-                       !ols_i.valid || !nxc_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_VIR_EMPTY;
             state_q <= Done;
-          end else if (viw_i.reason != APU_VGPU_VIW_REASON ||
-                       viw_i.used_idx != 16'd1 ||
-                       viw_i.used_idx != gck_i.used_idx ||
-                       gck_i.resp != VGPU_RESP_OK_NODATA ||
-                       gck_i.fence != APU_VGPU_SCENE_FENCE ||
-                       gpk_i.word != APU_VGPU_CLEAR_WORD ||
-                       gpk_i.first != APU_VGPU_GPW_ADDR ||
-                       ols_i.count != 32'h0 || ols_i.capset_id != 32'h0 ||
-                       nxc_i.rsp_addr != APU_VGPU_RSP_ADDR) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_VIR_FAULT;
             state_q <= Done;
-          end else begin
+          end
+            default: begin
             reason_q <= '0;
             bad_q <= 1'b0;
             state_q <= Issue;
           end
+          endcase
         end
         Issue: if (rd_ready_i) state_q <= WaitRsp;
         WaitRsp: if (rd_rsp_valid_i) begin
-          logic bad_bus;
-          bad_bus = !rd_rsp_ok_i || rd_rsp_addr_i != APU_VGPU_VIW_ADDR ||
-                    rd_rsp_len_i != 32'd4 ||
-                    rd_rsp_data_i[31:0] != APU_VGPU_VIW_REASON;
-          if (bad_bus) bad_q <= 1'b1;
+          if (c1_bad_bus) bad_q <= 1'b1;
           else reason_q <= rd_rsp_data_i[31:0];
           state_q <= Commit;
         end
         Commit: begin
-          if (bad_q || reason_q != APU_VGPU_VIW_REASON ||
-              reason_q != viw_i.reason)
+          if (ff_g1_w)
             cpl_q.status <= APU_VGPU_VIR_FAULT;
           else begin
             vir_q.valid <= 1'b1;

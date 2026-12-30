@@ -51,24 +51,18 @@ module g6lc_apu_vgpu_gbk
         gbk_q <= '0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (gbk_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(gbk_q.valid), ((!gbr_i.valid || !gbw_i.valid) || (!wfr_i.valid || !gpk_i.valid)), (((gbr_i.word != gbw_i.word || gbr_i.word != wfr_i.word) || (gbr_i.word != gpk_i.word || (gbr_i.word != APU_VGPU_CLEAR_WORD || gbr_i.first != APU_VGPU_GBW_ADDR))) || ((gbr_i.last != APU_VGPU_GBW_TAIL || gbw_i.src != APU_VGPU_GPW_ADDR) || (gbw_i.dst != gbr_i.first || (gbw_i.beats != APU_VGPU_GPW_BEATS || gbw_i.src == gbw_i.dst))))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_GBK_FAULT;
-          end else if (!gbr_i.valid || !gbw_i.valid || !wfr_i.valid ||
-                       !gpk_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_GBK_EMPTY;
-          end else if (gbr_i.word != gbw_i.word ||
-                       gbr_i.word != wfr_i.word ||
-                       gbr_i.word != gpk_i.word ||
-                       gbr_i.word != APU_VGPU_CLEAR_WORD ||
-                       gbr_i.first != APU_VGPU_GBW_ADDR ||
-                       gbr_i.last != APU_VGPU_GBW_TAIL ||
-                       gbw_i.src != APU_VGPU_GPW_ADDR ||
-                       gbw_i.dst != gbr_i.first ||
-                       gbw_i.beats != APU_VGPU_GPW_BEATS ||
-                       gbw_i.src == gbw_i.dst) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_GBK_FAULT;
-          end else begin
+          end
+            default: begin
             gbk_q.valid <= 1'b1;
             gbk_q.word <= gbr_i.word;
             gbk_q.beats <= gbw_i.beats;
@@ -76,6 +70,7 @@ module g6lc_apu_vgpu_gbk
             gbk_q.dst <= gbw_i.dst;
             cpl_q.status <= APU_VGPU_GBK_OK;
           end
+          endcase
           state_q <= Done;
         end
         Done: begin

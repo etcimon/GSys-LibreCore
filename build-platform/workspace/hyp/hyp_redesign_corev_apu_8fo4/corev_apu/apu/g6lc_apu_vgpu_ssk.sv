@@ -55,34 +55,25 @@ module g6lc_apu_vgpu_ssk
         ssk_q <= '0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (ssk_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(ssk_q.valid), ((!ssr_i.valid || !svr_i.valid) || (!iwr_i.valid || (!fet_i.valid || !qdr_i.valid))), ((((ssr_i.stage != Stage || ssr_i.slot != 32'h0) || (ssr_i.handle != APU_VIRGL_SS_HANDLE || ssr_i.stage == ssr_i.slot)) || ((ssr_i.handle == ssr_i.stage || ssr_i.handle == svr_i.handle) || (svr_i.stage != Stage || svr_i.slot != 32'h0))) || (((svr_i.handle != APU_VIRGL_SV_HANDLE || iwr_i.resource != APU_VIRGL_RES_VBO) || (iwr_i.nbytes != APU_VIRGL_VBO_BYTES || iwr_i.resource == iwr_i.nbytes)) || ((qdr_i.x0 != APU_VIRGL_F32_NEG_ONE || fet_i.kind != VGPU_CMD_SUBMIT_3D) || (fet_i.cmd0 != Cmd0 || fet_i.beats != APU_VGPU_EXEC_BEATS))))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_SSK_FAULT;
-          end else if (!ssr_i.valid || !svr_i.valid || !iwr_i.valid ||
-                       !fet_i.valid || !qdr_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_SSK_EMPTY;
-          end else if (ssr_i.stage != Stage || ssr_i.slot != 32'h0 ||
-                       ssr_i.handle != APU_VIRGL_SS_HANDLE ||
-                       ssr_i.stage == ssr_i.slot ||
-                       ssr_i.handle == ssr_i.stage ||
-                       ssr_i.handle == svr_i.handle ||
-                       svr_i.stage != Stage || svr_i.slot != 32'h0 ||
-                       svr_i.handle != APU_VIRGL_SV_HANDLE ||
-                       iwr_i.resource != APU_VIRGL_RES_VBO ||
-                       iwr_i.nbytes != APU_VIRGL_VBO_BYTES ||
-                       iwr_i.resource == iwr_i.nbytes ||
-                       qdr_i.x0 != APU_VIRGL_F32_NEG_ONE ||
-                       fet_i.kind != VGPU_CMD_SUBMIT_3D ||
-                       fet_i.cmd0 != Cmd0 ||
-                       fet_i.beats != APU_VGPU_EXEC_BEATS) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_SSK_FAULT;
-          end else begin
+          end
+            default: begin
             ssk_q.valid <= 1'b1;
             ssk_q.stage <= ssr_i.stage;
             ssk_q.slot <= ssr_i.slot;
             ssk_q.handle <= ssr_i.handle;
             cpl_q.status <= APU_VGPU_SSK_OK;
           end
+          endcase
           state_q <= Done;
         end
         Done: begin

@@ -58,6 +58,103 @@ module g6lc_apu_vgpu_rnw
     assign cpl_o = cpl_valid_o ? cpl_q : apu_vgpu_rnw_cpl_t'('0);
     assign rnw_o = rnw_q;
 
+    state_e state_d;
+    apu_vgpu_rnw_cpl_t cpl_d;
+    apu_vgpu_rnw_t rnw_d;
+    apu_vgpu_desc_t d0_d;
+    apu_vgpu_desc_t d1_d;
+    apu_vgpu_desc_t d2_d;
+    logic got0_d;
+    logic got1_d;
+    logic got2_d;
+    logic avail_arm_d;
+    logic armed_d;
+    logic [15:0] avail_d;
+    logic [15:0] dev_d;
+    always_comb begin
+      state_d = state_q;
+      cpl_d = cpl_q;
+      rnw_d = rnw_q;
+      d0_d = d0_q;
+      d1_d = d1_q;
+      d2_d = d2_q;
+      got0_d = got0_q;
+      got1_d = got1_q;
+      got2_d = got2_q;
+      avail_arm_d = avail_arm_q;
+      armed_d = armed_q;
+      avail_d = avail_q;
+      dev_d = dev_q;
+      unique case (state_q)
+        Idle: if (req_valid_i) begin
+          apu_vgpu_rnw_status_e st;
+          logic xfer;
+          xfer = ((d0_q.flags == VIRTQ_DESC_F_NEXT && (d0_q.next == 16'd1 && d0_q.len == APU_VGPU_RAB_BYTES)) && (d0_q.addr == APU_VGPU_RAB_CMD && (d1_q.flags == VIRTQ_DESC_F_NEXT && d1_q.next == 16'd2))) && ((d1_q.len == APU_VGPU_TFB_BYTES && (d1_q.addr == APU_VGPU_TFB_CMD && d2_q.flags == VIRTQ_DESC_F_WRITE)) && (d2_q.next == 16'd0 && (d2_q.len == VGPU_RESP_HDR_BYTES && d2_q.addr == APU_VGPU_RFW_ADDR)));
+          cpl_d = '{status: APU_VGPU_RNW_FAULT};
+          unique casez ({(rnw_q.valid), (req_i.op == APU_VGPU_RNW_POST), (req_i.op == APU_VGPU_RNW_AVAIL), (!sgx_i.valid), (!avail_arm_q || avail_q == dev_q), (((got0_q && got1_q) && (got2_q && xfer)) && ((sgx_i.ack == APU_VGPU_QSI_REASON && sgx_i.remain == APU_VGPU_VAW_CLEAR) && (sgx_i.used_idx == APU_VGPU_QSU_IDXV && sgx_i.used_idx != APU_VGPU_TUW_IDXV)))})
+            6'b1?????: begin
+            cpl_d = '{status: APU_VGPU_RNW_FAULT};
+          end
+            6'b01????: begin
+            if (req_i.desc_id == 16'd0 || ((req_i.desc_id == 16'd1 && got0_q) || (req_i.desc_id == 16'd2 && (got0_q && got1_q)))) begin
+              if (req_i.desc_id == 16'd0) begin
+                d0_d  = req_i.desc;
+                got0_d  = 1'b1;
+              end else if (req_i.desc_id == 16'd1) begin
+                d1_d  = req_i.desc;
+                got1_d  = 1'b1;
+              end else begin
+                d2_d  = req_i.desc;
+                got2_d  = 1'b1;
+              end
+              cpl_d = '{status: APU_VGPU_RNW_OK};
+            end
+          end
+            6'b001???: begin
+            if (!got0_q || (!got1_q || !got2_q)) begin
+              cpl_d = '{status: APU_VGPU_RNW_EMPTY};
+            end else if (req_i.avail_idx == 16'd1 ||
+                         req_i.desc_id != 16'd0) begin
+              cpl_d = '{status: APU_VGPU_RNW_FAULT};
+            end else if (!avail_arm_q && req_i.avail_idx == dev_q + 16'd1) begin
+              avail_d  = req_i.avail_idx;
+              avail_arm_d  = 1'b1;
+              cpl_d = '{status: APU_VGPU_RNW_OK};
+            end
+          end
+            6'b0001??: begin
+            cpl_d = '{status: APU_VGPU_RNW_EMPTY};
+          end
+            6'b00001?: begin
+            cpl_d = '{status: APU_VGPU_RNW_EMPTY};
+          end
+            6'b000001: begin
+            rnw_d.valid = 1'b1;
+            rnw_d.head = 16'd0;
+            rnw_d.avail_idx = avail_q;
+            rnw_d.device_idx = dev_q + 16'd1;
+            rnw_d.att_addr = d0_q.addr;
+            rnw_d.xfer_addr = d1_q.addr;
+            rnw_d.rsp_addr = d2_q.addr;
+            dev_d  = dev_q + 16'd1;
+            cpl_d = '{status: APU_VGPU_RNW_OK};
+          end
+            default: begin end
+          endcase
+          
+          state_d  = Done;
+        end
+        Done: begin
+          if (!armed_q) armed_d  = 1'b1;
+          else if (cpl_ready_i) begin
+            armed_d  = 1'b0;
+            state_d  = Idle;
+          end
+        end
+        default: state_d  = Idle;
+      endcase
+    end
+
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q <= Idle;
@@ -73,77 +170,21 @@ module g6lc_apu_vgpu_rnw
         armed_q <= 1'b0;
         avail_q <= 16'd1;
         dev_q <= 16'd1;
-      end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          apu_vgpu_rnw_status_e st;
-          logic xfer;
-          xfer = d0_q.flags == VIRTQ_DESC_F_NEXT && d0_q.next == 16'd1 &&
-                 d0_q.len == APU_VGPU_RAB_BYTES && d0_q.addr == APU_VGPU_RAB_CMD &&
-                 d1_q.flags == VIRTQ_DESC_F_NEXT && d1_q.next == 16'd2 &&
-                 d1_q.len == APU_VGPU_TFB_BYTES && d1_q.addr == APU_VGPU_TFB_CMD &&
-                 d2_q.flags == VIRTQ_DESC_F_WRITE && d2_q.next == 16'd0 &&
-                 d2_q.len == VGPU_RESP_HDR_BYTES && d2_q.addr == APU_VGPU_RFW_ADDR;
-          st = APU_VGPU_RNW_FAULT;
-          if (rnw_q.valid) begin
-            st = APU_VGPU_RNW_FAULT;
-          end else if (req_i.op == APU_VGPU_RNW_POST) begin
-            if (req_i.desc_id == 16'd0 ||
-                (req_i.desc_id == 16'd1 && got0_q) ||
-                (req_i.desc_id == 16'd2 && got0_q && got1_q)) begin
-              if (req_i.desc_id == 16'd0) begin
-                d0_q <= req_i.desc;
-                got0_q <= 1'b1;
-              end else if (req_i.desc_id == 16'd1) begin
-                d1_q <= req_i.desc;
-                got1_q <= 1'b1;
-              end else begin
-                d2_q <= req_i.desc;
-                got2_q <= 1'b1;
-              end
-              st = APU_VGPU_RNW_OK;
-            end
-          end else if (req_i.op == APU_VGPU_RNW_AVAIL) begin
-            if (!got0_q || !got1_q || !got2_q) begin
-              st = APU_VGPU_RNW_EMPTY;
-            end else if (req_i.avail_idx == 16'd1 ||
-                         req_i.desc_id != 16'd0) begin
-              st = APU_VGPU_RNW_FAULT;
-            end else if (!avail_arm_q && req_i.avail_idx == dev_q + 16'd1) begin
-              avail_q <= req_i.avail_idx;
-              avail_arm_q <= 1'b1;
-              st = APU_VGPU_RNW_OK;
-            end
-          end else if (!sgx_i.valid) begin
-            st = APU_VGPU_RNW_EMPTY;
-          end else if (!avail_arm_q || avail_q == dev_q) begin
-            st = APU_VGPU_RNW_EMPTY;
-          end else if (got0_q && got1_q && got2_q && xfer &&
-                       sgx_i.ack == APU_VGPU_QSI_REASON &&
-                       sgx_i.remain == APU_VGPU_VAW_CLEAR &&
-                       sgx_i.used_idx == APU_VGPU_QSU_IDXV &&
-                       sgx_i.used_idx != APU_VGPU_TUW_IDXV) begin
-            rnw_q.valid <= 1'b1;
-            rnw_q.head <= 16'd0;
-            rnw_q.avail_idx <= avail_q;
-            rnw_q.device_idx <= dev_q + 16'd1;
-            rnw_q.att_addr <= d0_q.addr;
-            rnw_q.xfer_addr <= d1_q.addr;
-            rnw_q.rsp_addr <= d2_q.addr;
-            dev_q <= dev_q + 16'd1;
-            st = APU_VGPU_RNW_OK;
-          end
-          cpl_q <= '{status: st};
-          state_q <= Done;
-        end
-        Done: begin
-          if (!armed_q) armed_q <= 1'b1;
-          else if (cpl_ready_i) begin
-            armed_q <= 1'b0;
-            state_q <= Idle;
-          end
-        end
-        default: state_q <= Idle;
-      endcase
+      end else begin
+        state_q <= state_d;
+        cpl_q <= cpl_d;
+        rnw_q <= rnw_d;
+        d0_q <= d0_d;
+        d1_q <= d1_d;
+        d2_q <= d2_d;
+        got0_q <= got0_d;
+        got1_q <= got1_d;
+        got2_q <= got2_d;
+        avail_arm_q <= avail_arm_d;
+        armed_q <= armed_d;
+        avail_q <= avail_d;
+        dev_q <= dev_d;
+      end
     end
 
     `ifndef SYNTHESIS

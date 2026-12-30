@@ -91,14 +91,16 @@ module g6lc_apu_mmu #(
   localparam logic [1:0] FLT_BUS      = 2'd3;
 
   // main FSM
-  localparam int S_IDLE  = 0;
-  localparam int S_EVAL  = 1;
-  localparam int S_L1    = 2;
-  localparam int S_L1W   = 3;
-  localparam int S_L0    = 4;
-  localparam int S_L0W   = 5;
-  localparam int S_TLBWR = 6;
-  localparam int S_RESP  = 7;
+  typedef enum logic [2:0] {
+    S_IDLE  = 3'd0,
+    S_EVAL  = 3'd1,
+    S_L1    = 3'd2,
+    S_L1W   = 3'd3,
+    S_L0    = 3'd4,
+    S_L0W   = 3'd5,
+    S_TLBWR = 3'd6,
+    S_RESP  = 3'd7
+  } state_e;
 
   // ------------------------------------------------------------------
   // Enable=0: empty generate, all outputs tied to zero, inputs sunk.
@@ -123,8 +125,9 @@ module g6lc_apu_mmu #(
   // ==================================================================
   // request / response / result registers
   // ==================================================================
-  int unsigned        state_q;
+  state_e             state_q;
   logic [VA_W-1:0]    req_va_q;
+  logic [VA_W-1:0]    l1_addr_q;
   logic               req_we_q;
   logic [AsidWidth-1:0] req_asid_q;
   logic [VA_W-1:0]    req_ptroot_q;
@@ -143,9 +146,7 @@ module g6lc_apu_mmu #(
   logic [63:0]        pde_q;
 
   // ==================================================================
-  // TLB storage: TlbSets x 2 ways
-  //   tag    = va[39:12] (28b), asid, ppn = PA[39:12] (28b),
-  //   perm   = {W,R}, sparse flag
+  // TLB storage: TlbSets x 2 ways (per-set parallel compare + masked OR)
   // ==================================================================
   logic                tlb_v_q     [0:TlbSets-1][0:1];
   logic [AsidWidth-1:0] tlb_asid_q  [0:TlbSets-1][0:1];
@@ -153,39 +154,102 @@ module g6lc_apu_mmu #(
   logic [PPN_W-1:0]    tlb_ppn_q   [0:TlbSets-1][0:1];
   logic [1:0]          tlb_perm_q  [0:TlbSets-1][0:1];   // {W,R}
   logic                tlb_sparse_q[0:TlbSets-1][0:1];
-  logic [TlbSets-1:0]  rr_q;                 // per-set round-robin way pick
+  logic [TlbSets-1:0]  rr_q;
 
-  // ==================================================================
-  // combinational TLB lookup + insert decode (read of req_q)
-  // ==================================================================
-  int unsigned         lk_set;
-  logic                hit_w0, hit_w1, tlb_hit, hit_perm_ok;
-  logic [PPN_W-1:0]    hit_ppn;
-  logic [1:0]          hit_perm;
-  logic                hit_sparse;
+  wire [SETW-1:0]      lk_set = req_va_q[12 +: SETW];
+  logic [TlbSets-1:0]  set_hit_v;
+  logic [PPN_W-1:0]    set_ppn_term   [0:TlbSets-1];
+  logic [1:0]          set_perm_term  [0:TlbSets-1];
+  logic [TlbSets-1:0]  set_sparse_term;
 
-  // insert decode (used by the TLB always_ff at S_TLBWR)
-  int unsigned         ins_set;
-  logic [1:0]          ins_way;
+  for (genvar gs = 0; gs < TlbSets; gs++) begin : g_tlb_set
+    wire set_sel_w = (TlbSets == 1) ? 1'b1 : (lk_set == SETW'(gs));
+    wire w0_hit = tlb_v_q[gs][0] &&
+                  (tlb_asid_q[gs][0] == req_asid_q) &&
+                  (tlb_tag_q[gs][0][13:0]  == req_va_q[25:12]) &&
+                  (tlb_tag_q[gs][0][27:14] == req_va_q[39:26]);
+    wire w1_hit = tlb_v_q[gs][1] &&
+                  (tlb_asid_q[gs][1] == req_asid_q) &&
+                  (tlb_tag_q[gs][1][13:0]  == req_va_q[25:12]) &&
+                  (tlb_tag_q[gs][1][27:14] == req_va_q[39:26]);
+    assign set_hit_v[gs]       = set_sel_w && (w0_hit || w1_hit);
+    assign set_ppn_term[gs]    = set_sel_w ? (w0_hit ? tlb_ppn_q[gs][0]    : (w1_hit ? tlb_ppn_q[gs][1]    : '0))   : '0;
+    assign set_perm_term[gs]   = set_sel_w ? (w0_hit ? tlb_perm_q[gs][0]   : (w1_hit ? tlb_perm_q[gs][1]   : 2'd0)) : 2'd0;
+    assign set_sparse_term[gs] = set_sel_w && (w0_hit ? tlb_sparse_q[gs][0] : (w1_hit && tlb_sparse_q[gs][1]));
 
+    wire ins_this_set = (state_q == S_TLBWR) && set_sel_w;
+    wire ins_w0 = !tlb_v_q[gs][0] || (tlb_v_q[gs][1] && !rr_q[gs]);
+    wire ins_w1 = tlb_v_q[gs][0] && (!tlb_v_q[gs][1] || rr_q[gs]);
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) begin
+        for (int w = 0; w < 2; w++) begin
+          tlb_v_q[gs][w]      <= 1'b0;
+          tlb_asid_q[gs][w]   <= '0;
+          tlb_tag_q[gs][w]    <= '0;
+          tlb_ppn_q[gs][w]    <= '0;
+          tlb_perm_q[gs][w]   <= 2'd0;
+          tlb_sparse_q[gs][w] <= 1'b0;
+        end
+        rr_q[gs] <= 1'b0;
+      end else begin
+        for (int w = 0; w < 2; w++) begin
+          if (ins_this_set && ((w == 0) ? ins_w0 : ins_w1)) begin
+            tlb_v_q[gs][w]      <= 1'b1;
+            tlb_asid_q[gs][w]   <= req_asid_q;
+            tlb_tag_q[gs][w]    <= req_va_q[VA_W-1:12];
+            tlb_ppn_q[gs][w]    <= res_ppn_q;
+            tlb_perm_q[gs][w]   <= res_perm_q;
+            tlb_sparse_q[gs][w] <= res_sparse_q;
+          end else if (inval_all_i ||
+                       ((tlb_asid_q[gs][w] == inval_asid_val_i) &&
+                        (inval_asid_i ||
+                         (inval_va_i &&
+                          (tlb_tag_q[gs][w][13:0]  == inval_va_val_i[25:12]) &&
+                          (tlb_tag_q[gs][w][27:14] == inval_va_val_i[39:26]))))) begin
+            tlb_v_q[gs][w] <= 1'b0;
+          end
+        end
+        if (ins_this_set) rr_q[gs] <= ~rr_q[gs];
+      end
+    end
+  end
+
+  localparam int unsigned NGRP = (TlbSets + 7) / 8;
+  logic [NGRP-1:0]  grp_hit;
+  logic [PPN_W-1:0] grp_ppn    [0:NGRP-1];
+  logic [1:0]       grp_perm   [0:NGRP-1];
+  logic [NGRP-1:0]  grp_sparse;
+  for (genvar gg = 0; gg < NGRP; gg++) begin : g_tlb_grp
+    localparam int unsigned GLO = gg * 8;
+    localparam int unsigned GHI = (GLO + 8 <= TlbSets) ? (GLO + 8) : TlbSets;
+    always_comb begin
+      grp_hit[gg]    = 1'b0;
+      grp_ppn[gg]    = '0;
+      grp_perm[gg]   = 2'd0;
+      grp_sparse[gg] = 1'b0;
+      for (int i = GLO; i < GHI; i++) begin
+        grp_hit[gg]    |= set_hit_v[i];
+        grp_ppn[gg]    |= set_ppn_term[i];
+        grp_perm[gg]   |= set_perm_term[i];
+        grp_sparse[gg] |= set_sparse_term[i];
+      end
+    end
+  end
+
+  logic             tlb_hit, hit_perm_ok, hit_sparse;
+  logic [PPN_W-1:0] hit_ppn;
+  logic [1:0]       hit_perm;
   always_comb begin
-    lk_set = req_va_q[12 +: SETW];
-    hit_w0 = tlb_v_q[lk_set][0] &&
-             (tlb_asid_q[lk_set][0] == req_asid_q) &&
-             (tlb_tag_q[lk_set][0]  == req_va_q[VA_W-1:12]);
-    hit_w1 = tlb_v_q[lk_set][1] &&
-             (tlb_asid_q[lk_set][1] == req_asid_q) &&
-             (tlb_tag_q[lk_set][1]  == req_va_q[VA_W-1:12]);
-    tlb_hit    = hit_w0 | hit_w1;
-    hit_ppn    = hit_w0 ? tlb_ppn_q[lk_set][0] : tlb_ppn_q[lk_set][1];
-    hit_perm   = hit_w0 ? tlb_perm_q[lk_set][0] : tlb_perm_q[lk_set][1];
-    hit_sparse = hit_w0 ? tlb_sparse_q[lk_set][0] : tlb_sparse_q[lk_set][1];
-    // perm[1]=W, perm[0]=R ; read needs R, write needs W
+    tlb_hit    = |grp_hit;
+    hit_sparse = |grp_sparse;
+    hit_ppn    = '0;
+    hit_perm   = 2'd0;
+    for (int g = 0; g < NGRP; g++) begin
+      hit_ppn  |= grp_ppn[g];
+      hit_perm |= grp_perm[g];
+    end
     hit_perm_ok = (!req_we_q && hit_perm[0]) || (req_we_q && hit_perm[1]);
-
-    ins_set = req_va_q[12 +: SETW];
-    ins_way = !tlb_v_q[ins_set][0] ? 2'd0 :
-              (!tlb_v_q[ins_set][1] ? 2'd1 : {1'b0, rr_q[ins_set]});
   end
 
   // ==================================================================
@@ -193,17 +257,10 @@ module g6lc_apu_mmu #(
   //   L1: pt_root + l1_idx*8 ;  l1_idx = va[29:21]
   //   L0: {pde[39:12], l0_idx, 3'b000} ; l0_idx = va[20:12]
   // ==================================================================
-  logic [VA_W-1:0] l1_addr_c, l0_addr_c;
-  always_comb begin
-    l1_addr_c = req_ptroot_q + {28'd0, req_va_q[29:21], 3'b000};
-    l0_addr_c = {pde_q[VA_W-1:12], req_va_q[20:12], 3'b000};
-  end
-
-  always_comb begin
-    req_ready_o = (state_q == S_IDLE);
-    ptw_req_valid_o = (state_q == S_L1) | (state_q == S_L0);
-    ptw_req_addr_o  = (state_q == S_L0) ? l0_addr_c : l1_addr_c;
-  end
+  wire [VA_W-1:0] l0_addr_c = {pde_q[VA_W-1:12], req_va_q[20:12], 3'b000};
+  assign req_ready_o     = (state_q == S_IDLE);
+  assign ptw_req_valid_o = (state_q == S_L1) | (state_q == S_L0);
+  assign ptw_req_addr_o  = (state_q == S_L0) ? l0_addr_c : l1_addr_q;
 
   // ==================================================================
   // response outputs (registered result regs; rsp_valid_o pulses in S_RESP)
@@ -227,6 +284,7 @@ module g6lc_apu_mmu #(
     if (!rst_ni) begin
       state_q       <= S_IDLE;
       req_va_q      <= '0;
+      l1_addr_q     <= '0;
       req_we_q      <= 1'b0;
       req_asid_q    <= '0;
       req_ptroot_q  <= '0;
@@ -241,10 +299,11 @@ module g6lc_apu_mmu #(
       perf_faults_q <= 32'd0;
       fault_va_q    <= '0;
     end else begin
-      case (state_q)
+      unique case (state_q)
         S_IDLE: begin
           if (req_valid_i) begin
             req_va_q     <= req_va_i;
+            l1_addr_q    <= pt_root_i + {28'd0, req_va_i[29:21], 3'b000};
             req_we_q     <= req_we_i;
             req_asid_q   <= req_asid_i;
             req_ptroot_q <= pt_root_i;
@@ -283,35 +342,36 @@ module g6lc_apu_mmu #(
         S_L1W: begin
           if (ptw_rsp_valid_i) begin
             pde_q <= ptw_rsp_data_i;
-            if (ptw_rsp_err_i) begin
-              res_fault_q  <= 1'b1;
-              res_cause_q  <= FLT_BUS;
-              res_ppn_q    <= '0;
-              res_sparse_q <= 1'b0;
-              perf_faults_q <= perf_faults_q + 32'd1;
-              fault_va_q   <= req_va_q;
-              state_q      <= S_RESP;
-            end else if (!ptw_rsp_data_i[0]) begin          // PDE.V == 0
-              res_fault_q  <= 1'b1;
-              res_cause_q  <= FLT_UNMAPPED;
-              res_ppn_q    <= '0;
-              res_sparse_q <= 1'b0;
-              perf_faults_q <= perf_faults_q + 32'd1;
-              fault_va_q   <= req_va_q;
-              state_q      <= S_RESP;
-            end else if (ptw_rsp_data_i[1]) begin          // SUPER == 1
-              if ((req_we_q && !ptw_rsp_data_i[3]) ||
-                  (!req_we_q && !ptw_rsp_data_i[2])) begin // perm fail
-                res_fault_q  <= 1'b1;
-                res_cause_q  <= FLT_PERM;
-                res_ppn_q    <= '0;
-                res_sparse_q <= 1'b0;
+            unique casez ({ptw_rsp_err_i, !ptw_rsp_data_i[0], ptw_rsp_data_i[1],
+                           (req_we_q && !ptw_rsp_data_i[3]) || (!req_we_q && !ptw_rsp_data_i[2])})
+              4'b1???: begin
+                res_fault_q   <= 1'b1;
+                res_cause_q   <= FLT_BUS;
+                res_ppn_q     <= '0;
+                res_sparse_q  <= 1'b0;
                 perf_faults_q <= perf_faults_q + 32'd1;
-                fault_va_q   <= req_va_q;
-                state_q      <= S_RESP;
-              end else begin
-                // superpage: PA = {pde[39:21], va[20:0]}; cache this
-                // 4 KiB sub-page: ppn = {pde[39:21], va[20:12]}, perm={W,R}
+                fault_va_q    <= req_va_q;
+                state_q       <= S_RESP;
+              end
+              4'b01??: begin
+                res_fault_q   <= 1'b1;
+                res_cause_q   <= FLT_UNMAPPED;
+                res_ppn_q     <= '0;
+                res_sparse_q  <= 1'b0;
+                perf_faults_q <= perf_faults_q + 32'd1;
+                fault_va_q    <= req_va_q;
+                state_q       <= S_RESP;
+              end
+              4'b0011: begin
+                res_fault_q   <= 1'b1;
+                res_cause_q   <= FLT_PERM;
+                res_ppn_q     <= '0;
+                res_sparse_q  <= 1'b0;
+                perf_faults_q <= perf_faults_q + 32'd1;
+                fault_va_q    <= req_va_q;
+                state_q       <= S_RESP;
+              end
+              4'b0010: begin
                 res_ppn_q    <= {ptw_rsp_data_i[39:21], req_va_q[20:12]};
                 res_perm_q   <= {ptw_rsp_data_i[3], ptw_rsp_data_i[2]};
                 res_sparse_q <= 1'b0;
@@ -319,9 +379,8 @@ module g6lc_apu_mmu #(
                 res_cause_q  <= FLT_NONE;
                 state_q      <= S_TLBWR;
               end
-            end else begin
-              state_q <= S_L0;                               // walk L0 table
-            end
+              default: state_q <= S_L0;
+            endcase
           end
         end
 
@@ -331,39 +390,44 @@ module g6lc_apu_mmu #(
         end
         S_L0W: begin
           if (ptw_rsp_valid_i) begin
-            if (ptw_rsp_err_i) begin
-              res_fault_q  <= 1'b1;
-              res_cause_q  <= FLT_BUS;
-              res_ppn_q    <= '0;
-              res_sparse_q <= 1'b0;
-              perf_faults_q <= perf_faults_q + 32'd1;
-              fault_va_q   <= req_va_q;
-              state_q      <= S_RESP;
-            end else if (!ptw_rsp_data_i[0]) begin          // PTE.V == 0
-              res_fault_q  <= 1'b1;
-              res_cause_q  <= FLT_UNMAPPED;
-              res_ppn_q    <= '0;
-              res_sparse_q <= 1'b0;
-              perf_faults_q <= perf_faults_q + 32'd1;
-              fault_va_q   <= req_va_q;
-              state_q      <= S_RESP;
-            end else if ((req_we_q && !ptw_rsp_data_i[3]) ||
-                         (!req_we_q && !ptw_rsp_data_i[2])) begin // perm
-              res_fault_q  <= 1'b1;
-              res_cause_q  <= FLT_PERM;
-              res_ppn_q    <= '0;
-              res_sparse_q <= 1'b0;
-              perf_faults_q <= perf_faults_q + 32'd1;
-              fault_va_q   <= req_va_q;
-              state_q      <= S_RESP;
-            end else begin
-              res_ppn_q    <= ptw_rsp_data_i[39:12];
-              res_perm_q   <= {ptw_rsp_data_i[3], ptw_rsp_data_i[2]};
-              res_sparse_q <= ptw_rsp_data_i[4];             // SPARSE_ZERO
-              res_fault_q  <= 1'b0;
-              res_cause_q  <= FLT_NONE;
-              state_q      <= S_TLBWR;
-            end
+            unique casez ({ptw_rsp_err_i, !ptw_rsp_data_i[0],
+                           (req_we_q && !ptw_rsp_data_i[3]) || (!req_we_q && !ptw_rsp_data_i[2])})
+              3'b1??: begin
+                res_fault_q   <= 1'b1;
+                res_cause_q   <= FLT_BUS;
+                res_ppn_q     <= '0;
+                res_sparse_q  <= 1'b0;
+                perf_faults_q <= perf_faults_q + 32'd1;
+                fault_va_q    <= req_va_q;
+                state_q       <= S_RESP;
+              end
+              3'b01?: begin
+                res_fault_q   <= 1'b1;
+                res_cause_q   <= FLT_UNMAPPED;
+                res_ppn_q     <= '0;
+                res_sparse_q  <= 1'b0;
+                perf_faults_q <= perf_faults_q + 32'd1;
+                fault_va_q    <= req_va_q;
+                state_q       <= S_RESP;
+              end
+              3'b001: begin
+                res_fault_q   <= 1'b1;
+                res_cause_q   <= FLT_PERM;
+                res_ppn_q     <= '0;
+                res_sparse_q  <= 1'b0;
+                perf_faults_q <= perf_faults_q + 32'd1;
+                fault_va_q    <= req_va_q;
+                state_q       <= S_RESP;
+              end
+              default: begin
+                res_ppn_q    <= ptw_rsp_data_i[39:12];
+                res_perm_q   <= {ptw_rsp_data_i[3], ptw_rsp_data_i[2]};
+                res_sparse_q <= ptw_rsp_data_i[4];
+                res_fault_q  <= 1'b0;
+                res_cause_q  <= FLT_NONE;
+                state_q      <= S_TLBWR;
+              end
+            endcase
           end
         end
 
@@ -377,47 +441,6 @@ module g6lc_apu_mmu #(
 
         default: state_q <= S_IDLE;
       endcase
-    end
-  end
-
-  // ==================================================================
-  // TLB array update: level-sensitive invalidation (priority) + the
-  // S_TLBWR insert.  Insert is a single write; all other entries hold.
-  // ==================================================================
-  always_ff @(posedge clk_i or negedge rst_ni) begin
-    if (!rst_ni) begin
-      for (int s = 0; s < TlbSets; s++) begin
-        for (int w = 0; w < 2; w++) begin
-          tlb_v_q[s][w]      <= 1'b0;
-          tlb_asid_q[s][w]   <= '0;
-          tlb_tag_q[s][w]    <= '0;
-          tlb_ppn_q[s][w]    <= '0;
-          tlb_perm_q[s][w]   <= 2'd0;
-          tlb_sparse_q[s][w] <= 1'b0;
-        end
-        rr_q[s] <= 1'b0;
-      end
-    end else begin
-      for (int s = 0; s < TlbSets; s++) begin
-        for (int w = 0; w < 2; w++) begin
-          if ((state_q == S_TLBWR) && (s == ins_set) && (w == ins_way)) begin
-            tlb_v_q[s][w]      <= 1'b1;
-            tlb_asid_q[s][w]   <= req_asid_q;
-            tlb_tag_q[s][w]    <= req_va_q[VA_W-1:12];
-            tlb_ppn_q[s][w]    <= res_ppn_q;
-            tlb_perm_q[s][w]   <= res_perm_q;
-            tlb_sparse_q[s][w] <= res_sparse_q;
-          end else if (inval_all_i ||
-                       (inval_asid_i &&
-                        (tlb_asid_q[s][w] == inval_asid_val_i)) ||
-                       (inval_va_i &&
-                        (tlb_asid_q[s][w] == inval_asid_val_i) &&
-                        (tlb_tag_q[s][w]  == inval_va_val_i[VA_W-1:12]))) begin
-            tlb_v_q[s][w] <= 1'b0;
-          end
-        end
-      end
-      if (state_q == S_TLBWR) rr_q[ins_set] <= ~rr_q[ins_set];
     end
   end
 

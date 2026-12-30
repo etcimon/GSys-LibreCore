@@ -51,28 +51,25 @@ module g6lc_apu_vgpu_rax
         rax_q <= '0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (rax_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(rax_q.valid), (!rar_i.valid || (!rab_i.valid || !tfx_i.valid)), (((rar_i.addr != APU_VGPU_RPW_DST || rar_i.addr == APU_VGPU_CSW_DST) || (rar_i.length != APU_VGPU_GBD_BYTES || rar_i.length == APU_VGPU_SCAN_BYTES)) || ((rar_i.cmd != VGPU_CMD_RESOURCE_ATTACH_BACKING || rar_i.resource_id != APU_VIRGL_RES_RT) || (rar_i.cmd_addr != APU_VGPU_RAB_CMD || (rab_i.length != rar_i.length || tfx_i.stride != APU_VGPU_TFB_STRIDE))))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_RAX_FAULT;
-          end else if (!rar_i.valid || !rab_i.valid || !tfx_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_RAX_EMPTY;
-          end else if (rar_i.addr != APU_VGPU_RPW_DST ||
-                       rar_i.addr == APU_VGPU_CSW_DST ||
-                       rar_i.length != APU_VGPU_GBD_BYTES ||
-                       rar_i.length == APU_VGPU_SCAN_BYTES ||
-                       rar_i.cmd != VGPU_CMD_RESOURCE_ATTACH_BACKING ||
-                       rar_i.resource_id != APU_VIRGL_RES_RT ||
-                       rar_i.cmd_addr != APU_VGPU_RAB_CMD ||
-                       rab_i.length != rar_i.length ||
-                       tfx_i.stride != APU_VGPU_TFB_STRIDE) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_RAX_FAULT;
-          end else begin
+          end
+            default: begin
             rax_q.valid <= 1'b1;
             rax_q.length <= rar_i.length;
             rax_q.addr <= rar_i.addr;
             rax_q.resource_id <= rar_i.resource_id;
             cpl_q.status <= APU_VGPU_RAX_OK;
           end
+          endcase
           state_q <= Done;
         end
         Done: begin

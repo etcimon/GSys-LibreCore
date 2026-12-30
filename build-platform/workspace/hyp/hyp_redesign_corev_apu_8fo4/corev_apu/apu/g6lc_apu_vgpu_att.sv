@@ -40,18 +40,46 @@ module g6lc_apu_vgpu_att
     apu_vgpu_att_t att_q;
     logic [31:0] body_q [0:7];
     logic [2:0] idx_q;
-    logic [31:0] base_q;
+    logic [31:0] base_q, commit_next_q;
     logic armed_q;
     logic [31:0] byte_at;
 
-    assign byte_at = base_q + (32'(idx_q) << 2);
-    assign peek_addr_o = state_q == ReadBody ? byte_at[APU_VGPU_BUF_ADDRW-1:0] :
-                         APU_VGPU_BUF_ADDRW'('0);
+    logic [APU_VGPU_BUF_ADDRW-1:0] peek_ptr_q;
+    assign byte_at = '0;
+    assign peek_addr_o = (state_q == ReadBody) ? peek_ptr_q : APU_VGPU_BUF_ADDRW'('0);
     assign req_ready_o = state_q == Idle && rst_ni;
     assign cpl_valid_o = state_q == Done;
     assign cpl_o = cpl_valid_o ? cpl_q : apu_vgpu_att_cpl_t'('0);
     assign att_o = att_q;
 
+    logic [31:0] c1_base;
+    logic [31:0] c1_need;
+    logic [31:0] c1_skip;
+    always_comb begin
+      c1_base = '0;
+      c1_need = '0;
+      c1_skip = '0;
+          c1_skip = att_q.rt ? APU_VGPU_ATT_BYTES : 32'h0;
+          if (att_q.vbo) c1_skip = APU_VGPU_ATT_BYTES + APU_VGPU_ATT_BYTES;
+          if (att_q.scan) c1_skip = APU_VGPU_ATT_BYTES + APU_VGPU_ATT_BYTES + APU_VGPU_ATT_BYTES;
+          c1_base = c3d_i.next + c1_skip;
+          c1_need = c3d_i.next + (att_q.scan ? (4 * APU_VGPU_ATT_BYTES) : (att_q.vbo ? (3 * APU_VGPU_ATT_BYTES) : (att_q.rt ? (2 * APU_VGPU_ATT_BYTES) : APU_VGPU_ATT_BYTES)));
+    end
+    logic c2_hdr_ok;
+    logic c2_which_ok;
+    logic [31:0] c2_want;
+    always_comb begin
+      c2_hdr_ok = '0;
+      c2_which_ok = '0;
+      c2_want = '0;
+          c2_want = !att_q.rt ? APU_VGPU_RES_RT : (!att_q.vbo ? APU_VGPU_RES_VBO : APU_VGPU_RES_SCAN);
+          c2_hdr_ok = body_q[0] == VGPU_CMD_CTX_ATTACH_RESOURCE && body_q[1] == 32'h0 &&
+                   body_q[2] == 32'h0 && body_q[3] == 32'h0 && body_q[4] == APU_VGPU_CTX_ID &&
+                   body_q[5] == 32'h0 && body_q[7] == 32'h0;
+          c2_which_ok = body_q[6] == c2_want;
+    end
+
+    wire ff_g1_w = !c2_hdr_ok || !c2_which_ok;
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q <= Idle;
@@ -60,50 +88,45 @@ module g6lc_apu_vgpu_att
         body_q <= '{default: '0};
         idx_q <= '0;
         base_q <= '0;
+        commit_next_q <= '0;
+        peek_ptr_q <= '0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          logic [31:0] base, need, skip;
-          skip = att_q.rt ? APU_VGPU_ATT_BYTES : 32'h0;
-          if (att_q.vbo) skip = APU_VGPU_ATT_BYTES + APU_VGPU_ATT_BYTES;
-          if (att_q.scan) skip = APU_VGPU_ATT_BYTES + APU_VGPU_ATT_BYTES + APU_VGPU_ATT_BYTES;
-          base = c3d_i.next + skip;
-          need = base + APU_VGPU_ATT_BYTES;
-          if (att_q.rt && att_q.vbo && att_q.scan) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(att_q.rt && (att_q.vbo && att_q.scan)), (!buf_i.valid || (!c3d_i.rt_valid || !c3d_i.vbo_valid)), (c3d_i.next[1:0] != 2'b00 || (c1_need < c1_base || c1_need > buf_i.size))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_ATT_FAULT;
             state_q <= Done;
-          end else if (!buf_i.valid || !c3d_i.rt_valid || !c3d_i.vbo_valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_ATT_EMPTY;
             state_q <= Done;
-          end else if (c3d_i.next[1:0] != 2'b00 || need < base || need > buf_i.size) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_ATT_FAULT;
             state_q <= Done;
-          end else begin
-            base_q <= base;
+          end
+            default: begin
+            base_q <= c1_base;
             idx_q <= '0;
+            peek_ptr_q <= APU_VGPU_BUF_ADDRW'(c1_base);
             state_q <= ReadBody;
           end
+          endcase
         end
         ReadBody: begin
           body_q[idx_q] <= peek_word_i;
-          if (idx_q == 3'd7) state_q <= Commit;
-          else idx_q <= idx_q + 3'd1;
+          if (idx_q == 3'd7) begin commit_next_q <= base_q + APU_VGPU_ATT_BYTES; state_q <= Commit; end
+          else begin idx_q <= idx_q + 3'd1; peek_ptr_q <= peek_ptr_q + APU_VGPU_BUF_ADDRW'(4); end
         end
         Commit: begin
-          logic hdr_ok, which_ok;
-          logic [31:0] want;
-          want = !att_q.rt ? APU_VGPU_RES_RT : (!att_q.vbo ? APU_VGPU_RES_VBO : APU_VGPU_RES_SCAN);
-          hdr_ok = body_q[0] == VGPU_CMD_CTX_ATTACH_RESOURCE && body_q[1] == 32'h0 &&
-                   body_q[2] == 32'h0 && body_q[3] == 32'h0 && body_q[4] == APU_VGPU_CTX_ID &&
-                   body_q[5] == 32'h0 && body_q[7] == 32'h0;
-          which_ok = body_q[6] == want;
-          if (!hdr_ok || !which_ok) begin
+          if (ff_g1_w) begin
             cpl_q.status <= APU_VGPU_ATT_FAULT;
           end else begin
             if (!att_q.rt) att_q.rt <= 1'b1;
             else if (!att_q.vbo) att_q.vbo <= 1'b1;
             else att_q.scan <= 1'b1;
-            att_q.next <= base_q + APU_VGPU_ATT_BYTES;
+            att_q.next <= commit_next_q;
             cpl_q.status <= APU_VGPU_ATT_OK;
           end
           state_q <= Done;

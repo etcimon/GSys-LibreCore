@@ -88,6 +88,10 @@ module g6lc_apu_vgpu_vbf
     assign cpl_o = cpl_valid_o ? cpl_q : apu_vgpu_vbf_cpl_t'('0);
     assign vbf_o = vbf_q;
 
+    logic c1_bad_bus;
+    assign c1_bad_bus = !rd_rsp_ok_i || (((rd_rsp_addr_i[63:32] != addr_q[63:32]) || (rd_rsp_addr_i[31:0] != addr_q[31:0])) || rd_rsp_len_i != 32'(APU_VGPU_BEAT_BYTES));
+
+    wire ff_g1_w = (bad_q || stride_q != APU_VIRGL_VERT_STRIDE) || (offset_q != 32'h0 || resource_q != APU_VIRGL_RES_VBO);
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q <= Idle;
@@ -101,32 +105,21 @@ module g6lc_apu_vgpu_vbf
         bad_q <= 1'b0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (vbf_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(vbf_q.valid), ((!fet_i.valid || (!drd_i.valid || !qdr_i.valid)) || ((!vwx_i.valid || !cxr_i.valid) || (!cwr_i.valid || !fbr_i.valid))), ((((fet_i.kind != VGPU_CMD_SUBMIT_3D || fet_i.cmd0 != Cmd0) || (fet_i.beats != APU_VGPU_EXEC_BEATS || drd_i.count != APU_VIRGL_VERT_COUNT)) || ((drd_i.prim != APU_VIRGL_PRIM_STRIP || qdr_i.x0 != APU_VIRGL_F32_NEG_ONE) || (qdr_i.last != APU_VIRGL_F32_ONE || vwx_i.x_neg != 16'd0))) || (((vwx_i.y_neg != 16'd0 || vwx_i.x_pos != 16'd640) || (vwx_i.y_pos != 16'd480 || cxr_i.width != 16'd640)) || ((cxr_i.height != 16'd480 || cwr_i.word != APU_VGPU_CLEAR_WORD) || (fbr_i.nr_cbufs != 32'd1 || (fbr_i.surface != APU_VIRGL_SURFACE_HANDLE || fbr_i.word != APU_VGPU_CLEAR_WORD)))))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_VBF_FAULT;
             state_q <= Done;
-          end else if (!fet_i.valid || !drd_i.valid || !qdr_i.valid ||
-                       !vwx_i.valid || !cxr_i.valid || !cwr_i.valid ||
-                       !fbr_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_VBF_EMPTY;
             state_q <= Done;
-          end else if (fet_i.kind != VGPU_CMD_SUBMIT_3D ||
-                       fet_i.cmd0 != Cmd0 ||
-                       fet_i.beats != APU_VGPU_EXEC_BEATS ||
-                       drd_i.count != APU_VIRGL_VERT_COUNT ||
-                       drd_i.prim != APU_VIRGL_PRIM_STRIP ||
-                       qdr_i.x0 != APU_VIRGL_F32_NEG_ONE ||
-                       qdr_i.last != APU_VIRGL_F32_ONE ||
-                       vwx_i.x_neg != 16'd0 || vwx_i.y_neg != 16'd0 ||
-                       vwx_i.x_pos != 16'd640 || vwx_i.y_pos != 16'd480 ||
-                       cxr_i.width != 16'd640 || cxr_i.height != 16'd480 ||
-                       cwr_i.word != APU_VGPU_CLEAR_WORD ||
-                       fbr_i.nr_cbufs != 32'd1 ||
-                       fbr_i.surface != APU_VIRGL_SURFACE_HANDLE ||
-                       fbr_i.word != APU_VGPU_CLEAR_WORD) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_VBF_FAULT;
             state_q <= Done;
-          end else begin
+          end
+            default: begin
             beat_q <= 1'b0;
             stride_q <= '0;
             offset_q <= '0;
@@ -135,29 +128,30 @@ module g6lc_apu_vgpu_vbf
             addr_q <= APU_VGPU_VB_ADDR;
             state_q <= Issue;
           end
+          endcase
         end
         Issue: if (rd_ready_i) state_q <= WaitRsp;
         WaitRsp: if (rd_rsp_valid_i) begin
-          logic bad_bus;
-          bad_bus = !rd_rsp_ok_i || rd_rsp_addr_i != addr_q ||
-                    rd_rsp_len_i != 32'(APU_VGPU_BEAT_BYTES);
-          if (bad_bus || beat_bad(beat_q, rd_rsp_data_i)) begin
+          unique casez ({(c1_bad_bus || beat_bad(beat_q, rd_rsp_data_i)), (beat_q == 1'b0)})
+            2'b1?: begin
             bad_q <= 1'b1;
             state_q <= Commit;
-          end else if (beat_q == 1'b0) begin
+          end
+            2'b01: begin
             stride_q <= rd_rsp_data_i[255:224];
             beat_q <= 1'b1;
             addr_q <= APU_VGPU_VB_LAST;
             state_q <= Issue;
-          end else begin
+          end
+            default: begin
             offset_q <= rd_rsp_data_i[31:0];
             resource_q <= rd_rsp_data_i[63:32];
             state_q <= Commit;
           end
+          endcase
         end
         Commit: begin
-          if (bad_q || stride_q != APU_VIRGL_VERT_STRIDE || offset_q != 32'h0 ||
-              resource_q != APU_VIRGL_RES_VBO)
+          if (ff_g1_w)
             cpl_q.status <= APU_VGPU_VBF_FAULT;
           else begin
             vbf_q.valid <= 1'b1;

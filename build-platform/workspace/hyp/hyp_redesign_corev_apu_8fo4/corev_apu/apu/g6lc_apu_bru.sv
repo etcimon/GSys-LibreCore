@@ -65,7 +65,7 @@ module g6lc_apu_bru
       WaitVnd, FireGnh, WaitGnh, Load, Commit, Kick, WaitEx, Done
     } state_e;
     state_e state_q;
-    logic [31:0] cs_q [APU_VAC_WORDS];
+    logic [31:0] cs_b0_q [4], cs_b1_q [4], cs_b2_q [4], cs_b3_q [4], cs_b4_q [4], cs_b5_q [4];
     apu_bru_cpl_t cpl_q;
     apu_bru_t rec_q;
     logic alloc_q, begin_q, end_q, create_q, disp_q, submit_q, wait_q, queue_q;
@@ -492,71 +492,283 @@ module g6lc_apu_bru
     assign cpl_valid_o = state_q == Done;
     assign cpl_o = cpl_valid_o ? cpl_q : apu_bru_cpl_t'('0);
     assign bru_o = rec_q;
-    assign irq_o = state_q == Done && rec_q.valid && rec_q.dispatch;
+    assign irq_o = state_q == Done && (rec_q.valid && rec_q.dispatch);
     assign result_o = result_q;
-    assign cs_rdata_o = (cs_idx_i[7:3] == 5'd31) ?
-                        tail_q[cs_idx_i[2:0]] :
-                        ((cs_idx_i[7:3] == 5'd30 && cs_idx_i[2:0] < 3'd6) ?
-                        mimg_q[cs_idx_i[2:0]] :
-                        ((cs_idx_i[7:3] == 5'd29 && cs_idx_i[2:0] < 3'd6) ?
-                         bimg_q[cs_idx_i[2:0]] :
-                         ((cs_idx_i[7:3] == 5'd28 && cs_idx_i[2:0] < 3'd6) ?
-                          ximg_q[cs_idx_i[2:0]] :
-                          ((cs_idx_i[7:3] == 5'd27 && cs_idx_i[2:0] < 3'd6) ?
-                           rreply_q[cs_idx_i[2:0]] :
-                           ((cs_idx_i[7:3] == 5'd26 && cs_idx_i[2:0] < 3'd6) ?
-                        greply_q[cs_idx_i[2:0]] :
-                        ((cs_idx_i[7:3] == 5'd25 && cs_idx_i[2:0] < 3'd6) ?
-                         hreply_q[cs_idx_i[2:0]] :
-                         ((cs_idx_i[7:3] == 5'd24 && cs_idx_i[2:0] < 3'd6) ?
-                          treply_q[cs_idx_i[2:0]] :
-                          ((cs_idx_i[7:3] == 5'd23 && cs_idx_i[2:0] < 3'd6) ?
-                           jreply_q[cs_idx_i[2:0]] :
-                           ((cs_idx_i[7:3] == 5'd22 && cs_idx_i[2:0] < 3'd6) ?
-                        oreply_q[cs_idx_i[2:0]] :
-                        ((cs_idx_i[7:3] == 5'd21 && cs_idx_i[2:0] < 3'd6) ?
-                         kreply_q[cs_idx_i[2:0]] :
-                         ((cs_idx_i[7:3] == 5'd20 && cs_idx_i[2:0] < 3'd6) ?
-                          lreply_q[cs_idx_i[2:0]] :
-                          ((cs_idx_i[7:3] == 5'd19 && cs_idx_i[2:0] < 3'd6) ?
-                        creply_q[cs_idx_i[2:0]] :
-                        ((cs_idx_i[7:3] == 5'd18 && cs_idx_i[2:0] < 3'd6) ?
-                         zreply_q[cs_idx_i[2:0]] :
-                         ((cs_idx_i[7:3] == 5'd17 && cs_idx_i[2:0] < 3'd6) ?
-                        yreply_q[cs_idx_i[2:0]] :
-                        ((cs_idx_i[7:3] == 5'd16 && cs_idx_i[2:0] < 3'd6) ?
-                         xreply_q[cs_idx_i[2:0]] :
-                         ((cs_idx_i[7:3] == 5'd15 && cs_idx_i[2:0] < 3'd6) ?
-                          wreply_q[cs_idx_i[2:0]] :
-                          ((cs_idx_i[7:3] == 5'd14 && cs_idx_i[2:0] < 3'd6) ?
-                         ureply_q[cs_idx_i[2:0]] :
-                        ((cs_idx_i[7:3] == 5'd13 && cs_idx_i[2:0] < 3'd6) ?
-                         nreply_q[cs_idx_i[2:0]] :
-                         ((cs_idx_i[7:3] == 5'd12 && cs_idx_i[2:0] < 3'd6) ?
-                         breply_q[cs_idx_i[2:0]] :
-                         ((cs_idx_i[7:3] == 5'd11 && cs_idx_i[2:0] < 3'd6) ?
-                         areply_q[cs_idx_i[2:0]] :
-                         ((cs_idx_i[7:3] == 5'd10 && cs_idx_i[2:0] < 3'd6) ?
-                         mreply_q[cs_idx_i[2:0]] :
-                         ((cs_idx_i[7:3] == 5'd9 && cs_idx_i[2:0] < 3'd6) ?
-                         sreply_q[cs_idx_i[2:0]] :
-                         ((cs_idx_i[7:3] == 5'd8 && cs_idx_i[2:0] < 3'd6) ?
-                         ereply_q[cs_idx_i[2:0]] :
-                         ((cs_idx_i[7:3] == 5'd7 && cs_idx_i[2:0] < 3'd6) ?
-                          freply_q[cs_idx_i[2:0]] :
-                          ((cs_idx_i[7:3] == 5'd6 && cs_idx_i[2:0] < 3'd6) ?
-                           preply_q[cs_idx_i[2:0]] :
-                           ((cs_idx_i[7:3] == 5'd5 && cs_idx_i[2:0] < 3'd6) ?
-                            ireply_q[cs_idx_i[2:0]] :
-                            ((cs_idx_i[7:3] == 5'd4 && cs_idx_i[2:0] < 3'd6) ?
-                             dreply_q[cs_idx_i[2:0]] :
-                             ((cs_idx_i[7:3] == 5'd0 && cs_idx_i[2:1] == 2'b11) ?
-                              (cs_idx_i[0] ? qreply1_q : qreply0_q) :
-                              ((cs_idx_i >= 8'd24 && cs_idx_i < 8'd32) ? vqs_rdata :
-                               ((cs_idx_i[7:4] == 4'd0 && !cs_idx_i[3]) ? ven_rdata :
-                                ((cs_idx_i[7:4] == 4'd0) ? vbg_rdata :
-                                 ((cs_idx_i < 8'(APU_VAC_WORDS)) ? cs_q[cs_idx_i[4:0]]
-                                                                : enc_rdata))))))))))))))))))))))))))))))));
+    always_comb begin
+      unique case (cs_idx_i[7:3])
+        5'd31: unique case (cs_idx_i[2:0])
+          3'd0: cs_rdata_o = tail_q[0];
+          3'd1: cs_rdata_o = tail_q[1];
+          3'd2: cs_rdata_o = tail_q[2];
+          3'd3: cs_rdata_o = tail_q[3];
+          3'd4: cs_rdata_o = tail_q[4];
+          3'd5: cs_rdata_o = tail_q[5];
+          3'd6: cs_rdata_o = tail_q[6];
+          default: cs_rdata_o = tail_q[7];
+        endcase
+        5'd30: unique case (cs_idx_i[2:0])
+          3'd0: cs_rdata_o = mimg_q[0];
+          3'd1: cs_rdata_o = mimg_q[1];
+          3'd2: cs_rdata_o = mimg_q[2];
+          3'd3: cs_rdata_o = mimg_q[3];
+          3'd4: cs_rdata_o = mimg_q[4];
+          3'd5: cs_rdata_o = mimg_q[5];
+          default: cs_rdata_o = enc_rdata;
+        endcase
+        5'd29: unique case (cs_idx_i[2:0])
+          3'd0: cs_rdata_o = bimg_q[0];
+          3'd1: cs_rdata_o = bimg_q[1];
+          3'd2: cs_rdata_o = bimg_q[2];
+          3'd3: cs_rdata_o = bimg_q[3];
+          3'd4: cs_rdata_o = bimg_q[4];
+          3'd5: cs_rdata_o = bimg_q[5];
+          default: cs_rdata_o = enc_rdata;
+        endcase
+        5'd28: unique case (cs_idx_i[2:0])
+          3'd0: cs_rdata_o = ximg_q[0];
+          3'd1: cs_rdata_o = ximg_q[1];
+          3'd2: cs_rdata_o = ximg_q[2];
+          3'd3: cs_rdata_o = ximg_q[3];
+          3'd4: cs_rdata_o = ximg_q[4];
+          3'd5: cs_rdata_o = ximg_q[5];
+          default: cs_rdata_o = enc_rdata;
+        endcase
+        5'd27: unique case (cs_idx_i[2:0])
+          3'd0: cs_rdata_o = rreply_q[0];
+          3'd1: cs_rdata_o = rreply_q[1];
+          3'd2: cs_rdata_o = rreply_q[2];
+          3'd3: cs_rdata_o = rreply_q[3];
+          3'd4: cs_rdata_o = rreply_q[4];
+          3'd5: cs_rdata_o = rreply_q[5];
+          default: cs_rdata_o = enc_rdata;
+        endcase
+        5'd26: unique case (cs_idx_i[2:0])
+          3'd0: cs_rdata_o = greply_q[0];
+          3'd1: cs_rdata_o = greply_q[1];
+          3'd2: cs_rdata_o = greply_q[2];
+          3'd3: cs_rdata_o = greply_q[3];
+          3'd4: cs_rdata_o = greply_q[4];
+          3'd5: cs_rdata_o = greply_q[5];
+          default: cs_rdata_o = enc_rdata;
+        endcase
+        5'd25: unique case (cs_idx_i[2:0])
+          3'd0: cs_rdata_o = hreply_q[0];
+          3'd1: cs_rdata_o = hreply_q[1];
+          3'd2: cs_rdata_o = hreply_q[2];
+          3'd3: cs_rdata_o = hreply_q[3];
+          3'd4: cs_rdata_o = hreply_q[4];
+          3'd5: cs_rdata_o = hreply_q[5];
+          default: cs_rdata_o = enc_rdata;
+        endcase
+        5'd24: unique case (cs_idx_i[2:0])
+          3'd0: cs_rdata_o = treply_q[0];
+          3'd1: cs_rdata_o = treply_q[1];
+          3'd2: cs_rdata_o = treply_q[2];
+          3'd3: cs_rdata_o = treply_q[3];
+          3'd4: cs_rdata_o = treply_q[4];
+          3'd5: cs_rdata_o = treply_q[5];
+          default: cs_rdata_o = enc_rdata;
+        endcase
+        5'd23: unique case (cs_idx_i[2:0])
+          3'd0: cs_rdata_o = jreply_q[0];
+          3'd1: cs_rdata_o = jreply_q[1];
+          3'd2: cs_rdata_o = jreply_q[2];
+          3'd3: cs_rdata_o = jreply_q[3];
+          3'd4: cs_rdata_o = jreply_q[4];
+          3'd5: cs_rdata_o = jreply_q[5];
+          default: cs_rdata_o = enc_rdata;
+        endcase
+        5'd22: unique case (cs_idx_i[2:0])
+          3'd0: cs_rdata_o = oreply_q[0];
+          3'd1: cs_rdata_o = oreply_q[1];
+          3'd2: cs_rdata_o = oreply_q[2];
+          3'd3: cs_rdata_o = oreply_q[3];
+          3'd4: cs_rdata_o = oreply_q[4];
+          3'd5: cs_rdata_o = oreply_q[5];
+          default: cs_rdata_o = enc_rdata;
+        endcase
+        5'd21: unique case (cs_idx_i[2:0])
+          3'd0: cs_rdata_o = kreply_q[0];
+          3'd1: cs_rdata_o = kreply_q[1];
+          3'd2: cs_rdata_o = kreply_q[2];
+          3'd3: cs_rdata_o = kreply_q[3];
+          3'd4: cs_rdata_o = kreply_q[4];
+          3'd5: cs_rdata_o = kreply_q[5];
+          default: cs_rdata_o = enc_rdata;
+        endcase
+        5'd20: unique case (cs_idx_i[2:0])
+          3'd0: cs_rdata_o = lreply_q[0];
+          3'd1: cs_rdata_o = lreply_q[1];
+          3'd2: cs_rdata_o = lreply_q[2];
+          3'd3: cs_rdata_o = lreply_q[3];
+          3'd4: cs_rdata_o = lreply_q[4];
+          3'd5: cs_rdata_o = lreply_q[5];
+          default: cs_rdata_o = enc_rdata;
+        endcase
+        5'd19: unique case (cs_idx_i[2:0])
+          3'd0: cs_rdata_o = creply_q[0];
+          3'd1: cs_rdata_o = creply_q[1];
+          3'd2: cs_rdata_o = creply_q[2];
+          3'd3: cs_rdata_o = creply_q[3];
+          3'd4: cs_rdata_o = creply_q[4];
+          3'd5: cs_rdata_o = creply_q[5];
+          default: cs_rdata_o = enc_rdata;
+        endcase
+        5'd18: unique case (cs_idx_i[2:0])
+          3'd0: cs_rdata_o = zreply_q[0];
+          3'd1: cs_rdata_o = zreply_q[1];
+          3'd2: cs_rdata_o = zreply_q[2];
+          3'd3: cs_rdata_o = zreply_q[3];
+          3'd4: cs_rdata_o = zreply_q[4];
+          3'd5: cs_rdata_o = zreply_q[5];
+          default: cs_rdata_o = enc_rdata;
+        endcase
+        5'd17: unique case (cs_idx_i[2:0])
+          3'd0: cs_rdata_o = yreply_q[0];
+          3'd1: cs_rdata_o = yreply_q[1];
+          3'd2: cs_rdata_o = yreply_q[2];
+          3'd3: cs_rdata_o = yreply_q[3];
+          3'd4: cs_rdata_o = yreply_q[4];
+          3'd5: cs_rdata_o = yreply_q[5];
+          default: cs_rdata_o = enc_rdata;
+        endcase
+        5'd16: unique case (cs_idx_i[2:0])
+          3'd0: cs_rdata_o = xreply_q[0];
+          3'd1: cs_rdata_o = xreply_q[1];
+          3'd2: cs_rdata_o = xreply_q[2];
+          3'd3: cs_rdata_o = xreply_q[3];
+          3'd4: cs_rdata_o = xreply_q[4];
+          3'd5: cs_rdata_o = xreply_q[5];
+          default: cs_rdata_o = enc_rdata;
+        endcase
+        5'd15: unique case (cs_idx_i[2:0])
+          3'd0: cs_rdata_o = wreply_q[0];
+          3'd1: cs_rdata_o = wreply_q[1];
+          3'd2: cs_rdata_o = wreply_q[2];
+          3'd3: cs_rdata_o = wreply_q[3];
+          3'd4: cs_rdata_o = wreply_q[4];
+          3'd5: cs_rdata_o = wreply_q[5];
+          default: cs_rdata_o = enc_rdata;
+        endcase
+        5'd14: unique case (cs_idx_i[2:0])
+          3'd0: cs_rdata_o = ureply_q[0];
+          3'd1: cs_rdata_o = ureply_q[1];
+          3'd2: cs_rdata_o = ureply_q[2];
+          3'd3: cs_rdata_o = ureply_q[3];
+          3'd4: cs_rdata_o = ureply_q[4];
+          3'd5: cs_rdata_o = ureply_q[5];
+          default: cs_rdata_o = enc_rdata;
+        endcase
+        5'd13: unique case (cs_idx_i[2:0])
+          3'd0: cs_rdata_o = nreply_q[0];
+          3'd1: cs_rdata_o = nreply_q[1];
+          3'd2: cs_rdata_o = nreply_q[2];
+          3'd3: cs_rdata_o = nreply_q[3];
+          3'd4: cs_rdata_o = nreply_q[4];
+          3'd5: cs_rdata_o = nreply_q[5];
+          default: cs_rdata_o = enc_rdata;
+        endcase
+        5'd12: unique case (cs_idx_i[2:0])
+          3'd0: cs_rdata_o = breply_q[0];
+          3'd1: cs_rdata_o = breply_q[1];
+          3'd2: cs_rdata_o = breply_q[2];
+          3'd3: cs_rdata_o = breply_q[3];
+          3'd4: cs_rdata_o = breply_q[4];
+          3'd5: cs_rdata_o = breply_q[5];
+          default: cs_rdata_o = enc_rdata;
+        endcase
+        5'd11: unique case (cs_idx_i[2:0])
+          3'd0: cs_rdata_o = areply_q[0];
+          3'd1: cs_rdata_o = areply_q[1];
+          3'd2: cs_rdata_o = areply_q[2];
+          3'd3: cs_rdata_o = areply_q[3];
+          3'd4: cs_rdata_o = areply_q[4];
+          3'd5: cs_rdata_o = areply_q[5];
+          default: cs_rdata_o = enc_rdata;
+        endcase
+        5'd10: unique case (cs_idx_i[2:0])
+          3'd0: cs_rdata_o = mreply_q[0];
+          3'd1: cs_rdata_o = mreply_q[1];
+          3'd2: cs_rdata_o = mreply_q[2];
+          3'd3: cs_rdata_o = mreply_q[3];
+          3'd4: cs_rdata_o = mreply_q[4];
+          3'd5: cs_rdata_o = mreply_q[5];
+          default: cs_rdata_o = enc_rdata;
+        endcase
+        5'd9: unique case (cs_idx_i[2:0])
+          3'd0: cs_rdata_o = sreply_q[0];
+          3'd1: cs_rdata_o = sreply_q[1];
+          3'd2: cs_rdata_o = sreply_q[2];
+          3'd3: cs_rdata_o = sreply_q[3];
+          3'd4: cs_rdata_o = sreply_q[4];
+          3'd5: cs_rdata_o = sreply_q[5];
+          default: cs_rdata_o = enc_rdata;
+        endcase
+        5'd8: unique case (cs_idx_i[2:0])
+          3'd0: cs_rdata_o = ereply_q[0];
+          3'd1: cs_rdata_o = ereply_q[1];
+          3'd2: cs_rdata_o = ereply_q[2];
+          3'd3: cs_rdata_o = ereply_q[3];
+          3'd4: cs_rdata_o = ereply_q[4];
+          3'd5: cs_rdata_o = ereply_q[5];
+          default: cs_rdata_o = enc_rdata;
+        endcase
+        5'd7: unique case (cs_idx_i[2:0])
+          3'd0: cs_rdata_o = freply_q[0];
+          3'd1: cs_rdata_o = freply_q[1];
+          3'd2: cs_rdata_o = freply_q[2];
+          3'd3: cs_rdata_o = freply_q[3];
+          3'd4: cs_rdata_o = freply_q[4];
+          3'd5: cs_rdata_o = freply_q[5];
+          default: cs_rdata_o = enc_rdata;
+        endcase
+        5'd6: unique case (cs_idx_i[2:0])
+          3'd0: cs_rdata_o = preply_q[0];
+          3'd1: cs_rdata_o = preply_q[1];
+          3'd2: cs_rdata_o = preply_q[2];
+          3'd3: cs_rdata_o = preply_q[3];
+          3'd4: cs_rdata_o = preply_q[4];
+          3'd5: cs_rdata_o = preply_q[5];
+          default: cs_rdata_o = enc_rdata;
+        endcase
+        5'd5: unique case (cs_idx_i[2:0])
+          3'd0: cs_rdata_o = ireply_q[0];
+          3'd1: cs_rdata_o = ireply_q[1];
+          3'd2: cs_rdata_o = ireply_q[2];
+          3'd3: cs_rdata_o = ireply_q[3];
+          3'd4: cs_rdata_o = ireply_q[4];
+          3'd5: cs_rdata_o = ireply_q[5];
+          default: cs_rdata_o = enc_rdata;
+        endcase
+        5'd4: unique case (cs_idx_i[2:0])
+          3'd0: cs_rdata_o = dreply_q[0];
+          3'd1: cs_rdata_o = dreply_q[1];
+          3'd2: cs_rdata_o = dreply_q[2];
+          3'd3: cs_rdata_o = dreply_q[3];
+          3'd4: cs_rdata_o = dreply_q[4];
+          3'd5: cs_rdata_o = dreply_q[5];
+          default: cs_rdata_o = enc_rdata;
+        endcase
+        5'd3: cs_rdata_o = vqs_rdata;
+        5'd2: unique case (cs_idx_i[2:0])
+          3'd0: cs_rdata_o = cs_b4_q[0];
+          3'd1: cs_rdata_o = cs_b4_q[1];
+          3'd2: cs_rdata_o = cs_b4_q[2];
+          3'd3: cs_rdata_o = cs_b4_q[3];
+          3'd4: cs_rdata_o = cs_b5_q[0];
+          3'd5: cs_rdata_o = cs_b5_q[1];
+          3'd6: cs_rdata_o = cs_b5_q[2];
+          default: cs_rdata_o = cs_b5_q[3];
+        endcase
+        5'd1: cs_rdata_o = vbg_rdata;
+        5'd0: unique case (cs_idx_i[2:0])
+          3'd6: cs_rdata_o = qreply0_q;
+          3'd7: cs_rdata_o = qreply1_q;
+          default: cs_rdata_o = ven_rdata;
+        endcase
+        default: cs_rdata_o = enc_rdata;
+      endcase
+    end
     assign enc_we = cs_we_i && (state_q == Idle);
     assign enc_idx = (state_q == Load) ? (8'(APU_VNENC_CODE0) + load_q) : cs_idx_i;
     assign vnd_we = enc_we && (cs_idx_i[7:4] == 4'd0);
@@ -969,28 +1181,18 @@ module g6lc_apu_bru
     assign spv_len = n_q;
     assign spv_commit = state_q == Commit;
     assign spv_start = state_q == Kick;
-    assign cmd = cs_q[0];
-    assign flags = cs_q[1];
-    assign pinfo = {cs_q[5], cs_q[4]};
-    assign stype = cs_q[6];
-    assign pnext = {cs_q[8], cs_q[7]};
-    assign pool = {cs_q[10], cs_q[9]};
-    assign level = cs_q[11];
-    assign count = cs_q[12];
-    assign asz = {cs_q[14], cs_q[13]};
-    assign guest = {cs_q[16], cs_q[15]};
+    assign cmd = cs_b0_q[0];
+    assign flags = cs_b0_q[1];
+    assign pinfo = {cs_b1_q[1], cs_b1_q[0]};
+    assign stype = cs_b1_q[2];
+    assign pnext = {cs_b2_q[0], cs_b1_q[3]};
+    assign pool = {cs_b2_q[2], cs_b2_q[1]};
+    assign level = cs_b2_q[3];
+    assign count = cs_b3_q[0];
+    assign asz = {cs_b3_q[2], cs_b3_q[1]};
+    assign guest = {cs_b4_q[0], cs_b3_q[3]};
     assign want_reply = flags == APU_VAC_GENERATE_REPLY;
-    assign decode_ok = (cmd == APU_VAC_CMD_ALLOC) &&
-                       ((flags == 32'd0) || (flags == APU_VAC_GENERATE_REPLY)) &&
-                       (pinfo != 64'd0) &&
-                       (stype == APU_VAC_STYPE_ALLOC) &&
-                       (pnext == 64'd0) &&
-                       (pool != 64'd0) &&
-                       (level == APU_VAC_LEVEL_PRIMARY) &&
-                       (count == 32'd1) &&
-                       (asz == 64'd1) &&
-                       (guest[63:32] == 32'd0) &&
-                       (guest[31:0] != 32'd0);
+    assign decode_ok = (((cmd == APU_VAC_CMD_ALLOC) && ((flags == 32'd0) || (flags == APU_VAC_GENERATE_REPLY))) && ((pinfo != 64'd0) && ((stype == APU_VAC_STYPE_ALLOC) && (pnext == 64'd0)))) && (((pool != 64'd0) && ((level == APU_VAC_LEVEL_PRIMARY) && (count == 32'd1))) && ((asz == 64'd1) && ((guest[63:32] == 32'd0) && (guest[31:0] != 32'd0))));
 
     g6lc_apu_vnenc #(.Enable(1'b1)) i_enc (
       .clk_i, .rst_ni, .cs_we_i(enc_we), .cs_idx_i(enc_idx),
@@ -1654,10 +1856,253 @@ module g6lc_apu_bru
                         |vgs_rdata | |vwf_rdata | |vfr_rdata | |vfn_rdata |
                         spv_idle | spv_busy | spv_done;
 
+    wire ff_g1_w = req_valid_i && req_ready_o;
+    wire ff_g2_w = (!loaded_q || !begun_q) || (!pipe_bound_q || !desc_bound_q);
+    wire ff_g3_w = vbg_c.status != APU_VBG_OK || (!vbg_rec.valid || vbg_rec.command_buffer[63:32] != 32'd0);
+    wire ff_g4_w = ven_c.status != APU_VEN_OK || (!ven_rec.valid || ven_rec.command_buffer[63:32] != 32'd0);
+    wire ff_g5_w = vqs_c.status != APU_VQS_OK || (!vqs_rec.valid || vqs_rec.command_buffer[63:32] != 32'd0);
+    wire ff_g6_w = (vwi_c.status != APU_VWI_OK || !vwi_rec.valid) || (!submitted_q || (!queued_q || vwi_rec.queue_handle[31:0] != queue_handle_q));
+    wire ff_g7_w = vgq_c.status != APU_VGQ_OK || !vgq_rec.valid;
+    wire ff_g8_w = vam_c.status != APU_VAM_OK || (!vam_rec.valid || !mem_ok_q);
+    wire ff_g9_w = vxb_c.status != APU_VXB_OK || !vxb_rec.valid;
+    wire ff_g10_w = vbb_c.status != APU_VBB_OK || !vbb_rec.valid;
+    wire ff_g11_w = vmm_c.status != APU_VMM_OK || !vmm_rec.valid;
+    wire ff_g12_w = vum_c.status != APU_VUM_OK || (!vum_rec.valid || !map_ok_q);
+    wire ff_g13_w = vbm_c.status != APU_VBM_OK || !vbm_rec.valid;
+    wire ff_g14_w = vfm_c.status != APU_VFM_OK || (!vfm_rec.valid || !map_ok_q);
+    wire ff_g15_w = vim_c.status != APU_VIM_OK || (!vim_rec.valid || !map_ok_q);
+    wire ff_g16_w = vmc_c.status != APU_VMC_OK || !vmc_rec.valid;
+    wire ff_g17_w = vdl_c.status != APU_VDL_OK || !vdl_rec.valid;
+    wire ff_g18_w = vpl_c.status != APU_VPL_OK || (!vpl_rec.valid || !dsl_ok_q);
+    wire ff_g19_w = (vcp_c.status != APU_VCP_OK || !vcp_rec.valid) || (!pl_ok_q || !loaded_q);
+    wire ff_g20_w = (vda_c.status != APU_VDA_OK || !vda_rec.valid) || (!dsl_ok_q || !pool_ok_q);
+    wire ff_g21_w = vud_c.status != APU_VUD_OK || (!vud_rec.valid || !dset_ok_q);
+    wire ff_g22_w = (vbp_c.status != APU_VBP_OK || !vbp_rec.valid) || (!begun_q || vbp_rec.cbuf[31:0] != begun_handle_q);
+    wire ff_g23_w = (vbd_c.status != APU_VBD_OK || !vbd_rec.valid) || (!begun_q || (!dset_ok_q || vbd_rec.cbuf[31:0] != begun_handle_q));
+    wire ff_g24_w = (vcd_c.status != APU_VCD_OK || (!vcd_rec.valid || !qfam_ok_q)) || (!feat_ok_q || (!props_ok_q || !mem_ok_q));
+    wire ff_g25_w = vci_c.status != APU_VCI_OK || !vci_rec.valid;
+    wire ff_g26_w = vep_c.status != APU_VEP_OK || !vep_rec.valid;
+    wire ff_g27_w = vqf_c.status != APU_VQF_OK || !vqf_rec.valid;
+    wire ff_g28_w = vpf_c.status != APU_VPF_OK || !vpf_rec.valid;
+    wire ff_g29_w = vpp_c.status != APU_VPP_OK || !vpp_rec.valid;
+    wire ff_g30_w = vmp_c.status != APU_VMP_OK || !vmp_rec.valid;
+    wire ff_g31_w = vpo_c.status != APU_VPO_OK || !vpo_rec.valid;
+    wire ff_g32_w = vxi_c.status != APU_VXI_OK || !vxi_rec.valid;
+    wire ff_g33_w = vbi_c.status != APU_VBI_OK || !vbi_rec.valid;
+    wire ff_g34_w = vmi_c.status != APU_VMI_OK || !vmi_rec.valid;
+    wire ff_g35_w = vxv_c.status != APU_VXV_OK || !vxv_rec.valid;
+    wire ff_g36_w = vsm_c.status != APU_VSM_OK || !vsm_rec.valid;
+    wire ff_g37_w = vrp_c.status != APU_VRP_OK || !vrp_rec.valid;
+    wire ff_g38_w = (vgp_c.status != APU_VGP_OK || !vgp_rec.valid) || (!rp_ok_q || (!pl_ok_q || !loaded_q));
+    wire ff_g39_w = vfb_c.status != APU_VFB_OK || (!vfb_rec.valid || !rp_ok_q);
+    wire ff_g40_w = (vrb_c.status != APU_VRB_OK || !vrb_rec.valid) || (!begun_q || (!fbuf_ok_q || !rp_ok_q));
+    wire ff_g41_w = (vdw_c.status != APU_VDW_OK || !vdw_rec.valid) || (!begun_q || (!in_rp_q || !pipe_bound_q));
+    wire ff_g42_w = vre_c.status != APU_VRE_OK || (!vre_rec.valid || !in_rp_q);
+    wire ff_g43_w = vvb_c.status != APU_VVB_OK || (!vvb_rec.valid || !begun_q);
+    wire ff_g44_w = vib_c.status != APU_VIB_OK || (!vib_rec.valid || !begun_q);
+    wire ff_g45_w = (vdi_c.status != APU_VDI_OK || (!vdi_rec.valid || !begun_q)) || ((!in_rp_q || !pipe_bound_q) || (!idx_bound_q || !vtx_bound_q));
+    wire ff_g46_w = vvp_c.status != APU_VVP_OK || (!vvp_rec.valid || !begun_q);
+    wire ff_g47_w = vsi_c.status != APU_VSI_OK || (!vsi_rec.valid || !begun_q);
+    wire ff_g48_w = vpb_c.status != APU_VPB_OK || (!vpb_rec.valid || !begun_q);
+    wire ff_g49_w = vdf_c.status != APU_DFB_OK || (!vdf_rec.valid || !fbuf_ok_q);
+    wire ff_g50_w = vdx_c.status != APU_DVW_OK || !vdx_rec.valid;
+    wire ff_g51_w = vdk_c.status != APU_DSM_OK || !vdk_rec.valid;
+    wire ff_g52_w = vdr_c.status != APU_DRP_OK || (!vdr_rec.valid || !rp_ok_q);
+    wire ff_g53_w = vdb_c.status != APU_DBF_OK || !vdb_rec.valid;
+    wire ff_g54_w = vdg_c.status != APU_DIM_OK || !vdg_rec.valid;
+    wire ff_g55_w = vfe_c.status != APU_FME_OK || !vfe_rec.valid;
+    wire ff_g56_w = vdm_c.status != APU_DMD_OK || (!vdm_rec.valid || !loaded_q);
+    wire ff_g57_w = vdp_c.status != APU_DPL_OK || !vdp_rec.valid;
+    wire ff_g58_w = vdy_c.status != APU_DYO_OK || (!vdy_rec.valid || !pl_ok_q);
+    wire ff_g59_w = vdt_c.status != APU_DDS_OK || (!vdt_rec.valid || !dsl_ok_q);
+    wire ff_g60_w = vdq_c.status != APU_DPO_OK || (!vdq_rec.valid || !pool_ok_q);
+    wire ff_g61_w = vfs_c.status != APU_FDS_OK || (!vfs_rec.valid || !dset_ok_q);
+    wire ff_g62_w = vrc_c.status != APU_RCB_OK || !vrc_rec.valid;
+    wire ff_g63_w = vfc_c.status != APU_FCB_OK || !vfc_rec.valid;
+    wire ff_g64_w = vdd_c.status != APU_DDV_OK || !vdd_rec.valid;
+    wire ff_g65_w = vpc_c.status != APU_RCP_OK || !vpc_rec.valid;
+    wire ff_g66_w = vdc_c.status != APU_DCP_OK || !vdc_rec.valid;
+    wire ff_g67_w = vdn_c.status != APU_DIN_OK || (!vdn_rec.valid || !instanced_q);
+    wire ff_g68_w = vgf_c.status != APU_GFP_OK || !vgf_rec.valid;
+    wire ff_g69_w = vip_c.status != APU_IFP_OK || !vip_rec.valid;
+    wire ff_g70_w = vxe_c.status != APU_DEX_OK || !vxe_rec.valid;
+    wire ff_g71_w = vrd_c.status != APU_RDP_OK || (!vrd_rec.valid || !pool_ok_q);
+    wire ff_g72_w = vie_c.status != APU_IEX_OK || !vie_rec.valid;
+    wire ff_g73_w = vwl_c.status != APU_DWI_OK || (!vwl_rec.valid || !submitted_q);
+    wire ff_g74_w = vsl_c.status != APU_ISL_OK || !vsl_rec.valid;
+    wire ff_g75_w = vrg_c.status != APU_RAG_OK || (!vrg_rec.valid || !rp_ok_q);
+    wire ff_g76_w = vlw_c.status != APU_SLW_OK || (!vlw_rec.valid || !begun_q);
+    wire ff_g77_w = vzb_c.status != APU_SDB_OK || (!vzb_rec.valid || !begun_q);
+    wire ff_g78_w = vbc_c.status != APU_SBC_OK || (!vbc_rec.valid || !begun_q);
+    wire ff_g79_w = vbo_c.status != APU_SBB_OK || (!vbo_rec.valid || !begun_q);
+    wire ff_g80_w = vcm_c.status != APU_SCM_OK || (!vcm_rec.valid || !begun_q);
+    wire ff_g81_w = vwm_c.status != APU_SWM_OK || (!vwm_rec.valid || !begun_q);
+    wire ff_g82_w = vrf_c.status != APU_SRF_OK || (!vrf_rec.valid || !begun_q);
+    wire ff_g83_w = (vcc_c.status != APU_CCB_OK || !vcc_rec.valid) || (!begun_q || in_rp_q);
+    wire ff_g84_w = (vcy_c.status != APU_CCI_OK || !vcy_rec.valid) || (!begun_q || in_rp_q);
+    wire ff_g85_w = (vbl_c.status != APU_BLI_OK || !vbl_rec.valid) || (!begun_q || in_rp_q);
+    wire ff_g86_w = (vbt_c.status != APU_CBI_OK || !vbt_rec.valid) || (!begun_q || in_rp_q);
+    wire ff_g87_w = (vic_c.status != APU_CIB_OK || !vic_rec.valid) || (!begun_q || in_rp_q);
+    wire ff_g88_w = (vub_c.status != APU_UBF_OK || !vub_rec.valid) || (!begun_q || in_rp_q);
+    wire ff_g89_w = (vfl_c.status != APU_FIL_OK || !vfl_rec.valid) || (!begun_q || in_rp_q);
+    wire ff_g90_w = (vcl_c.status != APU_CCL_OK || !vcl_rec.valid) || (!begun_q || in_rp_q);
+    wire ff_g91_w = (vio_c.status != APU_DRI_OK || !vio_rec.valid) || (!begun_q || (!in_rp_q || !pipe_bound_q));
+    wire ff_g92_w = (vix_c.status != APU_IXI_OK || (!vix_rec.valid || !begun_q)) || ((!in_rp_q || !pipe_bound_q) || (!idx_bound_q || !vtx_bound_q));
+    wire ff_g93_w = (vds_c.status != APU_CDS_OK || !vds_rec.valid) || (!begun_q || in_rp_q);
+    wire ff_g94_w = (vat_c.status != APU_CAT_OK || !vat_rec.valid) || (!begun_q || !in_rp_q);
+    wire ff_g95_w = (vin_c.status != APU_DSI_OK || (!vin_rec.valid || !begun_q)) || ((in_rp_q || !pipe_bound_q) || (!desc_bound_q || !loaded_q));
+    wire ff_g96_w = (vrs_c.status != APU_RSI_OK || !vrs_rec.valid) || (!begun_q || in_rp_q);
+    wire ff_g97_w = vgs_c.status != APU_GFS_OK || !vgs_rec.valid;
+    wire ff_g98_w = vwf_c.status != APU_WFE_OK || (!vwf_rec.valid || !submitted_q);
+    wire ff_g99_w = vfr_c.status != APU_RFE_OK || !vfr_rec.valid;
+    wire ff_g100_w = vfn_c.status != APU_DFE_OK || !vfn_rec.valid;
+    wire ff_g101_w = (enc_c.status != APU_VNENC_OK || (!enc_rec.valid || enc_rec.first_word != APU_SPIRV_MAGIC)) || ((enc_rec.module_id[63:32] != 32'd0 || enc_rec.module_id[31:0] == 32'd0) || (enc_rec.code_words == 32'd0 || enc_rec.code_words > 32'(APU_VNENC_MAX_WORDS)));
+    wire ff_g102_w = (vnd_c.status != APU_VND_OK || !vnd_rec.valid) || (vnd_rec.command_buffer[63:32] != 32'd0 || vnd_rec.command_buffer[31:0] != begun_handle_q);
+    wire ff_g103_w = ((((gnh_c.status != APU_GNH_OK || ((look_q && ((((queue_q || (vkmem_q || buffer_q)) || (dsl_q || (pl_q || cpipe_q))) || ((pool_q || (img_q || samp_q)) || ((rpass_q || gpipe_q) || (fbuf_q || (dset_q && !dset_pool_q))))) && gnh_rec.kind != APU_GNH_DEVICE)) || (look_q && ((bind_q && !bind_mem_q || bufreq_q) && gnh_rec.kind != APU_GNH_BUFFER)))) || (((look_q && bind_q) && (bind_mem_q && gnh_rec.kind != APU_GNH_MEMORY)) || (((look_q && dset_q) && (dset_pool_q && gnh_rec.kind != APU_GNH_POOL)) || (look_q && (((bindimg_q && !bindimg_mem_q) || (imgreq_q || view_q)) && gnh_rec.kind != APU_GNH_IMAGE))))) || ((((look_q && bindimg_q) && (bindimg_mem_q && gnh_rec.kind != APU_GNH_MEMORY)) || ((look_q && (((((vtx_q && !vtx_buf_q) || ((idxb_q && !idx_buf_q) || drawi_q)) || ((vp_q || sc_q) || (bar_q || slw_q))) || ((sdb_q || (sbc_q || sbb_q)) || ((scm_q || swm_q) || (srf_q || (cat_q || ((ccb_q || cci_q || bli_q || cbi_q || cib_q || ubu_q || fil_q || ccl_q || dinr_q || didi_q || cds_q || dsi_q || rsl_q) && !copy_src_q)))))) && gnh_rec.kind != APU_GNH_CMDBUF)) || ((look_q && dfb_q) && (!dfb_ret_q && gnh_rec.kind != APU_GNH_FBUF)))) || (((look_q && dvw_q) && (!dvw_ret_q && gnh_rec.kind != APU_GNH_VIEW)) || (((look_q && dsm_q) && (!dsm_ret_q && gnh_rec.kind != APU_GNH_SAMPLER)) || ((look_q && drp_q) && (!drp_ret_q && gnh_rec.kind != APU_GNH_RPASS)))))) || (((((look_q && dbf_q) && (!dbf_ret_q && gnh_rec.kind != APU_GNH_BUFFER)) || (((look_q && dim_q) && (!dim_ret_q && gnh_rec.kind != APU_GNH_IMAGE)) || ((look_q && fme_q) && (!fme_ret_q && gnh_rec.kind != APU_GNH_MEMORY)))) || (((look_q && dmd_q) && (!dmd_ret_q && gnh_rec.kind != APU_GNH_MODULE)) || (((look_q && dpl_q) && (!dpl_ret_q && gnh_rec.kind != APU_GNH_PIPELINE)) || ((look_q && dyo_q) && (!dyo_ret_q && gnh_rec.kind != APU_GNH_PLAYOUT))))) || ((((look_q && dds_q) && (!dds_ret_q && gnh_rec.kind != APU_GNH_DSLAYOUT)) || (((look_q && dpo_q) && (!dpo_ret_q && gnh_rec.kind != APU_GNH_POOL)) || (look_q && (rdp_q && gnh_rec.kind != APU_GNH_POOL)))) || ((look_q && (dwi_q && gnh_rec.kind != APU_GNH_DEVICE)) || ((look_q && (((gfs_q || wfe_q) || (rfe_q || dfe_q)) && gnh_rec.kind != APU_GNH_DEVICE)) || (look_q && (isl_q && gnh_rec.kind != APU_GNH_IMAGE))))))) || (((((look_q && (rag_q && gnh_rec.kind != APU_GNH_RPASS)) || (((look_q && fds_q) && (!fds_ret_q && gnh_rec.kind != APU_GNH_DESCSET)) || ((look_q && ddv_q) && (!ddv_ret_q && gnh_rec.kind != APU_GNH_DEVICE)))) || ((look_q && (rcp_q && gnh_rec.kind != APU_GNH_DEVICE)) || ((look_q && (dcp_q && gnh_rec.kind != APU_GNH_DEVICE)) || ((look_q && din_q) && (!din_ret_q && gnh_rec.kind != APU_GNH_INSTANCE))))) || (((look_q && ((vtx_q && vtx_buf_q || idxb_q && idx_buf_q) && gnh_rec.kind != APU_GNH_BUFFER)) || (((look_q && ((ccb_q || (cbi_q || ubu_q)) || ((fil_q || dinr_q) || (didi_q || dsi_q)))) && (copy_src_q && (!copy_dst_q && gnh_rec.kind != APU_GNH_BUFFER))) || ((look_q && ((cci_q || (bli_q || cib_q)) || (ccl_q || (cds_q || rsl_q)))) && (copy_src_q && (!copy_dst_q && gnh_rec.kind != APU_GNH_IMAGE))))) || (((look_q && (ccb_q || cib_q)) && (copy_dst_q && gnh_rec.kind != APU_GNH_BUFFER)) || (((look_q && ((cci_q || bli_q) || (cbi_q || rsl_q))) && (copy_dst_q && gnh_rec.kind != APU_GNH_IMAGE)) || ((look_q && upd_q) && (!upd_buf_q && gnh_rec.kind != APU_GNH_DESCSET)))))) || (((((look_q && upd_q) && (upd_buf_q && gnh_rec.kind != APU_GNH_BUFFER)) || ((look_q && (bp_q && gnh_rec.kind != APU_GNH_PIPELINE)) || (look_q && (bd_q && gnh_rec.kind != APU_GNH_DESCSET)))) || ((look_q && (((map_q || unmap_q) || (flush_q || (inval_q || memc_q))) && gnh_rec.kind != APU_GNH_MEMORY)) || ((look_q && ((((device_q || qfam_q) || (feat_q || props_q)) || ((mem_q || fmt_q) || (ifmt_q || dext_q))) && gnh_rec.kind != APU_GNH_PHYS)) || (look_q && (enum_q && gnh_rec.kind != APU_GNH_INSTANCE))))) || ((((((((look_q && !queue_q) && (!vkmem_q && (!buffer_q && !bind_q))) && ((!map_q && (!unmap_q && !bufreq_q)) && (!flush_q && (!inval_q && !memc_q)))) && (((!dsl_q && (!pl_q && !cpipe_q)) && (!dset_q && (!upd_q && !bp_q))) && ((!bd_q && (!pool_q && !img_q)) && (!bindimg_q && (!imgreq_q && !view_q))))) && ((((!samp_q && !rpass_q) && (!gpipe_q && (!fbuf_q && !beginrp_q))) && ((!draw_q && (!endrp_q && !vtx_q)) && (!idxb_q && (!drawi_q && !vp_q)))) && (((!sc_q && (!bar_q && !dfb_q)) && (!dvw_q && (!dsm_q && !drp_q))) && ((!dbf_q && (!dim_q && !fme_q)) && (!dmd_q && (!dpl_q && !dyo_q)))))) && (((((!dds_q && !dpo_q) && (!fds_q && (!ddv_q && !rcp_q))) && ((!dcp_q && (!din_q && !fmt_q)) && (!ifmt_q && (!dext_q && !rdp_q)))) && (((!dwi_q && (!isl_q && !rag_q)) && (!slw_q && (!sdb_q && !sbc_q))) && ((!sbb_q && (!scm_q && !swm_q)) && (!srf_q && (!ccb_q && !cci_q))))) && ((((!bli_q && !cbi_q) && (!cib_q && (!ubu_q && !fil_q))) && ((!ccl_q && (!dinr_q && !didi_q)) && (!cds_q && (!cat_q && !dsi_q)))) && (((!rsl_q && (!gfs_q && !wfe_q)) && (!rfe_q && (!dfe_q && !device_q))) && ((!enum_q && (!qfam_q && !feat_q)) && (!props_q && (!mem_q && gnh_rec.kind != APU_GNH_CMDBUF))))))) || ((end_q && (!begun_q || gnh_rec.handle != begun_handle_q)) || (beginrp_q && gnh_rec.handle != begun_handle_q))) || (((draw_q && gnh_rec.handle != begun_handle_q) || (endrp_q && gnh_rec.handle != begun_handle_q)) || (((vtx_q && !vtx_buf_q || idxb_q && !idx_buf_q || drawi_q ||
+                vp_q || sc_q || bar_q || slw_q || sdb_q || sbc_q || sbb_q || scm_q || swm_q || srf_q ||
+                (cat_q || ((ccb_q || cci_q || bli_q || cbi_q || cib_q || ubu_q || fil_q || ccl_q || dinr_q || didi_q || cds_q || dsi_q || rsl_q) && !copy_src_q))) &&
+               gnh_rec.handle != begun_handle_q) || (submit_q && (!ended_q || gnh_rec.handle != ended_handle_q ||
+                            !queued_q ||
+                            vqs_rec.queue_handle[31:0] != queue_handle_q)))))));
+    wire ff_g104_w = queue_q && look_q;
+    wire ff_g105_w = vkmem_q && look_q;
+    wire ff_g106_w = buffer_q && look_q;
+    wire ff_g107_w = (dsl_q || pl_q || cpipe_q || pool_q || img_q ||
+                        samp_q || rpass_q || gpipe_q || view_q || fbuf_q) && look_q;
+    wire ff_g108_w = dset_q && (look_q && !dset_pool_q);
+    wire ff_g109_w = dset_q && look_q;
+    wire ff_g110_w = bindimg_q && (look_q && !bindimg_mem_q);
+    wire ff_g111_w = bindimg_q && look_q;
+    wire ff_g112_w = imgreq_q && look_q;
+    wire ff_g113_w = upd_q && (look_q && !upd_buf_q);
+    wire ff_g114_w = upd_q && look_q;
+    wire ff_g115_w = vtx_q && (look_q && !vtx_buf_q);
+    wire ff_g116_w = vtx_q && look_q;
+    wire ff_g117_w = idxb_q && (look_q && !idx_buf_q);
+    wire ff_g118_w = idxb_q && look_q;
+    wire ff_g119_w = drawi_q && look_q;
+    wire ff_g120_w = vp_q && look_q;
+    wire ff_g121_w = sc_q && look_q;
+    wire ff_g122_w = bar_q && look_q;
+    wire ff_g123_w = dfb_q && (look_q && !dfb_ret_q);
+    wire ff_g124_w = dfb_q && look_q;
+    wire ff_g125_w = dvw_q && (look_q && !dvw_ret_q);
+    wire ff_g126_w = dvw_q && look_q;
+    wire ff_g127_w = dsm_q && (look_q && !dsm_ret_q);
+    wire ff_g128_w = dsm_q && look_q;
+    wire ff_g129_w = drp_q && (look_q && !drp_ret_q);
+    wire ff_g130_w = drp_q && look_q;
+    wire ff_g131_w = dbf_q && (look_q && !dbf_ret_q);
+    wire ff_g132_w = dbf_q && look_q;
+    wire ff_g133_w = dim_q && (look_q && !dim_ret_q);
+    wire ff_g134_w = dim_q && look_q;
+    wire ff_g135_w = fme_q && (look_q && !fme_ret_q);
+    wire ff_g136_w = fme_q && look_q;
+    wire ff_g137_w = dmd_q && (look_q && !dmd_ret_q);
+    wire ff_g138_w = dmd_q && look_q;
+    wire ff_g139_w = dpl_q && (look_q && !dpl_ret_q);
+    wire ff_g140_w = dpl_q && look_q;
+    wire ff_g141_w = dyo_q && (look_q && !dyo_ret_q);
+    wire ff_g142_w = dyo_q && look_q;
+    wire ff_g143_w = dds_q && (look_q && !dds_ret_q);
+    wire ff_g144_w = dds_q && look_q;
+    wire ff_g145_w = dpo_q && (look_q && !dpo_ret_q);
+    wire ff_g146_w = dpo_q && look_q;
+    wire ff_g147_w = fds_q && (look_q && !fds_ret_q);
+    wire ff_g148_w = fds_q && look_q;
+    wire ff_g149_w = rcb_q && look_q;
+    wire ff_g150_w = fcb_q && (look_q && !fcb_ret_q);
+    wire ff_g151_w = fcb_q && look_q;
+    wire ff_g152_w = ddv_q && (look_q && !ddv_ret_q);
+    wire ff_g153_w = ddv_q && look_q;
+    wire ff_g154_w = rcp_q && look_q;
+    wire ff_g155_w = dcp_q && look_q;
+    wire ff_g156_w = din_q && (look_q && !din_ret_q);
+    wire ff_g157_w = din_q && look_q;
+    wire ff_g158_w = fmt_q && look_q;
+    wire ff_g159_w = ifmt_q && look_q;
+    wire ff_g160_w = dext_q && look_q;
+    wire ff_g161_w = rdp_q && look_q;
+    wire ff_g162_w = dwi_q && look_q;
+    wire ff_g163_w = gfs_q && look_q;
+    wire ff_g164_w = wfe_q && look_q;
+    wire ff_g165_w = rfe_q && look_q;
+    wire ff_g166_w = dfe_q && look_q;
+    wire ff_g167_w = isl_q && look_q;
+    wire ff_g168_w = rag_q && look_q;
+    wire ff_g169_w = slw_q && look_q;
+    wire ff_g170_w = sdb_q && look_q;
+    wire ff_g171_w = sbc_q && look_q;
+    wire ff_g172_w = sbb_q && look_q;
+    wire ff_g173_w = scm_q && look_q;
+    wire ff_g174_w = swm_q && look_q;
+    wire ff_g175_w = srf_q && look_q;
+    wire ff_g176_w = ccb_q && (look_q && !copy_src_q);
+    wire ff_g177_w = ccb_q && (look_q && !copy_dst_q);
+    wire ff_g178_w = ccb_q && look_q;
+    wire ff_g179_w = cci_q && (look_q && !copy_src_q);
+    wire ff_g180_w = cci_q && (look_q && !copy_dst_q);
+    wire ff_g181_w = cci_q && look_q;
+    wire ff_g182_w = bli_q && (look_q && !copy_src_q);
+    wire ff_g183_w = bli_q && (look_q && !copy_dst_q);
+    wire ff_g184_w = bli_q && look_q;
+    wire ff_g185_w = cbi_q && (look_q && !copy_src_q);
+    wire ff_g186_w = cbi_q && (look_q && !copy_dst_q);
+    wire ff_g187_w = cbi_q && look_q;
+    wire ff_g188_w = cib_q && (look_q && !copy_src_q);
+    wire ff_g189_w = cib_q && (look_q && !copy_dst_q);
+    wire ff_g190_w = cib_q && look_q;
+    wire ff_g191_w = ubu_q && (look_q && !copy_src_q);
+    wire ff_g192_w = ubu_q && look_q;
+    wire ff_g193_w = fil_q && (look_q && !copy_src_q);
+    wire ff_g194_w = fil_q && look_q;
+    wire ff_g195_w = ccl_q && (look_q && !copy_src_q);
+    wire ff_g196_w = ccl_q && look_q;
+    wire ff_g197_w = cds_q && (look_q && !copy_src_q);
+    wire ff_g198_w = cds_q && look_q;
+    wire ff_g199_w = rsl_q && (look_q && !copy_src_q);
+    wire ff_g200_w = rsl_q && (look_q && !copy_dst_q);
+    wire ff_g201_w = rsl_q && look_q;
+    wire ff_g202_w = dsi_q && (look_q && !copy_src_q);
+    wire ff_g203_w = dsi_q && look_q;
+    wire ff_g204_w = beginrp_q && look_q;
+    wire ff_g205_w = draw_q && look_q;
+    wire ff_g206_w = dinr_q && (look_q && !copy_src_q);
+    wire ff_g207_w = dinr_q && look_q;
+    wire ff_g208_w = didi_q && (look_q && !copy_src_q);
+    wire ff_g209_w = didi_q && look_q;
+    wire ff_g210_w = cat_q && look_q;
+    wire ff_g211_w = endrp_q && look_q;
+    wire ff_g212_w = bp_q && look_q;
+    wire ff_g213_w = bd_q && look_q;
+    wire ff_g214_w = bind_q && (look_q && !bind_mem_q);
+    wire ff_g215_w = bind_q && look_q;
+    wire ff_g216_w = map_q && look_q;
+    wire ff_g217_w = unmap_q && look_q;
+    wire ff_g218_w = bufreq_q && look_q;
+    wire ff_g219_w = flush_q && look_q;
+    wire ff_g220_w = inval_q && look_q;
+    wire ff_g221_w = memc_q && look_q;
+    wire ff_g222_w = device_q && look_q;
+    wire ff_g223_w = enum_q && look_q;
+    wire ff_g224_w = qfam_q && look_q;
+    wire ff_g225_w = feat_q && look_q;
+    wire ff_g226_w = props_q && look_q;
+    wire ff_g227_w = mem_q && look_q;
+    wire ff_g228_w = alloc_q && rec_q.reply;
+    wire ff_g229_w = vkmem_q && rec_q.reply;
+    wire ff_g230_w = buffer_q && rec_q.reply;
+    wire ff_g231_w = cpipe_q && rec_q.reply;
+    wire ff_g232_w = img_q && rec_q.reply;
+    wire ff_g233_w = view_q && rec_q.reply;
+    wire ff_g234_w = samp_q && rec_q.reply;
+    wire ff_g235_w = gpipe_q && rec_q.reply;
+    wire ff_g236_w = device_q && rec_q.reply;
+    wire ff_g237_w = enum_q && rec_q.reply;
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
         state_q <= Idle;
-        cs_q <= '{default: '0};
+        cs_b0_q <= '{default: '0}; cs_b1_q <= '{default: '0}; cs_b2_q <= '{default: '0}; cs_b3_q <= '{default: '0}; cs_b4_q <= '{default: '0}; cs_b5_q <= '{default: '0};
         cpl_q <= '0;
         rec_q <= '0;
         alloc_q <= 1'b0;
@@ -1775,9 +2220,33 @@ module g6lc_apu_bru
         gnh_req_q <= '0;
       end else unique case (state_q)
         Idle: begin
-          if (cs_we_i && (cs_idx_i < 8'(APU_VAC_WORDS)))
-            cs_q[cs_idx_i[4:0]] <= cs_wdata_i;
-          else if (req_valid_i && req_ready_o) begin
+          if (cs_we_i && (cs_idx_i < 8'(APU_VAC_WORDS))) begin
+            if (cs_idx_i == 8'd0) cs_b0_q[0] <= cs_wdata_i;
+            if (cs_idx_i == 8'd1) cs_b0_q[1] <= cs_wdata_i;
+            if (cs_idx_i == 8'd2) cs_b0_q[2] <= cs_wdata_i;
+            if (cs_idx_i == 8'd3) cs_b0_q[3] <= cs_wdata_i;
+            if (cs_idx_i == 8'd4) cs_b1_q[0] <= cs_wdata_i;
+            if (cs_idx_i == 8'd5) cs_b1_q[1] <= cs_wdata_i;
+            if (cs_idx_i == 8'd6) cs_b1_q[2] <= cs_wdata_i;
+            if (cs_idx_i == 8'd7) cs_b1_q[3] <= cs_wdata_i;
+            if (cs_idx_i == 8'd8) cs_b2_q[0] <= cs_wdata_i;
+            if (cs_idx_i == 8'd9) cs_b2_q[1] <= cs_wdata_i;
+            if (cs_idx_i == 8'd10) cs_b2_q[2] <= cs_wdata_i;
+            if (cs_idx_i == 8'd11) cs_b2_q[3] <= cs_wdata_i;
+            if (cs_idx_i == 8'd12) cs_b3_q[0] <= cs_wdata_i;
+            if (cs_idx_i == 8'd13) cs_b3_q[1] <= cs_wdata_i;
+            if (cs_idx_i == 8'd14) cs_b3_q[2] <= cs_wdata_i;
+            if (cs_idx_i == 8'd15) cs_b3_q[3] <= cs_wdata_i;
+            if (cs_idx_i == 8'd16) cs_b4_q[0] <= cs_wdata_i;
+            if (cs_idx_i == 8'd17) cs_b4_q[1] <= cs_wdata_i;
+            if (cs_idx_i == 8'd18) cs_b4_q[2] <= cs_wdata_i;
+            if (cs_idx_i == 8'd19) cs_b4_q[3] <= cs_wdata_i;
+            if (cs_idx_i == 8'd20) cs_b5_q[0] <= cs_wdata_i;
+            if (cs_idx_i == 8'd21) cs_b5_q[1] <= cs_wdata_i;
+            if (cs_idx_i == 8'd22) cs_b5_q[2] <= cs_wdata_i;
+            if (cs_idx_i == 8'd23) cs_b5_q[3] <= cs_wdata_i;
+          end
+          else if (ff_g1_w) begin
             rec_q <= '0;
             alloc_q <= req_i.op == APU_BRU_ALLOC;
             begin_q <= req_i.op == APU_BRU_BEGIN;
@@ -2001,7 +2470,7 @@ module g6lc_apu_bru
               APU_BRU_RFE: state_q <= FireVfr;
               APU_BRU_DFE: state_q <= FireVfn;
               APU_BRU_DISPATCH: begin
-                if (!loaded_q || !begun_q || !pipe_bound_q || !desc_bound_q) begin
+                if (ff_g2_w) begin
                   cpl_q <= '{status: APU_BRU_FAULT};
                   state_q <= Done;
                 end else state_q <= FireVnd;
@@ -2124,8 +2593,7 @@ module g6lc_apu_bru
         end
         FireVbg: if (vbg_rdy) state_q <= WaitVbg;
         WaitVbg: if (vbg_cpl) begin
-          if (vbg_c.status != APU_VBG_OK || !vbg_rec.valid ||
-              vbg_rec.command_buffer[63:32] != 32'd0) begin
+          if (ff_g3_w) begin
             rec_q <= '0;
             cpl_q <= '{status: APU_BRU_FAULT};
             state_q <= Done;
@@ -2261,8 +2729,7 @@ module g6lc_apu_bru
         end
         FireVen: if (ven_rdy) state_q <= WaitVen;
         WaitVen: if (ven_cpl) begin
-          if (ven_c.status != APU_VEN_OK || !ven_rec.valid ||
-              ven_rec.command_buffer[63:32] != 32'd0) begin
+          if (ff_g4_w) begin
             rec_q <= '0;
             cpl_q <= '{status: APU_BRU_FAULT};
             state_q <= Done;
@@ -2398,8 +2865,7 @@ module g6lc_apu_bru
         end
         FireVqs: if (vqs_rdy) state_q <= WaitVqs;
         WaitVqs: if (vqs_cpl) begin
-          if (vqs_c.status != APU_VQS_OK || !vqs_rec.valid ||
-              vqs_rec.command_buffer[63:32] != 32'd0) begin
+          if (ff_g5_w) begin
             rec_q <= '0;
             cpl_q <= '{status: APU_BRU_FAULT};
             state_q <= Done;
@@ -2535,8 +3001,7 @@ module g6lc_apu_bru
         end
         FireVwi: if (vwi_rdy) state_q <= WaitVwi;
         WaitVwi: if (vwi_cpl) begin
-          if (vwi_c.status != APU_VWI_OK || !vwi_rec.valid || !submitted_q ||
-              !queued_q || vwi_rec.queue_handle[31:0] != queue_handle_q) begin
+          if (ff_g6_w) begin
             rec_q <= '0;
             cpl_q <= '{status: APU_BRU_FAULT};
             state_q <= Done;
@@ -2666,7 +3131,7 @@ module g6lc_apu_bru
         end
         FireVgq: if (vgq_rdy) state_q <= WaitVgq;
         WaitVgq: if (vgq_cpl) begin
-          if (vgq_c.status != APU_VGQ_OK || !vgq_rec.valid) begin
+          if (ff_g7_w) begin
             rec_q <= '0;
             cpl_q <= '{status: APU_BRU_FAULT};
             state_q <= Done;
@@ -2802,7 +3267,7 @@ module g6lc_apu_bru
         end
         FireVam: if (vam_rdy) state_q <= WaitVam;
         WaitVam: if (vam_cpl) begin
-          if (vam_c.status != APU_VAM_OK || !vam_rec.valid || !mem_ok_q) begin
+          if (ff_g8_w) begin
             rec_q <= '0;
             cpl_q <= '{status: APU_BRU_FAULT};
             state_q <= Done;
@@ -2938,7 +3403,7 @@ module g6lc_apu_bru
         end
         FireVxb: if (vxb_rdy) state_q <= WaitVxb;
         WaitVxb: if (vxb_cpl) begin
-          if (vxb_c.status != APU_VXB_OK || !vxb_rec.valid) begin
+          if (ff_g9_w) begin
             rec_q <= '0;
             cpl_q <= '{status: APU_BRU_FAULT};
             state_q <= Done;
@@ -3074,7 +3539,7 @@ module g6lc_apu_bru
         end
         FireVbb: if (vbb_rdy) state_q <= WaitVbb;
         WaitVbb: if (vbb_cpl) begin
-          if (vbb_c.status != APU_VBB_OK || !vbb_rec.valid) begin
+          if (ff_g10_w) begin
             rec_q <= '0;
             cpl_q <= '{status: APU_BRU_FAULT};
             state_q <= Done;
@@ -3210,7 +3675,7 @@ module g6lc_apu_bru
         end
         FireVmm: if (vmm_rdy) state_q <= WaitVmm;
         WaitVmm: if (vmm_cpl) begin
-          if (vmm_c.status != APU_VMM_OK || !vmm_rec.valid) begin
+          if (ff_g11_w) begin
             rec_q <= '0;
             cpl_q <= '{status: APU_BRU_FAULT};
             state_q <= Done;
@@ -3346,7 +3811,7 @@ module g6lc_apu_bru
         end
         FireVum: if (vum_rdy) state_q <= WaitVum;
         WaitVum: if (vum_cpl) begin
-          if (vum_c.status != APU_VUM_OK || !vum_rec.valid || !map_ok_q) begin
+          if (ff_g12_w) begin
             rec_q <= '0;
             cpl_q <= '{status: APU_BRU_FAULT};
             state_q <= Done;
@@ -3482,7 +3947,7 @@ module g6lc_apu_bru
         end
         FireVbm: if (vbm_rdy) state_q <= WaitVbm;
         WaitVbm: if (vbm_cpl) begin
-          if (vbm_c.status != APU_VBM_OK || !vbm_rec.valid) begin
+          if (ff_g13_w) begin
             rec_q <= '0;
             cpl_q <= '{status: APU_BRU_FAULT};
             state_q <= Done;
@@ -3618,7 +4083,7 @@ module g6lc_apu_bru
         end
         FireVfm: if (vfm_rdy) state_q <= WaitVfm;
         WaitVfm: if (vfm_cpl) begin
-          if (vfm_c.status != APU_VFM_OK || !vfm_rec.valid || !map_ok_q) begin
+          if (ff_g14_w) begin
             rec_q <= '0;
             cpl_q <= '{status: APU_BRU_FAULT};
             state_q <= Done;
@@ -3754,7 +4219,7 @@ module g6lc_apu_bru
         end
         FireVim: if (vim_rdy) state_q <= WaitVim;
         WaitVim: if (vim_cpl) begin
-          if (vim_c.status != APU_VIM_OK || !vim_rec.valid || !map_ok_q) begin
+          if (ff_g15_w) begin
             rec_q <= '0;
             cpl_q <= '{status: APU_BRU_FAULT};
             state_q <= Done;
@@ -3890,7 +4355,7 @@ module g6lc_apu_bru
         end
         FireVmc: if (vmc_rdy) state_q <= WaitVmc;
         WaitVmc: if (vmc_cpl) begin
-          if (vmc_c.status != APU_VMC_OK || !vmc_rec.valid) begin
+          if (ff_g16_w) begin
             rec_q <= '0;
             cpl_q <= '{status: APU_BRU_FAULT};
             state_q <= Done;
@@ -4026,7 +4491,7 @@ module g6lc_apu_bru
         end
         FireVdl: if (vdl_rdy) state_q <= WaitVdl;
         WaitVdl: if (vdl_cpl) begin
-          if (vdl_c.status != APU_VDL_OK || !vdl_rec.valid) begin
+          if (ff_g17_w) begin
             rec_q <= '0;
             cpl_q <= '{status: APU_BRU_FAULT};
             state_q <= Done;
@@ -4162,7 +4627,7 @@ module g6lc_apu_bru
         end
         FireVpl: if (vpl_rdy) state_q <= WaitVpl;
         WaitVpl: if (vpl_cpl) begin
-          if (vpl_c.status != APU_VPL_OK || !vpl_rec.valid || !dsl_ok_q) begin
+          if (ff_g18_w) begin
             rec_q <= '0;
             cpl_q <= '{status: APU_BRU_FAULT};
             state_q <= Done;
@@ -4298,8 +4763,7 @@ module g6lc_apu_bru
         end
         FireVcp: if (vcp_rdy) state_q <= WaitVcp;
         WaitVcp: if (vcp_cpl) begin
-          if (vcp_c.status != APU_VCP_OK || !vcp_rec.valid || !pl_ok_q ||
-              !loaded_q) begin
+          if (ff_g19_w) begin
             rec_q <= '0;
             cpl_q <= '{status: APU_BRU_FAULT};
             state_q <= Done;
@@ -4435,8 +4899,7 @@ module g6lc_apu_bru
         end
         FireVda: if (vda_rdy) state_q <= WaitVda;
         WaitVda: if (vda_cpl) begin
-          if (vda_c.status != APU_VDA_OK || !vda_rec.valid || !dsl_ok_q ||
-              !pool_ok_q) begin
+          if (ff_g20_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -4534,7 +4997,7 @@ module g6lc_apu_bru
         end
         FireVud: if (vud_rdy) state_q <= WaitVud;
         WaitVud: if (vud_cpl) begin
-          if (vud_c.status != APU_VUD_OK || !vud_rec.valid || !dset_ok_q) begin
+          if (ff_g21_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -4631,8 +5094,7 @@ module g6lc_apu_bru
         end
         FireVbp: if (vbp_rdy) state_q <= WaitVbp;
         WaitVbp: if (vbp_cpl) begin
-          if (vbp_c.status != APU_VBP_OK || !vbp_rec.valid || !begun_q ||
-              vbp_rec.cbuf[31:0] != begun_handle_q) begin
+          if (ff_g22_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -4729,8 +5191,7 @@ module g6lc_apu_bru
         end
         FireVbd: if (vbd_rdy) state_q <= WaitVbd;
         WaitVbd: if (vbd_cpl) begin
-          if (vbd_c.status != APU_VBD_OK || !vbd_rec.valid || !begun_q ||
-              !dset_ok_q || vbd_rec.cbuf[31:0] != begun_handle_q) begin
+          if (ff_g23_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -4827,8 +5288,7 @@ module g6lc_apu_bru
         end
         FireVcd: if (vcd_rdy) state_q <= WaitVcd;
         WaitVcd: if (vcd_cpl) begin
-          if (vcd_c.status != APU_VCD_OK || !vcd_rec.valid ||
-              !qfam_ok_q || !feat_ok_q || !props_ok_q || !mem_ok_q) begin
+          if (ff_g24_w) begin
             rec_q <= '0;
             cpl_q <= '{status: APU_BRU_FAULT};
             state_q <= Done;
@@ -4964,7 +5424,7 @@ module g6lc_apu_bru
         end
         FireVci: if (vci_rdy) state_q <= WaitVci;
         WaitVci: if (vci_cpl) begin
-          if (vci_c.status != APU_VCI_OK || !vci_rec.valid) begin
+          if (ff_g25_w) begin
             rec_q <= '0;
             cpl_q <= '{status: APU_BRU_FAULT};
             state_q <= Done;
@@ -5100,7 +5560,7 @@ module g6lc_apu_bru
         end
         FireVep: if (vep_rdy) state_q <= WaitVep;
         WaitVep: if (vep_cpl) begin
-          if (vep_c.status != APU_VEP_OK || !vep_rec.valid) begin
+          if (ff_g26_w) begin
             rec_q <= '0;
             cpl_q <= '{status: APU_BRU_FAULT};
             state_q <= Done;
@@ -5236,7 +5696,7 @@ module g6lc_apu_bru
         end
         FireVqf: if (vqf_rdy) state_q <= WaitVqf;
         WaitVqf: if (vqf_cpl) begin
-          if (vqf_c.status != APU_VQF_OK || !vqf_rec.valid) begin
+          if (ff_g27_w) begin
             rec_q <= '0;
             cpl_q <= '{status: APU_BRU_FAULT};
             state_q <= Done;
@@ -5372,7 +5832,7 @@ module g6lc_apu_bru
         end
         FireVpf: if (vpf_rdy) state_q <= WaitVpf;
         WaitVpf: if (vpf_cpl) begin
-          if (vpf_c.status != APU_VPF_OK || !vpf_rec.valid) begin
+          if (ff_g28_w) begin
             rec_q <= '0;
             cpl_q <= '{status: APU_BRU_FAULT};
             state_q <= Done;
@@ -5508,7 +5968,7 @@ module g6lc_apu_bru
         end
         FireVpp: if (vpp_rdy) state_q <= WaitVpp;
         WaitVpp: if (vpp_cpl) begin
-          if (vpp_c.status != APU_VPP_OK || !vpp_rec.valid) begin
+          if (ff_g29_w) begin
             rec_q <= '0;
             cpl_q <= '{status: APU_BRU_FAULT};
             state_q <= Done;
@@ -5644,7 +6104,7 @@ module g6lc_apu_bru
         end
         FireVmp: if (vmp_rdy) state_q <= WaitVmp;
         WaitVmp: if (vmp_cpl) begin
-          if (vmp_c.status != APU_VMP_OK || !vmp_rec.valid) begin
+          if (ff_g30_w) begin
             rec_q <= '0;
             cpl_q <= '{status: APU_BRU_FAULT};
             state_q <= Done;
@@ -5780,7 +6240,7 @@ module g6lc_apu_bru
         end
         FireVpo: if (vpo_rdy) state_q <= WaitVpo;
         WaitVpo: if (vpo_cpl) begin
-          if (vpo_c.status != APU_VPO_OK || !vpo_rec.valid) begin
+          if (ff_g31_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -5825,7 +6285,7 @@ module g6lc_apu_bru
         end
         FireVxi: if (vxi_rdy) state_q <= WaitVxi;
         WaitVxi: if (vxi_cpl) begin
-          if (vxi_c.status != APU_VXI_OK || !vxi_rec.valid) begin
+          if (ff_g32_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -5870,7 +6330,7 @@ module g6lc_apu_bru
         end
         FireVbi: if (vbi_rdy) state_q <= WaitVbi;
         WaitVbi: if (vbi_cpl) begin
-          if (vbi_c.status != APU_VBI_OK || !vbi_rec.valid) begin
+          if (ff_g33_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -5915,7 +6375,7 @@ module g6lc_apu_bru
         end
         FireVmi: if (vmi_rdy) state_q <= WaitVmi;
         WaitVmi: if (vmi_cpl) begin
-          if (vmi_c.status != APU_VMI_OK || !vmi_rec.valid) begin
+          if (ff_g34_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -5960,7 +6420,7 @@ module g6lc_apu_bru
         end
         FireVxv: if (vxv_rdy) state_q <= WaitVxv;
         WaitVxv: if (vxv_cpl) begin
-          if (vxv_c.status != APU_VXV_OK || !vxv_rec.valid) begin
+          if (ff_g35_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -6005,7 +6465,7 @@ module g6lc_apu_bru
         end
         FireVsm: if (vsm_rdy) state_q <= WaitVsm;
         WaitVsm: if (vsm_cpl) begin
-          if (vsm_c.status != APU_VSM_OK || !vsm_rec.valid) begin
+          if (ff_g36_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -6050,7 +6510,7 @@ module g6lc_apu_bru
         end
         FireVrp: if (vrp_rdy) state_q <= WaitVrp;
         WaitVrp: if (vrp_cpl) begin
-          if (vrp_c.status != APU_VRP_OK || !vrp_rec.valid) begin
+          if (ff_g37_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -6095,8 +6555,7 @@ module g6lc_apu_bru
         end
         FireVgp: if (vgp_rdy) state_q <= WaitVgp;
         WaitVgp: if (vgp_cpl) begin
-          if (vgp_c.status != APU_VGP_OK || !vgp_rec.valid || !rp_ok_q ||
-              !pl_ok_q || !loaded_q) begin
+          if (ff_g38_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -6141,7 +6600,7 @@ module g6lc_apu_bru
         end
         FireVfb: if (vfb_rdy) state_q <= WaitVfb;
         WaitVfb: if (vfb_cpl) begin
-          if (vfb_c.status != APU_VFB_OK || !vfb_rec.valid || !rp_ok_q) begin
+          if (ff_g39_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -6186,8 +6645,7 @@ module g6lc_apu_bru
         end
         FireVrb: if (vrb_rdy) state_q <= WaitVrb;
         WaitVrb: if (vrb_cpl) begin
-          if (vrb_c.status != APU_VRB_OK || !vrb_rec.valid || !begun_q ||
-              !fbuf_ok_q || !rp_ok_q) begin
+          if (ff_g40_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -6232,8 +6690,7 @@ module g6lc_apu_bru
         end
         FireVdw: if (vdw_rdy) state_q <= WaitVdw;
         WaitVdw: if (vdw_cpl) begin
-          if (vdw_c.status != APU_VDW_OK || !vdw_rec.valid || !begun_q ||
-              !in_rp_q || !pipe_bound_q) begin
+          if (ff_g41_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -6278,7 +6735,7 @@ module g6lc_apu_bru
         end
         FireVre: if (vre_rdy) state_q <= WaitVre;
         WaitVre: if (vre_cpl) begin
-          if (vre_c.status != APU_VRE_OK || !vre_rec.valid || !in_rp_q) begin
+          if (ff_g42_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -6323,7 +6780,7 @@ module g6lc_apu_bru
         end
         FireVvb: if (vvb_rdy) state_q <= WaitVvb;
         WaitVvb: if (vvb_cpl) begin
-          if (vvb_c.status != APU_VVB_OK || !vvb_rec.valid || !begun_q) begin
+          if (ff_g43_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -6368,7 +6825,7 @@ module g6lc_apu_bru
         end
         FireVib: if (vib_rdy) state_q <= WaitVib;
         WaitVib: if (vib_cpl) begin
-          if (vib_c.status != APU_VIB_OK || !vib_rec.valid || !begun_q) begin
+          if (ff_g44_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -6413,8 +6870,7 @@ module g6lc_apu_bru
         end
         FireVdi: if (vdi_rdy) state_q <= WaitVdi;
         WaitVdi: if (vdi_cpl) begin
-          if (vdi_c.status != APU_VDI_OK || !vdi_rec.valid || !begun_q ||
-              !in_rp_q || !pipe_bound_q || !idx_bound_q || !vtx_bound_q) begin
+          if (ff_g45_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -6459,7 +6915,7 @@ module g6lc_apu_bru
         end
         FireVvp: if (vvp_rdy) state_q <= WaitVvp;
         WaitVvp: if (vvp_cpl) begin
-          if (vvp_c.status != APU_VVP_OK || !vvp_rec.valid || !begun_q) begin
+          if (ff_g46_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -6504,7 +6960,7 @@ module g6lc_apu_bru
         end
         FireVsi: if (vsi_rdy) state_q <= WaitVsi;
         WaitVsi: if (vsi_cpl) begin
-          if (vsi_c.status != APU_VSI_OK || !vsi_rec.valid || !begun_q) begin
+          if (ff_g47_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -6549,7 +7005,7 @@ module g6lc_apu_bru
         end
         FireVpb: if (vpb_rdy) state_q <= WaitVpb;
         WaitVpb: if (vpb_cpl) begin
-          if (vpb_c.status != APU_VPB_OK || !vpb_rec.valid || !begun_q) begin
+          if (ff_g48_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -6598,7 +7054,7 @@ module g6lc_apu_bru
         end
         FireVdf: if (vdf_rdy) state_q <= WaitVdf;
         WaitVdf: if (vdf_cpl) begin
-          if (vdf_c.status != APU_DFB_OK || !vdf_rec.valid || !fbuf_ok_q) begin
+          if (ff_g49_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -6643,7 +7099,7 @@ module g6lc_apu_bru
         end
         FireVdx: if (vdx_rdy) state_q <= WaitVdx;
         WaitVdx: if (vdx_cpl) begin
-          if (vdx_c.status != APU_DVW_OK || !vdx_rec.valid) begin
+          if (ff_g50_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -6688,7 +7144,7 @@ module g6lc_apu_bru
         end
         FireVdk: if (vdk_rdy) state_q <= WaitVdk;
         WaitVdk: if (vdk_cpl) begin
-          if (vdk_c.status != APU_DSM_OK || !vdk_rec.valid) begin
+          if (ff_g51_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -6733,7 +7189,7 @@ module g6lc_apu_bru
         end
         FireVdr: if (vdr_rdy) state_q <= WaitVdr;
         WaitVdr: if (vdr_cpl) begin
-          if (vdr_c.status != APU_DRP_OK || !vdr_rec.valid || !rp_ok_q) begin
+          if (ff_g52_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -6778,7 +7234,7 @@ module g6lc_apu_bru
         end
         FireVdb: if (vdb_rdy) state_q <= WaitVdb;
         WaitVdb: if (vdb_cpl) begin
-          if (vdb_c.status != APU_DBF_OK || !vdb_rec.valid) begin
+          if (ff_g53_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -6823,7 +7279,7 @@ module g6lc_apu_bru
         end
         FireVdg: if (vdg_rdy) state_q <= WaitVdg;
         WaitVdg: if (vdg_cpl) begin
-          if (vdg_c.status != APU_DIM_OK || !vdg_rec.valid) begin
+          if (ff_g54_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -6868,7 +7324,7 @@ module g6lc_apu_bru
         end
         FireVfe: if (vfe_rdy) state_q <= WaitVfe;
         WaitVfe: if (vfe_cpl) begin
-          if (vfe_c.status != APU_FME_OK || !vfe_rec.valid) begin
+          if (ff_g55_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -6913,7 +7369,7 @@ module g6lc_apu_bru
         end
         FireVdm: if (vdm_rdy) state_q <= WaitVdm;
         WaitVdm: if (vdm_cpl) begin
-          if (vdm_c.status != APU_DMD_OK || !vdm_rec.valid || !loaded_q) begin
+          if (ff_g56_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -6958,7 +7414,7 @@ module g6lc_apu_bru
         end
         FireVdp: if (vdp_rdy) state_q <= WaitVdp;
         WaitVdp: if (vdp_cpl) begin
-          if (vdp_c.status != APU_DPL_OK || !vdp_rec.valid) begin
+          if (ff_g57_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -7003,7 +7459,7 @@ module g6lc_apu_bru
         end
         FireVdy: if (vdy_rdy) state_q <= WaitVdy;
         WaitVdy: if (vdy_cpl) begin
-          if (vdy_c.status != APU_DYO_OK || !vdy_rec.valid || !pl_ok_q) begin
+          if (ff_g58_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -7048,7 +7504,7 @@ module g6lc_apu_bru
         end
         FireVdt: if (vdt_rdy) state_q <= WaitVdt;
         WaitVdt: if (vdt_cpl) begin
-          if (vdt_c.status != APU_DDS_OK || !vdt_rec.valid || !dsl_ok_q) begin
+          if (ff_g59_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -7093,7 +7549,7 @@ module g6lc_apu_bru
         end
         FireVdq: if (vdq_rdy) state_q <= WaitVdq;
         WaitVdq: if (vdq_cpl) begin
-          if (vdq_c.status != APU_DPO_OK || !vdq_rec.valid || !pool_ok_q) begin
+          if (ff_g60_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -7138,7 +7594,7 @@ module g6lc_apu_bru
         end
         FireVfs: if (vfs_rdy) state_q <= WaitVfs;
         WaitVfs: if (vfs_cpl) begin
-          if (vfs_c.status != APU_FDS_OK || !vfs_rec.valid || !dset_ok_q) begin
+          if (ff_g61_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -7183,7 +7639,7 @@ module g6lc_apu_bru
         end
         FireVrc: if (vrc_rdy) state_q <= WaitVrc;
         WaitVrc: if (vrc_cpl) begin
-          if (vrc_c.status != APU_RCB_OK || !vrc_rec.valid) begin
+          if (ff_g62_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -7228,7 +7684,7 @@ module g6lc_apu_bru
         end
         FireVfc: if (vfc_rdy) state_q <= WaitVfc;
         WaitVfc: if (vfc_cpl) begin
-          if (vfc_c.status != APU_FCB_OK || !vfc_rec.valid) begin
+          if (ff_g63_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -7273,7 +7729,7 @@ module g6lc_apu_bru
         end
         FireVdd: if (vdd_rdy) state_q <= WaitVdd;
         WaitVdd: if (vdd_cpl) begin
-          if (vdd_c.status != APU_DDV_OK || !vdd_rec.valid) begin
+          if (ff_g64_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -7318,7 +7774,7 @@ module g6lc_apu_bru
         end
         FireVpc: if (vpc_rdy) state_q <= WaitVpc;
         WaitVpc: if (vpc_cpl) begin
-          if (vpc_c.status != APU_RCP_OK || !vpc_rec.valid) begin
+          if (ff_g65_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -7363,7 +7819,7 @@ module g6lc_apu_bru
         end
         FireVdc: if (vdc_rdy) state_q <= WaitVdc;
         WaitVdc: if (vdc_cpl) begin
-          if (vdc_c.status != APU_DCP_OK || !vdc_rec.valid) begin
+          if (ff_g66_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -7408,7 +7864,7 @@ module g6lc_apu_bru
         end
         FireVdn: if (vdn_rdy) state_q <= WaitVdn;
         WaitVdn: if (vdn_cpl) begin
-          if (vdn_c.status != APU_DIN_OK || !vdn_rec.valid || !instanced_q) begin
+          if (ff_g67_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -7453,7 +7909,7 @@ module g6lc_apu_bru
         end
         FireVgf: if (vgf_rdy) state_q <= WaitVgf;
         WaitVgf: if (vgf_cpl) begin
-          if (vgf_c.status != APU_GFP_OK || !vgf_rec.valid) begin
+          if (ff_g68_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -7498,7 +7954,7 @@ module g6lc_apu_bru
         end
         FireVip: if (vip_rdy) state_q <= WaitVip;
         WaitVip: if (vip_cpl) begin
-          if (vip_c.status != APU_IFP_OK || !vip_rec.valid) begin
+          if (ff_g69_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -7543,7 +7999,7 @@ module g6lc_apu_bru
         end
         FireVxe: if (vxe_rdy) state_q <= WaitVxe;
         WaitVxe: if (vxe_cpl) begin
-          if (vxe_c.status != APU_DEX_OK || !vxe_rec.valid) begin
+          if (ff_g70_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -7588,7 +8044,7 @@ module g6lc_apu_bru
         end
         FireVrd: if (vrd_rdy) state_q <= WaitVrd;
         WaitVrd: if (vrd_cpl) begin
-          if (vrd_c.status != APU_RDP_OK || !vrd_rec.valid || !pool_ok_q) begin
+          if (ff_g71_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -7633,7 +8089,7 @@ module g6lc_apu_bru
         end
         FireVie: if (vie_rdy) state_q <= WaitVie;
         WaitVie: if (vie_cpl) begin
-          if (vie_c.status != APU_IEX_OK || !vie_rec.valid) begin
+          if (ff_g72_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -7681,7 +8137,7 @@ module g6lc_apu_bru
         end
         FireVwl: if (vwl_rdy) state_q <= WaitVwl;
         WaitVwl: if (vwl_cpl) begin
-          if (vwl_c.status != APU_DWI_OK || !vwl_rec.valid || !submitted_q) begin
+          if (ff_g73_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -7726,7 +8182,7 @@ module g6lc_apu_bru
         end
         FireVsl: if (vsl_rdy) state_q <= WaitVsl;
         WaitVsl: if (vsl_cpl) begin
-          if (vsl_c.status != APU_ISL_OK || !vsl_rec.valid) begin
+          if (ff_g74_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -7771,7 +8227,7 @@ module g6lc_apu_bru
         end
         FireVrg: if (vrg_rdy) state_q <= WaitVrg;
         WaitVrg: if (vrg_cpl) begin
-          if (vrg_c.status != APU_RAG_OK || !vrg_rec.valid || !rp_ok_q) begin
+          if (ff_g75_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -7816,7 +8272,7 @@ module g6lc_apu_bru
         end
         FireVlw: if (vlw_rdy) state_q <= WaitVlw;
         WaitVlw: if (vlw_cpl) begin
-          if (vlw_c.status != APU_SLW_OK || !vlw_rec.valid || !begun_q) begin
+          if (ff_g76_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -7861,7 +8317,7 @@ module g6lc_apu_bru
         end
         FireVzb: if (vzb_rdy) state_q <= WaitVzb;
         WaitVzb: if (vzb_cpl) begin
-          if (vzb_c.status != APU_SDB_OK || !vzb_rec.valid || !begun_q) begin
+          if (ff_g77_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -7906,7 +8362,7 @@ module g6lc_apu_bru
         end
         FireVbc: if (vbc_rdy) state_q <= WaitVbc;
         WaitVbc: if (vbc_cpl) begin
-          if (vbc_c.status != APU_SBC_OK || !vbc_rec.valid || !begun_q) begin
+          if (ff_g78_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -7951,7 +8407,7 @@ module g6lc_apu_bru
         end
         FireVbo: if (vbo_rdy) state_q <= WaitVbo;
         WaitVbo: if (vbo_cpl) begin
-          if (vbo_c.status != APU_SBB_OK || !vbo_rec.valid || !begun_q) begin
+          if (ff_g79_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -7996,7 +8452,7 @@ module g6lc_apu_bru
         end
         FireVcm: if (vcm_rdy) state_q <= WaitVcm;
         WaitVcm: if (vcm_cpl) begin
-          if (vcm_c.status != APU_SCM_OK || !vcm_rec.valid || !begun_q) begin
+          if (ff_g80_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -8041,7 +8497,7 @@ module g6lc_apu_bru
         end
         FireVwm: if (vwm_rdy) state_q <= WaitVwm;
         WaitVwm: if (vwm_cpl) begin
-          if (vwm_c.status != APU_SWM_OK || !vwm_rec.valid || !begun_q) begin
+          if (ff_g81_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -8086,7 +8542,7 @@ module g6lc_apu_bru
         end
         FireVrf: if (vrf_rdy) state_q <= WaitVrf;
         WaitVrf: if (vrf_cpl) begin
-          if (vrf_c.status != APU_SRF_OK || !vrf_rec.valid || !begun_q) begin
+          if (ff_g82_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -8131,7 +8587,7 @@ module g6lc_apu_bru
         end
         FireVcc: if (vcc_rdy) state_q <= WaitVcc;
         WaitVcc: if (vcc_cpl) begin
-          if (vcc_c.status != APU_CCB_OK || !vcc_rec.valid || !begun_q || in_rp_q) begin
+          if (ff_g83_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -8176,7 +8632,7 @@ module g6lc_apu_bru
         end
         FireVcy: if (vcy_rdy) state_q <= WaitVcy;
         WaitVcy: if (vcy_cpl) begin
-          if (vcy_c.status != APU_CCI_OK || !vcy_rec.valid || !begun_q || in_rp_q) begin
+          if (ff_g84_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -8221,7 +8677,7 @@ module g6lc_apu_bru
         end
         FireVbl: if (vbl_rdy) state_q <= WaitVbl;
         WaitVbl: if (vbl_cpl) begin
-          if (vbl_c.status != APU_BLI_OK || !vbl_rec.valid || !begun_q || in_rp_q) begin
+          if (ff_g85_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -8266,7 +8722,7 @@ module g6lc_apu_bru
         end
         FireVbt: if (vbt_rdy) state_q <= WaitVbt;
         WaitVbt: if (vbt_cpl) begin
-          if (vbt_c.status != APU_CBI_OK || !vbt_rec.valid || !begun_q || in_rp_q) begin
+          if (ff_g86_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -8311,7 +8767,7 @@ module g6lc_apu_bru
         end
         FireVic: if (vic_rdy) state_q <= WaitVic;
         WaitVic: if (vic_cpl) begin
-          if (vic_c.status != APU_CIB_OK || !vic_rec.valid || !begun_q || in_rp_q) begin
+          if (ff_g87_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -8356,7 +8812,7 @@ module g6lc_apu_bru
         end
         FireVub: if (vub_rdy) state_q <= WaitVub;
         WaitVub: if (vub_cpl) begin
-          if (vub_c.status != APU_UBF_OK || !vub_rec.valid || !begun_q || in_rp_q) begin
+          if (ff_g88_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -8401,7 +8857,7 @@ module g6lc_apu_bru
         end
         FireVfl: if (vfl_rdy) state_q <= WaitVfl;
         WaitVfl: if (vfl_cpl) begin
-          if (vfl_c.status != APU_FIL_OK || !vfl_rec.valid || !begun_q || in_rp_q) begin
+          if (ff_g89_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -8446,7 +8902,7 @@ module g6lc_apu_bru
         end
         FireVcl: if (vcl_rdy) state_q <= WaitVcl;
         WaitVcl: if (vcl_cpl) begin
-          if (vcl_c.status != APU_CCL_OK || !vcl_rec.valid || !begun_q || in_rp_q) begin
+          if (ff_g90_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -8491,7 +8947,7 @@ module g6lc_apu_bru
         end
         FireVio: if (vio_rdy) state_q <= WaitVio;
         WaitVio: if (vio_cpl) begin
-          if (vio_c.status != APU_DRI_OK || !vio_rec.valid || !begun_q || !in_rp_q || !pipe_bound_q) begin
+          if (ff_g91_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -8536,7 +8992,7 @@ module g6lc_apu_bru
         end
         FireVix: if (vix_rdy) state_q <= WaitVix;
         WaitVix: if (vix_cpl) begin
-          if (vix_c.status != APU_IXI_OK || !vix_rec.valid || !begun_q || !in_rp_q || !pipe_bound_q || !idx_bound_q || !vtx_bound_q) begin
+          if (ff_g92_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -8581,7 +9037,7 @@ module g6lc_apu_bru
         end
         FireVds: if (vds_rdy) state_q <= WaitVds;
         WaitVds: if (vds_cpl) begin
-          if (vds_c.status != APU_CDS_OK || !vds_rec.valid || !begun_q || in_rp_q) begin
+          if (ff_g93_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -8626,7 +9082,7 @@ module g6lc_apu_bru
         end
         FireVat: if (vat_rdy) state_q <= WaitVat;
         WaitVat: if (vat_cpl) begin
-          if (vat_c.status != APU_CAT_OK || !vat_rec.valid || !begun_q || !in_rp_q) begin
+          if (ff_g94_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -8671,7 +9127,7 @@ module g6lc_apu_bru
         end
         FireVin: if (vin_rdy) state_q <= WaitVin;
         WaitVin: if (vin_cpl) begin
-          if (vin_c.status != APU_DSI_OK || !vin_rec.valid || !begun_q || in_rp_q || !pipe_bound_q || !desc_bound_q || !loaded_q) begin
+          if (ff_g95_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -8716,7 +9172,7 @@ module g6lc_apu_bru
         end
         FireVrs: if (vrs_rdy) state_q <= WaitVrs;
         WaitVrs: if (vrs_cpl) begin
-          if (vrs_c.status != APU_RSI_OK || !vrs_rec.valid || !begun_q || in_rp_q) begin
+          if (ff_g96_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -8761,7 +9217,7 @@ module g6lc_apu_bru
         end
         FireVgs: if (vgs_rdy) state_q <= WaitVgs;
         WaitVgs: if (vgs_cpl) begin
-          if (vgs_c.status != APU_GFS_OK || !vgs_rec.valid ) begin
+          if (ff_g97_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -8806,7 +9262,7 @@ module g6lc_apu_bru
         end
         FireVwf: if (vwf_rdy) state_q <= WaitVwf;
         WaitVwf: if (vwf_cpl) begin
-          if (vwf_c.status != APU_WFE_OK || !vwf_rec.valid || !submitted_q) begin
+          if (ff_g98_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -8851,7 +9307,7 @@ module g6lc_apu_bru
         end
         FireVfr: if (vfr_rdy) state_q <= WaitVfr;
         WaitVfr: if (vfr_cpl) begin
-          if (vfr_c.status != APU_RFE_OK || !vfr_rec.valid ) begin
+          if (ff_g99_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -8896,7 +9352,7 @@ module g6lc_apu_bru
         end
         FireVfn: if (vfn_rdy) state_q <= WaitVfn;
         WaitVfn: if (vfn_cpl) begin
-          if (vfn_c.status != APU_DFE_OK || !vfn_rec.valid ) begin
+          if (ff_g100_w) begin
             rec_q <= '0; cpl_q <= '{status: APU_BRU_FAULT}; state_q <= Done;
           end else begin
             rec_q <= '{
@@ -8941,12 +9397,7 @@ module g6lc_apu_bru
         end
         FireEnc: if (enc_rdy) state_q <= WaitEnc;
         WaitEnc: if (enc_cpl) begin
-          if (enc_c.status != APU_VNENC_OK || !enc_rec.valid ||
-              enc_rec.first_word != APU_SPIRV_MAGIC ||
-              enc_rec.module_id[63:32] != 32'd0 ||
-              enc_rec.module_id[31:0] == 32'd0 ||
-              enc_rec.code_words == 32'd0 ||
-              enc_rec.code_words > 32'(APU_VNENC_MAX_WORDS)) begin
+          if (ff_g101_w) begin
             rec_q <= '0;
             cpl_q <= '{status: APU_BRU_FAULT};
             state_q <= Done;
@@ -9083,9 +9534,7 @@ module g6lc_apu_bru
         end
         FireVnd: if (vnd_rdy) state_q <= WaitVnd;
         WaitVnd: if (vnd_cpl) begin
-          if (vnd_c.status != APU_VND_OK || !vnd_rec.valid ||
-              vnd_rec.command_buffer[63:32] != 32'd0 ||
-              vnd_rec.command_buffer[31:0] != begun_handle_q) begin
+          if (ff_g102_w) begin
             rec_q <= '0;
             cpl_q <= '{status: APU_BRU_FAULT};
             state_q <= Done;
@@ -9221,91 +9670,11 @@ module g6lc_apu_bru
         end
         FireGnh: if (gnh_rdy) state_q <= WaitGnh;
         WaitGnh: if (gnh_cpl) begin
-          if (gnh_c.status != APU_GNH_OK ||
-              (look_q && (queue_q || vkmem_q || buffer_q || dsl_q || pl_q ||
-                          cpipe_q || pool_q || img_q || samp_q || rpass_q ||
-                          gpipe_q || fbuf_q || (dset_q && !dset_pool_q)) &&
-               gnh_rec.kind != APU_GNH_DEVICE) ||
-              (look_q && (bind_q && !bind_mem_q || bufreq_q) &&
-               gnh_rec.kind != APU_GNH_BUFFER) ||
-              (look_q && bind_q && bind_mem_q &&
-               gnh_rec.kind != APU_GNH_MEMORY) ||
-              (look_q && dset_q && dset_pool_q &&
-               gnh_rec.kind != APU_GNH_POOL) ||
-              (look_q && (bindimg_q && !bindimg_mem_q || imgreq_q || view_q) &&
-               gnh_rec.kind != APU_GNH_IMAGE) ||
-              (look_q && bindimg_q && bindimg_mem_q &&
-               gnh_rec.kind != APU_GNH_MEMORY) ||
-              (look_q && (vtx_q && !vtx_buf_q || idxb_q && !idx_buf_q ||
-                          drawi_q || vp_q || sc_q || bar_q || slw_q || sdb_q || sbc_q || sbb_q || scm_q || swm_q || srf_q ||
-                          (cat_q || ((ccb_q || cci_q || bli_q || cbi_q || cib_q || ubu_q || fil_q || ccl_q || dinr_q || didi_q || cds_q || dsi_q || rsl_q) && !copy_src_q))) && gnh_rec.kind != APU_GNH_CMDBUF) ||
-              (look_q && dfb_q && !dfb_ret_q && gnh_rec.kind != APU_GNH_FBUF) ||
-              (look_q && dvw_q && !dvw_ret_q && gnh_rec.kind != APU_GNH_VIEW) ||
-              (look_q && dsm_q && !dsm_ret_q && gnh_rec.kind != APU_GNH_SAMPLER) ||
-              (look_q && drp_q && !drp_ret_q && gnh_rec.kind != APU_GNH_RPASS) ||
-              (look_q && dbf_q && !dbf_ret_q && gnh_rec.kind != APU_GNH_BUFFER) ||
-              (look_q && dim_q && !dim_ret_q && gnh_rec.kind != APU_GNH_IMAGE) ||
-              (look_q && fme_q && !fme_ret_q && gnh_rec.kind != APU_GNH_MEMORY) ||
-              (look_q && dmd_q && !dmd_ret_q && gnh_rec.kind != APU_GNH_MODULE) ||
-              (look_q && dpl_q && !dpl_ret_q && gnh_rec.kind != APU_GNH_PIPELINE) ||
-              (look_q && dyo_q && !dyo_ret_q && gnh_rec.kind != APU_GNH_PLAYOUT) ||
-              (look_q && dds_q && !dds_ret_q && gnh_rec.kind != APU_GNH_DSLAYOUT) ||
-              (look_q && dpo_q && !dpo_ret_q && gnh_rec.kind != APU_GNH_POOL) ||
-              (look_q && rdp_q && gnh_rec.kind != APU_GNH_POOL) ||
-              (look_q && dwi_q && gnh_rec.kind != APU_GNH_DEVICE) ||
-              (look_q && (gfs_q || wfe_q || rfe_q || dfe_q) && gnh_rec.kind != APU_GNH_DEVICE) ||
-              (look_q && isl_q && gnh_rec.kind != APU_GNH_IMAGE) ||
-              (look_q && rag_q && gnh_rec.kind != APU_GNH_RPASS) ||
-              (look_q && fds_q && !fds_ret_q && gnh_rec.kind != APU_GNH_DESCSET) ||
-              (look_q && ddv_q && !ddv_ret_q && gnh_rec.kind != APU_GNH_DEVICE) ||
-              (look_q && rcp_q && gnh_rec.kind != APU_GNH_DEVICE) ||
-              (look_q && dcp_q && gnh_rec.kind != APU_GNH_DEVICE) ||
-              (look_q && din_q && !din_ret_q && gnh_rec.kind != APU_GNH_INSTANCE) ||
-              (look_q && (vtx_q && vtx_buf_q || idxb_q && idx_buf_q) &&
-               gnh_rec.kind != APU_GNH_BUFFER) ||
-              (look_q && (ccb_q || cbi_q || ubu_q || fil_q || dinr_q || didi_q || dsi_q) && copy_src_q && !copy_dst_q &&
-               gnh_rec.kind != APU_GNH_BUFFER) ||
-              (look_q && (cci_q || bli_q || cib_q || ccl_q || cds_q || rsl_q) && copy_src_q && !copy_dst_q &&
-               gnh_rec.kind != APU_GNH_IMAGE) ||
-              (look_q && (ccb_q || cib_q) && copy_dst_q &&
-               gnh_rec.kind != APU_GNH_BUFFER) ||
-              (look_q && (cci_q || bli_q || cbi_q || rsl_q) && copy_dst_q &&
-               gnh_rec.kind != APU_GNH_IMAGE) ||
-              (look_q && upd_q && !upd_buf_q &&
-               gnh_rec.kind != APU_GNH_DESCSET) ||
-              (look_q && upd_q && upd_buf_q &&
-               gnh_rec.kind != APU_GNH_BUFFER) ||
-              (look_q && bp_q && gnh_rec.kind != APU_GNH_PIPELINE) ||
-              (look_q && bd_q && gnh_rec.kind != APU_GNH_DESCSET) ||
-              (look_q && (map_q || unmap_q || flush_q || inval_q || memc_q) &&
-               gnh_rec.kind != APU_GNH_MEMORY) ||
-              (look_q && (device_q || qfam_q || feat_q || props_q || mem_q || fmt_q || ifmt_q || dext_q) &&
-               gnh_rec.kind != APU_GNH_PHYS) ||
-              (look_q && enum_q && gnh_rec.kind != APU_GNH_INSTANCE) ||
-              (look_q && !queue_q && !vkmem_q && !buffer_q && !bind_q &&
-               !map_q && !unmap_q && !bufreq_q && !flush_q && !inval_q &&
-               !memc_q && !dsl_q && !pl_q && !cpipe_q && !dset_q &&
-               !upd_q && !bp_q && !bd_q && !pool_q && !img_q &&
-               !bindimg_q && !imgreq_q && !view_q && !samp_q &&
-               !rpass_q && !gpipe_q && !fbuf_q && !beginrp_q &&
-               !draw_q && !endrp_q && !vtx_q && !idxb_q && !drawi_q && !vp_q && !sc_q && !bar_q && !dfb_q && !dvw_q && !dsm_q && !drp_q && !dbf_q && !dim_q && !fme_q && !dmd_q && !dpl_q && !dyo_q && !dds_q && !dpo_q && !fds_q && !ddv_q && !rcp_q && !dcp_q && !din_q && !fmt_q && !ifmt_q && !dext_q && !rdp_q && !dwi_q && !isl_q && !rag_q && !slw_q && !sdb_q && !sbc_q && !sbb_q && !scm_q && !swm_q && !srf_q && !ccb_q && !cci_q && !bli_q && !cbi_q && !cib_q && !ubu_q && !fil_q && !ccl_q && !dinr_q && !didi_q && !cds_q && !cat_q && !dsi_q && !rsl_q && !gfs_q && !wfe_q && !rfe_q && !dfe_q && !device_q &&
-               !enum_q && !qfam_q && !feat_q && !props_q && !mem_q &&
-               gnh_rec.kind != APU_GNH_CMDBUF) ||
-              (end_q && (!begun_q || gnh_rec.handle != begun_handle_q)) ||
-              (beginrp_q && gnh_rec.handle != begun_handle_q) ||
-              (draw_q && gnh_rec.handle != begun_handle_q) ||
-              (endrp_q && gnh_rec.handle != begun_handle_q) ||
-              ((vtx_q && !vtx_buf_q || idxb_q && !idx_buf_q || drawi_q ||
-                vp_q || sc_q || bar_q || slw_q || sdb_q || sbc_q || sbb_q || scm_q || swm_q || srf_q ||
-                (cat_q || ((ccb_q || cci_q || bli_q || cbi_q || cib_q || ubu_q || fil_q || ccl_q || dinr_q || didi_q || cds_q || dsi_q || rsl_q) && !copy_src_q))) &&
-               gnh_rec.handle != begun_handle_q) ||
-              (submit_q && (!ended_q || gnh_rec.handle != ended_handle_q ||
-                            !queued_q ||
-                            vqs_rec.queue_handle[31:0] != queue_handle_q))) begin
+          if (ff_g103_w) begin
             rec_q <= '0;
             cpl_q <= '{status: APU_BRU_FAULT};
             state_q <= Done;
-          end else if (queue_q && look_q) begin
+          end else if (ff_g104_w) begin
             look_q <= 1'b0;
             gnh_req_q <= '{
               op: APU_GNH_ALLOC,
@@ -9314,7 +9683,7 @@ module g6lc_apu_bru
               handle: '0
             };
             state_q <= FireGnh;
-          end else if (vkmem_q && look_q) begin
+          end else if (ff_g105_w) begin
             look_q <= 1'b0;
             gnh_req_q <= '{
               op: APU_GNH_ALLOC,
@@ -9323,7 +9692,7 @@ module g6lc_apu_bru
               handle: '0
             };
             state_q <= FireGnh;
-          end else if (buffer_q && look_q) begin
+          end else if (ff_g106_w) begin
             look_q <= 1'b0;
             gnh_req_q <= '{
               op: APU_GNH_ALLOC,
@@ -9332,8 +9701,7 @@ module g6lc_apu_bru
               handle: '0
             };
             state_q <= FireGnh;
-          end else if ((dsl_q || pl_q || cpipe_q || pool_q || img_q ||
-                        samp_q || rpass_q || gpipe_q || view_q || fbuf_q) && look_q) begin
+          end else if (ff_g107_w) begin
             look_q <= 1'b0;
             gnh_req_q <= '{
               op: APU_GNH_ALLOC,
@@ -9350,28 +9718,28 @@ module g6lc_apu_bru
               handle: '0
             };
             state_q <= FireGnh;
-          end else if (dset_q && look_q && !dset_pool_q) begin
+          end else if (ff_g108_w) begin
             dset_pool_q <= 1'b1;
             gnh_req_q <= '{
               op: APU_GNH_LOOKUP, kind: APU_GNH_POOL, object_id: '0,
               handle: pool_h_q
             };
             state_q <= FireGnh;
-          end else if (dset_q && look_q) begin
+          end else if (ff_g109_w) begin
             look_q <= 1'b0;
             gnh_req_q <= '{
               op: APU_GNH_ALLOC, kind: APU_GNH_DESCSET,
               object_id: rec_q.object_id, handle: '0
             };
             state_q <= FireGnh;
-          end else if (bindimg_q && look_q && !bindimg_mem_q) begin
+          end else if (ff_g110_w) begin
             bindimg_mem_q <= 1'b1;
             gnh_req_q <= '{
               op: APU_GNH_LOOKUP, kind: APU_GNH_MEMORY, object_id: '0,
               handle: rec_q.object_id
             };
             state_q <= FireGnh;
-          end else if (bindimg_q && look_q) begin
+          end else if (ff_g111_w) begin
             look_q <= 1'b0;
             rec_q <= '{
               valid: gnh_rec.valid, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -9415,7 +9783,7 @@ module g6lc_apu_bru
               bimg_q[4] <= rec_q.handle; bimg_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (imgreq_q && look_q) begin
+          end else if (ff_g112_w) begin
             look_q <= 1'b0;
             rec_q <= '{
               valid: gnh_rec.valid, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -9459,14 +9827,14 @@ module g6lc_apu_bru
               mimg_q[4] <= APU_VMI_ALIGN; mimg_q[5] <= APU_VMI_TYPE_BITS;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (upd_q && look_q && !upd_buf_q) begin
+          end else if (ff_g113_w) begin
             upd_buf_q <= 1'b1;
             gnh_req_q <= '{
               op: APU_GNH_LOOKUP, kind: APU_GNH_BUFFER, object_id: '0,
               handle: rec_q.object_id
             };
             state_q <= FireGnh;
-          end else if (upd_q && look_q) begin
+          end else if (ff_g114_w) begin
             look_q <= 1'b0;
             rec_q <= '{
               valid: gnh_rec.valid, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -9562,12 +9930,12 @@ module g6lc_apu_bru
               treply_q[4] <= rec_q.handle; treply_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (vtx_q && look_q && !vtx_buf_q) begin
+          end else if (ff_g115_w) begin
             vtx_buf_q <= 1'b1;
             gnh_req_q <= '{op: APU_GNH_LOOKUP, kind: APU_GNH_BUFFER, object_id: '0,
                            handle: rec_q.object_id};
             state_q <= FireGnh;
-          end else if (vtx_q && look_q) begin
+          end else if (ff_g116_w) begin
             look_q <= 1'b0; vtx_bound_q <= 1'b1;
             rec_q <= '{
               valid: gnh_rec.valid, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -9611,12 +9979,12 @@ module g6lc_apu_bru
               tail_q[4] <= gnh_rec.handle; tail_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (idxb_q && look_q && !idx_buf_q) begin
+          end else if (ff_g117_w) begin
             idx_buf_q <= 1'b1;
             gnh_req_q <= '{op: APU_GNH_LOOKUP, kind: APU_GNH_BUFFER, object_id: '0,
                            handle: rec_q.object_id};
             state_q <= FireGnh;
-          end else if (idxb_q && look_q) begin
+          end else if (ff_g118_w) begin
             look_q <= 1'b0; idx_bound_q <= 1'b1;
             rec_q <= '{
               valid: gnh_rec.valid, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -9660,7 +10028,7 @@ module g6lc_apu_bru
               tail_q[4] <= gnh_rec.handle; tail_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (drawi_q && look_q) begin
+          end else if (ff_g119_w) begin
             look_q <= 1'b0;
             rec_q <= '{
               valid: gnh_rec.valid, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -9704,7 +10072,7 @@ module g6lc_apu_bru
               tail_q[4] <= gnh_rec.handle; tail_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (vp_q && look_q) begin
+          end else if (ff_g120_w) begin
             look_q <= 1'b0;
             rec_q <= '{
               valid: gnh_rec.valid, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -9748,7 +10116,7 @@ module g6lc_apu_bru
               tail_q[4] <= gnh_rec.handle; tail_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (sc_q && look_q) begin
+          end else if (ff_g121_w) begin
             look_q <= 1'b0;
             rec_q <= '{
               valid: gnh_rec.valid, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -9792,7 +10160,7 @@ module g6lc_apu_bru
               tail_q[4] <= gnh_rec.handle; tail_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (bar_q && look_q) begin
+          end else if (ff_g122_w) begin
             look_q <= 1'b0;
             rec_q <= '{
               valid: gnh_rec.valid, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -9836,12 +10204,12 @@ module g6lc_apu_bru
               tail_q[4] <= gnh_rec.handle; tail_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (dfb_q && look_q && !dfb_ret_q) begin
+          end else if (ff_g123_w) begin
             dfb_ret_q <= 1'b1;
             gnh_req_q <= '{op: APU_GNH_RETIRE, kind: APU_GNH_FBUF, object_id: '0,
                            handle: rec_q.handle};
             state_q <= FireGnh;
-          end else if (dfb_q && look_q) begin
+          end else if (ff_g124_w) begin
             look_q <= 1'b0; fbuf_ok_q <= 1'b0;
             rec_q <= '{
               valid: 1'b1, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -9885,12 +10253,12 @@ module g6lc_apu_bru
               tail_q[4] <= gnh_rec.handle; tail_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (dvw_q && look_q && !dvw_ret_q) begin
+          end else if (ff_g125_w) begin
             dvw_ret_q <= 1'b1;
             gnh_req_q <= '{op: APU_GNH_RETIRE, kind: APU_GNH_VIEW, object_id: '0,
                            handle: rec_q.handle};
             state_q <= FireGnh;
-          end else if (dvw_q && look_q) begin
+          end else if (ff_g126_w) begin
             look_q <= 1'b0;
             rec_q <= '{
               valid: 1'b1, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -9934,12 +10302,12 @@ module g6lc_apu_bru
               tail_q[4] <= gnh_rec.handle; tail_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (dsm_q && look_q && !dsm_ret_q) begin
+          end else if (ff_g127_w) begin
             dsm_ret_q <= 1'b1;
             gnh_req_q <= '{op: APU_GNH_RETIRE, kind: APU_GNH_SAMPLER, object_id: '0,
                            handle: rec_q.handle};
             state_q <= FireGnh;
-          end else if (dsm_q && look_q) begin
+          end else if (ff_g128_w) begin
             look_q <= 1'b0;
             rec_q <= '{
               valid: 1'b1, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -9983,12 +10351,12 @@ module g6lc_apu_bru
               tail_q[4] <= gnh_rec.handle; tail_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (drp_q && look_q && !drp_ret_q) begin
+          end else if (ff_g129_w) begin
             drp_ret_q <= 1'b1;
             gnh_req_q <= '{op: APU_GNH_RETIRE, kind: APU_GNH_RPASS, object_id: '0,
                            handle: rec_q.handle};
             state_q <= FireGnh;
-          end else if (drp_q && look_q) begin
+          end else if (ff_g130_w) begin
             look_q <= 1'b0; rp_ok_q <= 1'b0;
             rec_q <= '{
               valid: 1'b1, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -10032,12 +10400,12 @@ module g6lc_apu_bru
               tail_q[4] <= gnh_rec.handle; tail_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (dbf_q && look_q && !dbf_ret_q) begin
+          end else if (ff_g131_w) begin
             dbf_ret_q <= 1'b1;
             gnh_req_q <= '{op: APU_GNH_RETIRE, kind: APU_GNH_BUFFER, object_id: '0,
                            handle: rec_q.handle};
             state_q <= FireGnh;
-          end else if (dbf_q && look_q) begin
+          end else if (ff_g132_w) begin
             look_q <= 1'b0;
             rec_q <= '{
               valid: 1'b1, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -10081,12 +10449,12 @@ module g6lc_apu_bru
               tail_q[4] <= gnh_rec.handle; tail_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (dim_q && look_q && !dim_ret_q) begin
+          end else if (ff_g133_w) begin
             dim_ret_q <= 1'b1;
             gnh_req_q <= '{op: APU_GNH_RETIRE, kind: APU_GNH_IMAGE, object_id: '0,
                            handle: rec_q.handle};
             state_q <= FireGnh;
-          end else if (dim_q && look_q) begin
+          end else if (ff_g134_w) begin
             look_q <= 1'b0;
             rec_q <= '{
               valid: 1'b1, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -10130,12 +10498,12 @@ module g6lc_apu_bru
               tail_q[4] <= gnh_rec.handle; tail_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (fme_q && look_q && !fme_ret_q) begin
+          end else if (ff_g135_w) begin
             fme_ret_q <= 1'b1;
             gnh_req_q <= '{op: APU_GNH_RETIRE, kind: APU_GNH_MEMORY, object_id: '0,
                            handle: rec_q.handle};
             state_q <= FireGnh;
-          end else if (fme_q && look_q) begin
+          end else if (ff_g136_w) begin
             look_q <= 1'b0;
             rec_q <= '{
               valid: 1'b1, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -10179,12 +10547,12 @@ module g6lc_apu_bru
               tail_q[4] <= gnh_rec.handle; tail_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (dmd_q && look_q && !dmd_ret_q) begin
+          end else if (ff_g137_w) begin
             dmd_ret_q <= 1'b1;
             gnh_req_q <= '{op: APU_GNH_RETIRE, kind: APU_GNH_MODULE, object_id: '0,
                            handle: rec_q.handle};
             state_q <= FireGnh;
-          end else if (dmd_q && look_q) begin
+          end else if (ff_g138_w) begin
             look_q <= 1'b0; loaded_q <= 1'b0;
             rec_q <= '{
               valid: 1'b1, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -10228,12 +10596,12 @@ module g6lc_apu_bru
               tail_q[4] <= gnh_rec.handle; tail_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (dpl_q && look_q && !dpl_ret_q) begin
+          end else if (ff_g139_w) begin
             dpl_ret_q <= 1'b1;
             gnh_req_q <= '{op: APU_GNH_RETIRE, kind: APU_GNH_PIPELINE, object_id: '0,
                            handle: rec_q.handle};
             state_q <= FireGnh;
-          end else if (dpl_q && look_q) begin
+          end else if (ff_g140_w) begin
             look_q <= 1'b0; pipe_bound_q <= 1'b0;
             rec_q <= '{
               valid: 1'b1, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -10277,12 +10645,12 @@ module g6lc_apu_bru
               tail_q[4] <= gnh_rec.handle; tail_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (dyo_q && look_q && !dyo_ret_q) begin
+          end else if (ff_g141_w) begin
             dyo_ret_q <= 1'b1;
             gnh_req_q <= '{op: APU_GNH_RETIRE, kind: APU_GNH_PLAYOUT, object_id: '0,
                            handle: rec_q.handle};
             state_q <= FireGnh;
-          end else if (dyo_q && look_q) begin
+          end else if (ff_g142_w) begin
             look_q <= 1'b0; pl_ok_q <= 1'b0;
             rec_q <= '{
               valid: 1'b1, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -10326,12 +10694,12 @@ module g6lc_apu_bru
               tail_q[4] <= gnh_rec.handle; tail_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (dds_q && look_q && !dds_ret_q) begin
+          end else if (ff_g143_w) begin
             dds_ret_q <= 1'b1;
             gnh_req_q <= '{op: APU_GNH_RETIRE, kind: APU_GNH_DSLAYOUT, object_id: '0,
                            handle: rec_q.handle};
             state_q <= FireGnh;
-          end else if (dds_q && look_q) begin
+          end else if (ff_g144_w) begin
             look_q <= 1'b0; dsl_ok_q <= 1'b0;
             rec_q <= '{
               valid: 1'b1, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -10375,12 +10743,12 @@ module g6lc_apu_bru
               tail_q[4] <= gnh_rec.handle; tail_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (dpo_q && look_q && !dpo_ret_q) begin
+          end else if (ff_g145_w) begin
             dpo_ret_q <= 1'b1;
             gnh_req_q <= '{op: APU_GNH_RETIRE, kind: APU_GNH_POOL, object_id: '0,
                            handle: rec_q.handle};
             state_q <= FireGnh;
-          end else if (dpo_q && look_q) begin
+          end else if (ff_g146_w) begin
             look_q <= 1'b0; pool_ok_q <= 1'b0;
             rec_q <= '{
               valid: 1'b1, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -10424,12 +10792,12 @@ module g6lc_apu_bru
               tail_q[4] <= gnh_rec.handle; tail_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (fds_q && look_q && !fds_ret_q) begin
+          end else if (ff_g147_w) begin
             fds_ret_q <= 1'b1;
             gnh_req_q <= '{op: APU_GNH_RETIRE, kind: APU_GNH_DESCSET, object_id: '0,
                            handle: rec_q.handle};
             state_q <= FireGnh;
-          end else if (fds_q && look_q) begin
+          end else if (ff_g148_w) begin
             look_q <= 1'b0; dset_ok_q <= 1'b0; desc_bound_q <= 1'b0;
             rec_q <= '{
               valid: 1'b1, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -10473,7 +10841,7 @@ module g6lc_apu_bru
               tail_q[4] <= gnh_rec.handle; tail_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (rcb_q && look_q) begin
+          end else if (ff_g149_w) begin
             look_q <= 1'b0; begun_q <= 1'b0; ended_q <= 1'b0; in_rp_q <= 1'b0; pipe_bound_q <= 1'b0; desc_bound_q <= 1'b0; vtx_bound_q <= 1'b0; idx_bound_q <= 1'b0;
             rec_q <= '{
               valid: 1'b1, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -10517,12 +10885,12 @@ module g6lc_apu_bru
               tail_q[4] <= gnh_rec.handle; tail_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (fcb_q && look_q && !fcb_ret_q) begin
+          end else if (ff_g150_w) begin
             fcb_ret_q <= 1'b1;
             gnh_req_q <= '{op: APU_GNH_RETIRE, kind: APU_GNH_CMDBUF, object_id: '0,
                            handle: rec_q.handle};
             state_q <= FireGnh;
-          end else if (fcb_q && look_q) begin
+          end else if (ff_g151_w) begin
             look_q <= 1'b0; begun_q <= 1'b0;
             rec_q <= '{
               valid: 1'b1, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -10566,12 +10934,12 @@ module g6lc_apu_bru
               tail_q[4] <= gnh_rec.handle; tail_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (ddv_q && look_q && !ddv_ret_q) begin
+          end else if (ff_g152_w) begin
             ddv_ret_q <= 1'b1;
             gnh_req_q <= '{op: APU_GNH_RETIRE, kind: APU_GNH_DEVICE, object_id: '0,
                            handle: rec_q.handle};
             state_q <= FireGnh;
-          end else if (ddv_q && look_q) begin
+          end else if (ff_g153_w) begin
             look_q <= 1'b0;
             rec_q <= '{
               valid: 1'b1, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -10615,7 +10983,7 @@ module g6lc_apu_bru
               tail_q[4] <= gnh_rec.handle; tail_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (rcp_q && look_q) begin
+          end else if (ff_g154_w) begin
             look_q <= 1'b0;
             rec_q <= '{
               valid: 1'b1, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -10659,7 +11027,7 @@ module g6lc_apu_bru
               tail_q[4] <= gnh_rec.handle; tail_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (dcp_q && look_q) begin
+          end else if (ff_g155_w) begin
             look_q <= 1'b0;
             rec_q <= '{
               valid: 1'b1, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -10703,12 +11071,12 @@ module g6lc_apu_bru
               tail_q[4] <= gnh_rec.handle; tail_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (din_q && look_q && !din_ret_q) begin
+          end else if (ff_g156_w) begin
             din_ret_q <= 1'b1;
             gnh_req_q <= '{op: APU_GNH_RETIRE, kind: APU_GNH_INSTANCE, object_id: '0,
                            handle: rec_q.handle};
             state_q <= FireGnh;
-          end else if (din_q && look_q) begin
+          end else if (ff_g157_w) begin
             look_q <= 1'b0; instanced_q <= 1'b0;
             rec_q <= '{
               valid: 1'b1, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -10752,7 +11120,7 @@ module g6lc_apu_bru
               tail_q[4] <= gnh_rec.handle; tail_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (fmt_q && look_q) begin
+          end else if (ff_g158_w) begin
             look_q <= 1'b0;
             rec_q <= '{
               valid: 1'b1, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -10796,7 +11164,7 @@ module g6lc_apu_bru
               tail_q[4] <= gnh_rec.handle; tail_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (ifmt_q && look_q) begin
+          end else if (ff_g159_w) begin
             look_q <= 1'b0;
             rec_q <= '{
               valid: 1'b1, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -10841,7 +11209,7 @@ module g6lc_apu_bru
               tail_q[6] <= APU_IFP_SAMPLES; tail_q[7] <= APU_VMI_SIZE;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (dext_q && look_q) begin
+          end else if (ff_g160_w) begin
             look_q <= 1'b0;
             rec_q <= '{
               valid: 1'b1, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -10885,7 +11253,7 @@ module g6lc_apu_bru
               tail_q[4] <= gnh_rec.handle; tail_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (rdp_q && look_q) begin
+          end else if (ff_g161_w) begin
             look_q <= 1'b0; desc_bound_q <= 1'b0;
             rec_q <= '{
               valid: 1'b1, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -10929,7 +11297,7 @@ module g6lc_apu_bru
               tail_q[4] <= gnh_rec.handle; tail_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (dwi_q && look_q) begin
+          end else if (ff_g162_w) begin
             look_q <= 1'b0;
             rec_q <= '{
               valid: 1'b1, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -10973,7 +11341,7 @@ module g6lc_apu_bru
               tail_q[4] <= gnh_rec.handle; tail_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (gfs_q && look_q) begin
+          end else if (ff_g163_w) begin
             look_q <= 1'b0;
             rec_q <= '{
               valid: 1'b1, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -11017,7 +11385,7 @@ module g6lc_apu_bru
               tail_q[4] <= gnh_rec.handle; tail_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (wfe_q && look_q) begin
+          end else if (ff_g164_w) begin
             look_q <= 1'b0;
             rec_q <= '{
               valid: 1'b1, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -11061,7 +11429,7 @@ module g6lc_apu_bru
               tail_q[4] <= gnh_rec.handle; tail_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (rfe_q && look_q) begin
+          end else if (ff_g165_w) begin
             look_q <= 1'b0;
             rec_q <= '{
               valid: 1'b1, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -11105,7 +11473,7 @@ module g6lc_apu_bru
               tail_q[4] <= gnh_rec.handle; tail_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (dfe_q && look_q) begin
+          end else if (ff_g166_w) begin
             look_q <= 1'b0;
             rec_q <= '{
               valid: 1'b1, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -11149,7 +11517,7 @@ module g6lc_apu_bru
               tail_q[4] <= gnh_rec.handle; tail_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (isl_q && look_q) begin
+          end else if (ff_g167_w) begin
             look_q <= 1'b0;
             rec_q <= '{
               valid: 1'b1, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -11194,7 +11562,7 @@ module g6lc_apu_bru
               tail_q[6] <= APU_VMI_SIZE; tail_q[7] <= APU_VMI_SIZE;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (rag_q && look_q) begin
+          end else if (ff_g168_w) begin
             look_q <= 1'b0;
             rec_q <= '{
               valid: 1'b1, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -11238,7 +11606,7 @@ module g6lc_apu_bru
               tail_q[4] <= gnh_rec.handle; tail_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (slw_q && look_q) begin
+          end else if (ff_g169_w) begin
             look_q <= 1'b0;
             rec_q <= '{
               valid: 1'b1, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -11282,7 +11650,7 @@ module g6lc_apu_bru
               tail_q[4] <= gnh_rec.handle; tail_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (sdb_q && look_q) begin
+          end else if (ff_g170_w) begin
             look_q <= 1'b0;
             rec_q <= '{
               valid: 1'b1, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -11326,7 +11694,7 @@ module g6lc_apu_bru
               tail_q[4] <= gnh_rec.handle; tail_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (sbc_q && look_q) begin
+          end else if (ff_g171_w) begin
             look_q <= 1'b0;
             rec_q <= '{
               valid: 1'b1, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -11370,7 +11738,7 @@ module g6lc_apu_bru
               tail_q[4] <= gnh_rec.handle; tail_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (sbb_q && look_q) begin
+          end else if (ff_g172_w) begin
             look_q <= 1'b0;
             rec_q <= '{
               valid: 1'b1, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -11414,7 +11782,7 @@ module g6lc_apu_bru
               tail_q[4] <= gnh_rec.handle; tail_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (scm_q && look_q) begin
+          end else if (ff_g173_w) begin
             look_q <= 1'b0;
             rec_q <= '{
               valid: 1'b1, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -11458,7 +11826,7 @@ module g6lc_apu_bru
               tail_q[4] <= gnh_rec.handle; tail_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (swm_q && look_q) begin
+          end else if (ff_g174_w) begin
             look_q <= 1'b0;
             rec_q <= '{
               valid: 1'b1, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -11502,7 +11870,7 @@ module g6lc_apu_bru
               tail_q[4] <= gnh_rec.handle; tail_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (srf_q && look_q) begin
+          end else if (ff_g175_w) begin
             look_q <= 1'b0;
             rec_q <= '{
               valid: 1'b1, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -11546,17 +11914,17 @@ module g6lc_apu_bru
               tail_q[4] <= gnh_rec.handle; tail_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (ccb_q && look_q && !copy_src_q) begin
+          end else if (ff_g176_w) begin
             copy_src_q <= 1'b1;
             gnh_req_q <= '{op: APU_GNH_LOOKUP, kind: APU_GNH_BUFFER, object_id: '0,
                            handle: vcc_rec.src[31:0]};
             state_q <= FireGnh;
-          end else if (ccb_q && look_q && !copy_dst_q) begin
+          end else if (ff_g177_w) begin
             copy_dst_q <= 1'b1;
             gnh_req_q <= '{op: APU_GNH_LOOKUP, kind: APU_GNH_BUFFER, object_id: '0,
                            handle: vcc_rec.dst[31:0]};
             state_q <= FireGnh;
-          end else if (ccb_q && look_q) begin
+          end else if (ff_g178_w) begin
             look_q <= 1'b0;
             rec_q <= '{
               valid: 1'b1, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -11600,17 +11968,17 @@ module g6lc_apu_bru
               tail_q[4] <= gnh_rec.handle; tail_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (cci_q && look_q && !copy_src_q) begin
+          end else if (ff_g179_w) begin
             copy_src_q <= 1'b1;
             gnh_req_q <= '{op: APU_GNH_LOOKUP, kind: APU_GNH_IMAGE, object_id: '0,
                            handle: vcy_rec.src[31:0]};
             state_q <= FireGnh;
-          end else if (cci_q && look_q && !copy_dst_q) begin
+          end else if (ff_g180_w) begin
             copy_dst_q <= 1'b1;
             gnh_req_q <= '{op: APU_GNH_LOOKUP, kind: APU_GNH_IMAGE, object_id: '0,
                            handle: vcy_rec.dst[31:0]};
             state_q <= FireGnh;
-          end else if (cci_q && look_q) begin
+          end else if (ff_g181_w) begin
             look_q <= 1'b0;
             rec_q <= '{
               valid: 1'b1, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -11654,17 +12022,17 @@ module g6lc_apu_bru
               tail_q[4] <= gnh_rec.handle; tail_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (bli_q && look_q && !copy_src_q) begin
+          end else if (ff_g182_w) begin
             copy_src_q <= 1'b1;
             gnh_req_q <= '{op: APU_GNH_LOOKUP, kind: APU_GNH_IMAGE, object_id: '0,
                            handle: vbl_rec.src[31:0]};
             state_q <= FireGnh;
-          end else if (bli_q && look_q && !copy_dst_q) begin
+          end else if (ff_g183_w) begin
             copy_dst_q <= 1'b1;
             gnh_req_q <= '{op: APU_GNH_LOOKUP, kind: APU_GNH_IMAGE, object_id: '0,
                            handle: vbl_rec.dst[31:0]};
             state_q <= FireGnh;
-          end else if (bli_q && look_q) begin
+          end else if (ff_g184_w) begin
             look_q <= 1'b0;
             rec_q <= '{
               valid: 1'b1, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -11708,17 +12076,17 @@ module g6lc_apu_bru
               tail_q[4] <= gnh_rec.handle; tail_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (cbi_q && look_q && !copy_src_q) begin
+          end else if (ff_g185_w) begin
             copy_src_q <= 1'b1;
             gnh_req_q <= '{op: APU_GNH_LOOKUP, kind: APU_GNH_BUFFER, object_id: '0,
                            handle: vbt_rec.src[31:0]};
             state_q <= FireGnh;
-          end else if (cbi_q && look_q && !copy_dst_q) begin
+          end else if (ff_g186_w) begin
             copy_dst_q <= 1'b1;
             gnh_req_q <= '{op: APU_GNH_LOOKUP, kind: APU_GNH_IMAGE, object_id: '0,
                            handle: vbt_rec.dst[31:0]};
             state_q <= FireGnh;
-          end else if (cbi_q && look_q) begin
+          end else if (ff_g187_w) begin
             look_q <= 1'b0;
             rec_q <= '{
               valid: 1'b1, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -11762,17 +12130,17 @@ module g6lc_apu_bru
               tail_q[4] <= gnh_rec.handle; tail_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (cib_q && look_q && !copy_src_q) begin
+          end else if (ff_g188_w) begin
             copy_src_q <= 1'b1;
             gnh_req_q <= '{op: APU_GNH_LOOKUP, kind: APU_GNH_IMAGE, object_id: '0,
                            handle: vic_rec.src[31:0]};
             state_q <= FireGnh;
-          end else if (cib_q && look_q && !copy_dst_q) begin
+          end else if (ff_g189_w) begin
             copy_dst_q <= 1'b1;
             gnh_req_q <= '{op: APU_GNH_LOOKUP, kind: APU_GNH_BUFFER, object_id: '0,
                            handle: vic_rec.dst[31:0]};
             state_q <= FireGnh;
-          end else if (cib_q && look_q) begin
+          end else if (ff_g190_w) begin
             look_q <= 1'b0;
             rec_q <= '{
               valid: 1'b1, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -11816,12 +12184,12 @@ module g6lc_apu_bru
               tail_q[4] <= gnh_rec.handle; tail_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (ubu_q && look_q && !copy_src_q) begin
+          end else if (ff_g191_w) begin
             copy_src_q <= 1'b1;
             gnh_req_q <= '{op: APU_GNH_LOOKUP, kind: APU_GNH_BUFFER, object_id: '0,
                            handle: vub_rec.dst[31:0]};
             state_q <= FireGnh;
-          end else if (ubu_q && look_q) begin
+          end else if (ff_g192_w) begin
             look_q <= 1'b0;
             rec_q <= '{
               valid: 1'b1, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -11865,12 +12233,12 @@ module g6lc_apu_bru
               tail_q[4] <= gnh_rec.handle; tail_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (fil_q && look_q && !copy_src_q) begin
+          end else if (ff_g193_w) begin
             copy_src_q <= 1'b1;
             gnh_req_q <= '{op: APU_GNH_LOOKUP, kind: APU_GNH_BUFFER, object_id: '0,
                            handle: vfl_rec.dst[31:0]};
             state_q <= FireGnh;
-          end else if (fil_q && look_q) begin
+          end else if (ff_g194_w) begin
             look_q <= 1'b0;
             rec_q <= '{
               valid: 1'b1, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -11914,12 +12282,12 @@ module g6lc_apu_bru
               tail_q[4] <= gnh_rec.handle; tail_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (ccl_q && look_q && !copy_src_q) begin
+          end else if (ff_g195_w) begin
             copy_src_q <= 1'b1;
             gnh_req_q <= '{op: APU_GNH_LOOKUP, kind: APU_GNH_IMAGE, object_id: '0,
                            handle: vcl_rec.dst[31:0]};
             state_q <= FireGnh;
-          end else if (ccl_q && look_q) begin
+          end else if (ff_g196_w) begin
             look_q <= 1'b0;
             rec_q <= '{
               valid: 1'b1, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -11963,12 +12331,12 @@ module g6lc_apu_bru
               tail_q[4] <= gnh_rec.handle; tail_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (cds_q && look_q && !copy_src_q) begin
+          end else if (ff_g197_w) begin
             copy_src_q <= 1'b1;
             gnh_req_q <= '{op: APU_GNH_LOOKUP, kind: APU_GNH_IMAGE, object_id: '0,
                            handle: vds_rec.dst[31:0]};
             state_q <= FireGnh;
-          end else if (cds_q && look_q) begin
+          end else if (ff_g198_w) begin
             look_q <= 1'b0;
             rec_q <= '{
               valid: 1'b1, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -12012,17 +12380,17 @@ module g6lc_apu_bru
               tail_q[4] <= gnh_rec.handle; tail_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (rsl_q && look_q && !copy_src_q) begin
+          end else if (ff_g199_w) begin
             copy_src_q <= 1'b1;
             gnh_req_q <= '{op: APU_GNH_LOOKUP, kind: APU_GNH_IMAGE, object_id: '0,
                            handle: vrs_rec.src[31:0]};
             state_q <= FireGnh;
-          end else if (rsl_q && look_q && !copy_dst_q) begin
+          end else if (ff_g200_w) begin
             copy_dst_q <= 1'b1;
             gnh_req_q <= '{op: APU_GNH_LOOKUP, kind: APU_GNH_IMAGE, object_id: '0,
                            handle: vrs_rec.dst[31:0]};
             state_q <= FireGnh;
-          end else if (rsl_q && look_q) begin
+          end else if (ff_g201_w) begin
             look_q <= 1'b0;
             rec_q <= '{
               valid: 1'b1, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -12066,12 +12434,12 @@ module g6lc_apu_bru
               tail_q[4] <= gnh_rec.handle; tail_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (dsi_q && look_q && !copy_src_q) begin
+          end else if (ff_g202_w) begin
             copy_src_q <= 1'b1;
             gnh_req_q <= '{op: APU_GNH_LOOKUP, kind: APU_GNH_BUFFER, object_id: '0,
                            handle: vin_rec.dst[31:0]};
             state_q <= FireGnh;
-          end else if (dsi_q && look_q) begin
+          end else if (ff_g203_w) begin
             look_q <= 1'b0;
             rec_q <= '{
               valid: 1'b1, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -12115,7 +12483,7 @@ module g6lc_apu_bru
               tail_q[4] <= gnh_rec.handle; tail_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (beginrp_q && look_q) begin
+          end else if (ff_g204_w) begin
             look_q <= 1'b0; in_rp_q <= 1'b1;
             rec_q <= '{
               valid: gnh_rec.valid, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -12159,7 +12527,7 @@ module g6lc_apu_bru
               tail_q[4] <= gnh_rec.handle; tail_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (draw_q && look_q) begin
+          end else if (ff_g205_w) begin
             look_q <= 1'b0;
             rec_q <= '{
               valid: gnh_rec.valid, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -12203,12 +12571,12 @@ module g6lc_apu_bru
               tail_q[4] <= gnh_rec.handle; tail_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (dinr_q && look_q && !copy_src_q) begin
+          end else if (ff_g206_w) begin
             copy_src_q <= 1'b1;
             gnh_req_q <= '{op: APU_GNH_LOOKUP, kind: APU_GNH_BUFFER, object_id: '0,
                            handle: vio_rec.dst[31:0]};
             state_q <= FireGnh;
-          end else if (dinr_q && look_q) begin
+          end else if (ff_g207_w) begin
             look_q <= 1'b0;
             rec_q <= '{
               valid: 1'b1, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -12252,12 +12620,12 @@ module g6lc_apu_bru
               tail_q[4] <= gnh_rec.handle; tail_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (didi_q && look_q && !copy_src_q) begin
+          end else if (ff_g208_w) begin
             copy_src_q <= 1'b1;
             gnh_req_q <= '{op: APU_GNH_LOOKUP, kind: APU_GNH_BUFFER, object_id: '0,
                            handle: vix_rec.dst[31:0]};
             state_q <= FireGnh;
-          end else if (didi_q && look_q) begin
+          end else if (ff_g209_w) begin
             look_q <= 1'b0;
             rec_q <= '{
               valid: 1'b1, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -12301,7 +12669,7 @@ module g6lc_apu_bru
               tail_q[4] <= gnh_rec.handle; tail_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (cat_q && look_q) begin
+          end else if (ff_g210_w) begin
             look_q <= 1'b0;
             rec_q <= '{
               valid: 1'b1, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -12345,7 +12713,7 @@ module g6lc_apu_bru
               tail_q[4] <= gnh_rec.handle; tail_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (endrp_q && look_q) begin
+          end else if (ff_g211_w) begin
             look_q <= 1'b0; in_rp_q <= 1'b0;
             rec_q <= '{
               valid: gnh_rec.valid, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -12389,7 +12757,7 @@ module g6lc_apu_bru
               tail_q[4] <= gnh_rec.handle; tail_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (bp_q && look_q) begin
+          end else if (ff_g212_w) begin
             look_q <= 1'b0; pipe_bound_q <= 1'b1;
             rec_q <= '{
               valid: gnh_rec.valid, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -12485,7 +12853,7 @@ module g6lc_apu_bru
               hreply_q[4] <= gnh_rec.handle; hreply_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (bd_q && look_q) begin
+          end else if (ff_g213_w) begin
             look_q <= 1'b0; desc_bound_q <= 1'b1;
             rec_q <= '{
               valid: gnh_rec.valid, alloc: 1'b0, begin_cmd: 1'b0, end_cmd: 1'b0,
@@ -12581,7 +12949,7 @@ module g6lc_apu_bru
               greply_q[4] <= gnh_rec.handle; greply_q[5] <= 32'd0;
             end
             cpl_q <= '{status: APU_BRU_OK}; state_q <= Done;
-          end else if (bind_q && look_q && !bind_mem_q) begin
+          end else if (ff_g214_w) begin
             bind_mem_q <= 1'b1;
             gnh_req_q <= '{
               op: APU_GNH_LOOKUP,
@@ -12590,7 +12958,7 @@ module g6lc_apu_bru
               handle: rec_q.object_id
             };
             state_q <= FireGnh;
-          end else if (bind_q && look_q) begin
+          end else if (ff_g215_w) begin
             look_q <= 1'b0;
             bind_ok_q <= 1'b1;
             rec_q <= '{
@@ -12722,7 +13090,7 @@ module g6lc_apu_bru
             end
             cpl_q <= '{status: APU_BRU_OK};
             state_q <= Done;
-          end else if (map_q && look_q) begin
+          end else if (ff_g216_w) begin
             look_q <= 1'b0;
             map_ok_q <= 1'b1;
             rec_q <= '{
@@ -12854,7 +13222,7 @@ module g6lc_apu_bru
             end
             cpl_q <= '{status: APU_BRU_OK};
             state_q <= Done;
-          end else if (unmap_q && look_q) begin
+          end else if (ff_g217_w) begin
             look_q <= 1'b0;
             map_ok_q <= 1'b0;
             rec_q <= '{
@@ -12986,7 +13354,7 @@ module g6lc_apu_bru
             end
             cpl_q <= '{status: APU_BRU_OK};
             state_q <= Done;
-          end else if (bufreq_q && look_q) begin
+          end else if (ff_g218_w) begin
             look_q <= 1'b0;
             rec_q <= '{
               valid:       gnh_rec.valid,
@@ -13117,7 +13485,7 @@ module g6lc_apu_bru
             end
             cpl_q <= '{status: APU_BRU_OK};
             state_q <= Done;
-          end else if (flush_q && look_q) begin
+          end else if (ff_g219_w) begin
             look_q <= 1'b0;
             rec_q <= '{
               valid:       gnh_rec.valid,
@@ -13248,7 +13616,7 @@ module g6lc_apu_bru
             end
             cpl_q <= '{status: APU_BRU_OK};
             state_q <= Done;
-          end else if (inval_q && look_q) begin
+          end else if (ff_g220_w) begin
             look_q <= 1'b0;
             rec_q <= '{
               valid:       gnh_rec.valid,
@@ -13379,7 +13747,7 @@ module g6lc_apu_bru
             end
             cpl_q <= '{status: APU_BRU_OK};
             state_q <= Done;
-          end else if (memc_q && look_q) begin
+          end else if (ff_g221_w) begin
             look_q <= 1'b0;
             rec_q <= '{
               valid:       gnh_rec.valid,
@@ -13510,7 +13878,7 @@ module g6lc_apu_bru
             end
             cpl_q <= '{status: APU_BRU_OK};
             state_q <= Done;
-          end else if (device_q && look_q) begin
+          end else if (ff_g222_w) begin
             look_q <= 1'b0;
             gnh_req_q <= '{
               op: APU_GNH_ALLOC,
@@ -13519,7 +13887,7 @@ module g6lc_apu_bru
               handle: '0
             };
             state_q <= FireGnh;
-          end else if (enum_q && look_q) begin
+          end else if (ff_g223_w) begin
             look_q <= 1'b0;
             gnh_req_q <= '{
               op: APU_GNH_ALLOC,
@@ -13528,7 +13896,7 @@ module g6lc_apu_bru
               handle: '0
             };
             state_q <= FireGnh;
-          end else if (qfam_q && look_q) begin
+          end else if (ff_g224_w) begin
             look_q <= 1'b0;
             qfam_ok_q <= 1'b1;
             rec_q <= '{
@@ -13660,7 +14028,7 @@ module g6lc_apu_bru
             end
             cpl_q <= '{status: APU_BRU_OK};
             state_q <= Done;
-          end else if (feat_q && look_q) begin
+          end else if (ff_g225_w) begin
             look_q <= 1'b0;
             feat_ok_q <= 1'b1;
             rec_q <= '{
@@ -13792,7 +14160,7 @@ module g6lc_apu_bru
             end
             cpl_q <= '{status: APU_BRU_OK};
             state_q <= Done;
-          end else if (props_q && look_q) begin
+          end else if (ff_g226_w) begin
             look_q <= 1'b0;
             props_ok_q <= 1'b1;
             rec_q <= '{
@@ -13924,7 +14292,7 @@ module g6lc_apu_bru
             end
             cpl_q <= '{status: APU_BRU_OK};
             state_q <= Done;
-          end else if (mem_q && look_q) begin
+          end else if (ff_g227_w) begin
             look_q <= 1'b0;
             mem_ok_q <= 1'b1;
             rec_q <= '{
@@ -14176,13 +14544,13 @@ module g6lc_apu_bru
               group_z:     rec_q.group_z,
               result:      rec_q.result
             };
-            if (alloc_q && rec_q.reply) begin
-              cs_q[5'(APU_VAC_REPLY)] <= APU_VAC_CMD_ALLOC;
-              cs_q[5'(APU_VAC_REPLY) + 5'd1] <= 32'd0;
-              cs_q[5'(APU_VAC_REPLY) + 5'd2] <= 32'd1;
-              cs_q[5'(APU_VAC_REPLY) + 5'd3] <= 32'd0;
-              cs_q[5'(APU_VAC_REPLY) + 5'd4] <= gnh_rec.handle;
-              cs_q[5'(APU_VAC_REPLY) + 5'd5] <= 32'd0;
+            if (ff_g228_w) begin
+              cs_b4_q[2] <= APU_VAC_CMD_ALLOC;
+              cs_b4_q[3] <= 32'd0;
+              cs_b5_q[0] <= 32'd1;
+              cs_b5_q[1] <= 32'd0;
+              cs_b5_q[2] <= gnh_rec.handle;
+              cs_b5_q[3] <= 32'd0;
             end
             if (begin_q) begin
               begun_q <= 1'b1;
@@ -14201,14 +14569,14 @@ module g6lc_apu_bru
                 qreply0_q <= APU_VGQ_CMD_QUEUE;
                 qreply1_q <= gnh_rec.handle;
               end
-            end else if (vkmem_q && rec_q.reply) begin
+            end else if (ff_g229_w) begin
               areply_q[0] <= APU_VAM_CMD_MEMORY;
               areply_q[1] <= 32'd0;
               areply_q[2] <= 32'd1;
               areply_q[3] <= 32'd0;
               areply_q[4] <= gnh_rec.handle;
               areply_q[5] <= 32'd0;
-            end else if (buffer_q && rec_q.reply) begin
+            end else if (ff_g230_w) begin
               breply_q[0] <= APU_VXB_CMD_BUFFER;
               breply_q[1] <= 32'd0;
               breply_q[2] <= 32'd1;
@@ -14235,7 +14603,7 @@ module g6lc_apu_bru
                 kreply_q[4] <= gnh_rec.handle;
                 kreply_q[5] <= 32'd0;
               end
-            end else if (cpipe_q && rec_q.reply) begin
+            end else if (ff_g231_w) begin
               oreply_q[0] <= APU_VCP_CMD_CPIPE;
               oreply_q[1] <= 32'd0;
               oreply_q[2] <= 32'd1;
@@ -14252,21 +14620,21 @@ module g6lc_apu_bru
                 rreply_q[4] <= gnh_rec.handle;
                 rreply_q[5] <= 32'd0;
               end
-            end else if (img_q && rec_q.reply) begin
+            end else if (ff_g232_w) begin
               ximg_q[0] <= APU_VXI_CMD_IMAGE;
               ximg_q[1] <= 32'd0;
               ximg_q[2] <= 32'd1;
               ximg_q[3] <= 32'd0;
               ximg_q[4] <= gnh_rec.handle;
               ximg_q[5] <= 32'd0;
-            end else if (view_q && rec_q.reply) begin
+            end else if (ff_g233_w) begin
               tail_q[0] <= APU_VXV_CMD_VIEW;
               tail_q[1] <= 32'd0;
               tail_q[2] <= 32'd1;
               tail_q[3] <= 32'd0;
               tail_q[4] <= gnh_rec.handle;
               tail_q[5] <= 32'd0;
-            end else if (samp_q && rec_q.reply) begin
+            end else if (ff_g234_w) begin
               tail_q[0] <= APU_VSM_CMD_SAMPLER;
               tail_q[1] <= 32'd0;
               tail_q[2] <= 32'd1;
@@ -14283,7 +14651,7 @@ module g6lc_apu_bru
                 tail_q[4] <= gnh_rec.handle;
                 tail_q[5] <= 32'd0;
               end
-            end else if (gpipe_q && rec_q.reply) begin
+            end else if (ff_g235_w) begin
               tail_q[0] <= APU_VGP_CMD_GPIPE;
               tail_q[1] <= 32'd0;
               tail_q[2] <= 32'd1;
@@ -14310,7 +14678,7 @@ module g6lc_apu_bru
                 jreply_q[4] <= gnh_rec.handle;
                 jreply_q[5] <= 32'd0;
               end
-            end else if (device_q && rec_q.reply) begin
+            end else if (ff_g236_w) begin
               dreply_q[0] <= APU_VCD_CMD_DEVICE;
               dreply_q[1] <= 32'd0;
               dreply_q[2] <= 32'd1;
@@ -14327,7 +14695,7 @@ module g6lc_apu_bru
                 ireply_q[4] <= gnh_rec.handle;
                 ireply_q[5] <= 32'd0;
               end
-            end else if (enum_q && rec_q.reply) begin
+            end else if (ff_g237_w) begin
               preply_q[0] <= APU_VEP_CMD_ENUM;
               preply_q[1] <= 32'd0;
               preply_q[2] <= 32'd1;

@@ -273,7 +273,41 @@ module g6lc_apu_fwram
         .addr_i(ram_addr[FW_LW-1:0]),
         .wdata_i(ram_wdata), .be_i(ram_be), .rdata_o(fw_rda[t]));
     end
-    assign ram_rdata = fw_rda[fw_rdt_q];
+    // Distinct per-level wires (no 2D unpacked array self-node: 44.5 -> < 8 FO4)!
+    localparam int unsigned FW_PAD = (FW_NT <= 1) ? 1 : ((FW_NT <= 2) ? 2 : ((FW_NT <= 4) ? 4 : ((FW_NT <= 8) ? 8 : 16)));
+    logic [63:0] fw_pad_rd [0:FW_PAD-1];
+    for (genvar gt = 0; gt < FW_PAD; gt++) begin : g_fw_pad
+      if (gt < FW_NT) begin : g_live
+        assign fw_pad_rd[gt] = fw_rda[gt];
+      end else begin : g_zero
+        assign fw_pad_rd[gt] = 64'h0;
+      end
+    end
+    if (FW_NT <= 1) begin : g_fw_1
+      assign ram_rdata = fw_pad_rd[0];
+    end else if (FW_NT <= 2) begin : g_fw_2
+      assign ram_rdata = fw_rdt_q[0] ? fw_pad_rd[1] : fw_pad_rd[0];
+    end else if (FW_NT <= 4) begin : g_fw_4
+      wire [63:0] m0 = fw_rdt_q[0] ? fw_pad_rd[1] : fw_pad_rd[0];
+      wire [63:0] m1 = fw_rdt_q[0] ? fw_pad_rd[3] : fw_pad_rd[2];
+      assign ram_rdata = fw_rdt_q[1] ? m1 : m0;
+    end else if (FW_NT <= 8) begin : g_fw_8
+      wire [63:0] m0 = fw_rdt_q[0] ? fw_pad_rd[1] : fw_pad_rd[0];
+      wire [63:0] m1 = fw_rdt_q[0] ? fw_pad_rd[3] : fw_pad_rd[2];
+      wire [63:0] m2 = fw_rdt_q[0] ? fw_pad_rd[5] : fw_pad_rd[4];
+      wire [63:0] m3 = fw_rdt_q[0] ? fw_pad_rd[7] : fw_pad_rd[6];
+      wire [63:0] n0 = fw_rdt_q[1] ? m1 : m0;
+      wire [63:0] n1 = fw_rdt_q[1] ? m3 : m2;
+      assign ram_rdata = fw_rdt_q[2] ? n1 : n0;
+    end else begin : g_fw_16
+      logic [63:0] m_l1 [0:7];
+      logic [63:0] m_l2 [0:3];
+      logic [63:0] m_l3 [0:1];
+      for (genvar k = 0; k < 8; k++) assign m_l1[k] = fw_rdt_q[0] ? fw_pad_rd[2*k+1] : fw_pad_rd[2*k];
+      for (genvar k = 0; k < 4; k++) assign m_l2[k] = fw_rdt_q[1] ? m_l1[2*k+1]      : m_l1[2*k];
+      for (genvar k = 0; k < 2; k++) assign m_l3[k] = fw_rdt_q[2] ? m_l2[2*k+1]      : m_l2[2*k];
+      assign ram_rdata = fw_rdt_q[3] ? m_l3[1] : m_l3[0];
+    end
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) fw_rdt_q <= '0;
       else if (ram_req && !ram_we && (FW_NT > 1)) fw_rdt_q <= fw_tile_w;
@@ -349,60 +383,50 @@ module g6lc_apu_fwram
       endcase
     end
 
-    always_ff @(posedge clk_i or negedge rst_ni) begin
+    wire aw_src_ok_w   = apu_ram_source_ok(ApuCfg, 32'(aw_hart_i));
+    wire ar_src_ok_w   = apu_ram_source_ok(ApuCfg, 32'(ar_hart_i));
+    wire aw_plain_w    = aw_plain(slv_req_i);
+    wire [7:0] aw_wm_w = write_mask(slv_req_i.aw.addr, slv_req_i.aw.size);
+    wire aw_leg_ok_w   = wr_ok(slv_req_i) && in_win(slv_req_i.aw.addr) && aw_plain_w && aw_src_ok_w;
+    wire ar_leg_ok_w   = rd_ok(slv_req_i) && in_win(slv_req_i.ar.addr) && ar_src_ok_w;
+    wire idle_aw_take  = (state_q == Idle) && slv_req_i.aw_valid;
+    wire idle_ar_take  = (state_q == Idle) && !slv_req_i.aw_valid && slv_req_i.ar_valid;
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_state_ff
       if (!rst_ni) begin
-        state_q <= Idle; id_q <= '0; beats_q <= '0;
-        aw_grant_q <= 1'b0; ar_grant_q <= 1'b0;
-        aw_plain_q <= 1'b0; atomic_r_q <= 1'b0;
-        addr_q <= '0; data_q <= '0; strb_q <= '0; write_mask_q <= '0;
+        state_q    <= Idle;
+        beats_q    <= '0;
+        atomic_r_q <= 1'b0;
       end else unique case (state_q)
         Idle: begin
-          if (slv_req_i.aw_valid && slv_rsp_o.aw_ready) begin
-            id_q <= slv_req_i.aw.id;
-            addr_q <= slv_req_i.aw.addr;
-            beats_q <= slv_req_i.aw.len;
-            aw_grant_q <= apu_ram_source_ok(ApuCfg, 32'(aw_hart_i));
-            aw_plain_q <= aw_plain(slv_req_i);
+          if (slv_req_i.aw_valid) begin
             atomic_r_q <= atop_returns_r(slv_req_i.aw.atop);
-            write_mask_q <= write_mask(slv_req_i.aw.addr, slv_req_i.aw.size);
-            if (slv_req_i.w_valid && slv_rsp_o.w_ready) begin
-              data_q <= slv_req_i.w.data;
-              strb_q <= slv_req_i.w.strb;
-              if (slv_req_i.w.last != (slv_req_i.aw.len == '0)) state_q <= Fault;
-              else if (slv_req_i.aw.len != '0) begin
+            if (slv_req_i.w_valid) begin
+              if (slv_req_i.w.last != (slv_req_i.aw.len == '0)) begin
+                beats_q <= slv_req_i.aw.len;
+                state_q <= Fault;
+              end else if (slv_req_i.aw.len != '0) begin
                 beats_q <= slv_req_i.aw.len - 1'b1;
                 state_q <= DrainW;
-              end else
-                state_q <= (wr_ok(slv_req_i) && in_win(slv_req_i.aw.addr) &&
-                            aw_plain(slv_req_i) &&
-                            apu_ram_source_ok(ApuCfg, 32'(aw_hart_i)) &&
-                            (slv_req_i.w.strb & ~write_mask(slv_req_i.aw.addr,
-                                                          slv_req_i.aw.size)) == '0)
-                           ? DoWrite : ErrB;
-            end else
-              state_q <= (wr_ok(slv_req_i) && in_win(slv_req_i.aw.addr) &&
-                          aw_plain(slv_req_i) &&
-                          apu_ram_source_ok(ApuCfg, 32'(aw_hart_i)))
-                         ? WaitW : DrainW;
-          end else if (slv_req_i.ar_valid && slv_rsp_o.ar_ready) begin
-            id_q <= slv_req_i.ar.id;
-            addr_q <= slv_req_i.ar.addr;
+              end else begin
+                beats_q <= slv_req_i.aw.len;
+                state_q <= (aw_leg_ok_w && ((slv_req_i.w.strb & ~aw_wm_w) == '0)) ? DoWrite : ErrB;
+              end
+            end else begin
+              beats_q <= slv_req_i.aw.len;
+              state_q <= aw_leg_ok_w ? WaitW : DrainW;
+            end
+          end else if (slv_req_i.ar_valid) begin
             beats_q <= slv_req_i.ar.len;
-            ar_grant_q <= apu_ram_source_ok(ApuCfg, 32'(ar_hart_i));
-            state_q <= (rd_ok(slv_req_i) && in_win(slv_req_i.ar.addr) &&
-                        apu_ram_source_ok(ApuCfg, 32'(ar_hart_i)))
-                       ? DoRead : ErrR;
+            state_q <= ar_leg_ok_w ? DoRead : ErrR;
           end
         end
-        WaitW: if (slv_req_i.w_valid && slv_rsp_o.w_ready) begin
-          data_q <= slv_req_i.w.data;
-          strb_q <= slv_req_i.w.strb;
+        WaitW: if (slv_req_i.w_valid) begin
           if (!slv_req_i.w.last) state_q <= Fault;
-          else state_q <= (aw_grant_q && aw_plain_q &&
-                           (slv_req_i.w.strb & ~write_mask_q) == '0)
+          else state_q <= (aw_grant_q && aw_plain_q && ((slv_req_i.w.strb & ~write_mask_q) == '0))
                           ? DoWrite : ErrB;
         end
-        DrainW: if (slv_req_i.w_valid && slv_rsp_o.w_ready) begin
+        DrainW: if (slv_req_i.w_valid) begin
           if (slv_req_i.w.last != (beats_q == '0)) state_q <= Fault;
           else if (beats_q == '0) state_q <= ErrB;
           else beats_q <= beats_q - 1'b1;
@@ -411,33 +435,74 @@ module g6lc_apu_fwram
         DoWrite: state_q <= SendB;
         SendB: if (slv_req_i.b_ready) begin
           atomic_r_q <= 1'b0;
-          state_q <= Idle;
+          state_q    <= Idle;
         end
         DoRead: state_q <= ReadCap;
-        ReadCap: begin
-          data_q <= ram_rdata;
-          state_q <= SendR;
-        end
+        ReadCap: state_q <= SendR;
         SendR: if (slv_req_i.r_ready) begin
           if (beats_q == '0) state_q <= Idle;
           else begin
-            addr_q <= addr_q + 64'd8;
-            beats_q <= beats_q - 1;
+            beats_q <= beats_q - 1'b1;
             state_q <= DoRead;
           end
         end
         ErrB: if (slv_req_i.b_ready) begin
           if (atomic_r_q) begin
-            beats_q <= '0;
+            beats_q    <= '0;
             atomic_r_q <= 1'b0;
-            state_q <= ErrR;
+            state_q    <= ErrR;
           end else state_q <= Idle;
         end
         default: if (slv_req_i.r_ready) begin
           if (beats_q == '0) state_q <= Idle;
-          else beats_q <= beats_q - 1;
+          else beats_q <= beats_q - 1'b1;
         end
       endcase
+    end
+
+    wire [63:0] addr_p8_w    = addr_q + 64'd8;
+    wire        sendr_step_w = (state_q == SendR) && slv_req_i.r_ready && (beats_q != '0);
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_addr_ff
+      if (!rst_ni) addr_q <= '0;
+      else if (idle_aw_take) addr_q <= slv_req_i.aw.addr;
+      else if (idle_ar_take) addr_q <= slv_req_i.ar.addr;
+      else if (sendr_step_w) addr_q <= addr_p8_w;
+    end
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_meta_ff
+      if (!rst_ni) begin
+        id_q         <= '0;
+        aw_grant_q   <= 1'b0;
+        ar_grant_q   <= 1'b0;
+        aw_plain_q   <= 1'b0;
+        write_mask_q <= '0;
+      end else if (idle_aw_take) begin
+        id_q         <= slv_req_i.aw.id;
+        aw_grant_q   <= aw_src_ok_w;
+        aw_plain_q   <= aw_plain_w;
+        write_mask_q <= aw_wm_w;
+      end else if (idle_ar_take) begin
+        id_q       <= slv_req_i.ar.id;
+        ar_grant_q <= ar_src_ok_w;
+      end
+    end
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin : p_strb_ff
+      if (!rst_ni) strb_q <= '0;
+      else if ((idle_aw_take || (state_q == WaitW)) && slv_req_i.w_valid)
+        strb_q <= slv_req_i.w.strb;
+    end
+
+    // 4x16-bit slice buffering on data_q eliminates 64-load enable fanout (28.50 -> < 11 FO4):
+    for (genvar gd = 0; gd < 4; gd++) begin : gen_data_ff
+      wire cap_rd_s = (state_q == ReadCap);
+      wire cap_wr_s = (idle_aw_take || (state_q == WaitW)) && slv_req_i.w_valid;
+      always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni)      data_q[16*gd +: 16] <= '0;
+        else if (cap_rd_s) data_q[16*gd +: 16] <= ram_rdata[16*gd +: 16];
+        else if (cap_wr_s) data_q[16*gd +: 16] <= slv_req_i.w.data[16*gd +: 16];
+      end
     end
     logic unused;
     assign unused = testmode_i;

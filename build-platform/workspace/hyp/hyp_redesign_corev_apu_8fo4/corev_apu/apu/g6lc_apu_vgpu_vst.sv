@@ -97,28 +97,26 @@ module g6lc_apu_vgpu_vst
         bad_q <= 1'b0;
         armed_q <= 1'b0;
       end else unique case (state_q)
-        Idle: if (req_valid_i && req_ready_o) begin
-          if (vst_q.valid) begin
+        Idle: if (req_valid_i) begin
+          unique casez ({(vst_q.valid), (!buf_i.valid || !sh_i.valid), (((sh_i.handle != APU_VIRGL_VS_HANDLE || sh_i.stage != APU_VIRGL_SHADER_VERTEX) || (sh_i.offlen != APU_VIRGL_VS_OFFLEN || sh_i.tokens != APU_VIRGL_VS_TOKENS)) || ((sh_i.text_at != APU_VIRGL_VS_TEXT_AT || sh_i.next != APU_VIRGL_VS_NEXT) || (sh_i.text0 != APU_VIRGL_VS_TEXT0 || buf_i.size < sh_i.next)))})
+            3'b1??: begin
             cpl_q.status <= APU_VGPU_VST_FAULT;
             state_q <= Done;
-          end else if (!buf_i.valid || !sh_i.valid) begin
+          end
+            3'b01?: begin
             cpl_q.status <= APU_VGPU_VST_EMPTY;
             state_q <= Done;
-          end else if (sh_i.handle != APU_VIRGL_VS_HANDLE ||
-                       sh_i.stage != APU_VIRGL_SHADER_VERTEX ||
-                       sh_i.offlen != APU_VIRGL_VS_OFFLEN ||
-                       sh_i.tokens != APU_VIRGL_VS_TOKENS ||
-                       sh_i.text_at != APU_VIRGL_VS_TEXT_AT ||
-                       sh_i.next != APU_VIRGL_VS_NEXT ||
-                       sh_i.text0 != APU_VIRGL_VS_TEXT0 ||
-                       buf_i.size < sh_i.next) begin
+          end
+            3'b001: begin
             cpl_q.status <= APU_VGPU_VST_FAULT;
             state_q <= Done;
-          end else begin
+          end
+            default: begin
             idx_q <= '0;
             bad_q <= 1'b0;
             state_q <= Read;
           end
+          endcase
         end
         Read: begin
           if (peek_word_i != vst_word(idx_q)) bad_q <= 1'b1;
