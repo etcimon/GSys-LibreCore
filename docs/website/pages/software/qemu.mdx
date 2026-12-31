@@ -1,0 +1,64 @@
+---
+title: Generate an emulator
+description: Ingest a configuration, compare device-tree and file-list facts and run a tensor fixture before a guest.
+---
+
+# Generate an emulator
+
+`g6lc_qemu` reads a design and builds a `TargetModel`. Use it to catch disagreements before a long hardware simulation. It is a generator and diagnostic tool, not a cycle-accurate substitute for the RTL.
+
+## Start with a software fixture
+
+From the repository root, use Python to set up the package-local Rust toolchain. The fixture does not require a QEMU installation or a guest OS.
+
+```bash
+cd g6lc_qemu
+python tools/g6q.py setup
+python tools/g6q.py doctor
+python tools/g6q.py check
+python tools/g6q.py build
+mkdir -p out
+python tools/g6q.py tensor-eval --target tensor-software-exploration \
+  --config-pkg fixtures/ai/ai_soc_config_pkg.sv \
+  --flist fixtures/ai/eval-manifest.f --dts fixtures/ai/board.dts \
+  --request fixtures/ai/tensor-eval-jobs.json \
+  --result out/tensor-eval-result.json
+```
+
+Inspect the result's source stamp, packed descriptors, status and output bytes. The bundled fixture uses format mask `0x00fb`; its 11 jobs include nine executions and **two expected rejections**. An unsupported format that succeeds as INT8 is a bug. `qemu_guest=false` and `rtl_cycles=false` are intentional: this ran the B3 descriptor executor.
+
+## Ingest a real target
+
+```bash
+# Still in g6lc_qemu/
+g6lc-qemu gen --target g6lc64_ai \
+  --repo-root .. --emit-model out/ai-model.json
+g6lc-qemu conform --target g6lc64_ai --repo-root ..
+```
+
+Use the built `g6lc-qemu` binary on your PATH or invoke it by its full path. `g6q.py run` is a guest runner, not a generic subcommand dispatcher. For a nonstandard tree provide `--config-pkg`, `--flist`, `--dts`, `--soc-map` and file-list variables explicitly. Compare the extension grants, physical address ranges, interrupts and hart topology. An unresolved input is not evidence of absence. Correct the owner of a disagreement; do not patch the generated C.
+
+| Backend | Use it for | Limit |
+| --- | --- | --- |
+| B0 | Stock QEMU arguments, CPU properties and device tree | Stock device support |
+| B1 | Generated machine, CPU and device C | Requires a separate QEMU build |
+| B2 | TCG plugin observations | Register visibility depends on the plugin API |
+| B3 | Native Rust VM, descriptor and instruction experiments | No hardware timing |
+
+`g6lc-soc` follows the SoC map. `g6lc-virt` adds convenience devices for guest bring-up. A driver working on virtio does not prove the SoC device works. Record the profile in every result.
+
+## Move to a guest
+
+In a dedicated package checkout, `fetch-qemu`, `install-qemu` and `build-qemu` are successive `python tools/g6q.py` commands: fetch the pin, stage generated sources, then compile. The generated GPL QEMU code stays separate from the MIT Rust crates. Firmware is another build: check `setup-riscv`, `fetch-fw` and `build-fw` against the selected DTS. See `g6lc_qemu/architecture/CLI.md` for exact artifacts.
+
+For the remote QEMU path set `G6Q_REMOTE_HOST` and `G6Q_REMOTE_ROOT` to your own builder and dedicated directory. After configuring the package toolchain, generating the matching model and staging the QEMU checkout:
+
+```bash
+python tools/g6q_remote.py doctor
+python tools/g6q_remote.py remote-build
+python tools/g6q_remote.py test --ai-island --queue --model out/ai-model.json
+```
+
+Compare queue submission and completion with [the runtime](/software/tensor). If the guest diverges, freeze timer settings, input seed, device events and interrupts. Compare the first differing retirement, then reproduce on the [RTL harness](/verification/debugging).
+
+**Agent task:** trace a new field through `g6q-svcfg`, `g6q-core`, `g6q-ingest`, schema and fixture. Require a conformance failure on a contradictory DTS, not a new hard-coded default in an emitter.

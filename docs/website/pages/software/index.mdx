@@ -1,0 +1,35 @@
+---
+title: Choose an execution model
+description: Develop software with a fixture, a virtual machine, an emulated board or a hardware model.
+---
+
+# Choose an execution model
+
+A tensor program can be right about its numbers and wrong about the device. A device can return the correct result and miss its traffic budget. Pick the least expensive environment that observes the property you need.
+
+| Question | Start here | Escalate when |
+| --- | --- | --- |
+| Are layout, rounding and completion correct? | [ai-tensor fixtures](/software/tensor) | The output bytes match but the guest disagrees |
+| Does software see the intended machine? | [g6lc_qemu](/software/qemu) | You need bus ordering, interrupts or measured cycles |
+| Can firmware expose this board setting? | [g6lc_bios](/software/bios) | You need a real peripheral or reset transition |
+| Do data survive a modeled power cut? | [Storamic](/software/storamic) | You need a complete system checkpoint or physical persistence |
+| Does reuse save memory traffic? | [GPT-2 RTL benchmark](/software/gpt2) | You need runtime at a physical clock or board power |
+| Is the failure in a library or compiler? | [RISC-V software workspaces](/software/porting) | A reduced reproducer requires the actual target |
+
+## What crosses a boundary
+
+The packages exchange artifacts, not private implementation types. `g6lc_qemu` reads design inputs and emits a machine model. `g6lc_bios` reads a BoardSpec. `ai-tensor` packs descriptors and receives completion records. The build platform can launch them as separate processes:
+
+```bash
+./build.sh g6q --help
+./build.sh g6b --help
+./build.sh tensor status
+```
+
+The package CLIs also work independently. Read each package's `README.md`, `AGENTS.md` and `pins.toml` or profiles directory before changing an interface. A package-level test should still work without a parent checkout. Use [the build platform](/build-platform/extending) for cross-package orchestration.
+
+## Where guest code lives
+
+`software/apu-fw/` and `software/apu-venus-probe/` contain accelerator-facing work. `software/vector/` and `software/zacas/` target instruction features. `software/smt2-linux/` contains firmware and boot experiments, including soft-ladder diagnostics. Check which payload an ELF embeds, its entry address and the machine's ISA before drawing conclusions from a boot log.
+
+**Agent task:** pick one artifact, identify its producer and consumer and add a malformed-input test. Do not make a host fixture depend on a lab machine. Use [remote RTL verification](/verification) for the hardware claim.

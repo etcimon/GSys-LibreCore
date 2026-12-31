@@ -6,32 +6,17 @@ import type { DocsThemeConfig } from 'nextra-theme-docs'
 const config: DocsThemeConfig = {
   logo: (
     <span style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-      <span
-        aria-hidden
-        style={{
-          display: 'inline-flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          width: '1.65rem',
-          height: '1.65rem',
-          borderRadius: '0.5rem',
-          fontSize: '0.85rem',
-          fontWeight: 700,
-          color: '#fff',
-          background:
-            'linear-gradient(135deg, hsl(255 72% 58%), hsl(295 72% 60%))',
-        }}
-      >
-        G6
-      </span>
+      <svg width="34" height="32" viewBox="0 0 34 32" aria-hidden="true">
+        <path d="M1 21h7V7h9v18h9V11h7" stroke="#099787" strokeWidth="4" fill="none" />
+      </svg>
       <span style={{ fontWeight: 650, letterSpacing: '-0.01em' }}>
-        GSys LibreCore Docs
+        GSys LibreCore
       </span>
     </span>
   ),
   color: {
-    hue: 255,
-    saturation: 72,
+    hue: 173,
+    saturation: 88,
   },
   project: {
     link: 'https://github.com/etcimon/GSys-LibreCore',
@@ -40,18 +25,8 @@ const config: DocsThemeConfig = {
     link: 'https://github.com/etcimon/GSys-LibreCore/discussions',
   },
   docsRepositoryBase: 'https://github.com/etcimon/GSys-LibreCore/tree/master/docs/website',
-  banner: {
-    key: 'librecore-modern-docs',
-    content: (
-      <span>
-        GSys LibreCore — a source-available RISC-V core and agentic build platform, derived from
-        OpenHW CVA6. Explore the layered architecture.
-      </span>
-    ),
-    dismissible: true,
-  },
   footer: {
-    content: <span>MIT © {new Date().getFullYear()} Etienne Cimon</span>,
+    content: <span>Documentation © {new Date().getFullYear()} Etienne Cimon · MIT. Hardware and third-party licenses vary.</span>,
   },
   sidebar: {
     defaultMenuCollapseLevel: 1,
@@ -70,7 +45,7 @@ const config: DocsThemeConfig = {
     defaultTheme: 'light',
   },
   search: {
-    placeholder: 'Search docs...',
+    placeholder: 'Search the handbook',
   },
 }
 

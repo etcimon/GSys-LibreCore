@@ -1,0 +1,36 @@
+---
+title: Hyp8 and out_rtl
+description: Locate the retimed candidate, identify the active file list and distinguish reference sources from generated results.
+---
+
+# Find the active RTL
+
+Two files named `alu.sv` can both be correct and only one can affect your experiment. **Start at the consuming file list, not at a filename search.** RTL means register-transfer level: the clocked state and combinational logic that implement the design.
+
+| Tree | What belongs here |
+| --- | --- |
+| `core/`, `corev_apu/` | Functional reference, ordinary features, device and software integration |
+| `build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/` | Hyp8 CPU, configuration packages and retimed pipeline |
+| `build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/` | Candidate interconnect, peripherals and AI island |
+| `build-platform/workspace/hyp/hyp_redesign_storamic_8fo4/` | Candidate storage and memory interfaces |
+| `build-platform/workspace/build/sv-timing/` | Analysis runs, candidate emits and reports, not automatically compiled sources |
+
+`out_rtl/` is a convenience link to `build-platform/workspace/hyp/` where available. Use the physical path in scripts; a fresh checkout or Windows setup may not have the link. Some workspace sources are explicitly tracked while build products are ignored. Check the index before assuming an edit is disposable or will be included in a patch.
+
+```bash
+hyp=build-platform/workspace/hyp
+export HYP_CORE_DIR="$PWD/$hyp/hyp_redesign_core_8fo4"
+git ls-files "$hyp/hyp_redesign_core_8fo4/core/include/*"
+head -30 "$HYP_CORE_DIR/core/Flist.g6lc_hyp8"
+rg -n 'g6lc_hyp_pkg|g6lc_core.sv|alu.sv' "$HYP_CORE_DIR/core/Flist.g6lc_hyp8"
+```
+
+`HYP_CORE_DIR` points **above** `core/`. If you see `core/core/`, fix the root rather than copying files. For simulation, also inspect `verif/regress/remote/hyp8/Flist.hyp8_sim` or `Flist.hyp8_mc_sim`. A top-level file list can substitute a package or pull in another list. Check the final expanded sources, defines, include directories and selected top.
+
+## What the name does not promise
+
+`8fo4` names a redesign family, not the measured delay of every path. A target might use two stages in one unit, a bypass in another and a different memory model in simulation. A change to the reference tree does not automatically reach Hyp8, or vice versa. Do not copy a generated `corrected/` directory over either.
+
+For a functional bug, first reproduce it on the affected tree. For a timing experiment, keep a known-good reference and change only the candidate. Before promoting a change, verify the disabled configuration, reset, flush, ordering, software-visible behavior and observability. A smaller structural estimate alone is not grounds to merge.
+
+**First agent task:** “Resolve both file lists for my target. Show the exact definition and two callers of `HypCfg`, indicate tracked versus generated files, and stop on duplicate module definitions.” Then [configure the pipeline](/hyp8/configuration) and [qualify the candidate](/hyp8/qualification).

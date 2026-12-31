@@ -63,8 +63,8 @@ Confirm bits in the package source before marketing a KVM target.
 ## Verification
 
 ```bash
-g6lc-build verify --target g6lc64_server_math
-g6lc-build test --suite server-math-tests   # optional
+g6lc-build verify --remote --target g6lc64_server_math
+g6lc-build test --suite server-math-tests --dry-run
 ```
 
 Directed: `vstimecmp` / `htimedelta` assembly under `verif/tests/custom/sstc_h/`.
@@ -84,3 +84,7 @@ Full KVM regression is **lab / residual**, not default `verify`.
 - [Vector / Ara](./vector)
 - [SKU Matrix](../architecture/sku-matrix)
 - Spec guide: Priv hypervisor + Sstc anchors via `agents/spec/`
+
+## Review exercise
+
+For a focused agent task, compare delegated and non-delegated timer interrupts. Check the privilege level, cause and return PC after a trap. Use [the remote harness](/verification/remote) for RTL and [record the actual verdict](/verification); a suite dry run only previews selection.

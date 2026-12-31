@@ -1,0 +1,56 @@
+---
+title: Choose a test
+description: Match a design question to a bench, software check, formal property or full-system witness.
+---
+
+# Choose a test
+
+Start with the smallest test that could **disprove** the change. For a queue fix, inject two writes and a simultaneous pop in a unit bench. Booting Linux first could take hours and never exercise that combination.
+
+| Question | Where to look | Evidence |
+| --- | --- | --- |
+| Does the runner classify a failure correctly? | `verif/regress/remote/test_*.py` | Host unit test including a deliberately bad record |
+| Does the block obey its handshake? | `verif/tb/`, `verif/apu/` | Directed checks, assertions, backpressure and flush |
+| Are two implementations equivalent? | `verif/tb/`, formal scripts, `verif/sv-timing-tests/` | Miter with assumptions, solver result and mutation check |
+| Does an instruction retire correctly? | `verif/tests/custom/`, `verif/bsp/`, `verif/sim/` | Matched ELF, retirement trace and architectural signature |
+| Does the complete system work? | `verif/regress/remote/hyp8/`, `verif/net/`, `verif/openwrt/` | Boot milestones, directed device traffic and restore checks |
+| Does the implementation meet timing? | [Structural analysis](/sv-timing/reduction), [mapped STA](/sv-timing/mapping) | Separate reports with explicit coverage and constraints |
+
+`verif/core-v-verif/` and `verif/sim/dv/` are separate checkouts. `verif/env/` and `verif/tools/` support the verification environment. `verif/devtools/` is an operations archive: read its README and replace historical paths and tags before reusing a script.
+
+## Explore without running RTL
+
+```bash
+./build.sh test --list
+./build.sh test --group arch --dry-run
+python -m unittest discover -s verif/regress/remote -p 'test_hyp8*.py'
+reg=verif/regress/remote/hyp8/run_hyp8_regress.py
+python "$reg" --tier all --stratum core --list
+python "$reg" --tier all --bench '^lf_issue$' --dry-run
+```
+
+The platform suite catalog and the Hyp8 bench registry are different. The latter groups tests by tier and subsystem: core, L2, uncore, net, USB, PCIe, CAN, Storamic, AI island and HDMI. Check the actual selection before [launching remotely](/hyp8/qualification). A regular expression that selects nothing provides no coverage.
+
+## Adjust scope without weakening checks
+
+For coverage-aware platform suites such as `apu-ci` and `storamic-ci`, `--coverage quick`, `standard` or `full` selects the workload and cumulative tool prerequisites. `--strict` turns a skipped suite into exit code 4 (incomplete). Preview the plan first:
+
+```bash
+./build.sh test --suite storamic-ci --coverage standard --strict --dry-run
+```
+
+For APU hardware, the `apu-remote-leaf` suite uses an isolated proxy snapshot. After [remote setup](/verification/remote), choose only the relevant stages, for example:
+
+```bash
+APU_LEAF_STAGES=unit,bridge ./build.sh test --suite apu-remote-leaf
+```
+
+The remote runner verifies hashes and returns `leaf-result.json`. If the connection drops, collect with `python verif/regress/remote/testharness_proxy.py apu-leaf-collect "$TAG"`. An identity mismatch is incomplete. A selected-stage result does not replace the full qualification manifest.
+
+## Read the verdict, not just the exit code
+
+`PASS` must refer to an executed check. A skipped bench may leave the aggregate command green. `TB-STALE` means the bench or its dependencies need repair; `EXPECTED-OFF` describes feature selection. Neither counts as a functional pass. A missing receipt, timeout or transport failure is not proof of an RTL defect. Record warnings separately even if the runner tolerates them.
+
+For a new bench, extend `build_registry()` in `run_hyp8_regress.py` using a neighboring entry of the same kind. Set the top, files, flags, expected marker, tier and subsystem. Add a selection/verdict test in `test_hyp8_regress.py`. Make a known-bad implementation fail before trusting the positive result.
+
+**Ask an agent:** “Which assertion distinguishes the old and new behavior? List every skipped test, explain the toolchain and show the first failing input.” Continue with [trace diagnosis](/verification/debugging) or [system qualification](/verification/boot).

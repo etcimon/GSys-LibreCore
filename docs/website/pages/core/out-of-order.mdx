@@ -155,13 +155,13 @@ events. Prefer counters + RVFI when debugging mispredict or memory-order bugs.
 
 ```bash
 # The OoO targets that elaborate end to end:
-g6lc-build verify --lint --synth --target g6lc64_ooo_int
-g6lc-build verify --lint --synth --target g6lc64_smt2_ooo_int
-g6lc-build verify --lint --synth --target g6lc64_ooo_int2
-g6lc-build verify --lint --synth --target g6lc64_ooo_int2_l3   # RV64GC+B, ring 16
-g6lc-build verify --lint --synth --target g6lc64_ooo            # single-hart FP, legal since M4
-g6lc-build verify --target g6lc64_ooo_server                    # opt-in / unqualified
-g6lc-build test --suite ooo-l3-tests
+g6lc-build verify --remote --lint --synth --target g6lc64_ooo_int
+g6lc-build verify --remote --lint --synth --target g6lc64_smt2_ooo_int
+g6lc-build verify --remote --lint --synth --target g6lc64_ooo_int2
+g6lc-build verify --remote --lint --synth --target g6lc64_ooo_int2_l3   # RV64GC+B, ring 16
+g6lc-build verify --remote --lint --synth --target g6lc64_ooo            # single-hart FP, legal since M4
+g6lc-build verify --remote --target g6lc64_ooo_server                    # opt-in / unqualified
+g6lc-build test --suite ooo-l3-tests --dry-run
 ```
 
 Optional suites are long-running by design; gate them in CI deliberately.
@@ -181,3 +181,7 @@ Optional suites are long-running by design; gate them in CI deliberately.
 - [Server Profiles](./server-profiles)
 - [Upgrade Program](../architecture/upgrade-program)
 - Spec / flush discipline: `agents/guides/AGENTS-speculation.md`
+
+## Review exercise
+
+For a focused agent task, exercise an older unresolved store, a younger aliasing load and a redirect. Compare retirement and store visibility with the reference. Use [the remote harness](/verification/remote) for RTL and [record the actual verdict](/verification); a suite dry run only previews selection.

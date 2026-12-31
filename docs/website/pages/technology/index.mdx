@@ -90,7 +90,7 @@ g6lc-build tech status        # is the pass armed?
 g6lc-build tech specs         # list discovered *.tech-spec.md docs
 g6lc-build tech plan          # read-only adaptation plan
 g6lc-build tech check         # hard + soft readiness gates
-g6lc-build tech init <tech>   # scaffold a protected per-tech drop-in
+g6lc-build tech init "${TECH_ID:?set the technology ID}"   # scaffold a protected per-tech drop-in
 ```
 
 `tech check` exits 3 when `optimizationPass` is on but a hard gate fails; it
@@ -131,4 +131,4 @@ timing analysis, power intent validation, and area comparison. Only when the
 optimized netlist passes the same functional and physical checks as the generic
 netlist is the technology adaptation complete.
 
-See [NDA Optimization Pass](./nda-optimization) for the full agent workflow.
+See [NDA Optimization Pass](/technology/nda-optimization) for the full agent workflow.

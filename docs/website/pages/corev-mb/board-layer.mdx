@@ -98,7 +98,7 @@ ERC. See [SKiDL Process](./skidl-process).
 ## Compatibility check
 
 ```bash
-g6lc-build mb check <id>
+g6lc-build mb check "${BOARD_ID:?set the component ID}"
 ```
 
 Exits 0 if the board is compatible with the current SoC config, 3 if not.

@@ -1,0 +1,70 @@
+---
+title: Optimize Verilated models
+description: Identify the compiler that ran, separate compiler and model PGO, and compare identical workloads.
+---
+
+# Optimize Verilated models
+
+Verilator turns SystemVerilog into C++. A C++ compiler then builds an executable model. A faster Verilator may reduce **build time** without changing **simulation throughput**. Neither implies a faster fabricated processor.
+
+## Pin the whole build
+
+`tools/verilator/` is the project fork. Start with its `AGENTS.md` and `apu-performance.md`. The baseline installed by the [proxy](/verification/remote) is a separate instrument. Use the build-platform Verilator recipe and `build-platform/scripts/install-verilator-g6lc.sh` on an isolated builder prefix. Review its source checkout, runtime and training-directory handling before reuse. Never point training at a live installation.
+
+The Perl driver resolves a **basename** under `VERILATOR_ROOT`. With this fork `VERILATOR_BIN=verilator_bin` is valid; an absolute path can be prefixed twice. An inherited stock root can also select a different binary than the one beside the driver. Do not trust the version string or a directory named `g6lc`.
+
+For a first non-PGO build, use the following **builder-side** script through proxy `shell --cmd-file`. Set `SRC` to a dedicated builder checkout at the same revision as your client, with a populated fork and Git metadata. Set `RUN` to a new, unshared directory. A whitelist `sync` alone does not supply a complete Git checkout. The installer checks out the pin and replaces its destination runtime; never use a developer's active source tree or a shared prefix.
+
+```bash
+set -eu
+cd "${SRC:?set dedicated checkout}"
+mkdir "${RUN:?set fresh absolute build directory}"
+pin=$(git ls-tree HEAD tools/verilator | awk '{print $3}')
+test -n "$pin"
+test "$(git -C tools/verilator rev-parse HEAD)" = "$pin"
+prefix="$RUN/compiler"
+JOBS=2 VLT_PGO=0 VLT_PIN="$pin" VLT_PREFIX="$prefix" \
+  bash build-platform/scripts/install-verilator-g6lc.sh >"$RUN/install.log" 2>&1
+sha256sum "$prefix/bin/verilator_bin" "$prefix/runtime/include/verilated_funcs.h"
+```
+
+For an installed fork, inspect these on the builder through the proxy. Set `prefix` and `model` to the actual installation and generated model directory:
+
+```bash
+sha256sum "$prefix/bin/verilator" "$prefix/bin/verilator_bin" \
+  "$prefix/runtime/bin/verilator_bin" \
+  "$prefix/runtime/include/verilated_funcs.h"
+grep 'verilator_bin' "$model"/*__verFiles.dat
+grep -h 'verilated_funcs.h' "$model"/*.d | sort -u
+```
+
+Compare the single compiler source record in `__verFiles.dat` with the requested binary by hash. Check **all** dependency files, including nested ones, for one expected runtime header. `run_hyp8_integration.py` performs the programmatic check. Rebuild in a fresh directory after a runtime change; an old object compiled against a different layout can link and still be wrong.
+
+## Locate the cost
+
+The active region evaluates triggered logic; the NBA region commits nonblocking updates and evaluates dependent logic. A wide sensitivity list can wake a large cone when one bit changes. With several threads, Verilator partitions work into tasks. Workers waiting for a serial dependency can consume more instructions than the work saves.
+
+| Observation | Controlled experiment | Check before keeping it |
+| --- | --- | --- |
+| High worker spin | Compare models built with `--vthreads 1` and `2` | Same workload, exact outputs and total retired host instructions |
+| Repeated trigger tests | Compare default word masks with `-fno-trigger-words` | Identical active and NBA wakeups |
+| Large scalar expressions | Compare DFG pre/post-inline optimizations to `-fno-dfg` | Inspect generated reductions and adversarial inputs |
+| Wide packed state wakes unrelated work | Inspect `-fsplit-plan`, then test `-fdirty` or `-fwake` independently | Verify actual transformed sites, sparse updates and all-lanes-active parity |
+| `UNOPTFLAT` on a packed tree | Inspect the reported cycle, then split one eligible variable in a separate `.vlt` | Prove slice dependencies terminate; check new `SPLITVAR` warnings |
+| Idle domains still expensive | Study `-fclock-skip-sink` on the fork | Wake, reset and interrupt traces; measure all-awake too |
+| Repeated stable NBA work | Try `-fclock-skip-epoch` on a supported serial model | Confirm applied groups in stats, flushes and trace parity |
+
+`UNOPTFLAT` is not proof of a physical loop, nor is its disappearance proof of safety. Draw the edges at bit granularity. A tree where level `i+1` reads only `i` has a topological order; a `ready` signal that reads itself through a grant may not. Check lint and synthesis independently.
+
+## Profile and compare
+
+1. Freeze the ELF, initialization, plusargs, seed, run length and end signature. Record the generated C++ tree and tool hashes. Use the same C++ for C++ flag comparisons; a Verilator transformation necessarily regenerates it.
+2. For **compiler PGO**, the installer uses `VLT_PGO=1` to instrument the compiler, train by generating a representative model and rebuild with profile use. Require successful training, real nonempty profiles beyond configure probes, and the final compile log. Never benchmark the training binary as the final compiler.
+3. For **model PGO**, train the generated executable on representative execution, then compare profile-use and non-PGO executions on a held-out workload. Do not reuse profile data across different generated sources.
+4. Compare byte-identical output or a defined normalized retirement trace. Normalize only recorded nonsemantic differences, e.g. source-root prefixes. Then divide retired host instructions by simulated cycles over the same interval. Report wall time separately with host load.
+
+Measure link-time optimization (LTO) separately: it can inline across generated translation units but increases link memory. `-march=native` ties the executable to compatible CPUs. Record the builder and execution host, and use an explicit portable target for mixed fleets. Keep assertions, tracing and save/restore support fixed across both runs.
+
+For deeper analysis, `verif/regress/remote/g6lc_hotpath_ingest.py` joins sampled native addresses with compiler metadata. Preserve the ELF and matching symbols; a static operation count is not a sample count. See the fork guide's profiling and walk-back sections for ID mapping.
+
+**Agent assignment:** vary one knob, report whether it actually applied, include a reset/stall case, return both digests and the cost per simulated cycle. Stop on any trace mismatch and [reduce it](/verification/debugging) before optimizing further.

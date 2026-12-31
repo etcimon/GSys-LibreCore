@@ -50,14 +50,18 @@ integrators who want classic CVA6 behavior.
 
 ## Operator selection
 
-```bash
-# .config.ts
+```ts
+// .config.ts
+import { defineBuildConfig } from "./build-platform/src/config/schema.ts"
+
 export default defineBuildConfig({
   soc: { coreConfig: 'g6lc64_server_math' }, // example
 })
+```
 
+```bash
 g6lc-build config
-g6lc-build verify --target g6lc64_server_math
+g6lc-build verify --remote --target g6lc64_server_math
 ```
 
 Board selection (`g6lc-build mb select`) may pin `soc.*` via overlay — do not
@@ -87,3 +91,7 @@ Cross-check: `AGENTS-dts-validation.md` and
 - [L2 / L3](../corev-apu/l2-l3-cache)
 - [Upgrade Program](../architecture/upgrade-program)
 - Vector guide: `agents/guides/AGENTS-vector.md`
+
+## Review exercise
+
+For a focused agent task, check the advertised ISA and hart topology against firmware and DTS before attempting a boot. Use [the remote harness](/verification/remote) for RTL and [record the actual verdict](/verification); a suite dry run only previews selection.

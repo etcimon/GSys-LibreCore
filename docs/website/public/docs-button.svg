@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="440" height="72" viewBox="0 0 440 72" role="img" aria-label="DOCS — GSys LibreCore Engineering Handbook">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0b353a" />
+      <stop offset="60%" stop-color="#114b48" />
+      <stop offset="100%" stop-color="#092d32" />
+    </linearGradient>
+    <pattern id="grid" width="18" height="18" patternUnits="userSpaceOnUse">
+      <path d="M18 0H0v18" fill="none" stroke="#6fe8cc" stroke-opacity="0.09" stroke-width="1" />
+    </pattern>
+  </defs>
+  <rect x="1.5" y="1.5" width="437" height="69" rx="12" fill="url(#bg)" stroke="#6fe8cc" stroke-width="2" />
+  <rect x="2.5" y="2.5" width="435" height="67" rx="11" fill="url(#grid)" />
+  <g transform="translate(22, 18)">
+    <rect x="0" y="0" width="44" height="36" rx="8" fill="#062226" stroke="#6fe8cc" stroke-opacity="0.45" stroke-width="1.2" />
+    <path d="M6 24h7V10h9v17h9V14h7" fill="none" stroke="#6fe8cc" stroke-width="3.2" stroke-linecap="square" stroke-linejoin="miter" />
+  </g>
+  <text x="82" y="34" fill="#f5fffc" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="23" font-weight="800" letter-spacing="2.5">DOCS</text>
+  <text x="83" y="53" fill="#9ef3dd" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" letter-spacing="1.1">ENGINEERING HANDBOOK &amp; GUIDES</text>
+  <g transform="translate(376, 18)">
+    <rect x="0" y="0" width="42" height="36" rx="8" fill="#6fe8cc" />
+    <path d="M13 18h15M22 12l6 6-6 6" fill="none" stroke="#052e30" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />
+  </g>
+</svg>

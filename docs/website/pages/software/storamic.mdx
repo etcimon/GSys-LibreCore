@@ -1,0 +1,34 @@
+---
+title: Storage and persistence
+description: Distinguish the standalone Storamic stack, its SoC attachment, the simulation backend and saved state.
+---
+
+# Storage and persistence
+
+Storamic provides memory and storage functions to AXI clients. A normal memory transaction, a block-device request and a checkpoint are different operations. A successful RAM read says nothing about recovery after power loss.
+
+## Trace one request
+
+Start with `g6lc_storamic/Flist.storamic` and `rtl/g6lc_storamic_top.sv`. Read the geometry and capability definitions in `rtl/include/`. Follow the request through the frontend, region selection in the fabric and the chosen host or media interface. Track the transaction owner through backpressure until the response is accepted. `discovery/` deals with identifying attached storage; a configured slot need not be populated.
+
+`g6lc_storamic/architecture/` describes the standalone interfaces. `architecture/storamic/` owns the SoC contract, including native RAM and the selected VirtIO-MMIO transport. Keep the standalone interface usable without a CPU package. The separate `storamic/` directory holds FO4 work; check the active manifest before editing it.
+
+For [Hyp8](/hyp8), the relevant lists are `hyp_redesign_storamic_8fo4/Flist.storamic_hyp8` and `hyp_redesign_corev_apu_8fo4/storamic/Flist.storamic_soc_hyp8`. Check the backend, model defines, enabled capabilities and excluded memory wrappers as a set.
+
+## Design a recovery test
+
+```bash
+python verif/regress/remote/hyp8/run_hyp8_regress.py \
+  --tier all --stratum storamic --list
+```
+
+Run the selected cases using [the isolated catalog flow](/hyp8/qualification).
+
+1. Exercise the first and last legal address, a crossing burst and an unmapped transaction. Check response codes and absence of unintended writes.
+2. Apply backpressure with reads and writes outstanding. Confirm that a drain acknowledges only after required traffic completes.
+3. Write a known pattern, save, simulate a power cut, verify volatile contents are gone, restore and read **without a host reload**. Compare every byte.
+4. Repeat with an incomplete record. Acceptance must follow the recovery policy, not merely the presence of a buffer.
+
+The [island benchmark](/software/gpt2) checks modeled weight recovery. A [whole-machine snapshot](/verification/boot) additionally requires the correct CPU, devices and resumed workload. Neither demonstrates physical-media endurance.
+
+**Agent task:** map one address through the active regions and prove a rejected request has no side effect. Check `g6lc_storamic/architecture/completion-plan.md` before treating a design note as implemented.

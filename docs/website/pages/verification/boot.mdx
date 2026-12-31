@@ -1,0 +1,50 @@
+---
+title: MC8, boot and snapshots
+description: Distinguish directed signatures from boot progress, multicore checks and restore evidence.
+---
+
+# MC8, boot and snapshots
+
+A CPU can reach a Linux prompt while seven other harts remain parked. A simulator can also reach its cycle limit without executing the intended payload. Decide which observation would count **before** starting a long test.
+
+## Establish the machine
+
+MC8 is four cores with two hardware threads (harts) each. Capture the elaborated configuration as described in [Hyp8 qualification](/hyp8/qualification). Match the hart IDs, ISA, memory ranges, interrupt topology, timer frequency and enabled devices against the firmware's device tree. Check `verif/regress/remote/hyp8/check_boot_dts.py` and `build_boot_firmware.py` before reusing an ELF. `software/smt2-linux/` also contains directed payloads; an OpenSBI banner does not identify its next stage.
+
+| Workload | Positive evidence | Not sufficient |
+| --- | --- | --- |
+| Hyp8 directed ELF | `*** SUCCESS ***`, observed write to the configured `tohost` address and clean log | Exit zero, symbol alone or timeout |
+| Boot-only firmware | Matching ELF/model digests and predefined UART or retirement milestones | `tohost=0`, process alive or a PID |
+| SMP | Expected harts online and independent work on each | Device-tree CPU count |
+| Restore | State saved, restored and post-resume work checked | A snapshot file exists |
+
+`tohost` is a memory location where a cooperating test writes its result. `run_hyp8_smokes.py` runs eligible integration ELFs and distinguishes `wedged` from `log_dirty`. `run_hyp8_witness.py` instead locates a frozen firmware ELF by SHA-256. For firmware with no `tohost` symbol, explicitly set `HYP8_TOHOST=0` for boot-only operation. Never invent an address from another ELF.
+
+## Collect a witness
+
+With an identity-verified integration and an already staged boot-only `fw_payload.elf`, set `INT_TAG` and `FW_SHA` to their actual values. These runners expect the standard `/opt/testharness/runs` layout.
+
+```bash
+remote=verif/regress/remote
+tag="boot-$(date -u +%Y%m%dT%H%M%SZ)"
+python "$remote/testharness_proxy.py" py "$remote/run_hyp8_witness.py" \
+  --tag "$tag" --env "HYP8_INT_TAG=${INT_TAG:?set build tag}" \
+  --env "HYP8_FW_SHA256=${FW_SHA:?set firmware digest}" --env HYP8_TOHOST=0
+# Later, after checking completion on the builder:
+python "$remote/testharness_proxy.py" pull --tag "$tag"
+```
+
+The launcher detaches. Read `witness.json`, the actual log and UART; correlate stalls with [retirement and panic reports](/verification/debugging). Record a last-known milestone on interruption instead of promoting it to a pass.
+
+## Run the larger campaign
+
+Inspect `python verif/regress/remote/hyp8/run_hyp8_mc8_qualify.py --help` on the client. Stage the runner and its sibling scripts in an isolated builder directory. Via the proxy, pass the integration tag and the OpenWrt/Bun asset tag, a fresh `--work-dir`, the parent `--runs-root` and `--scripts-dir`. Reserve the compiled model's thread budget. The stages in `checks.json` are separate:
+
+1. Validate build status, model identity, four lints and the parameter map.
+2. Exercise eight-hart coherence and observe L1/L2/L3 prefetch traffic.
+3. Compare PMU (performance monitoring unit) event counts with RVFI trace deltas.
+4. Run the Storamic checkpoint boot case.
+5. Boot OpenWrt SMP, run `netvalidate.ts` and `periphcheck.ts`, and save at `G6LC_OPENWRT_READY`.
+6. Restore and execute `resumecheck.ts`. A skipped resume or OpenWrt stage stays unqualified.
+
+See `verif/regress/remote/hyp8/SNAPSHOTS.md` for the state contract. Ask an agent for a row per gate with its model digest, marker, observed value and missing evidence. A new RTL build requires new qualification, not an old snapshot relabeled with a fresh tag.

@@ -60,9 +60,9 @@ The agent checks `.config.ts` for `vendor.controllers` and runs:
 
 ```bash
 g6lc-build vendor list
-g6lc-build vendor status <id>
-g6lc-build vendor sync <id> --dry-run
-g6lc-build vendor sync <id>
+g6lc-build vendor status "${VENDOR_ID:?set the component ID}"
+g6lc-build vendor sync "${VENDOR_ID:?set the component ID}" --dry-run
+g6lc-build vendor sync "${VENDOR_ID:?set the component ID}"
 ```
 
 The `--dry-run` pass lets the agent confirm what will be fetched before
@@ -110,7 +110,7 @@ interrupts, and updates `AGENTS-dts-validation.md` if needed.
 
 ```bash
 g6lc-build mb check genesys2
-g6lc-build test --open-source   # if the toolchain is provisioned
+g6lc-build test --open-source --dry-run
 ```
 
 The `mb check` command exits 3 on incompatibility, so the agent knows
@@ -132,3 +132,7 @@ weeks later.
   IP.
 - **Forgetting the overlay.** `mb select` writes `build-platform/.config.local.ts`;
   the agent must not hand-edit it.
+
+## Review exercise
+
+For a focused agent task, ask for the address decoder, interrupt route and a disabled-device probe before accepting a new controller. Use [the remote harness](/verification/remote) for RTL and [record the actual verdict](/verification); a suite dry run only previews selection.

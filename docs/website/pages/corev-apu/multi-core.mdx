@@ -159,11 +159,11 @@ Validate with `AGENTS-dts-validation.md` / `build-platform/scripts/validate-cva6
 | `dual-hart-ci` | Dual-hart CI path where catalogued |
 
 ```bash
-g6lc-build verify --target g6lc64_ooo_int2         # two-core COH_OOO coherence cluster
-g6lc-build verify --target g6lc64_ooo_int2_l3      # + L3, FP, ring 16
-g6lc-build verify --target g6lc64_stream8_l3       # in-order two-core HPDCACHE + L3
-g6lc-build verify --target g6lc64_ooo_server       # opt-in / unqualified (COH_FILTERED leg)
-g6lc-build test --suite mc-stream-tests
+g6lc-build verify --remote --target g6lc64_ooo_int2         # two-core COH_OOO coherence cluster
+g6lc-build verify --remote --target g6lc64_ooo_int2_l3      # + L3, FP, ring 16
+g6lc-build verify --remote --target g6lc64_stream8_l3       # in-order two-core HPDCACHE + L3
+g6lc-build verify --remote --target g6lc64_ooo_server       # opt-in / unqualified (COH_FILTERED leg)
+g6lc-build test --suite mc-stream-tests --dry-run
 ```
 
 Zacas (AMOCAS) is **partial** on selected packages (W/D); see multicore directed
@@ -183,3 +183,7 @@ tests under `verif/tests/custom/multicore/`.
 - [Server Profiles](../core/server-profiles)
 - [SKU Matrix](../architecture/sku-matrix)
 - [Upgrade Program](../architecture/upgrade-program)
+
+## Review exercise
+
+For a focused agent task, make two harts contend for one line, then check progress and ownership on both. A boot banner is not a coherence test. Use [the remote harness](/verification/remote) for RTL and [record the actual verdict](/verification); a suite dry run only previews selection.

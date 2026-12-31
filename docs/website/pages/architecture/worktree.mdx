@@ -146,13 +146,7 @@ goes into `build-platform/workspace/`.
   engine, pcbparts MCP client, technology engine, and **timings** host adapter.
 - `src/workspace/` — file discovery and change detection.
 
-The build platform is the orchestration layer that turns the repository from a
-collection of files into a reproducible workflow. Its containment in
-`build-platform/workspace/` is a deliberate isolation choice: anything the
-platform installs, downloads, or produces is disposable. This means CI runners,
-new laptops, and automated agents can all start from a clean state and reach
-the same result. The platform's typed config surface also makes it the natural
-place for an LLM to read the SoC state before deciding which command to run.
+The platform separates build outputs from the functional RTL. The workspace can also contain tracked Hyp8 inputs, private toolchains, active models and evidence. Inventory it with `./build.sh clean status` before any maintenance. Do not treat the entire directory as disposable.
 
 See [Build Platform](../build-platform), [Probe, Diag & Verify](../build-platform/verify-and-diag),
 and [Timings](../build-platform/timings).
@@ -259,39 +253,24 @@ config-specific manuals and classical pipeline prose.
 - `perf-model/` — a Python performance model for micro-architecture
   exploration.
 
-## `software/` and the satellite projects
+## Software and accelerator projects
 
-- `software/` — OpenSBI / Linux reference software and payloads used by the
-  boot suites.
-- `g6lc_bios/` — firmware/BIOS project (driven by the `g6b` CLI pass-through).
-- `g6lc_qemu/` — QEMU models and native tensor evaluation notes (`g6q` CLI
-  pass-through).
-- `ai-tensor/` — tensor host path for the AI island (`tensor` CLI).
-- `quantum_ai/` — quantum-AI bridge notes and code.
-- `monorepo-soak/` — monorepo soak tests.
+| Directory | Use it for | First check |
+| --- | --- | --- |
+| `software/` | Firmware, vector and accelerator payloads | [Identify the payload and boot contract](/verification/boot) |
+| `g6lc_bios/` | Supervisor setup kernel and UI | [Compile a BoardSpec](/software/bios) |
+| `g6lc_qemu/` | Generated machines and native VM | [Run conformance and fixtures](/software/qemu) |
+| `ai-tensor/` | Framework bindings, memory layout and device runtime | [Compute a row](/software/tensor) |
+| `g6lc_storamic/`, `storamic/` | Standalone storage RTL and separate timing work | [Check routing and persistence](/software/storamic) |
+| `riscv-dev/`, `riscv-compilers/` | Independent library and compiler workspaces | [Discover upstream tests](/software/porting) |
+| `quantum_ai/` | Standalone research and reference implementation | Read its README and package-specific methodology; not a CPU dependency |
 
-## `optimization/`, `spyglass/`, `tools/`
+## Tools and supporting directories
 
-- `optimization/` — the measured-optimization ledger: `tasks/<id>/task.json`,
-  `series.json`, `mark_cycles`; governed by `AGENTS-optimization-tool.md`
-  (cycles and area must come from the same RTL snapshot; FO4 is the timing
-  screen, not the cycle metric).
-- `spyglass/` — Spyglass lint/CDC collateral.
-- `tools/` — helper scripts and pinned tool sources (`spike`,
-  `verilator-v5.008`).
+- `tools/` contains pinned Verilator, Yosys and OpenROAD sources. Check the actual submodule commit before [tuning simulation](/verification/verilator) or [mapping RTL](/sv-timing/mapping). Installed binaries are separate artifacts.
+- `out_rtl/` where available points to [the Hyp8 candidates](/hyp8). Use the physical workspace path in scripts. `monorepo-soak/` is a trimmed archive of notes and rebuild helpers, not the active regression catalog.
+- `optimization/tasks/` holds the measured optimization ledger. Compare cycle counts and area on one snapshot. `spyglass/` contains lint and clock-domain-crossing collateral.
+- `mbgen/` contains Rust board-description, compiler and simulation components. Check its `builder.json` and architecture notes before assuming a generated board is equivalent to a [SKiDL board](/corev-mb/skidl-process).
+- `.github/`, `.gitlab-ci/` and `ci/` define automation; `.grok/workflows/` holds agent workflows. `CLA/`, `NOTICE`, `.licensing-tiers` and `LICENSE*` describe contribution and reuse terms. LibreCore RTL is dual-licensed, tools and docs are generally MIT and upstream IP retains its own terms. Verify the specific path, including submodules, before redistribution.
 
-The remaining top-level directories are the support infrastructure. `specs/`
-holds the canonical RISC-V ISA Manual, making the project self-contained in its
-normative references. `config/` holds generated hardware configuration outputs.
-`ci/` holds the scripts that keep continuous integration reproducible. `util/`
-holds tooling that predates or sits outside the build platform, such as the
-toolchain builder. `common/` holds code shared between the core and APU,
-preventing duplication of fundamental primitives. `tutorials/` and `perf-model/`
-support learning and early-stage micro-architecture exploration, respectively.
-
-## How the worktree is read by an agent
-
-An LLM agent does not scan the whole tree. It starts from `AGENTS.md` and
-follows the substructure map to the relevant `AGENTS-*.md` and `agents/guides/`
-file for the task, then opens the spec sub-files and code loci listed there.
-This keeps the context window small and the reasoning grounded.
+**Agent task:** run `git ls-tree -d --name-only HEAD` to distinguish tracked project areas from local outputs. Then reconcile the selected sources, [agent guidance](/architecture/ai-development) and [regression catalog](/verification) for the target. A directory present on disk is not necessarily part of the design.

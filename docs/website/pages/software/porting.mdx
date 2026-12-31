@@ -1,0 +1,37 @@
+---
+title: Libraries and compilers
+description: Set up independent development workspaces and separate a library failure from a toolchain problem.
+---
+
+# Libraries and compilers
+
+`riscv-dev/` helps a library or runtime become self-documenting. `riscv-compilers/` does the same for a compiler. Neither directory is a prerequisite for building the CPU. They are not a package registry or a guarantee that the checkouts on another developer's machine exist on yours.
+
+## Start with the upstream project
+
+Read `AGENTS-bootstrap.md`, `AGENTS-selectivity.md` and `AGENTS-logisplain.md` in the chosen workspace. A nested clone, untracked by the parent, is the normal starting point. For example, with a new, empty destination and a selected upstream revision:
+
+```bash
+git clone "${UPSTREAM_URL:?set upstream URL}" riscv-dev/example
+git -C riscv-dev/example switch --detach "${REVISION:?set revision}"
+git -C riscv-dev/example rev-parse HEAD
+git -C riscv-dev/example ls-files | head -50
+```
+
+Read its license, build files, tests and CI. Discover the project's **own** build and test command. Run it unchanged before adding a port. Describe the interface, feature detection, dependency graph and failure behavior. Record which test matrix cell ran; check that a missing optional backend did not skip your case.
+
+## Separate three owners
+
+| Symptom | Minimum useful comparison |
+| --- | --- |
+| Library gives a wrong answer | Same API input and ABI, two library revisions, compiler held fixed |
+| Compiler generates wrong code | Small source, two compiler pins, identical runtime and optimization settings |
+| Only the target fails | Inspect emitted ISA, ABI, sysroot and dynamic loader; compare the same binary on the intended machine |
+
+For example, a D library might be built with LDC. Record the `ldc2` revision, LLVM version, target triple, flags and runtime revision. `ldc2 --version` reports the compiler you actually selected. Do not assume the compiler on PATH matches a neighboring source checkout. Use a pin and an invocation, not a dependency on a sibling workspace path.
+
+For RISC-V work, establish the required ISA extensions, floating ABI, alignment, operating system and runtime support. A successful cross-compile is not an execution test. Run a reduced case in [an appropriate guest](/software/qemu), then escalate any instruction-level discrepancy to [hardware verification](/verification). Other projects may not need a RISC-V port at all.
+
+## Hand off an independent checkout
+
+Ask an agent to follow the B0–B7 bootstrap sequence: inventory, read the code, write architecture notes, derive a local `AGENTS.md`, seed a task queue and test an independent change. Keep notes local unless publication was requested. The handoff is complete when another contributor can build, test and locate the next task without reading LibreCore's parent documentation. Preserve upstream licensing and conventions.

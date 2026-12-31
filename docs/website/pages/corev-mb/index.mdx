@@ -102,15 +102,15 @@ disposable.
 For `custom` boards, the agent or engineer runs:
 
 ```bash
-g6lc-build mb create <id>
-g6lc-build mb design <id> [--online]
-g6lc-build mb expand <id>
-g6lc-build mb test <id>
+g6lc-build mb create "${BOARD_ID:?set the component ID}"
+g6lc-build mb design "${BOARD_ID:?set the component ID}"  # add --online for network access
+g6lc-build mb expand "${BOARD_ID:?set the component ID}"
+g6lc-build mb test "${BOARD_ID:?set the component ID}"
 ```
 
 These use `corev-mb/lib/` Python scripts and SKiDL to plan parts, power rails,
-pin mappings, and ERC. See [SKiDL Process](./skidl-process) and
-[Agent Workflow](./devin-agents).
+pin mappings, and ERC. See [SKiDL Process](/corev-mb/skidl-process) and
+[Agent Workflow](/corev-mb/devin-agents).
 
 The custom board flow moves the design problem from manual schematic capture to
 programmatic board generation. This is powerful because it allows the board to

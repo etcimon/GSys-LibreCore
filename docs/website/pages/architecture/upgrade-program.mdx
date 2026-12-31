@@ -89,12 +89,12 @@ g6lc-build config   # inspect soc.coreConfig
 #   g6lc64_ooo_int2 (two-core COH_OOO integer anchor)  |  g6lc64_ooo_int2_l3 (+ L3, RV64GC+B, ring 16)
 #   g6lc64_ooo (single-hart FP, legal since M4)
 # g6lc64_ooo_server is opt-in / unqualified (COH_FILTERED leg without evidence).
-g6lc-build verify --target g6lc64_ooo_int
-g6lc-build test --suite ooo-l3-tests   # optional, lengthy
+g6lc-build verify --remote --target g6lc64_ooo_int
+g6lc-build test --suite ooo-l3-tests --dry-run
 
 # SMT2
 #   g6lc64_smt2 (in-order)  |  g6lc64_smt2_ooo_int (over OoO)
-g6lc-build verify --target g6lc64_smt2
+g6lc-build verify --remote --target g6lc64_smt2
 
 # Server math (H, Sstc, L2 auto, …)
 #   g6lc64_server_math  |  g6lc64_server_math_v (RVV when Ara linked)
@@ -114,3 +114,7 @@ g6lc-build verify --target g6lc64_smt2
 Frequency risk grows with issue width and OoO depth. Use
 [`sv-timing`](../sv-timing) / `g6lc-build timings` for **early structural FO4**
 feedback. It does not replace STA on the target library.
+
+## Review exercise
+
+For a focused agent task, trace one upgrade from its design note to a live configuration and an executed test. Label any gap between intent and implementation. Use [the remote harness](/verification/remote) for RTL and [record the actual verdict](/verification); a suite dry run only previews selection.

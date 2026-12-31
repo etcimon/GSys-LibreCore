@@ -1,0 +1,40 @@
+---
+title: From FO4 to static timing analysis
+description: Map live RTL, inspect clocks and constraints and distinguish exploratory timing from sign-off.
+---
+
+# From FO4 to static timing analysis
+
+Structural ranking says which cone looks deep. Synthesis decides which cells implement it. Static timing analysis (STA) checks when data can arrive relative to the clock. A positive result at one level is not a pass at the next.
+
+## Map live sources first
+
+After [remote setup](/verification/remote), confirm the remote source tree and installed Yosys/slang frontend. The timing workflow also needs the pinned OpenROAD checkout with OpenSTA, ABC and the nested `slang-elab` dependencies. Check capacity before allowing a bootstrap build. Review the generated command first:
+
+```bash
+flist=build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/Flist.g6lc_hyp8
+./build.sh timings sta-rtl --target hyp8 --flist "$flist" \
+  --top g6lc_core --clock-port clk_i --target-mhz 1250 \
+  --platform nangate45 --fo4 0 --remote --dry-run
+```
+
+`--fo4 0` selects live RTL, not zero-delay hardware. Inspect the generated script in `build-platform/workspace/build/remote/` for expanded paths, source transfer, library, clocks, parallelism and memory substitutions. Remove `--dry-run` only when those match the intended study. A generic core top is not automatically the four-core MC8 system.
+
+## Read failures in order
+
+| Stage | What to check before changing RTL |
+| --- | --- |
+| Parse and elaborate | Configuration package order, macros, unresolved sources, invalid zero-width slices and reset event lists |
+| Lower and synthesize | Inferred latches, asynchronous loads, undriven signals, RAM mapping and retained hierarchy |
+| Technology map | Complete module count, unconverted primitives, black boxes, ABC recipe and fallbacks |
+| Time | Clock coverage, constrained endpoints, generated clocks, I/O delays, unconstrained paths and false-path rationale |
+
+OpenSTA can read a mapped netlist, Liberty cell delays and SDC constraints. OpenROAD adds physical context using LEF technology and cell geometry. If a memory was replaced by a boundary stub, the study does not measure the real memory array. A Nangate45 typical library is a comparison technology, not the project's foundry corner.
+
+## Interpret the report
+
+At 1250 MHz the clock period is 0.8 ns. If the report gives a required time of 0.72 ns and an arrival time of 0.81 ns, setup slack is **−0.09 ns**. Follow startpoint, endpoint, cell arcs and net fanout. Worst negative slack tells you the worst shortfall; total negative slack tells you how widespread it is. Check hold separately. An empty path group is a coverage question, not zero slack.
+
+For a corrected emit, pin the original source hash and all transformed files; reject a stale `--from-timing` package. Compare both netlists under the same constraints. The adjusted FO4 view divides measured module delay by a measured inverter reference for the same library. Keep estimates labeled and do not calibrate from synthetic fixture reports.
+
+**Ask an agent** to deliver the exact netlist, library and SDC identities, fallback counts, excluded endpoints and the worst path before recommending another edit. Physical sign-off additionally needs implementation-specific clocks, routed parasitics, real macros, validated exceptions and coverage across required modes and corners. See [technology integration](/technology).

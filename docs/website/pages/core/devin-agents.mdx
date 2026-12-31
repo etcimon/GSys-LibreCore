@@ -80,8 +80,8 @@ new field is legal and visible before using it.
 ## Validate
 
 ```bash
-g6lc-build test --group arch --dry-run   # see what would run
-g6lc-build test --group arch             # run it (requires toolchain)
+g6lc-build test --list
+g6lc-build test --group arch --dry-run
 ```
 
 The build platform preflights tool availability. If the toolchain is not
@@ -118,3 +118,7 @@ Clock-domain crossing, memory-model changes, and PDK cells all have physical
 consequences that require human judgment or specialized tools. A well-designed
 agent workflow knows when to stop and ask, rather than guessing and creating
 silicon-debug work later.
+
+## Review exercise
+
+For a focused agent task, ask for the first violated architectural invariant, the smallest failing instruction sequence and a passing baseline. Use [the remote harness](/verification/remote) for RTL and [record the actual verdict](/verification); a suite dry run only previews selection.

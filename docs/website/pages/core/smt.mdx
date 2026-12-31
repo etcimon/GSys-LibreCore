@@ -90,9 +90,9 @@ core/include/g6lc64_ooo_int2_l3_config_pkg.sv  # + L3, RV64GC+B, ring 16 (draine
 ```
 
 ```bash
-g6lc-build verify --target g6lc64_smt2
-g6lc-build verify --target g6lc64_smt2_ooo_int
-g6lc-build test --suite smt-linux-boot-path   # if catalogued
+g6lc-build verify --remote --target g6lc64_smt2
+g6lc-build verify --remote --target g6lc64_smt2_ooo_int
+g6lc-build test --suite smt-linux-boot-path --dry-run
 ```
 
 ## Bring-up sequence (product)
@@ -133,3 +133,7 @@ Verilator surfaces.
 - [Server Profiles](./server-profiles)
 - [Upgrade Program](../architecture/upgrade-program)
 - Spec-adjacent: precise traps + memory model across harts (`AGENTS-soc-readiness`)
+
+## Review exercise
+
+For a focused agent task, stall one hart while the other retires. Check per-hart progress and ensure a flush cannot cancel the other hart’s work. Use [the remote harness](/verification/remote) for RTL and [record the actual verdict](/verification); a suite dry run only previews selection.

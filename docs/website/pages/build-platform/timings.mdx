@@ -10,7 +10,7 @@ SoC config to the standalone [`sv-timing`](../sv-timing) package. It expands
 verify flists, writes portable `.f` files under the contained workspace, and
 **spawns** the package CLI. It never links monorepo TypeScript into Rust crates.
 
-> Structural FO4 estimates only — **not** STA sign-off.
+For a worked example see [reduce a critical path](/sv-timing/reduction). Structural FO4 estimates are not STA. The separate [mapped study](/sv-timing/mapping) requires a netlist, technology library and constraints.
 
 ## Subcommands
 
@@ -20,6 +20,8 @@ verify flists, writes portable `.f` files under the contained workspace, and
 | `flist` | Flatten verify flist → portable `.f` under workspace build |
 | `analyze` | Flist + `sv-timing analyze` (JSON report) |
 | `correct` | Flist + `sv-timing correct` (dry-run unless `--emit`) |
+| `doctor` | Check tool availability before a study |
+| `sta-rtl` | Map live or corrected RTL and invoke the timing engine; inspect `--dry-run` first |
 
 ## Examples
 

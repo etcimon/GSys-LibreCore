@@ -64,9 +64,9 @@ against the build platform before proceeding.
 ## Step 4: Compatibility and select
 
 ```bash
-g6lc-build mb check <id>
-g6lc-build mb select <id> --dry-run
-g6lc-build mb select <id>
+g6lc-build mb check "${BOARD_ID:?set the component ID}"
+g6lc-build mb select "${BOARD_ID:?set the component ID}" --dry-run
+g6lc-build mb select "${BOARD_ID:?set the component ID}"
 ```
 
 The agent uses `--dry-run` first to see the overlay and generated artifacts
@@ -83,11 +83,11 @@ spec from corrupting the working configuration.
 ## Step 5: SKiDL design (custom boards only)
 
 ```bash
-g6lc-build mb create <id>      # scaffold design.py
-g6lc-build mb design <id>      # offline, cache-first
-g6lc-build mb design <id> --online --fix
-g6lc-build mb expand <id>
-g6lc-build mb test <id>
+g6lc-build mb create "${BOARD_ID:?set the component ID}"      # scaffold design.py
+g6lc-build mb design "${BOARD_ID:?set the component ID}"      # offline, cache-first
+g6lc-build mb design "${BOARD_ID:?set the component ID}" --online --fix
+g6lc-build mb expand "${BOARD_ID:?set the component ID}"
+g6lc-build mb test "${BOARD_ID:?set the component ID}"
 ```
 
 The agent iterates on `erc.py` reports. It may call the pcbparts MCP tools
@@ -122,9 +122,9 @@ they are regenerated.
 ## Step 7: Validate end-to-end
 
 ```bash
-g6lc-build mb check <id>
-g6lc-build mb test <id>
-g6lc-build test --open-source   # once the toolchain is provisioned
+g6lc-build mb check "${BOARD_ID:?set the component ID}"
+g6lc-build mb test "${BOARD_ID:?set the component ID}"
+g6lc-build test --open-source --dry-run
 ```
 
 ## Common agent mistakes
@@ -144,3 +144,7 @@ to leave the overlay or ERC unvalidated. An agent that follows the prescribed
 workflow — governance → JSON → check → select → SKiDL → docs → validate — will
 avoid all of them. The workflow is designed to catch each mistake at the step
 where it is cheapest to fix.
+
+## Review exercise
+
+For a focused agent task, ask for the board ID, generated diff and electrical-rule violations. Check boot-visible changes separately in the SoC model. Use [the remote harness](/verification/remote) for RTL and [record the actual verdict](/verification); a suite dry run only previews selection.

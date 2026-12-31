@@ -5,6 +5,8 @@ description: Standalone SystemVerilog structural timing package — FO4-style IR
 
 # sv-timing
 
+For a first experiment, [rewrite a priority selector](/sv-timing/reduction) and learn how to [check the mapped path](/sv-timing/mapping). For implementation details read the [algorithms expert manual](https://github.com/etcimon/GSys-LibreCore/blob/master/sv-timing/ALGORITHMS-EXPERTS.md).
+
 `sv-timing/` is a **project-independent** Rust package that compiles an explicit
 list of SystemVerilog sources into a **timing-oriented intermediate
 representation (IR)**, ranks combinational paths against a FO4-style budget and
@@ -37,7 +39,7 @@ spawn CLI / rehydrate JSON     ←    optional correct + emit
 
 Hosts **prepare inputs and consume outputs**. They never pull monorepo code into
 the crate graph. The CVA6 monorepo adapter is the build-platform `timings`
-command; see [Host Integration](./host-integration) and
+command; see [Host Integration](/sv-timing/host-integration) and
 [Build Platform · Timings](../build-platform/timings).
 
 ## What it owns vs what hosts own
@@ -71,7 +73,7 @@ From the monorepo (host):
 
 ```bash
 ./build.sh timings status
-./build.sh timings flist --target <cfg>
+./build.sh timings flist --target cv64a6_imafdc_sv39
 ./build.sh timings analyze --modules alu --target-mhz 1250
 ./build.sh timings correct --modules alu --allow-latency --emit
 ```
@@ -121,6 +123,6 @@ claim, since it scales the whole budget linearly.
 
 ## Pages in this section
 
-- [Pipeline & IR](./pipeline) — multi-step stages, cost model, cache
-- [Auto-Correct & -O Levels](./auto-correct) — transforms, presets, safety
-- [Host Integration](./host-integration) — CLI/JSON contract and monorepo adapter
+- [Pipeline & IR](/sv-timing/pipeline) — multi-step stages, cost model, cache
+- [Auto-Correct & -O Levels](/sv-timing/auto-correct) — transforms, presets, safety
+- [Host Integration](/sv-timing/host-integration) — CLI/JSON contract and monorepo adapter

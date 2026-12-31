@@ -1,0 +1,49 @@
+---
+title: BIOS and BoardSpec
+description: Change a board description and check the firmware, keyboard and browser views independently.
+---
+
+# BIOS and BoardSpec
+
+`g6lc_bios` is a supervisor-mode setup kernel. OpenSBI handles machine mode; the setup payload runs in S-mode. The trees in `kernel-spec/` are reference material for a rewrite, not firmware dependencies. Start with the board description, not a device address embedded in UI code.
+
+## Try the virtual board
+
+Use the package toolchain described by `g6lc_bios/rust-toolchain.toml`, Python and Bun. Check the package README for dependencies of the browser build. Keep generated output in `out/`.
+
+```bash
+cd g6lc_bios
+python tools/g6b.py --help
+python tools/g6b.py check
+python tools/g6b.py design-compile --spec fixtures/g6lc64-virt.json --out out
+python tools/g6b.py boot --spec fixtures/g6lc64-virt.json
+python tools/g6b.py qemu-args --spec fixtures/g6lc64-virt.json
+python tools/g6b.py regress
+```
+
+`check` exercises the package and UI build; `regress` covers additional firmware and transport cases. Inspect the generated design and QEMU arguments before launching a guest. A host boot fixture is not an RTL boot.
+
+## Change one capability
+
+Copy the fixture to a new file for the experiment. Its `isa` object describes an RV64 machine using Sv39 and declares the vector extension absent. The following is a **partial** view, not a complete BoardSpec:
+
+```json
+{
+  "isa": {
+    "xlen": 64,
+    "march": "rv64imafdc",
+    "mmu": "sv39",
+    "extensions": { "v": "absent" }
+  }
+}
+```
+
+Trace the field through `g6b-spec` and `g6b-design`. Before enabling a device, reconcile the machine model, ISA, MMIO and interrupt map with the DTS. A host such as [g6lc_qemu](/software/qemu) can emit the input; the BIOS must still build without that host.
+
+## Test both interfaces
+
+The keyboard interface (`g6b-zealcli`) and browser (`browser-ui/src/App.svelte`, `g6b-ui`) use shared HolyC operations. Disable a feature and check that both refuse it. For a rendering mismatch, compare the operation result, DOM, layout and final pixels in order. A host CSS screenshot, guest glyph display and text console are distinct observations.
+
+For a boot-policy change, test missing durable journal storage and interrupted updates on disposable fixtures. A hold can be the correct outcome. Never test persistence by writing a development machine's disk. See `architecture/SETUP.md`, `architecture/BROWSER-RUNTIME.md` and `AGENTS-EXPERTS.md` inside the package.
+
+**Agent task:** give it one fixture and a disabled capability. Request both interface traces and a regression for unintended activation. Keep UI changes separate from boot policy and transport changes.

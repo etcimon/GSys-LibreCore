@@ -1,0 +1,66 @@
+---
+title: Configure a pipeline
+description: Follow HypCfg from the target package to an ALU, reservation logic and a stalled consumer.
+---
+
+# Configure a pipeline
+
+Suppose the ALU misses its timing budget. Adding a register halfway through a shift sounds local. But if the scheduler still announces the old completion cycle, a dependent instruction can read stale data. Start by writing down **when a result becomes usable**, not just how many registers the ALU contains.
+
+## Find the three control surfaces
+
+1. [Build configuration](/build-platform) selects a target, tools and default workflows. It is not an elaborated RTL parameter map.
+2. `g6lc64_hyp8_config_pkg.sv` and `g6lc64_hyp8_mc_config_pkg.sv` select hardware profiles. `config_pkg.sv` and `build_config_pkg.sv` define and derive fields such as issue width, harts and cache capabilities.
+3. `g6lc_hyp_pkg.sv` defines `g6lc_hyp_cfg_t`, preset values and timing-specific helpers. `g6lc_core` receives `HypCfg` from `g6lc_config_pkg::HypCfg`. An instance can pass a modified value to a child. Check the instance as well as the default.
+
+```bash
+core=build-platform/workspace/hyp/hyp_redesign_core_8fo4/core
+rg -n 'HypCfg|G6LC_HYP8_SMT2' "$core/include/"*hyp8*config_pkg.sv
+rg -n 'AluStages|AluStaggered|WbReserve|hyp_lat_cycles|hyp_cfg_ok' \
+  "$core/include/g6lc_hyp_pkg.sv"
+rg -n 'HypCfg|LAT_ALU_FULL|ooo_flu_cycles' "$core/ooo" "$core/ex_stage.sv"
+```
+
+For instance, `hyp_cfg_ok` constrains a staggered ALU to two or three stages. A deeper ALU also needs writeback reservation. Inspect all legality predicates, not just these two. The helper `hyp_lat_cycles` maps latency classes to distances; operations need not all use the same class.
+
+## Try a bench-only override
+
+This is an illustrative elaboration fragment inside a test wrapper. Start from a complete preset so unrelated fields retain their values. Pass `Candidate` through the wrapper's `.HypCfg(Candidate)` connection; defining a constant without connecting it changes nothing.
+
+```systemverilog
+import g6lc_hyp_pkg::*;
+
+function automatic g6lc_hyp_cfg_t with_three_stages(g6lc_hyp_cfg_t base);
+  g6lc_hyp_cfg_t cfg;
+  cfg = base;
+  cfg.AluStages = 3;
+  return cfg;
+endfunction
+
+localparam g6lc_hyp_cfg_t Candidate = with_three_stages(Hyp8);
+initial assert (hyp_cfg_ok(Candidate)) else $fatal(1, "Illegal HypCfg");
+```
+
+Keep test assertions in the bench. For a production option, use the existing package and legality checks rather than editing child instances independently. If the candidate is illegal, find which coupled setting is incompatible; do not relax the predicate to make it elaborate.
+
+## Follow a result
+
+| Event | What to check |
+| --- | --- |
+| Issue accepts an operation | The lane gets an owner and a writeback slot at the correct distance |
+| Consumer stalls | Valid, payload, transaction ID and any exception bits stay aligned |
+| Flush coincides with a stall | A canceled owner cannot wake a consumer or write a register |
+| Two results arrive together | Reservation or arbitration prevents a lost result |
+| Reused ID after recovery | Old data cannot satisfy the new owner, including across harts |
+
+For a ready/valid interface with an explicit flush, a bench property might be:
+
+```systemverilog
+assert property (@(posedge clk_i) disable iff (!rst_ni)
+  valid_o && !ready_i && !flush_i
+  |=> flush_i || (valid_o && $stable({data_o, tid_o})));
+```
+
+Adapt this to the actual cancellation contract; a fixed-latency pulse without `ready` needs a different property. Test the property with a deliberately unstable payload. Check scan bypass, clock enable, reset and RVFI visibility for any added state.
+
+**Agent task:** request a table of acceptance, forwarding, writeback and retirement cycles for a simple ADD and a full shift, with a consumer stall and flush. Require [leaf and caller checks](/hyp8/qualification) before [comparing FO4](/sv-timing/reduction).

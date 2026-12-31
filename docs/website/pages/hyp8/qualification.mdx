@@ -1,0 +1,82 @@
+---
+title: Qualify a Hyp8 candidate
+description: Freeze file hashes, select a remote leaf, capture hardware parameters and advance to integration.
+---
+
+# Qualify a candidate
+
+The useful unit of comparison is a **source closure**: every source and include the model needs, the file lists that order them, and the bench and build inputs. A commit alone misses uncommitted edits, generated packages and local overrides.
+
+## Freeze the inputs
+
+Run this from the repository root. The closure script **removes an existing destination** before copying. Use a new path for every invocation, outside the sources being copied.
+
+```bash
+h=verif/regress/remote/hyp8
+tag="issue-$(date -u +%Y%m%dT%H%M%SZ)"
+closure="build-platform/workspace/build/$tag"
+if [ -e "$closure" ]; then echo "Choose another tag"; exit 1; fi
+python "$h/build_closure.py" "$closure" --mc
+python - "$closure" <<'PY'
+import hashlib, json, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+records = json.loads((root / "manifest.json").read_text())["files"]
+bad = [p for p, h in records.items()
+       if hashlib.sha256((root / p).read_bytes()).hexdigest() != h]
+if not records or bad:
+    raise SystemExit(f"Invalid closure: {bad}")
+print(len(records), "files verified")
+PY
+```
+
+`--mc` adds multicore sources. The simulation and timing manifests are not interchangeable. Check whether extra bench references are included. If a dependency is absent, repair the closure or classify a stale bench; do not silently borrow it from another run.
+
+## Run one leaf
+
+Complete [builder setup](/verification/remote) first. For the isolated runner below, `VLT_PREFIX` is an **absolute builder path** to a matching fork installation with a `runtime/` directory. `RUNTIME_SHA` is the approved SHA-256 of `runtime/include/verilated_funcs.h`. Get the expected values from your [toolchain record](/verification/verilator), not from a failed run.
+
+```bash
+r=verif/regress/remote
+python "$r/testharness_proxy.py" py "$r/run_hyp8_memory.py" \
+  --tag "$tag" --data "$closure" --env HYP8_LEAF=issue \
+  --env "HYP8_VERILATOR_DIR=${VLT_PREFIX:?set remote prefix}" \
+  --env "HYP8_RUNTIME_DIR=$VLT_PREFIX/runtime" \
+  --env "HYP8_RUNTIME_DIGEST=${RUNTIME_SHA:?set expected digest}" \
+  --pull --pull-exclude-build
+```
+
+Despite its name, the runner includes issue, memory, CSR and other leaves. Look for `HYP8_ISSUE_PASS`, a successful simulation record, matching source and compiler identities, and the diagnostic census. If an assertion fails, [reduce it](/verification/debugging). Make a new tag for each variant.
+
+## Expand coverage
+
+The broader catalog is a separate flow that syncs **the current working tree**, not the frozen directory above. Its defaults assume a particular lab. Check `toolchain()` and ensure `HYP8_VLT_ROOT` and `HYP8_GCC_BIN` are available to the **remote** Python process if its defaults do not exist; client environment variables are not automatically forwarded. Use a new snapshot path.
+
+```bash
+suite="core-$(date -u +%Y%m%dT%H%M%SZ)"
+export HYP8_REMOTE_REPO="${TH_REMOTE_ROOT:?set remote root}/runs/$suite/repo"
+python "$h/run_hyp8_regress.py" --mode remote --host "${TH_REMOTE_HOST:?set host}" \
+  --sync --tier all --bench '^lf_issue$' --jobs 2 --tag "$suite" \
+  --json-out "$suite.json"
+```
+
+Remove the bench filter only after listing the desired `--stratum` and `--tier`. A catalog pass is not the strict compiler-identity check above.
+
+## Capture before integrating
+
+`capture_cfg.py` compiles a SystemVerilog probe rather than guessing derived parameters in Python. Keep the same three toolchain variables as for the leaf. Run against the frozen copy:
+
+```bash
+inc="$closure/build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/include"
+python "$r/testharness_proxy.py" py "$h/capture_cfg.py" \
+  --tag "$tag-cfg" --data "$inc" --env HYP8_CFG_PROFILE=mc \
+  --env "HYP8_VERILATOR_DIR=$VLT_PREFIX" \
+  --env "HYP8_RUNTIME_DIR=$VLT_PREFIX/runtime" \
+  --env "HYP8_RUNTIME_DIGEST=$RUNTIME_SHA" --pull
+```
+
+Expect `HYP8_CFG_CAPTURED`. Compare `cfg-capture.json` and `mc-param-map.json` with the actual integration defines. The map covers scalar fields, not every packed array. Match Storamic options as well: the checkpoint campaign uses 33,554,432 words and no boot clear. A generic probe without those overrides does not establish that campaign's identity.
+
+`run_hyp8_integration.py` verifies staged hashes, lints, builds and records the model. For MC8 select `HYP8_BUILD_TARGET=g6lc64_hyp8_mc` and `HYP8_LINT_MC=1`; check all required fields in `run_hyp8_mc8_qualify.py`. Keep `verilated`, `build_complete`, successful smokes and [boot qualification](/verification/boot) separate.
+
+**Agent handoff:** return the manifest hash, parameter differences, selected and skipped benches, warning changes, compiler/runtime receipts and first failing log. If any input changed since the screen, repeat the affected measurement rather than reusing its verdict.

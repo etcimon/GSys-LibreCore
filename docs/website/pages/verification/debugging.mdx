@@ -1,0 +1,62 @@
+---
+title: From trace to regression
+description: Ingest Hyp8 runs into SQLite and turn a symptom into a falsifiable regression.
+---
+
+# From trace to regression
+
+A boot stops printing. That observation fits a slow loop, a dead console, an exception, a stalled transaction or an interrupted SSH session. Start with the last **retired instruction** and the first unexpected event. The final UART line alone cannot distinguish them.
+
+## Preserve the failing input
+
+Keep the original run read-only. Record the tag, target, top, defines, source hashes, compiler and runtime, model digest, ELF and device tree, plusargs, timeout, seed and clock domain. Check whether the model actually started. A missing `sim.log` after a build failure is not a hang.
+
+Hyp8's trace database accepts several layouts. For a witness, keep `output/run-hyp8.log`, `witness.json`, `uart.txt` and any `trace_rvfi_hart_NN.dasm` together. For smokes keep the per-test logs and `smokes-results.json`. Do not flatten names across runs.
+
+## Ingest two recorded runs
+
+This is **offline analysis**, not a simulation. Point `runs` to a local copy containing `TAG/output/` directories. Replace the example tags. Use a fresh database for a new investigation.
+
+```bash
+tdb=verif/regress/remote/hyp8/tracedb
+runs=remote-runs
+bad=issue-before
+good=issue-after
+db="$runs/issue-study.sqlite"
+python "$tdb/ingest.py" --db "$db" --runs-root "$runs" \
+  --window 300 --anchors 6 "$bad" "$good"
+python "$tdb/query.py" --db "$db" runs
+python "$tdb/query.py" --db "$db" classes -r "$bad"
+python "$tdb/query.py" --db "$db" asserts
+python "$tdb/query.py" --db "$db" timeline -r "$bad"
+python "$tdb/query.py" --db "$db" diff "$bad" "$good"
+```
+
+Use the **run names printed by `runs`** in queries; a smoke can include a test suffix. `around -r RUN -e PREFIX` shows the instructions before an event class. `threads`, `retirecheck`, `hangs`, `uart` and `panics` separate per-hart progress from console output. `diff` compares common cycles: a shorter run can simply stop before the bug. Verify the same checkpoint was reached in both.
+
+RVFI is the RISC-V Formal Interface, used here to observe retirement. The ingester samples PCs and extracts bounded RVFI windows, not every instruction. Align per-core timestamps before comparing them. If the required window wasn't recorded, collect a targeted trace on the builder. No entries can mean missing instrumentation. For large logs, run the ingester via proxy `py` with `HYP8_TRACE_RUNS` and a dedicated `HYP8_TRACEDB` path instead of downloading all traces.
+
+## Reduce one discrepancy
+
+Suppose a two-port memory accepts two requests, but only one response arrives. Track the acceptance mask, pending state, response ID and consumer `ready` on adjacent edges. Try a reduced case with a packed pending mask:
+
+```systemverilog
+always_ff @(posedge clk_i or negedge rst_ni) begin
+  if (!rst_ni) pending_q <= '0;
+  else for (int p = 0; p < 2; p++)
+    if (accept_i[p]) pending_q[p] <= 1'b1;
+end
+```
+
+For this set-only fragment, start at zero and drive `accept_i = 2'b11` before an edge. Sample after nonblocking assignments settle. Both bits must be set. Isolate resets, then reintroduce clears, overlapping writes and stalls. If only a rolled-loop compilation loses a bit, inspect the generated update slots before editing the memory protocol.
+
+In this fork `tools/verilator/test_regress/t/t_nba_packed_loop.v` exercises this class. A different case, `t_timing_select_write.v`, checks rescheduling after timed writes through selects. Similar symptoms can have different owners. Compare a known baseline, a reduced failing build and a corrected build with unchanged stimuli.
+
+## Close the bug
+
+1. Classify the first divergent boundary: bench stimulus, model generation, RTL, firmware or configuration. Keep competing explanations until a test distinguishes them.
+2. Fix the producer of the wrong value. Add a permanent negative case and a positive case. A compiler defect belongs in the compiler regression suite too.
+3. Re-run the leaf, caller, enabled and disabled profiles and original workload. Compare architecture-visible outputs, not just exit codes.
+4. Record the delta, warnings, unresolved cases and evidence paths. Preserve failed tags and create a fresh tag per attempt.
+
+**Agent handoff:** ask for a cycle table with one row per transaction ID, the first violated invariant and a test that fails on the old source. Reject proposals that suppress the assertion, extend the budget without explanation or change the golden output to match the failure.

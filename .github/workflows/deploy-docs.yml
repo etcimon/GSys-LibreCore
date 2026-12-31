@@ -50,7 +50,7 @@ jobs:
           bun-version: latest
 
       - name: Configure Pages
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
         uses: actions/configure-pages@v5
         with:
           # Creates the Pages site (source = GitHub Actions) if it does not exist yet.
@@ -60,20 +60,25 @@ jobs:
         working-directory: docs/website
         run: |
           bun install --frozen-lockfile
+          bun run typecheck
           bun run build
+          bun run check:links
           touch dist/.nojekyll
 
       - name: Upload Pages artifact
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
         uses: actions/upload-pages-artifact@v3
         with:
           path: docs/website/dist
 
   deploy:
     name: Deploy to GitHub Pages
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
     needs: build
     runs-on: ubuntu-latest
+    concurrency:
+      group: github-pages
+      cancel-in-progress: false
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}

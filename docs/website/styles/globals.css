@@ -1,17 +1,6 @@
 /* Copyright (c) 2026 Etienne Cimon */
 /* SPDX-License-Identifier: MIT */
 
-/*
- * GSys LibreCore docs theme — "mathpazo" look.
- *
- * mathpazo is the LaTeX package that typesets text (and math) in Palatino.
- * On the web the closest open equivalent is TeX Gyre Pagella, a metric
- * clone of Palatino. We load it as a progressive enhancement and fall back
- * to the Palatino system stack (Palatino Linotype on Windows, Palatino on
- * macOS, URW Palladio on Linux) so the look is preserved offline.
- */
-@import url('https://fonts.cdnfonts.com/css/tex-gyre-pagella');
-
 :root {
   /* Palatino / mathpazo body + heading stack. */
   --pazo-serif: 'TeX Gyre Pagella', 'Palatino Linotype', 'Book Antiqua',
@@ -19,9 +8,11 @@
   --pazo-mono: 'JetBrains Mono', 'Cascadia Code', 'SF Mono', 'Fira Code',
     ui-monospace, 'Menlo', 'Consolas', monospace;
 
-  /* Modern accent: a refined indigo/violet. */
-  --nextra-primary-hue: 255deg;
-  --nextra-primary-saturation: 72%;
+  --nextra-primary-hue: 173deg;
+  --nextra-primary-saturation: 88%;
+  --label: 'Aptos', 'Segoe UI', 'Helvetica Neue', sans-serif;
+  --signal: #00685f;
+  --trace: #6fe8cc;
 
   /* Softer, larger reading rhythm suited to Palatino. */
   --pazo-line-height: 1.75;
@@ -70,14 +61,7 @@ body,
   font-size: 2.5rem;
   font-weight: 700;
   line-height: 1.15;
-  background: linear-gradient(
-    92deg,
-    hsl(var(--nextra-primary-hue) var(--nextra-primary-saturation) 55%),
-    hsl(calc(var(--nextra-primary-hue) + 40deg) var(--nextra-primary-saturation) 58%)
-  );
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
+  overflow-wrap: anywhere;
 }
 
 .nextra-content h2 {
@@ -145,7 +129,7 @@ samp,
 .nextra-content table {
   border-collapse: separate;
   border-spacing: 0;
-  overflow: hidden;
+  overflow-x: auto;
   border-radius: 0.6rem;
   border: 1px solid hsl(var(--nextra-primary-hue) 20% 50% / 0.16);
 }
@@ -206,4 +190,49 @@ samp,
 /* Selection color tuned to the accent. */
 ::selection {
   background: hsl(var(--nextra-primary-hue) var(--nextra-primary-saturation) 60% / 0.28);
+}
+
+.dark { --signal: var(--trace); }
+.nextra-nav-container, .nextra-sidebar-container, .nextra-toc, .nextra-content table {
+  font-family: var(--label);
+}
+.nextra-content :is(p, li, td) { overflow-wrap: anywhere; }
+.nextra-content :is(td, th) { font-size: .95rem; line-height: 1.55; }
+.nextra-content a:not(.subheading-anchor) { color: var(--signal); }
+.nextra-content .scope {
+  margin: 2rem 0 1.5rem;
+  padding: clamp(1.25rem, 5vw, 3.25rem);
+  color: #f5fffc;
+  background: linear-gradient(0deg, #75e4bc0c 1px, transparent 1px) 0 0 / 20px 20px,
+              linear-gradient(90deg, #75e4bc0c 1px, transparent 1px) 0 0 / 20px 20px,
+              radial-gradient(ellipse at top right, #165650, #092d32 68%);
+  border-radius: .8rem;
+}
+.instrument { font: 600 .75rem/1.5 var(--pazo-mono); letter-spacing: .09em; color: var(--signal); }
+.scope .instrument { color: var(--trace); }
+.nextra-content .scope h1 { color: inherit; margin: 1rem 0; font-size: clamp(2.3rem, 6vw, 4.6rem); letter-spacing: -.045em; }
+.nextra-content .scope p { margin: 0 0 1.5rem; max-width: 34rem; font-size: 1.25rem; line-height: 1.45; }
+.nextra-content .scope a:not(.subheading-anchor) {
+  display: inline-flex; gap: 1.4rem; background: var(--trace); color: #052e30;
+  font: 700 1rem/1.5 var(--label); padding: .75rem 1.2rem; border-radius: .37rem; text-decoration: none;
+}
+.scope svg { display: block; width: 100%; margin-top: 2.25rem; font-family: var(--pazo-mono); }
+.scope path { fill: none; stroke: var(--trace); stroke-width: 1.6; }
+.scope .sample { stroke: #ffb35c; stroke-dasharray: 4 4; }
+.scope circle { fill: #ffb35c; }
+.journeys { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 2rem; }
+.nextra-content .journeys a:not(.subheading-anchor) {
+  padding: 1.25rem 0; border-top: 1px solid #81948e66;
+  color: inherit; background: none; text-decoration: none; line-height: 1.5;
+}
+.journeys strong { display: block; margin: .4rem 0; font: 650 1.15rem/1.4 var(--label); }
+.journeys a:is(:hover,:focus-visible) strong { color: var(--signal); text-decoration: underline; }
+@media (max-width: 640px) {
+  .journeys { grid-template-columns: 1fr; }
+  .nextra-content h1 { font-size: 2rem; }
+  .nextra-content .scope { margin-top: 1rem; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .scope path:not(.sample) { animation: trace-in .85s ease-out; }
+  @keyframes trace-in { from { stroke-dasharray: 900; stroke-dashoffset: 900; } to { stroke-dasharray: 900; stroke-dashoffset: 0; } }
 }

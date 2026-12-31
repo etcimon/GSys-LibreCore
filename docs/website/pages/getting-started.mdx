@@ -1,151 +1,65 @@
 ---
-title: Getting Started
-description: Bootstrap the LibreCore build platform and build the documentation site in one command.
+title: Getting started
+description: Inspect a checkout, run a host-only test and choose your first hardware or software task.
 ---
 
-# Getting Started
+# Getting started
 
-There are two one-line entry points: the build platform (`build.sh` / `build.ps1`)
-and the documentation builder (`docs.sh` / `docs.ps1`). Both bootstrap Bun if it
-is missing, then delegate to the TypeScript CLI or the Next.js site. This design
-choice reflects a core tenet of the LibreCore build platform: *the host should not
-need to be pre-configured before it can be used*. In industrial settings,
-engineering environments are often locked down, version-controlled, or shared
-across teams. A setup process that requires manual installation of five
-different package managers and toolchain versions is a reproducibility
-failure waiting to happen. By wrapping the bootstrap in a single shell
-function, LibreCore ensures that a clean checkout plus an internet connection is
-sufficient to reach a working state. The scripts intentionally install Bun into
-a user-local directory rather than a system path, mirroring best practices from
-language-version managers and containerized build environments.
+Start with a question you can answer on a laptop: **which processor will this checkout build?** Then run a test that does not need a simulator. Examples start at the repository root unless a `cd` says otherwise. Shell examples use Bash; on Windows use PowerShell and `python` or `py -3` for Python 3.
 
-## 1. Bootstrap the build platform
+## 1. Get the source
+
+Install Git and a recent Python 3. Use Bun for the TypeScript CLI. The build wrappers can download Bun to a user-local directory if it is missing; on a managed workstation install it yourself first. A full recursive checkout includes large independent projects. Start with the parent and fetch only the dependencies of your task.
 
 ```bash
-# Linux / macOS / WSL / Git-Bash
-source ./setenv.sh
-g6lc-build status          # legacy alias: cva6-build
-
-# Windows PowerShell
-. .\setenv.ps1
-g6lc-build status
+git clone https://github.com/etcimon/GSys-LibreCore.git
+cd GSys-LibreCore
+git rev-parse HEAD
+git submodule status
 ```
 
-`setenv.sh` / `setenv.ps1` put **`g6lc-build`** (and the legacy alias
-`cva6-build`) on your path and print the current SoC status. If Bun is not
-installed, the scripts download it into `~/.bun` and add it to `PATH` for the
-current shell. This temporary PATH injection is deliberate: it means the
-bootstrap is non-destructive. The rest of the environment is unchanged, and a
-new shell can simply source `setenv.sh` again if needed. For
-continuous-integration runners, the same scripts can be sourced inside a job
-without requiring elevated privileges or global state mutation, which keeps the
-pipeline hermetic and auditable.
+A leading `-` in submodule status means uninitialized, `+` means checked out at a different commit. For example, `git submodule update --init sv-timing/crates/sv-parser` fetches the pinned parser for a fresh timing checkout. Inspect local changes before updating an existing submodule. A missing IP block is not a failed hardware test.
 
-### One-off commands without shell setup
+## 2. Inspect the target
 
 ```bash
-./build.sh doctor
-./build.sh setup --install
-./build.sh test --open-source
+./build.sh status
+./build.sh config
+./build.sh probe commands
+./build.sh diag list
+./build.sh test --list
 ```
 
 ```powershell
-.\build.ps1 doctor
-.\build.ps1 setup --install
-.\build.ps1 test --open-source
+.\build.ps1 status
+.\build.ps1 config
+.\build.ps1 probe commands
+.\build.ps1 diag list
+.\build.ps1 test --list
 ```
 
-## 2. Build this documentation site
+If a checkout has lost executable bits, use `bash build.sh status`. With Bun installed, `bun build-platform/src/cli/index.ts status` calls the same CLI. To use the short `g6lc-build` spelling elsewhere in this handbook, source `./setenv.sh` in Bash or dot-source `.\setenv.ps1` in PowerShell.
 
-The docs site lives in `docs/website` and is a standard Next.js + Nextra project.
-Keeping the documentation builder in the same repository as the hardware source
-is a deliberate convergence of concerns. In industry, documentation drift is a
-well-known failure mode: engineers update RTL, the manual lags, and new
-contributors reconstruct the intended flow from stale wikis and tribal
-knowledge. By making the docs a first-class build artifact that can be served
-locally and exported as static HTML, CVA6 treats documentation with the same
-rigor as verification. The documentation build is reproducible, versioned, and
-subject to the same config-driven conventions as the SoC itself.
+Look for `soc.coreConfig`, `xlen` and `targetFrequencyMHz` in the resolved configuration. The committed example selects `cv64a6_imafdc_sv39`, XLEN 64 and a 1250 MHz **target**. Your local overlay can change them. Find the corresponding package under `core/include/`; XLEN is the integer register width, not the size of the memory bus. A partial probe is normal if you haven't installed optional tools. `./build.sh probe install` lists remedies; it does not install them.
+
+## 3. Get your first test result
 
 ```bash
-./docs.sh dev      # start a local dev server on http://localhost:3000
-./docs.sh build    # static export to docs/website/dist
+python -m unittest discover -s verif/regress/remote -p 'test_hyp8_integration.py'
+python verif/regress/remote/hyp8/run_hyp8_regress.py --tier all --stratum core --list
 ```
 
-```powershell
-.\docs.ps1 dev
-.\docs.ps1 build
-```
+The first command checks how build records and firmware symbols are interpreted using temporary files and simulated tool output. Expect `OK` and a **nonzero test count**. The second lists candidate hardware benches. Find `lf_issue`; no RTL ran. If imports fail, check the working directory and Python interpreter before installing an HDL toolchain.
 
-Both scripts:
+## 4. Choose a first project
 
-1. Check for `bun` and install it if missing (same bootstrap as `build.sh` / `build.ps1`).
-2. Run `bun install` inside `docs/website` if `node_modules` is absent.
-3. Run `next dev` or `next build` and exit with the same status code.
+| Goal | Next step | What you should leave with |
+| --- | --- | --- |
+| Change a default | [Build configuration](/build-platform) | A local override and a resolved diff |
+| Learn the processor | [Follow a load](/architecture) | The producer, consumer and retirement point |
+| Run hardware | [Remote builder](/verification/remote) | One tagged run with its log |
+| Reduce logic depth | [Hyp8](/hyp8) and [FO4 tutorial](/sv-timing/reduction) | Matched before/after reports |
+| Work without RTL | [QEMU fixtures](/software/qemu) or [tensor runtime](/software/tensor) | A conformance result or numerical golden |
+| Delegate a bug | [Agent workflow](/guides/agent-workflow) | A reproducer, a bounded patch and a counterexample |
 
-The exit-code passthrough is more important than it appears. A wrapper that
-swallows the underlying status makes CI/CD integration fragile, because the
-pipeline cannot distinguish success from failure. Both `docs.sh` and
-`docs.ps1` exit with the same code as the `bun run` invocation, so they compose
-cleanly into makefiles, GitHub Actions, and local shell scripts.
-
-## 3. First checks
-
-After the build platform is bootstrapped:
-
-```bash
-g6lc-build probe         # deep host capability boxes (installs nothing)
-g6lc-build doctor        # quick PATH readiness
-g6lc-build config        # print the resolved SoC configuration
-g6lc-build test --list   # list all available test suites
-g6lc-build timings status  # locate sv-timing package (optional structural FO4)
-```
-
-`probe` / `doctor` answer *can this machine run the flow?* `config` answers
-*what will the flow do?* and `test --list` answers *what could be validated?*
-Together they give a complete readiness picture before any expensive
-compilation or simulation begins.
-
-When tools are missing:
-
-```bash
-g6lc-build probe install
-g6lc-build tools install sim    # or dual-hart / all / spike
-g6lc-build diag run host core
-g6lc-build verify --lint
-```
-
-See [Probe, Diag & Verify](./build-platform/verify-and-diag) and
-[Timings](./build-platform/timings).
-
-## 4. Mental model
-
-LibreCore is developed **from the outside in**:
-
-1. **Config first** — edit `.config.ts` at the repo root; it is the single
-   control surface.
-2. **Build platform** — `g6lc-build` (legacy alias `cva6-build`) translates config into
-   toolchain setup, simulation, board adaptation, vendor sync, and technology
-   checks.
-3. **Layered directories** — `core/` is the CPU, `corev_apu/` is the on-die
-   uncore/FPGA platform, `corev-mb/` is the board, `vendor/` is third-party IP,
-   `build-platform/` is the automation spine, and `sv-timing/` is an optional
-   independent structural-timing package.
-4. **Agent guides** — `AGENTS.md` and its siblings answer "where in the spec and
-   code does this feature live?" for both humans and LLM agents.
-
-This four-step model inverts the traditional "edit the RTL first" workflow.
-Instead of opening a SystemVerilog file and hoping the surrounding environment
-will adapt, the LibreCore workflow begins with the control surface and lets the
-platform propagate the change through the correct seam. This outside-in
-approach is what makes the project legible to automation: an LLM can read the
-config, discover the relevant agent guide, and invoke the exact command needed
-to verify its change without guessing at directory layout or script names.
-
-## 5. Where to read next
-
-- [Worktree map](./architecture/worktree) — what every top-level directory does.
-- [Build platform overview](./build-platform) — how `g6lc-build` is structured.
-- [sv-timing](./sv-timing) — structural FO4 analyze / auto-correct package.
-- [Agent workflow](./guides/agent-workflow) — how an LLM navigates the `AGENTS-*`
-  files.
+For project Verilator builds, simulations, Spike comparisons and soaks, use the [remote testharness](/verification/remote), not a local Windows or WSL simulation. Inspect broad `verify` and suite plans before running them: older recipes can clean shared build outputs. No blanket installation or cleanup is required to read the design.

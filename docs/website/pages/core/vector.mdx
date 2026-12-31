@@ -53,7 +53,7 @@ Select `_v` only when the Ara flist is part of the sim/synth target.
 
 ```bash
 # Lint typed RVV attach path (stub Ara default):
-g6lc-build verify --lint --target g6lc64_server_math_v
+g6lc-build verify --remote --lint --target g6lc64_server_math_v
 
 # Live Ara RTL (Verilator; env as documented in ara-vector-attach.md):
 #   CVA6_ARA_ATTACH=1  + verify.extraFlistsByTarget for Flist.ara
@@ -90,3 +90,7 @@ g6lc-build test --list          # ara / vector suites when present
 - [SKU Matrix](../architecture/sku-matrix)
 - [Upgrade Program](../architecture/upgrade-program)
 - Controllers / vendor: `AGENTS-vendor.md`, `agents/vendor/AGENTS-vendor-ara.md`
+
+## Review exercise
+
+For a focused agent task, compare the stub and live Ara file lists. Require a real vector result and a disabled-extension trap, not just successful elaboration. Use [the remote harness](/verification/remote) for RTL and [record the actual verdict](/verification); a suite dry run only previews selection.

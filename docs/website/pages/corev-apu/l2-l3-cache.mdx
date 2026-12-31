@@ -214,13 +214,13 @@ geometry. Notes: `architecture/l2-l3-cache/dts-l3-prefetch.md`. Keep
 | Multi-core stream | `mc-stream-tests` (when catalogued) |
 
 ```bash
-g6lc-build verify --target g6lc64_ooo_int2        # WT + allocating L2 + COH_OOO cluster (integer anchor)
-g6lc-build verify --target g6lc64_ooo_int2_l3     # + non-inclusive L3, SRAM tags, RV64GC+B, ring 16
-g6lc-build verify --target g6lc64_smt2_l3         # single core, SMT2, L2 + L3
-g6lc-build verify --target g6lc64_stream8_l3      # in-order two-core HPDCACHE + L3 (M6)
-g6lc-build verify --target g6lc64_server_math_l3  # in-order two-core HPDCACHE + L3 (M6)
-g6lc-build verify --target g6lc64_ooo_server      # opt-in / unqualified (COH_FILTERED leg)
-g6lc-build test --suite ooo-l3-tests
+g6lc-build verify --remote --target g6lc64_ooo_int2        # WT + allocating L2 + COH_OOO cluster (integer anchor)
+g6lc-build verify --remote --target g6lc64_ooo_int2_l3     # + non-inclusive L3, SRAM tags, RV64GC+B, ring 16
+g6lc-build verify --remote --target g6lc64_smt2_l3         # single core, SMT2, L2 + L3
+g6lc-build verify --remote --target g6lc64_stream8_l3      # in-order two-core HPDCACHE + L3 (M6)
+g6lc-build verify --remote --target g6lc64_server_math_l3  # in-order two-core HPDCACHE + L3 (M6)
+g6lc-build verify --remote --target g6lc64_ooo_server      # opt-in / unqualified (COH_FILTERED leg)
+g6lc-build test --suite ooo-l3-tests --dry-run
 ```
 
 Leaf and bench evidence lives under `verif/tb/l2/` (`tb_g6lc_l2_hum` hit-under-miss and
@@ -241,3 +241,7 @@ architecture README). Use counters when debugging thrash vs DRAM bandwidth.
 - [SMT](../core/smt) — dual-hart MLP benefits from L2 MSHR
 - Controllers: [Controllers & PHY](./controllers)
 - Spec: memory model / PMA / CMO under `agents/guides/AGENTS-l2l3-cache.md`
+
+## Review exercise
+
+For a focused agent task, force a dirty eviction during a competing read. Compare refill data and outstanding transaction counts with L3 enabled and disabled. Use [the remote harness](/verification/remote) for RTL and [record the actual verdict](/verification); a suite dry run only previews selection.

@@ -32,6 +32,9 @@ bun run dev
 ```
 
 The static export lands in `docs/website/dist/`.
+From `docs/website/`, run `bun run typecheck` and, after the export, `bun run check:links`.
+The latter checks each MDX route and its rendered local links and anchors under
+`DOCS_BASE_PATH`. It does not fetch external sites. `bun run start` serves the export.
 
 ## Deployment
 
@@ -51,11 +54,15 @@ under a different root; the workflow derives it from the repository name and
 
 | Section | Path | Focus |
 |---|---|---|
-| Getting Started | `pages/getting-started.mdx` | Bootstrap + first checks |
+| Handbook | `pages/index.mdx`, `Handbook.tsx` | Task-oriented entry points and timing diagram |
+| Getting Started | `pages/getting-started.mdx` | Configuration + first host-only tests |
+| Verification | `pages/verification/` | Remote Linux, tracedb, Verilated performance, MC8, boot and restore |
+| Hyp8 | `pages/hyp8/` | `out_rtl` source selection, pipeline configuration and qualification |
+| Software | `pages/software/` | BIOS, QEMU, tensor and GPT-2, Storamic, libraries and compilers |
 | Architecture | `pages/architecture/` | Worktree, upgrade program, SKU matrix, specs/DTS, SI development |
 | Core / APU / MB / Tech | `pages/core/`, `corev-apu/`, `corev-mb/`, `technology/` | Layer + product features (OoO, SMT, H, RVV, L2/L3, multi-core, …) |
 | Build Platform | `pages/build-platform/` | Commands, probe/verify, timings, extending |
-| sv-timing | `pages/sv-timing/` | Structural FO4 package + host boundary |
+| sv-timing | `pages/sv-timing/` | Structural FO4 tutorial, analyzer internals and mapped STA |
 | Guides | `pages/guides/` | Agent workflow, building docs |
 
 ## Add a page
@@ -63,6 +70,8 @@ under a different root; the workflow derives it from the repository name and
 1. Create a `.mdx` file under `pages/<section>/`.
 2. Add YAML frontmatter with `title` and `description`.
 3. Add the file name to the section's `_meta.ts` for sidebar order.
+4. Use site-root links such as `[Test a candidate](/hyp8/qualification)`.
+   Include the starting directory, prerequisites, success condition and what the example does not establish.
 
 ## License
 

@@ -25,12 +25,12 @@ concerns outward to `corev-mb/` and `pd/pdk/`.
   instantiate the core and wire it to the AXI fabric.
 - **AXI fabric and memory interfaces** — `axi_mem_if/`, crossbar, adapters.
 - **L2 / L3 / server prefetch** — config-gated memory-side hierarchy under
-  `l2_cache/`, `l3_cache/` — see [L2 / L3 Cache](./l2-l3-cache).
+  `l2_cache/`, `l3_cache/` — see [L2 / L3 Cache](/corev-apu/l2-l3-cache).
 - **Multi-core cluster** — `g6lc_cluster.sv` + `coherence/` — see
-  [Multi-Core Cluster](./multi-core).
+  [Multi-Core Cluster](/corev-apu/multi-core).
 - **Super-intelligence (SI) island (`Xg6lcai` T2 plane)** — `ai_island/` GEMM sequencer, banked tiles, descriptor
   engine, queues and capability window; FP island shipped, scaling ladder in progress — see
-  [SI Island](./ai-island).
+  [SI Island](/corev-apu/ai-island).
 - **Bootrom** — first-stage boot code and the reference `.dts` (incl. SMT / server
   math DTS variants).
 - **Standard RISC-V blocks** — `clint/`, `rv_plic/` for timers and interrupts
@@ -94,8 +94,8 @@ resulting board package.
 
 ## Agent workflow
 
-See [Agent Workflow for corev_apu](./devin-agents) and
-[Controllers & PHY](./controllers).
+See [Agent Workflow for corev_apu](/corev-apu/devin-agents) and
+[Controllers & PHY](/corev-apu/controllers).
 
 The agent workflow for `corev_apu` is integration-heavy. The agent must read
 multiple contracts (controller, board, technology) before making a change,

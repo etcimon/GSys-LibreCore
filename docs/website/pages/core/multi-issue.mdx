@@ -67,9 +67,9 @@ on the target package and optional structural FO4 via
 ## Verification
 
 ```bash
-g6lc-build verify --target <wide_pkg>
+g6lc-build verify --remote --target "$WIDE_PKG"
 # OoO-wide directed path (optional / lengthy):
-g6lc-build test --suite ooo-l3-tests
+g6lc-build test --suite ooo-l3-tests --dry-run
 ```
 
 Directed ILP and multi-issue stress live under `verif/tests/custom/` for OoO
@@ -80,3 +80,7 @@ packages; open-source smoke remains the minimum for every change.
 - [Frontend Extensions](./frontend-extensions)
 - [Out-of-Order](./out-of-order)
 - [CPU Architecture Guidelines](./cpu-architecture)
+
+## Review exercise
+
+For a focused agent task, drive dependent and independent instruction pairs. Measure accepted lanes and confirm the stalled instruction issues exactly once. Use [the remote harness](/verification/remote) for RTL and [record the actual verdict](/verification); a suite dry run only previews selection.

@@ -59,9 +59,13 @@ docs/website/
     corev-mb/             # /corev-mb/*
     technology/           # /technology/*
     build-platform/       # /build-platform/*
+    verification/         # /verification/*
+    software/             # /software/*
+    hyp8/                 # /hyp8/*
     sv-timing/            # /sv-timing/*
     guides/               # /guides/*
-  public/                 # Static assets
+  Handbook.tsx            # Landing page and timing diagram
+  check-links.mjs         # Exported route and anchor check
   dist/                   # Static export output (gitignored)
 ```
 
@@ -144,19 +148,9 @@ Next.js export in a consistent, cross-platform interface.
 
 ## Linking between pages
 
-Use relative Markdown links:
+Use a site-root path for internal Markdown links. Nextra adds the deployment base path. For example, link to `[CPU architecture](/core/cpu-architecture)`, not a hard-coded GitHub Pages URL. A folder landing page is served at `/core`, not `/core/index` or `/core/`, so `./cpu-architecture` there resolves to the wrong route.
 
-```mdx
-See [CPU Architecture](../core/cpu-architecture).
-```
-
-Nextra resolves these automatically.
-
-Relative links are the correct way to reference other pages in the docs. They
-keep the link graph local to the content and make the site robust to changes in
-base URL or hosting path. Absolute paths or external URLs should be used only
-when pointing outside the docs site. This discipline is especially important
-for a static export, where URL structure is determined at build time.
+From `docs/website/` run `bun run typecheck`, `bun run build` and `bun run check:links`. Use `bun run start` to preview the exported HTML at `http://localhost:3000/GSys-LibreCore`. Set the same `DOCS_BASE_PATH` during build, validation and preview when deploying to a fork or the site root.
 
 ## Writing style
 

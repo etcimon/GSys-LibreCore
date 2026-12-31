@@ -45,36 +45,24 @@ Compartmentalized checks with **independent Verilator surfaces** per test
 ```bash
 ./build.sh diag list
 ./build.sh diag status
-./build.sh diag run              # default compartments
-./build.sh diag run host core
-./build.sh diag run smt2 ooo apu residual
+./build.sh diag run host
 ```
 
 Compartments keep residual suites from sharing one fragile global lint config.
 
+For Verilator-based diagnostics, use the [remote builder](/verification/remote). A locally available diagnostic is not necessarily the project's qualification path.
+
 ## Verify
 
-Per-change gate aligned with `AGENTS.md` §0.2:
+A platform check selects stages such as lint, formal, simulation and synthesis. Check the target first; review remote paths, source sync and available tools before running a stage.
 
 ```bash
-./build.sh verify                # full configured gate
-./build.sh verify --lint
-./build.sh verify --formal
-./build.sh verify --sim
-./build.sh verify --synth
-./build.sh verify --lint --target g6lc64_smt2
+./build.sh verify --help
+./build.sh verify --lint --synth --remote --target g6lc64_smt2_ooo_int
+./build.sh test --group arch --dry-run
 ```
 
-The remote archive gate runs the same lint/synth axes on the test harness from
-an isolated source snapshot (the shared mirror is never rsynced):
-
-```bash
-g6lc-build verify --lint --synth --remote --target g6lc64_smt2_ooo_int
-```
-
-Use `verify` after RTL changes; use `test` for regression suites catalogued from
-`verif/regress`. Structural timing feedback is separate: see
-[Timings](./timings).
+A passing lint is not a simulation. The architectural suite plan shows the guest tests and simulators selected, not executed results. Use [the test catalog](/verification) for directed regressions and [Hyp8 qualification](/hyp8/qualification) for candidate-only checks.
 
 ## Man pages
 

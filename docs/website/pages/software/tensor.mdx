@@ -1,0 +1,52 @@
+---
+title: Program the SI island
+description: Run an exact integer example and follow the ABI from framework operations to device completion.
+---
+
+# Program the SI island
+
+The SI accelerator appears in source as `ai_island` and in the instruction interface as `Xg6lcai`. Search for those names rather than `si_island`. The [hardware overview](/corev-apu/ai-island) separates core-attached instructions from bulk matrix work. Here you will use `ai-tensor`, the host runtime and framework adapter.
+
+## Compute one row
+
+For matrix multiplication the native interface stores A as `[m][k]` and B as `[n][k]`. Both are contiguous along K by default. A B row represents one output column. This matters: passing a conventional row-major `[k][n]` buffer without conversion produces a different answer even if the byte count matches.
+
+```bash
+cd ai-tensor
+PYTHONPATH=python python - <<'PY'
+import struct
+from ai_tensor.numfmt import gemm_native
+
+a = bytes([2, 3])
+b = bytes([4, 5, 6, 7])
+c = gemm_native(a, b, m=1, n=2, k=2, numfmt=0)
+print(struct.unpack("<2i", c))  # (23, 33)
+PY
+```
+
+The first result is `2*4 + 3*5`. INT8 inputs produce 32-bit integer outputs. Try a short B buffer or set `dtype_mask=0`; both must be rejected. This is a Python numerical reference, not a hardware submission.
+
+## Follow a real submission
+
+1. Read capabilities for the selected profile. A reference implementation of a format does not grant that format on silicon.
+2. Choose blocking from the tile limits. For a split along K, accumulate from the existing C only when the selected operation permits it. Preserve the reduction order for floating point.
+3. Lower the work to a 64-byte T2 descriptor. The C, Python and Rust views must agree on pointers, dimensions, strides, flags and completion layout. See `ai-tensor/architecture/ABI-CONTRACT.md` and `architecture/ai-matrix/isa-encoding.md`.
+4. Make the buffers accessible under the device's memory and ownership rules. Submit via the supported doorbell or queue instruction. Wait for completion and check status before reading or reusing C.
+5. Compare output bytes to the reference. For a mismatch, save the descriptor and input buffers before changing scheduling or precision.
+
+## Choose a test
+
+In `ai-tensor/`, use a supported Python with pytest, the package Rust toolchain and a POSIX shell for the local cosimulation helper. Check `requirements.txt` and install optional framework dependencies in an isolated environment. With the RTL server environment variables unset:
+
+```bash
+python tools/ait.py golden
+python tools/ait.py test
+PYTHONPATH=python python python/examples/torch_island_smoke.py
+PYTHONPATH=python:tools python python/tests/test_torch_virt_ai_island.py
+```
+
+On PowerShell use `$env:PYTHONPATH='python;tools'`. Missing optional frameworks can produce skips. A PyTorch custom operation, a virtual PCIe card and an actual device are different backends. Check which one executed. For native format work use `Device.gemm_native` or `QemuUioSession.gemm_native` with the discovered mask. Do not silently quantize ungranted inputs.
+
+Next compare [B3 software evaluation](/software/qemu), a QEMU guest submission and [a hardware counter run](/software/gpt2). Use the same bytes and descriptor geometry throughout.
+
+**Agent task:** add an odd-K INT4 case to the packing tests, compare the last nibble and row stride across language bindings, and require a negative capability test. Keep the ABI unchanged unless all producers and consumers are explicitly versioned.

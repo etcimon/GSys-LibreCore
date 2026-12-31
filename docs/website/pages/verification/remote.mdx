@@ -1,0 +1,107 @@
+---
+title: Set up a remote builder
+description: Provision Linux for testharness_proxy.py, verify the connection and run one isolated job.
+---
+
+# Set up a remote builder
+
+Keep the checkout and editor on your workstation. A Linux machine compiles the simulation model and runs the workload. The Python proxy copies inputs and brings results back. This is the project route for Verilator builds, simulations, traces, Spike comparisons and soaks, including when your workstation runs WSL.
+
+## 1. Prepare a dedicated account
+
+Use an x86-64 Linux host with SSH, Bash, Python 3, Git, rsync, tar and network access to the pinned tool downloads. Debian/Ubuntu is the simplest starting point. Review `verif/regress/remote/provision.sh` with the administrator first: it can install packages and recursively change ownership of its root. Use an **empty, dedicated path**, never a shared home or a directory owned by another project. Ask the administrator to create it for your build account and install missing prerequisites if noninteractive `sudo` is unavailable.
+
+For example, on a fresh server with an existing `builder` user and group, an administrator can run:
+
+```bash
+sudo install -d -m 0750 -o builder -g builder /opt/testharness
+```
+
+Use a trusted SSH key and verify the host fingerprint with the administrator. On the workstation, add an alias in `~/.ssh/config`, replacing the example hostname and key path:
+
+```text
+Host librecore-lab
+    HostName builder.example.org
+    User builder
+    IdentityFile ~/.ssh/id_ed25519
+    IdentitiesOnly yes
+```
+
+Use an SSH agent. Do not put passphrases in the checkout, example scripts, prompts or logs. Use only trusted sources: a remote bench can execute build scripts as the builder account.
+
+## 2. Check the connection and capacity
+
+```bash
+export TH_REMOTE_HOST=librecore-lab
+export TH_REMOTE_ROOT=/opt/testharness
+proxy=verif/regress/remote/testharness_proxy.py
+python "$proxy" doctor
+python "$proxy" shell 'nproc; free -h; df -h /opt/testharness; uptime; ps -eo comm,pcpu,rss --sort=-pcpu | head'
+```
+
+```powershell
+$env:TH_REMOTE_HOST = 'librecore-lab'
+$env:TH_REMOTE_ROOT = '/opt/testharness'
+$proxy = 'verif/regress/remote/testharness_proxy.py'
+python $proxy doctor
+```
+
+`doctor` checks transport, root permissions, tools and known builds. An absent model on a new server is expected. For a complex command use `shell --cmd-file path/to/check.sh` to avoid two shells interpreting quotes. `TH_SSH_BIN` and `TH_RSYNC_BIN` select alternate clients. Use the standard root if possible: some specialized scripts have their own absolute tool paths.
+
+## 3. Provision once, then verify
+
+On an idle, authorized builder:
+
+```bash
+python "$proxy" setup --no-spike-upload
+python "$proxy" doctor
+python "$proxy" shell 'ls /opt/testharness/toolchains; test -f /opt/testharness/env.sh'
+```
+
+`setup` stages the provisioner and requests eight build jobs. Reserve that capacity first. It installs the pinned baseline Verilator, xPack RISC-V GCC and Spike. The flag asks for a server-side Spike build instead of copying a workstation build. Check the actual tool paths after provisioning. This does **not** install every Hyp8-specific compiler, the optimized fork, a Python ML environment or a physical design kit.
+
+## 4. Prove transport independently
+
+Create `builder_check.py` on the client. This job needs no RTL. It verifies that the proxy starts Python and returns a file from its output directory.
+
+```python
+import json
+import os
+import platform
+from pathlib import Path
+
+out = Path(os.environ["TH_OUT_DIR"])
+result = {"machine": platform.machine(), "python": platform.python_version()}
+(out / "builder.json").write_text(json.dumps(result, indent=2))
+print("BUILDER_OK")
+```
+
+```bash
+tag="builder-$(date -u +%Y%m%dT%H%M%SZ)"
+python "$proxy" py builder_check.py --tag "$tag" --pull
+```
+
+Look for `BUILDER_OK` and `builder.json` in the pulled output. This proves transfer, execution and collection, not a working hardware model.
+
+## 5. Choose a hardware workflow
+
+For the standard soft-ladder **B** harness, initialize the RTL and verification submodules required by its file list first. Coordinate ownership of the shared `repo/` and `work/` directories. `sync` transfers an allowlist, not the whole checkout.
+
+```bash
+python "$proxy" sync
+python "$proxy" build B --no-sync --jobs 2 --vthreads 1
+python "$proxy" doctor
+```
+
+`--jobs` controls C++ compilation. `--vthreads` changes the generated model's partitioning. Do not extrapolate from CPU count alone. Two independent jobs at two compiler workers each need room for four compilers **plus** running models. Probe again before each batch. Never stop another user's job to make room.
+
+For Hyp8, [build the pinned fork](/verification/verilator) and use [an isolated source set](/hyp8/qualification) instead. Building B does not build Hyp8. For QEMU use [its own remote settings](/software/qemu).
+
+| Symptom | First check |
+| --- | --- |
+| SSH succeeds but setup fails | Root ownership, package manager, download access and `provision.sh` stamps |
+| Tool exists but header differs | Inspect the actual [compiler and runtime](/verification/verilator); don't change the expected digest just to pass |
+| Missing module after sync | Compare the file list, submodule revisions and transfer filters |
+| Connection reset or exit 255 | Check `runs/TAG/` for output, process and completion markers. Reattach where supported; otherwise record incomplete |
+
+**Agent task:** request a capacity report and proposed command first. Require a unique tag, host alias, input manifest and collection path. Do not authorize installation or a shared sync as a side effect of diagnosis.

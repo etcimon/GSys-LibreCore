@@ -109,7 +109,7 @@ export default defineBuildConfig({
 
 ```bash
 g6lc-build config
-g6lc-build verify --lint --target g6lc64_server_math
+g6lc-build verify --remote --lint --target g6lc64_server_math
 ```
 
 Board overlays (`g6lc-build mb select`) may pin `soc.*` — prefer board contracts
@@ -137,4 +137,8 @@ STA remains sign-off.
 
 - Package sources: `core/include/*_config_pkg.sv`  
 - Inference: `core/include/build_config_pkg.sv`  
-- Live RTL summary: `architecture/README.md`  
+- Live RTL summary: `architecture/README.md`
+
+## Review exercise
+
+For a focused agent task, select two profiles differing in one feature. Compare their resolved packages, actual tops and one disabled-feature test. Use [the remote harness](/verification/remote) for RTL and [record the actual verdict](/verification); a suite dry run only previews selection.

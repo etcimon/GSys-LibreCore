@@ -59,7 +59,7 @@ required by the package.
 - Formal / RVFI where mispredict and exception paths must stay precise
 
 ```bash
-g6lc-build verify --lint --target <your_cfg>
+g6lc-build verify --remote --lint --target "$CORE_CONFIG"
 g6lc-build test --list   # pick prediction / arch suites for the target
 ```
 
@@ -69,3 +69,7 @@ g6lc-build test --list   # pick prediction / arch suites for the target
 - [Out-of-Order](./out-of-order) — mispredict cancel into IQ/ROB/LSQ
 - [Upgrade Program](../architecture/upgrade-program)
 - Scaffold: `architecture/branch-prediction/`
+
+## Review exercise
+
+For a focused agent task, inject a redirect at a fetch boundary and check that no wrong-path instruction retires. Compare predictor enabled and disabled. Use [the remote harness](/verification/remote) for RTL and [record the actual verdict](/verification); a suite dry run only previews selection.

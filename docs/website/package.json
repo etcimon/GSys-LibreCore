@@ -13,6 +13,7 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
+    "check:links": "bun ./check-links.mjs",
     "start": "bun ./preview.mjs",
     "typecheck": "tsc --noEmit"
   },

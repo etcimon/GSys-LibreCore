@@ -1,0 +1,79 @@
+---
+title: Measure GPT-2 decode
+description: Reproduce the Storamic weight-residency experiment and distinguish panel speedup from model-level cycles.
+---
+
+# Measure GPT-2 decode
+
+**What gets about 60 times faster?** Two alternating INT8 matrix panels, measured in simulated hardware cycles after their weights are resident. It is not a 60-fold improvement in whole-model inference, QEMU throughput or tokens per second.
+
+## Read the experiment
+
+The [recorded experiment](https://github.com/etcimon/GSys-LibreCore/blob/master/architecture/ai_island/performance-algorithms.md) used the Hyp8 island with a simulated Storamic backend. These are historical PMU readings, not a new run of this checkout.
+
+| Workload | Baseline cycles | Optimized cycles | Ratio |
+| --- | ---: | ---: | ---: |
+| One INT8 `1×512×512` panel, cold vs resident | 133,478 | 1,882 | 70.92× |
+| Two alternating INT8 `1×256×512` panels, cold vs resident | 133,836 | 2,228 | 60.07× |
+| Miniature two-layer GPT-2, FP32 vs mixed precision and reuse | 223,617 | 85,165 | 2.626× |
+
+During decode a new activation A arrives for each token, but the weights B often stay the same. On the dual-slot bench `ReuseBSlots=2` lets both half-panels remain available. Read beats fall from **32,896 to 128** and the B-load phase reaches zero. The multiply still runs. The ratio depends on the cost of reading cold data and whether another job evicts the panel. Include the initial cold load when estimating a short sequence.
+
+The model-level test uses a seeded `GPT2LMHeadModel` with two layers, width 32, inner width 64, four prompt tokens and three cached decode steps. Nine projections are offloaded. The optimized recipe changes both precision and reuse; it does not isolate a single optimization. It is not a benchmark of the pretrained full-size model.
+
+## 1. Start with software
+
+Run the [numerical example](/software/tensor) and [QEMU fixture](/software/qemu). Check descriptor order and format masks. The native executor can diagnose a layout error but cannot produce RTL cycle counts. Keep the production profile's gates unchanged.
+
+## 2. Prepare two hardware models
+
+Use [the remote builder](/verification/remote). The dedicated island suite packages the active RTL, benches and peripheral sources. Inspect `run_hyp8_ai_island_remote.py` for its lab-specific tool paths and capacity checks before starting it. It is a useful independent regression, not the full benchmark:
+
+```bash
+python verif/regress/remote/hyp8/run_hyp8_ai_island_remote.py \
+  --host "${TH_REMOTE_HOST:?set host}" --shards 1 --jobs 2
+```
+
+For the benchmark, work in an isolated **builder** copy containing the candidate CPU, SoC, Storamic, `verif/tb/ai_island/` and `ai-tensor/`. The suite's source bundle alone does not include the whole Python runtime. Stage it separately at the same revision. Use a Python environment with PyTorch, Transformers and pytest. Record versions and both compiler and runtime hashes.
+
+The next two blocks are **builder-side Bash**, not local commands. Place them in one script with the actual builder paths set at the top and send it using `python verif/regress/remote/testharness_proxy.py --timeout 0 shell --cmd-file bench.sh`. Use trusted absolute paths without spaces. `SRC` is the staged repo root; `RUN` must be a new output directory. Set `HYP_VLT` to the approved driver and `HYP_VLT_ROOT` to its matching runtime.
+
+```bash
+set -eu
+cd "${SRC:?set staged source root}"
+mkdir "${RUN:?set fresh run directory}"
+export HYP_VLT HYP_VLT_ROOT
+export HYP_BUILD_JOBS=2 HYP_STORAMIC_PROFILE=model
+tb="$SRC/verif/tb/ai_island"
+top=tb_g6lc_ai_storamic_island
+build_panel() {
+  HYP_OUT="$RUN/$1" \
+  HYP_DEFINE="PE_LANES=$2 ACC_TILE_M=1024 ACC_TILE_N=512 ACC_TILE_K=$3 ISLAND_FP_EN=$4" \
+    bash "$tb/run-hyp-island.sh" --all-island --storamic \
+      --top "$top" --cpp "$tb/storamic_island_main.cpp"
+}
+build_panel formats 8 16 1
+build_panel decode 512 512 0
+```
+
+Check the self-test logs before continuing. `--storamic` selects the model path and excludes LiteDRAM wrappers. The first executable supports seven formats. The second must report 512 MACs per cycle and tile limits `1024×512×512`. `+server` changes each executable from a standalone self-test to the line-based interface used by `StoramicRtlDevice`.
+
+## 3. Run and check the report
+
+```bash
+cd "$SRC/ai-tensor"
+export PYTHONPATH="$PWD/python"
+export AI_TENSOR_STORAMIC_RTL_CMD="$RUN/formats/V$top +server"
+export AI_TENSOR_STORAMIC_LIVE512_CMD="$RUN/decode/V$top +server"
+python tools/run_gpt2_storamic_rtl_bench.py \
+  --fp8-cmd "$AI_TENSOR_STORAMIC_RTL_CMD" \
+  --live512-cmd "$AI_TENSOR_STORAMIC_LIVE512_CMD" \
+  --out "$RUN/benchmark.json"
+python -m pytest -q -rs python/tests/test_storamic_gpt2_rtl.py
+```
+
+Inspect `live_512mac_gpt2_decode_residency` and `pytorch_gpt2_kv_decode_e2e`. The test requires at least **50× single-panel and 35× dual-slot**, not the historical peaks. It checks the 768-wide split against exact arithmetic. The model checks require zero fallback calls, total and warm-step ratios above 2.5 and logit cosine above 0.99. Missing server variables or PyTorch can skip tests; insist on two executed cases.
+
+Record cold and resident outputs, read beats, phase counters, token IDs, fallback count, restore behavior and raw JSON. If a gain disappears, first check geometry, eviction, `FLAG_REUSE_B` and the memory backend. Never reuse a stale panel across changed weights or owners.
+
+**Agent experiment:** keep the exact INT8 bytes fixed and compare cold, valid reuse and forced eviction. Predict which reads return before running. For model-level work, vary precision and residency separately; report accuracy and the additional setup cost alongside cycles.

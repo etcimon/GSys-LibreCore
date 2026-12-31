@@ -8,6 +8,12 @@
 
 <img src="made-in-canada.jpg" alt="Made in Canada" width="760"/>
 
+<p>
+  <a href="https://etcimon.github.io/GSys-LibreCore/">
+    <img src="docs/website/public/docs-button.svg" alt="DOCS — GSys LibreCore Engineering Handbook & Guides" width="440"/>
+  </a>
+</p>
+
 [![RTL: CERN-OHL-S-2.0](https://img.shields.io/badge/RTL-CERN--OHL--S--2.0-0a6b7c?style=flat-square)](LICENSE.CERN-OHL-S)
 [![Tooling: MIT](https://img.shields.io/badge/tooling-MIT-0a6b7c?style=flat-square)](LICENSE.MIT)
 [![Commercial licence](https://img.shields.io/badge/commercial_licence-available-cb007b?style=flat-square)](LICENSE.GSys-Commercial)
