@@ -58,9 +58,63 @@
   70816 checks each, 13541245/4293999 cycles). Extracted lane controller
   passed induction; marking offered rather than accepted lanes failed.
   Focused delay-v52 peak 19.90; no full FSM proof or physical timing.
-  Pinned old snapshot 1798685093202378200 timed out during -Os compile
-  of 192 MB coroutine; terminated only its orphan group. New snapshot
-  1798686996762065500 uses -O0 with a remote process-group deadline.
+  Pinned raster `hyp8-apu-fma10-qual-1798691922101164300` verilated clean
+  at `--unroll-count 64 --unroll-stmts 30000` (smaller unroll budgets
+  re-trigger pinned-v5.008 BLKLOOPINIT on the staged for-loop NBA array
+  writes) but cc1plus -O1 has spent >88 min on the 192 MB
+  `___024root__DepSet_hcbccd210__0.cpp` TU under a 7200 s run deadline.
+  Newer `--raster-only` attempts 1798697261876384500 (uc8/us8000) and
+  1798697363132885800 (uc64/us2000) both died at BLKLOOPINIT before
+  codegen — unroll-stmts must stay >=30000 for those loops. Shwave
+  pinned PASS stands (222498 checks). Raster pinned verdict pending.
+- [x] **Formal equivalence, 11 staged div/sqrt modules**:
+  `hyp8-divsqrt11-formal-1798691869056351800` — all 14 cases
+  pos=UNSAT (gold ≡ gate, reset + one-step induction) and neg=SAT
+  (mutation caught), incl. fpnew_divsqrt_th_32/64 p0+p2 and the
+  div_sqrt_top_mvp aggregate. Harness fixes: `setundef -zero` (was
+  `-anyseq`, gave each side independent free vars → false SAT on
+  ct_vfdsu_srt_radix16_with_sqrt; independently confirmed equivalent
+  by 200k-cycle lockstep sim, errs=0), two-pass flop keying for the
+  renamed out_pipe→out_reg pipeline state, `-GPipeConfig=
+  fpnew_pkg::DISTRIBUTED` enum literal, pa_fdsu_prepare mutation moved
+  to observable `ex1_sqrt_expnt_odd`, th_64 mutations moved off dead
+  `div_valid`/`sqrt_valid` wires to `div_op`. Script:
+  `.devin-tmp/prove_divsqrt_11.py`.
+- [x] **part8p-overlay-1393 board complete**: summary.json regenerated
+  via `screen_mc8_fo4.py report()` after driver died post-board.json.
+  synthesizable_all 39,811 paths, peak 19.969970 `g6lc_apu_vnfront`,
+  zero paths >=20 FO4 in every group (silicon_live 19.95,
+  config_selectable 19.97, apu 19.97, ai 19.80, storamic 19.30,
+  l2 18.60, l3 19.10); multi_cycle-tagged paths included, >=20 count 0.
+  Board sha256 964279066748302bdcb3cc8790f5ac1d0614011df29b784bbbcacb13df4a3982.
+- [x] **Staged RTL promoted to active trees**: all 14 part8p-overlay
+  files copied over `hyp_redesign_core_8fo4` / `hyp_redesign_corev_apu_8fo4`
+  (control_mvp, norm_div_sqrt_mvp, preprocess_mvp, fpnew_divsqrt_th_32,
+  fpnew_divsqrt_th_64_multi, fpnew_fma_multi, ct_vfdsu_{prepare,round,srt,
+  srt_radix16_with_sqrt}, pa_fdsu_{prepare,special}, g6lc_apu_fpnew_fma,
+  g6lc_apu_rast). Byte-identical to the part8p board inputs, so its
+  timing evidence carries over. Post-promotion qualification launched:
+  `venus8l-1798697973089716700` (941 inputs, promoted files verified
+  vs part8p hashes; soc/dp_attach 0 errors 0 warnings, harness pending)
+  and active-source screen `part8q-active-1393` (delay-v53, canonical
+  paths) — **COMPLETE, clean**: synthesizable_all 39,811 paths peak
+  19.969970 `g6lc_apu_vnfront`, zero >=20 FO4 in every group incl.
+  multi_cycle-tagged (1,644 paths, peak 19.85 `ct_vfdsu_round`);
+  silicon_live 21,153/19.95, config_selectable 18,658/19.97. Zero
+  drift across inputs/manifests/includes. **System-wide structural
+  <20 FO4 gate now passes on the promoted active tree.**
+  Pinned raster: `-O0` run `hyp8-apu-fma10-qual-1798698083329423400`
+  (original RTL, uc64/us30000) compiled the 192 MB TU and **def PASS**
+  97/70816 cycles=13541245 identical to stock; p4 build in progress.
+  Unroll-limited rebuild `hyp8-apu-fma10-qual-1798700183330003300`
+  (sim-only loop-unrolled g6lc_apu_rast.sv via
+  `.devin-tmp/unroll_rast_loops.py`, uc64/us2000, OPT_FAST=-O1):
+  **def PASS** identical cycles; **p4 FAIL** — work timeout, case2
+  1044 channel mismatches, watchdog `st_q=104 parked mp_acked=1
+  fp_iss=0` (deadlock). Control `hyp8-apu-fma10-qual-1798701386840133800`
+  (stock v5.008 + same unrolled sources): **both configs PASS**,
+  p4 cycles=4293999 — unroller exonerated; discrepancy is
+  pinned-fork vs stock scheduling on p4-gated logic.
 - [ ] **Timing model**: 8n and 8o use delay-v52. SyncDpRam's scalar
   reset equality assigned a spurious 21 FO4 compound broadcast to
   both output flops; changing zero literal sizing alone had no effect.
@@ -68,8 +122,8 @@
   module 5.00. Scalar fixture still charges 22 FO4 to the loaded driver.
   Core tests 278 passed/1 ignored; independence audit remains red on
   pre-existing host symbols. Focused `part8n-stage/focus53.json` has
-  1814 paths, zero >=20, peak 19.90. `part8p-overlay` freezes the 14
-  remaining replacements; full analysis queued after 8n completes.
+  1814 paths, zero >=20, peak 19.90. `part8p-overlay` froze the 14
+  remaining replacements; its full board completed clean (see below).
   Not active-source qualification or a physical reset timing waiver.
 - [x] **Divider sign fix**: promoted `part8k-wt/serdiv.sv` (58b426fc9c46).
   Active `hyp8-serdiv-8l-1798685760512121100` repeated 20000 operations,
@@ -30530,3 +30584,144 @@ guest leaf `apu-leaf-20261219T012552-b2c3b32ae916` probing
 memory.pipeline_barrier vb64k caselist (host_write 64k crasher was
 MESA-VIRTIO fence iter 16384 in 021418).  New localsize* vectors postdate
 010507's snapshot — confirmation leaf owed.
+
+### Hyp8 div/sqrt formal campaign — 14/14 proofs PASS (2026-12-30)
+
+`.devin-tmp/prove_divsqrt_11.py` proves reset + one-step induction equivalence
+(Yosys JSON state mapping + `sat -verify -seq 2`) plus a per-module negative
+control for all 11 staged div/sqrt modules (14 case-configs). Final remote run
+`hyp8-divsqrt11-formal-1798691869056351800`: every case `pos=UNSAT neg=SAT`.
+
+Harness fixes required to get there:
+- Two-pass flop-key mapping: `fpnew_divsqrt_th_*` staged output pipeline renames
+  `out_pipe_*_q` to `gen_output_pipeline_regs.out_reg_*` + `prev_*` alias wires;
+  stage count derived from `out_pipe_valid_q` (always N+1 bits), scoped alias
+  names sorted last so clean RTL state names win.
+- `setundef -anyseq` gave each side's undriven wires independent free variables
+  → false SAT on `ct_vfdsu_srt_radix16_with_sqrt` (verified equivalent by a
+  200k-cycle gold-vs-gate Verilator sim, 0 mismatches). `-zero` is correct for
+  this miter style.
+- `div_valid`/`sqrt_valid` in `fpnew_divsqrt_th_64_multi` are dead "input
+  signalling" wires — `==`→`!=` mutant was unobservable (UNSAT). Mutation moved
+  to `div_op` (feeds the VFDSU function select).
+
+### Pinned-toolchain qualification (same staged RTL)
+
+- `tb_g6lc_apu_shwave`: **PASS** `hyp8-apu-fma10-qual-1798692240808924700`-era
+  run — cases=1005 checks=222498 ulp1=52 ulp2=0 maxulp=1 cycles=7,608,498 on
+  the pinned PGO Verilator, no warning suppressions. `--unroll-count 64
+  --unroll-stmts 30000 --output-split 20000 --output-split-cfuncs 2000
+  OPT_FAST=-O1` cured the 192 MB generated-TU compile blowup.
+- Leaves `--leaves` run: exec 61, alu64 129, mathelper 576 checks — all PASS.
+- `run_fmam_lockstep.py` rerun on current staged `fpnew_fma_multi.sv`
+  (post early-valid fix): PASS 29,551 comparisons + SAT proof + mutant caught.
+  `--apu` variant on `g6lc_apu_fpnew_fma`: PASS ×3 configs (FP32/0, FP32/1,
+  FP64/2 regs), 29,714 comparisons each.
+- Pinned raster (`--raster-only`, default + p4 configs): in flight
+  `hyp8-apu-fma10-qual-1798691922101164300`.
+
+### Timing boards
+
+- `part8n-overlay-1393` COMPLETE: synthesizable_all 39,814 paths, peak 19.97
+  (`g6lc_apu_vnfront`), **0 paths ≥20 FO4**. Zero drift re-verified (1,393
+  inputs + manifests + 16 includes).
+- `part8o-active-1393` COMPLETE: 43 violations ≥20 (pre-staging active RTL,
+  expected baseline). Zero drift.
+- `part8p-overlay-1393` (delay-v53, corrected 14-file overlay incl. all
+  div/sqrt + FMA + raster staged files): running locally, PID-active.
+
+### Caller-latency analysis (fpnew_fma_multi promotion gate)
+
+`fpu_wrap.sv` treats fpnew as a handshake black box: `PipeRegs` (ADDMUL=8 under
+`FpuLatOverride`) configures output pipeline depth only; owner-token tracking is
+`fpu_out_valid`/`fpu_out_ready`-driven, and `fpu_early_valid_o` feeds the
+dispatch early-WB slot as a next-cycle predictor — no fixed-latency counters.
+The staged FMA's added internal stages are therefore latency-absorbing provided
+`early_out_valid_o` is correct, which the SAT check + 118k packet comparisons
+cover for NumPipeRegs ∈ {0,1,2,8}.
+
+**Pending:** part8p board, pinned raster verdict, then promotion of the staged
+14-file overlay into active RTL + Venus lint + synchronized re-screen.
+Outstanding unchanged: MC8 (memory), Linux boot, physical STA, 75 UNOPTFLAT.
+
+### Update — promotion + part8p/part8q boards + raster p4 discrepancy
+
+- **14-file overlay promoted** into `hyp_redesign_core_8fo4` and
+  `hyp_redesign_corev_apu_8fo4` via `.devin-tmp/promote_overlay.py`
+  (uncommitted at time of writing). Files: fpnew_divsqrt_th_{32,64_multi},
+  fpnew_fma_multi, control_mvp, norm_div_sqrt_mvp, preprocess_mvp,
+  ct_/pa_ fdsu vendor set, g6lc_apu_fpnew_fma, g6lc_apu_rast.
+- **Formal equivalence complete**: all 14 staged div/sqrt module proofs PASS
+  (pos=UNSAT reset+induction, neg=SAT mutation caught) after fixing
+  `setundef -anyseq` false-SAT (now `-zero`) and flop-state key mapping for
+  fpnew output-pipeline renames. Harness: `.devin-tmp/prove_divsqrt_11.py`.
+- **part8p-overlay-1393** (delay-v53, pre-promotion overlay): synthesizable_all
+  39,811 paths, peak 19.97, **0 ≥20 FO4**; summary.json regenerated after
+  driver died post-board.json. Zero drift.
+- **part8q-active-1393** (delay-v53, promoted active tree): synthesizable_all
+  39,811 paths, peak 19.97 (`g6lc_apu_vnfront`), **0 ≥20 FO4** in every group;
+  synthesizable_tagged 1,644 paths peak 19.85, 0 ≥20. `excluded_test_only`
+  retains expected g6lc_rvfi/te_packet_emitter violations (informational).
+  **System-wide structural <20 FO4 gate now passes on the promoted active tree.**
+- **Venus lint on promoted tree**: soc 0/0, dp_attach 0/0, testharness 0/83,
+  DONE failed=0 (`venus8l-1798697973089716700`, 941 inputs, 14 promoted files
+  verified vs part8p board).
+- **Pinned raster qualification**:
+  - default config PASS (97 cases, 70,816 checks, 13,541,245 cycles) —
+    `-O0` build `hyp8-apu-fma10-qual-1798698083329423400`.
+  - p4 config: **stock** verilator-v5.008 PASS (4,293,999 cycles,
+    `1798701386840133800`); **pinned PGO** toolchain FAIL twice, identical
+    signature: `case2 1044 channel mismatches`, watchdog
+    `st_q=104 parked mp_acked=1 fp_iss=0 ret=78 fret=75 t=83988855000`
+    (`1798700183330003300`, strict `1798702312903403000`). Same RTL md5
+    `f97c8ae0…` in all runs. Strict run also confirmed def PASS on pinned.
+  - A/B isolation in flight (`ab_p4.sh` in run dir): Variant A = pinned
+    toolchain + stock-like flags (no unroll/output-split/OPT overrides);
+    Variant C = stock toolchain + pinned flag set. Decides fork-verilator
+    miscompile vs flag interaction.
+  - Note: `-Wno-fatal` needed on pinned (fork treats warnings as fatal);
+    p4 build log shows only pre-existing BLKSEQ warnings in tb files.
+- Still outstanding: MC8 (memory), Linux boot, physical STA, 75 UNOPTFLAT,
+  remaining FMA/raster caller qualification, git commit of promoted RTL.
+
+### Raster p4 discrepancy — isolated to pinned Verilator frontend
+
+Controlled A/B on identical RTL (md5 f97c8ae0…), identical p4 `-G` params,
+identical unroll/output-split flags:
+
+| Variant | verilator_bin | Runtime | Extra | OPT | Result |
+|---|---|---|---|---|---|
+| 1798700183/1798702312 | pinned 350e57f2-pgo | fork | us2000 | -O1/-O0 | FAIL (×2, same watchdog) |
+| 1798701386 | stock v5.008 | stock | none | defaults | PASS 4,293,999 cyc |
+| A2 | pinned | fork | us2000 | -Os/-Os(default) | FAIL |
+| C | stock | stock | us2000 | -O1/-O0 | PASS 4,293,999 cyc |
+| 1798698083 | pinned | fork | us30000 | -O0/-O0 | PASS |
+| F | pinned | fork | us2000, -fno-trigger-words | -O1/-O0 | FAIL |
+| D | pinned | fork | us2000 | -O0/-O0 | running |
+| G | pinned | **stock** | us2000, -fno-trigger-words | -O1/-O0 | running |
+| H | clkskip (≈HEAD) | fork-new | us2000 | -O1/-O0 | running |
+
+Conclusions so far: not g++ opt level (A2 -Os fails, C -O1 passes), not
+trigger-words (F fails), not RTL (stock passes bit-identical cycle counts).
+Pinned fork `verilator_bin` miscompiles the p4 raster config deterministically
+(same $time watchdog, st_q=104 parked). DFG passes don't exist in pinned
+binary (added post-350e57f2). Remaining suspects: fork default-on frontend
+changes ≤350e57f2 (unroll-before-SplitVar ec4d3cd12, V3SplitVar
+runtime-index b596e96c9, V3Table slicing 63c0953ce, V3Delayed NBA queue
+87daf1eab, V3Sched change-flagged prev-copies 20e9b4ae1) or fork runtime
+headers (G tests this).
+
+### p4 bisection progress (pinned fork frontend miscompile)
+
+- G2 (pinned `verilator_bin` + **stock** runtime headers, -fno-trigger-words):
+  **FAIL** → fork runtime headers exonerated; fork frontend codegen is the bug.
+- H2 (`verilator-v5.008-g6lc-clkskip`, ≈local HEAD): **FAIL** → not fixed at HEAD.
+- Param bisection (pinned, us2000, -O1/-O0):
+  - H1 {FmaLanes=4,InterpPipeEn,RopFastEn,RopWcEn,ScanQuads=2,QuadPipeEn}: **FAIL**
+  - H2 {InterpAheadEn,RopPipeEn,RopBlendEn,DepthPipeEn,TileRcacheEn}: PASS
+  - S1 {FmaLanes=4}: PASS; S2 {+InterpPipeEn}: PASS;
+    S3 {InterpPipeEn,ScanQuads=2,QuadPipeEn}: PASS
+  - → failure needs ≥3 H1 params incl. untested RopFastEn/RopWcEn.
+  - T1 {RopFastEn,RopWcEn}, T2 {FmaLanes,PipeEn,RopFast,RopWc,ScanQuads},
+    T3 {FmaLanes,PipeEn,RopFast,RopWc,QuadPipe}: running.
+- D (pinned, us2000, -O0/-O0): still simulating (~2h, slow).

@@ -150,16 +150,20 @@ module fpnew_divsqrt_th_32 #(
   fsm_state_e state_q, state_d;
 
   // Operations are gated by the FSM ready. Invalid input ops run a sqrt to not lose illegal instr.
-  assign div_op   = in_valid_q & (op_q == fpnew_pkg::DIV) & in_ready & ~flush_i;  //in_ready delete, valid independent of ready
-  assign sqrt_op  = in_valid_q & (op_q == fpnew_pkg::SQRT) & in_ready & ~flush_i;
-  assign op_starting = div_op | sqrt_op;  //start computing or handshake, modify tb handshake right
-
   logic fdsu_fpu_ex1_stall, fdsu_fpu_ex1_stall_q;
   logic div_op_d, div_op_q;
   logic sqrt_op_d, sqrt_op_q;
 
-  assign div_op_d  = (fdsu_fpu_ex1_stall) ? div_op  : 1'b0;
-  assign sqrt_op_d = (fdsu_fpu_ex1_stall) ? sqrt_op : 1'b0;
+  wire issue_gate     = in_valid_q & ~flush_i;
+  wire op_is_div      = (op_q == fpnew_pkg::DIV);
+  wire op_is_sqrt     = (op_q == fpnew_pkg::SQRT);
+  wire op_is_divsqrt  = op_is_div | op_is_sqrt;
+  wire op_start_meta  = (issue_gate & op_is_divsqrt) & in_ready;
+  assign op_starting  = (issue_gate & op_is_divsqrt) & in_ready;
+  assign div_op       = (issue_gate & op_is_div)     & in_ready;
+  assign sqrt_op      = (issue_gate & op_is_sqrt)    & in_ready;
+  assign div_op_d     = (issue_gate & op_is_div  & fdsu_fpu_ex1_stall) & in_ready;
+  assign sqrt_op_d    = (issue_gate & op_is_sqrt & fdsu_fpu_ex1_stall) & in_ready;
 
   `FFL(fdsu_fpu_ex1_stall_q, fdsu_fpu_ex1_stall, 1'b1, '0)
   `FFL(div_op_q, div_op_d, 1'b1, '0)
@@ -242,9 +246,9 @@ module fpnew_divsqrt_th_32 #(
   logic   result_mask_q;
 
   // Fill the registers everytime a valid operation arrives (load FF, active low asynch rst)
-  `FFL(result_tag_q,  inp_pipe_tag_q[NUM_INP_REGS],  op_starting, '0)
-  `FFL(result_mask_q, inp_pipe_mask_q[NUM_INP_REGS], op_starting, '0)
-  `FFL(result_aux_q,  inp_pipe_aux_q[NUM_INP_REGS],  op_starting, '0)
+  `FFL(result_tag_q,  inp_pipe_tag_q[NUM_INP_REGS],  op_start_meta, '0)
+  `FFL(result_mask_q, inp_pipe_mask_q[NUM_INP_REGS], op_start_meta, '0)
+  `FFL(result_aux_q,  inp_pipe_aux_q[NUM_INP_REGS],  op_start_meta, '0)
 
   // -----------------
   // DIVSQRT instance
@@ -285,37 +289,15 @@ module fpnew_divsqrt_th_32 #(
   logic unit_ready_d;
 
   // unit_ready_q related to state machine, different under special and normal cases.
-  always_comb begin
-    if(op_starting && unit_ready_q) begin
-      if(ex2_inst_wb && ex2_inst_wb_vld_q) begin
-        unit_ready_d = 1'b1;
-      end else begin
-        unit_ready_d = 1'b0;
-      end
-    end else if(fpu_idu_fwd_vld | flush_i) begin
-      unit_ready_d = 1'b1;
-    end else begin
-      unit_ready_d = unit_ready_q;
-    end
-  end
+  wire ur_idle_next  = (fpu_idu_fwd_vld | flush_i) ? 1'b1 : unit_ready_q;
+  wire ur_start_next = ex2_inst_wb & ex2_inst_wb_vld_q;
+  assign unit_ready_d = (op_starting & unit_ready_q) ? ur_start_next : ur_idle_next;
 
   `FFL(unit_ready_q, unit_ready_d, 1'b1, 1'b1)
 
   // determine input of time to select operands
-  always_comb begin
-    ctrl_fdsu_ex1_sel = 1'b0;
-    idu_fpu_ex1_eu_sel = 3'h0;
-    if (op_starting) begin  // time to start calculation
-      ctrl_fdsu_ex1_sel = 1'b1;  // time to select operands
-      idu_fpu_ex1_eu_sel = 3'h4; // time to select operands, only idu_fpu_ex1_eu_sel_i[2] works in fdsu module
-    end else if (fdsu_fpu_ex1_stall_q) begin
-      ctrl_fdsu_ex1_sel = 1'b1;  // time to select operands
-      idu_fpu_ex1_eu_sel = 3'h4; // time to select operands, only idu_fpu_ex1_eu_sel_i[2] works in fdsu module
-    end else begin
-      ctrl_fdsu_ex1_sel = 1'b0;
-      idu_fpu_ex1_eu_sel = 3'h0;
-    end
-  end
+  assign ctrl_fdsu_ex1_sel  = op_starting | fdsu_fpu_ex1_stall_q;
+  assign idu_fpu_ex1_eu_sel = {ctrl_fdsu_ex1_sel, 2'b00};
 
   pa_fdsu_top i_divsqrt_thead (
    .cp0_fpu_icg_en                ( 1'b0               ),  // input clock gate enable in gated_clk_cell, active 0.
@@ -430,64 +412,66 @@ module fpnew_divsqrt_th_32 #(
   // ----------------
   // Output Pipeline
   // ----------------
-  // Output pipeline signals, index i holds signal after i register stages
-  logic               [0:NUM_OUT_REGS][WIDTH-1:0] out_pipe_result_q;
-  fpnew_pkg::status_t [0:NUM_OUT_REGS]            out_pipe_status_q;
-  TagType             [0:NUM_OUT_REGS]            out_pipe_tag_q;
-  AuxType             [0:NUM_OUT_REGS]            out_pipe_aux_q;
-  logic               [0:NUM_OUT_REGS]            out_pipe_mask_q;
-  logic               [0:NUM_OUT_REGS]            out_pipe_valid_q;
-  // Ready signal is combinatorial for all stages
-  logic [0:NUM_OUT_REGS] out_pipe_ready;
+  // Output pipeline: keep stage-0 combinational inputs separate from
+  // registered stages so ready propagation never falsely aliases out_valid.
+  if (NUM_OUT_REGS == 0) begin : gen_no_output_pipeline
+    assign out_ready       = out_ready_i;
+    assign result_o        = result_d;
+    assign status_o        = status_d;
+    assign extension_bit_o = 1'b1; // always NaN-Box result
+    assign tag_o           = result_tag_q;
+    assign mask_o          = result_mask_q;
+    assign aux_o           = result_aux_q;
+    assign out_valid_o     = out_valid;
+    assign busy_o          = (| {inp_pipe_valid_q, unit_busy, out_valid});
+  end else begin : gen_output_pipeline_regs
+    localparam int unsigned OUT_STAGES = (NUM_OUT_REGS > 0) ? NUM_OUT_REGS : 1;
+    logic               [OUT_STAGES-1:0][WIDTH-1:0] out_reg_result_q;
+    fpnew_pkg::status_t [OUT_STAGES-1:0]            out_reg_status_q;
+    TagType             [OUT_STAGES-1:0]            out_reg_tag_q;
+    AuxType             [OUT_STAGES-1:0]            out_reg_aux_q;
+    logic               [OUT_STAGES-1:0]            out_reg_mask_q;
+    logic               [OUT_STAGES-1:0]            out_reg_valid_q;
+    logic               [0:OUT_STAGES]              out_pipe_ready;
 
-  // Input stage: First element of pipeline is taken from inputs
-  assign out_pipe_result_q[0] = result_d;
-  assign out_pipe_status_q[0] = status_d;
-  assign out_pipe_tag_q[0]    = result_tag_q;
-  assign out_pipe_mask_q[0]   = result_mask_q;
-  assign out_pipe_aux_q[0]    = result_aux_q;
-  assign out_pipe_valid_q[0]  = out_valid;
-  // Input stage: Propagate pipeline ready signal to inside pipe
-  assign out_ready = out_pipe_ready[0];
-  // Generate the register stages
-  for (genvar i = 0; i < NUM_OUT_REGS; i++) begin : gen_output_pipeline
-    // Internal register enable for this stage
-    logic reg_ena;
-    // Determine the ready signal of the current stage - advance the pipeline:
-    // 1. if the next stage is ready for our data
-    // 2. if the next stage only holds a bubble (not valid) -> we can pop it
-    assign out_pipe_ready[i] = out_pipe_ready[i+1] | ~out_pipe_valid_q[i+1];
-    // Valid: enabled by ready signal, synchronous clear with the flush signal
-    `FFLARNC(out_pipe_valid_q[i+1], out_pipe_valid_q[i], out_pipe_ready[i], flush_i, 1'b0, clk_i, rst_ni)
-    // Enable register if pipleine ready and a valid data item is present
-    assign reg_ena = (out_pipe_ready[i] & out_pipe_valid_q[i]) | reg_ena_i[NUM_INP_REGS + i];
-    // Generate the pipeline registers within the stages, use enable-registers
-    `FFL(out_pipe_result_q[i+1], out_pipe_result_q[i], reg_ena, '0)
-    `FFL(out_pipe_status_q[i+1], out_pipe_status_q[i], reg_ena, '0)
-    `FFL(out_pipe_tag_q[i+1],    out_pipe_tag_q[i],    reg_ena, TagType'('0))
-    `FFL(out_pipe_mask_q[i+1],   out_pipe_mask_q[i],   reg_ena, '0)
-    `FFL(out_pipe_aux_q[i+1],    out_pipe_aux_q[i],    reg_ena, AuxType'('0))
+    assign out_ready = out_pipe_ready[0];
+    for (genvar i = 0; i < OUT_STAGES; i++) begin : gen_output_pipeline
+      logic reg_ena;
+      wire                  prev_valid  = (i == 0) ? out_valid    : out_reg_valid_q[i-1];
+      wire [WIDTH-1:0]      prev_result = (i == 0) ? result_d     : out_reg_result_q[i-1];
+      wire fpnew_pkg::status_t prev_status = (i == 0) ? status_d  : out_reg_status_q[i-1];
+      wire TagType          prev_tag    = (i == 0) ? result_tag_q : out_reg_tag_q[i-1];
+      wire logic            prev_mask   = (i == 0) ? result_mask_q: out_reg_mask_q[i-1];
+      wire AuxType          prev_aux    = (i == 0) ? result_aux_q : out_reg_aux_q[i-1];
+      assign out_pipe_ready[i] = out_pipe_ready[i+1] | ~out_reg_valid_q[i];
+      `FFLARNC(out_reg_valid_q[i], prev_valid, out_pipe_ready[i], flush_i, 1'b0, clk_i, rst_ni)
+      assign reg_ena = (out_pipe_ready[i] & prev_valid) | reg_ena_i[NUM_INP_REGS + i];
+      `FFL(out_reg_result_q[i], prev_result, reg_ena, '0)
+      `FFL(out_reg_status_q[i], prev_status, reg_ena, '0)
+      `FFL(out_reg_tag_q[i],    prev_tag,    reg_ena, TagType'('0))
+      `FFL(out_reg_mask_q[i],   prev_mask,   reg_ena, '0)
+      `FFL(out_reg_aux_q[i],    prev_aux,    reg_ena, AuxType'('0))
+    end
+    assign out_pipe_ready[OUT_STAGES] = out_ready_i;
+    assign result_o        = out_reg_result_q[OUT_STAGES-1];
+    assign status_o        = out_reg_status_q[OUT_STAGES-1];
+    assign extension_bit_o = 1'b1; // always NaN-Box result
+    assign tag_o           = out_reg_tag_q[OUT_STAGES-1];
+    assign mask_o          = out_reg_mask_q[OUT_STAGES-1];
+    assign aux_o           = out_reg_aux_q[OUT_STAGES-1];
+    assign out_valid_o     = out_reg_valid_q[OUT_STAGES-1];
+    assign busy_o          = (| {inp_pipe_valid_q, unit_busy, out_valid, out_reg_valid_q});
+    assign early_out_valid_o = |{out_reg_valid_q[OUT_STAGES-1] & ~out_ready_i,
+                                 (OUT_STAGES > 1) ? out_reg_valid_q[OUT_STAGES-2] : out_valid};
   end
-  // Output stage: Ready travels backwards from output side, driven by downstream circuitry
-  assign out_pipe_ready[NUM_OUT_REGS] = out_ready_i;
-  // Output stage: assign module outputs
-  assign result_o        = out_pipe_result_q[NUM_OUT_REGS];
-  assign status_o        = out_pipe_status_q[NUM_OUT_REGS];
-  assign extension_bit_o = 1'b1; // always NaN-Box result
-  assign tag_o           = out_pipe_tag_q[NUM_OUT_REGS];
-  assign mask_o          = out_pipe_mask_q[NUM_OUT_REGS];
-  assign aux_o           = out_pipe_aux_q[NUM_OUT_REGS];
-  assign out_valid_o     = out_pipe_valid_q[NUM_OUT_REGS];
-  assign busy_o          = (| {inp_pipe_valid_q, unit_busy, out_pipe_valid_q});
 
-  // Early valid_o signal. This is used for dispatching instructions for dual-issue processor.
-  if (NUM_OUT_REGS > 0) begin
-    assign early_out_valid_o = |{out_pipe_valid_q[NUM_OUT_REGS] & ~out_pipe_ready[NUM_OUT_REGS],
-                                 out_pipe_valid_q[NUM_OUT_REGS-1]};
-  end else if (NUM_INP_REGS > 0) begin
-    assign early_out_valid_o = |{inp_pipe_valid_q[NUM_INP_REGS] & ~inp_pipe_ready[NUM_INP_REGS],
-                                 inp_pipe_valid_q[NUM_INP_REGS-1]};
-  end else begin
-    assign early_out_valid_o = 1'b0;
+  // Early valid_o signal when NUM_OUT_REGS == 0
+  if (NUM_OUT_REGS == 0) begin : gen_early_out_no_out_regs
+    if (NUM_INP_REGS > 0) begin
+      assign early_out_valid_o = |{inp_pipe_valid_q[NUM_INP_REGS] & ~inp_pipe_ready[NUM_INP_REGS],
+                                   inp_pipe_valid_q[NUM_INP_REGS-1]};
+    end else begin
+      assign early_out_valid_o = 1'b0;
+    end
   end
 endmodule

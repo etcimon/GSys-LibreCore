@@ -209,13 +209,19 @@ module preprocess_mvp
    logic               NaN_b_SN,NaN_b_SP;
    logic               SNaN_SN,SNaN_SP;
 
-   assign Zero_a_SN = (Start_S&&Ready_SI)?(Exp_a_prenorm_zero_S&&Mant_a_prenorm_zero_S):Zero_a_SP;
-   assign Zero_b_SN = (Start_S&&Ready_SI)?(Exp_b_prenorm_zero_S&&Mant_b_prenorm_zero_S):Zero_b_SP;
-   assign Inf_a_SN = (Start_S&&Ready_SI)?(Exp_a_prenorm_Inf_NaN_S&&Mant_a_prenorm_zero_S):Inf_a_SP;
-   assign Inf_b_SN = (Start_S&&Ready_SI)?(Exp_b_prenorm_Inf_NaN_S&&Mant_b_prenorm_zero_S):Inf_b_SP;
-   assign NaN_a_SN = (Start_S&&Ready_SI)?(Exp_a_prenorm_Inf_NaN_S&&(~Mant_a_prenorm_zero_S)):NaN_a_SP;
-   assign NaN_b_SN = (Start_S&&Ready_SI)?(Exp_b_prenorm_Inf_NaN_S&&(~Mant_b_prenorm_zero_S)):NaN_b_SP;
-   assign SNaN_SN = (Start_S&&Ready_SI) ? ((Mant_a_prenorm_SNaN_S&&NaN_a_SN) | (Mant_b_prenorm_SNaN_S&&NaN_b_SN)) : SNaN_SP;
+   logic Zero_a_fresh_S, Zero_b_fresh_S, NaN_a_fresh_S, NaN_b_fresh_S;
+   assign Zero_a_fresh_S = Exp_a_prenorm_zero_S && Mant_a_prenorm_zero_S;
+   assign Zero_b_fresh_S = Exp_b_prenorm_zero_S && Mant_b_prenorm_zero_S;
+   assign NaN_a_fresh_S  = Exp_a_prenorm_Inf_NaN_S && (~Mant_a_prenorm_zero_S);
+   assign NaN_b_fresh_S  = Exp_b_prenorm_Inf_NaN_S && (~Mant_b_prenorm_zero_S);
+
+   assign Zero_a_SN = (Start_S&&Ready_SI) ? Zero_a_fresh_S : Zero_a_SP;
+   assign Zero_b_SN = (Start_S&&Ready_SI) ? Zero_b_fresh_S : Zero_b_SP;
+   assign Inf_a_SN  = (Start_S&&Ready_SI) ? (Exp_a_prenorm_Inf_NaN_S && Mant_a_prenorm_zero_S) : Inf_a_SP;
+   assign Inf_b_SN  = (Start_S&&Ready_SI) ? (Exp_b_prenorm_Inf_NaN_S && Mant_b_prenorm_zero_S) : Inf_b_SP;
+   assign NaN_a_SN  = (Start_S&&Ready_SI) ? NaN_a_fresh_S : NaN_a_SP;
+   assign NaN_b_SN  = (Start_S&&Ready_SI) ? NaN_b_fresh_S : NaN_b_SP;
+   assign SNaN_SN   = (Start_S&&Ready_SI) ? ((Mant_a_prenorm_SNaN_S && NaN_a_fresh_S) | (Mant_b_prenorm_SNaN_S && NaN_b_fresh_S)) : SNaN_SP;
 
    always_ff @(posedge Clk_CI, negedge Rst_RBI)
      begin
@@ -245,7 +251,9 @@ module preprocess_mvp
    // Low power control
    /////////////////////////////////////////////////////////////////////////////
 
-   assign Special_case_SBO=(~{(Div_start_SI)?(Zero_a_SN | Zero_b_SN |  Inf_a_SN | Inf_b_SN | NaN_a_SN | NaN_b_SN): (Zero_a_SN | Inf_a_SN | NaN_a_SN | Sign_a_D) })&&(Start_S&&Ready_SI);
+   wire special_div_S  = Zero_a_fresh_S | Zero_b_fresh_S | Exp_a_prenorm_Inf_NaN_S | Exp_b_prenorm_Inf_NaN_S;
+   wire special_sqrt_S = Zero_a_fresh_S | Exp_a_prenorm_Inf_NaN_S | Sign_a_D;
+   assign Special_case_SBO = ~(Div_start_SI ? special_div_S : special_sqrt_S) && (Start_S && Ready_SI);
 
 
    always_ff @(posedge Clk_CI, negedge Rst_RBI)

@@ -261,54 +261,18 @@ assign ex1_op1_is_snan      = ex1_op1_snan && ex1_div;
 assign ex1_op0_is_qnan      = ex1_op0_qnan;
 assign ex1_op1_is_qnan      = ex1_op1_qnan && ex1_div;
 
-// &CombBeg; @169
-always @( ex1_op0_is_snan
-       or ex1_op0_cnan
-       or ex1_result_qnan
-       or ex1_op0_is_qnan
-       or ex1_rst_default_qnan
-       or cp0_fpu_xx_dqnan
-       or ex1_op1_cnan
-       or ex1_op1_is_qnan
-       or ex1_op1_is_snan)
+wire ex1_qnan_dq_en   = !ex1_rst_default_qnan && cp0_fpu_xx_dqnan;
+wire ex1_qnan_sel_op0 = ex1_qnan_dq_en &&
+                        (ex1_op0_is_snan ||
+                         (!ex1_op1_is_snan && ex1_op0_is_qnan && !ex1_op0_cnan));
+wire ex1_qnan_sel_op1 = ex1_qnan_dq_en && !ex1_op0_is_snan &&
+                        (ex1_op1_is_snan ||
+                         (!ex1_op0_is_qnan && ex1_op1_is_qnan && !ex1_op1_cnan));
+always @*
 begin
-if(ex1_rst_default_qnan)
-begin
-  ex1_result_qnan_op0  = 1'b0;
-  ex1_result_qnan_op1  = 1'b0;
-  ex1_result_cnan      = ex1_result_qnan;
-end
-else if(ex1_op0_is_snan && cp0_fpu_xx_dqnan)
-begin
-  ex1_result_qnan_op0  = ex1_result_qnan;
-  ex1_result_qnan_op1  = 1'b0;
-  ex1_result_cnan      = 1'b0;
-end
-else if(ex1_op1_is_snan && cp0_fpu_xx_dqnan)
-begin
-  ex1_result_qnan_op0  = 1'b0;
-  ex1_result_qnan_op1  = ex1_result_qnan;
-  ex1_result_cnan      = 1'b0;
-end
-else if(ex1_op0_is_qnan && cp0_fpu_xx_dqnan)
-begin
-  ex1_result_qnan_op0  = ex1_result_qnan && !ex1_op0_cnan;
-  ex1_result_qnan_op1  = 1'b0;
-  ex1_result_cnan      = ex1_result_qnan &&  ex1_op0_cnan;
-end
-else if(ex1_op1_is_qnan && cp0_fpu_xx_dqnan)
-begin
-  ex1_result_qnan_op0  = 1'b0;
-  ex1_result_qnan_op1  = ex1_result_qnan && !ex1_op1_cnan;
-  ex1_result_cnan      = ex1_result_qnan &&  ex1_op1_cnan;
-end
-else
-begin
-  ex1_result_qnan_op0  = 1'b0;
-  ex1_result_qnan_op1  = 1'b0;
-  ex1_result_cnan      = ex1_result_qnan;
-end
-// &CombEnd; @206
+  ex1_result_qnan_op0 = ex1_result_qnan && ex1_qnan_sel_op0;
+  ex1_result_qnan_op1 = ex1_result_qnan && ex1_qnan_sel_op1;
+  ex1_result_cnan     = ex1_result_qnan && !ex1_qnan_sel_op0 && !ex1_qnan_sel_op1;
 end
 
 

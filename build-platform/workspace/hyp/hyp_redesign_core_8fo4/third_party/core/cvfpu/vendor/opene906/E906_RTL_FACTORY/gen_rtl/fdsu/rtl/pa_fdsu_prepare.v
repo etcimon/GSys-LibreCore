@@ -208,10 +208,11 @@ end
 // assign ex1_sqrt_expnt_odd          = ex1_expnt_adder_op0[0] ^ ex1_expnt_adder_op1[0];
 
 // sqrt_odd is only used when is sqrt.
-assign ex1_sqrt_op0_expnt_0        = ex1_op0_id_nor ? ex1_oper_id_expnt[0]
-                                                    : ex1_div_op0_expnt[0];
+assign ex1_sqrt_op0_expnt_0        = ex1_op0_id ? ex1_oper_id_expnt[0]
+                                                : (idu_fpu_ex1_srcf0[23] & fdsu_ex1_sel);
 // ex1_expnt_adder_op1 is always 1'b1, so adder_op0[0] should be 0.
-assign ex1_sqrt_expnt_odd          = !ex1_sqrt_op0_expnt_0;
+assign ex1_sqrt_expnt_odd          = ex1_op0_id ? ~ex1_oper_id_expnt[0]
+                                                : ~(idu_fpu_ex1_srcf0[23] & fdsu_ex1_sel);
 
 assign ex1_rm[2:0]       = dp_xx_ex1_rm[2:0];
 //RNE : Always inc 1 because round to nearest of 1.111...11
@@ -259,9 +260,19 @@ assign ex1_div_noid_nor_srt_op1[52:0] = {53{ex1_double}} & {1'b1,ex1_oper1[51:0]
 assign ex1_div_nor_srt_op1[52:0] = ex1_op1_id_nor ? {ex1_oper1_id_frac[51:0],1'b0}
                                                   : ex1_div_noid_nor_srt_op1[52:0];
 //sqrt_remainder
-assign sqrt_remainder[59:0]      = (ex1_sqrt_expnt_odd)
-                                 ? {5'b0,ex1_sqrt_srt_op0[52:0],2'b0}
-                                 : {6'b0,ex1_sqrt_srt_op0[52:0],1'b0};
+wire [59:0] sqrt_rem_odd_c  = {5'b0, ex1_sqrt_srt_op0[52:0], 2'b0};
+wire [59:0] sqrt_rem_even_c = {6'b0, ex1_sqrt_srt_op0[52:0], 1'b0};
+generate
+  genvar g_sr;
+  for (g_sr = 0; g_sr < 7; g_sr = g_sr + 1) begin : gen_sqrt_rem_b
+    wire odd_b = ex1_sqrt_expnt_odd;
+    assign sqrt_remainder[g_sr*8 +: 8] = odd_b ? sqrt_rem_odd_c[g_sr*8 +: 8]
+                                               : sqrt_rem_even_c[g_sr*8 +: 8];
+  end
+endgenerate
+wire odd_top = ex1_sqrt_expnt_odd;
+assign sqrt_remainder[59:56] = odd_top ? sqrt_rem_odd_c[59:56]
+                                       : sqrt_rem_even_c[59:56];
 //ex1_sqrt_srt_op0
 assign ex1_sqrt_srt_op0[52:0]    = ex1_div_srt_op0[52:0];
 

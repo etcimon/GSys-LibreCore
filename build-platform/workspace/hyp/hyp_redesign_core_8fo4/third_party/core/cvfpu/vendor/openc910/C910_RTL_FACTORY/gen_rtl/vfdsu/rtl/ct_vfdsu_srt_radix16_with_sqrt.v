@@ -406,9 +406,17 @@ end
 // &Force("output","total_qt_rt"); @137
 // &Force("output","vdiv_qt_rt"); @138
 
-assign vdiv_qt_rt[QT_WIDTH-1:0] = srt_remainder[REM_WIDTH-1] 
-                                  ? total_qt_rt_minus[QT_WIDTH-1:0]
-                                  : total_qt_rt[QT_WIDTH-1:0];
+generate
+  genvar g_qt;
+  for (g_qt = 0; g_qt < 7; g_qt = g_qt + 1) begin : gen_vdiv_qt_slice
+    wire sel_qt_b = srt_remainder[REM_WIDTH-1];
+    assign vdiv_qt_rt[g_qt*8 +: 8] = sel_qt_b ? total_qt_rt_minus[g_qt*8 +: 8]
+                                              : total_qt_rt[g_qt*8 +: 8];
+  end
+endgenerate
+wire sel_qt_top = srt_remainder[REM_WIDTH-1];
+assign vdiv_qt_rt[QT_WIDTH-1:56] = sel_qt_top ? total_qt_rt_minus[QT_WIDTH-1:56]
+                                              : total_qt_rt[QT_WIDTH-1:56];
 
 assign qt_rt_const_shift_std_next[QT_WIDTH-1:0] = {4'b0, qt_rt_const_shift_std[QT_WIDTH-1:4]};
 
@@ -1082,8 +1090,17 @@ begin
   end
 end
 
-assign srt_remainder_out[REM_WIDTH-2:0] = srt_remainder[REM_WIDTH-1] ? srt_remainder_minus[REM_WIDTH-2:0]
-                                                                     : srt_remainder[REM_WIDTH-2:0];
+generate
+  genvar g_rm;
+  for (g_rm = 0; g_rm < 7; g_rm = g_rm + 1) begin : gen_srt_rem_slice
+    wire sel_rm_b = srt_remainder[REM_WIDTH-1];
+    assign srt_remainder_out[g_rm*8 +: 8] = sel_rm_b ? srt_remainder_minus[g_rm*8 +: 8]
+                                                     : srt_remainder[g_rm*8 +: 8];
+  end
+endgenerate
+wire sel_rm_top = srt_remainder[REM_WIDTH-1];
+assign srt_remainder_out[REM_WIDTH-2:56] = sel_rm_top ? srt_remainder_minus[REM_WIDTH-2:56]
+                                                      : srt_remainder[REM_WIDTH-2:56];
 
 assign remainder_minus_shift[REM_WIDTH-1:0] = {srt_remainder_minus[REM_WIDTH-5:0],4'b0};
 //csky vperl_off

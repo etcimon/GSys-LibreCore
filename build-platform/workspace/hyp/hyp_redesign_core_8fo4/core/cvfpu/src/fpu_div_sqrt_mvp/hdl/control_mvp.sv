@@ -2339,14 +2339,11 @@ module control_mvp
   logic                                             Div_start_dly_SI   [3:0];
   logic                                             Sqrt_enable_SI   [3:0];
   generate
-    genvar i,j;
+    genvar i;
       for (i=0; i <= Iteration_unit_num_S ; i++)
         begin
-          for (j = 0; j <= C_MANT_FP64+5; j++) begin
-              assign Iteration_cell_a_D[i][j] = Mask_bits_ctl_S[j] && Iteration_cell_a_BMASK_D[i][j];
-              assign Iteration_cell_b_D[i][j] = Mask_bits_ctl_S[j] && Iteration_cell_b_BMASK_D[i][j];
-              assign Iteration_cell_sum_AMASK_D[i][j] = Mask_bits_ctl_S[j] && Iteration_cell_sum_D[i][j];
-          end
+          assign Iteration_cell_a_D[i]         = Iteration_cell_a_BMASK_D[i];
+          assign Iteration_cell_b_D[i]         = Iteration_cell_b_BMASK_D[i];
 
           assign  Div_enable_SI[i] = Div_enable_SO;
           assign  Div_start_dly_SI[i] = Div_start_dly_S;
@@ -2360,7 +2357,7 @@ module control_mvp
           .Sqrt_enable_SI                          (Sqrt_enable_SI[i]                ),
           .D_DI                                    (Sqrt_DI[i]                       ),
           .D_DO                                    (Sqrt_DO[i]                       ),
-          .Sum_DO                                  (Iteration_cell_sum_D[i]          ),
+          .Sum_DO                                  (Iteration_cell_sum_AMASK_D[i]    ),
           .Carry_out_DO                            (Iteration_cell_carry_D[i]        )
          );
 

@@ -287,25 +287,34 @@ wire            vfdsu_ex3_rem_zero;
 //When input is normal, overflow when E1-E2 > 128/1024
 //here we mov the expnt result calculation into second stage
 
-assign vfdsu_ex2_expnt_rst[12:0] =  (vfdsu_ex2_sqrt)
-                                    ? ex2_sqrt_expnt_result[12:0]
-                                    : ex2_expnt_result[12:0];
+wire [7:0] ex2_exp_sub_lo  = {1'b0, vfdsu_ex2_expnt_add0[6:0]} - {1'b0, vfdsu_ex2_expnt_add1[6:0]};
+wire [5:0] ex2_exp_sub_hi0 = vfdsu_ex2_expnt_add0[12:7] - vfdsu_ex2_expnt_add1[12:7];
+wire [5:0] ex2_exp_sub_hi1 = vfdsu_ex2_expnt_add0[12:7] - vfdsu_ex2_expnt_add1[12:7] - 6'd1;
+assign ex2_expnt_result[6:0]  = ex2_exp_sub_lo[6:0];
+assign ex2_expnt_result[12:7] = ex2_exp_sub_lo[7] ? ex2_exp_sub_hi1 : ex2_exp_sub_hi0;
 assign ex2_sqrt_expnt_result[12:0] = {ex2_expnt_result[12],
                                       ex2_expnt_result[12:1]};
-assign ex2_expnt_result[12:0]  = vfdsu_ex2_expnt_add0[12:0] - vfdsu_ex2_expnt_add1[12:0];
-assign ex2_doub_expnt_of = ~vfdsu_ex2_expnt_rst[12] && (vfdsu_ex2_expnt_rst[11] 
-                                                        || (vfdsu_ex2_expnt_rst[10] &&
-                                                            |vfdsu_ex2_expnt_rst[9:0]));
-assign ex2_sing_expnt_of = ~vfdsu_ex2_expnt_rst[9] && (vfdsu_ex2_expnt_rst[8] 
-                                                      || (vfdsu_ex2_expnt_rst[7]  &&
-                                                          |vfdsu_ex2_expnt_rst[6:0]));
+wire ex2_sqrt_sel_lo = vfdsu_ex2_sqrt;
+wire ex2_sqrt_sel_hi = vfdsu_ex2_sqrt;
+assign vfdsu_ex2_expnt_rst[6:0]  = ex2_sqrt_sel_lo ? ex2_sqrt_expnt_result[6:0]  : ex2_expnt_result[6:0];
+assign vfdsu_ex2_expnt_rst[12:7] = ex2_sqrt_sel_hi ? ex2_sqrt_expnt_result[12:7] : ex2_expnt_result[12:7];
+wire [12:0] exp_rst_of   = vfdsu_ex2_sqrt ? ex2_sqrt_expnt_result[12:0] : ex2_expnt_result[12:0];
+wire [12:0] exp_rst_pof  = vfdsu_ex2_sqrt ? ex2_sqrt_expnt_result[12:0] : ex2_expnt_result[12:0];
+wire [12:0] exp_rst_uf   = vfdsu_ex2_sqrt ? ex2_sqrt_expnt_result[12:0] : ex2_expnt_result[12:0];
+wire [12:0] exp_rst_skip = vfdsu_ex2_sqrt ? ex2_sqrt_expnt_result[12:0] : ex2_expnt_result[12:0];
+assign ex2_doub_expnt_of = ~exp_rst_of[12] && (exp_rst_of[11] 
+                                                        || (exp_rst_of[10] &&
+                                                            |exp_rst_of[9:0]));
+assign ex2_sing_expnt_of = ~exp_rst_of[9] && (exp_rst_of[8] 
+                                                      || (exp_rst_of[7]  &&
+                                                          |exp_rst_of[6:0]));
 
-assign ex2_half_expnt_of = ~vfdsu_ex2_expnt_rst[6] && (vfdsu_ex2_expnt_rst[5] 
-                                                      || (vfdsu_ex2_expnt_rst[4]  &&
-                                                          |vfdsu_ex2_expnt_rst[3:0]));
-assign ex2_bfloat_expnt_of = ~vfdsu_ex2_expnt_rst[9] && (vfdsu_ex2_expnt_rst[8]
-                                                      || (vfdsu_ex2_expnt_rst[7]  &&
-                                                          |vfdsu_ex2_expnt_rst[6:0]));
+assign ex2_half_expnt_of = ~exp_rst_of[6] && (exp_rst_of[5] 
+                                                      || (exp_rst_of[4]  &&
+                                                          |exp_rst_of[3:0]));
+assign ex2_bfloat_expnt_of = ~exp_rst_of[9] && (exp_rst_of[8]
+                                                      || (exp_rst_of[7]  &&
+                                                          |exp_rst_of[6:0]));
 assign ex2_expnt_of      = vfdsu_ex2_double ? ex2_doub_expnt_of :
                                               vfdsu_ex2_single  ? ex2_sing_expnt_of :
                                               vfdsu_ex2_half    ? ex2_half_expnt_of : ex2_bfloat_expnt_of;
@@ -331,51 +340,51 @@ assign ex2_result_denorm_round_add_num[52:0] = vfdsu_ex2_double ?
 
 
 //potential overflow when E1-E2 = 128/1024
-assign ex2_doub_potnt_of = ~vfdsu_ex2_expnt_rst[12] && 
-                           ~vfdsu_ex2_expnt_rst[11] &&
-                            vfdsu_ex2_expnt_rst[10] &&
-                          ~|vfdsu_ex2_expnt_rst[9:0];
-assign ex2_sing_potnt_of = ~vfdsu_ex2_expnt_rst[9]  &&
-                           ~vfdsu_ex2_expnt_rst[8]  &&
-                            vfdsu_ex2_expnt_rst[7]  &&
-                          ~|vfdsu_ex2_expnt_rst[6:0];
-assign ex2_half_potnt_of = ~vfdsu_ex2_expnt_rst[6]  &&
-                           ~vfdsu_ex2_expnt_rst[5]  &&
-                            vfdsu_ex2_expnt_rst[4]  &&
-                          ~|vfdsu_ex2_expnt_rst[3:0];  
-assign ex2_bfloat_potnt_of = ~vfdsu_ex2_expnt_rst[9]  &&
-                           ~vfdsu_ex2_expnt_rst[8]  &&
-                            vfdsu_ex2_expnt_rst[7]  &&
-                          ~|vfdsu_ex2_expnt_rst[6:0];
+assign ex2_doub_potnt_of = ~exp_rst_pof[12] && 
+                           ~exp_rst_pof[11] &&
+                            exp_rst_pof[10] &&
+                          ~|exp_rst_pof[9:0];
+assign ex2_sing_potnt_of = ~exp_rst_pof[9]  &&
+                           ~exp_rst_pof[8]  &&
+                            exp_rst_pof[7]  &&
+                          ~|exp_rst_pof[6:0];
+assign ex2_half_potnt_of = ~exp_rst_pof[6]  &&
+                           ~exp_rst_pof[5]  &&
+                            exp_rst_pof[4]  &&
+                          ~|exp_rst_pof[3:0];  
+assign ex2_bfloat_potnt_of = ~exp_rst_pof[9]  &&
+                           ~exp_rst_pof[8]  &&
+                            exp_rst_pof[7]  &&
+                          ~|exp_rst_pof[6:0];
 assign ex2_potnt_of      = ex2_potnt_of_pre && 
                            vfdsu_ex2_op0_norm && 
                            vfdsu_ex2_op1_norm && 
                            vfdsu_ex2_div;
 
 //When input is normal, underflow when E1-E2 <= -127/-1023/-15
-assign ex2_doub_expnt_uf = vfdsu_ex2_expnt_rst[12] && (vfdsu_ex2_expnt_rst[11:0] <= 12'hc01);
-assign ex2_sing_expnt_uf = vfdsu_ex2_expnt_rst[12] && (vfdsu_ex2_expnt_rst[11:0] <= 12'hf81);
-assign ex2_bfloat_expnt_uf = vfdsu_ex2_expnt_rst[12] && (vfdsu_ex2_expnt_rst[11:0] <= 12'hf81);
-assign ex2_half_expnt_uf = vfdsu_ex2_expnt_rst[12] && (vfdsu_ex2_expnt_rst[11:0] <= 12'hff1);
-assign ex2_half_potnt_uf = &vfdsu_ex2_expnt_rst[6:4]   &&
-                          ~|vfdsu_ex2_expnt_rst[3:2]   &&
-                            vfdsu_ex2_expnt_rst[1]     &&
-                           !vfdsu_ex2_expnt_rst[0];
+assign ex2_doub_expnt_uf = exp_rst_uf[12] && (exp_rst_uf[11:0] <= 12'hc01);
+assign ex2_sing_expnt_uf = exp_rst_uf[12] && (exp_rst_uf[11:0] <= 12'hf81);
+assign ex2_bfloat_expnt_uf = exp_rst_uf[12] && (exp_rst_uf[11:0] <= 12'hf81);
+assign ex2_half_expnt_uf = exp_rst_uf[12] && (exp_rst_uf[11:0] <= 12'hff1);
+assign ex2_half_potnt_uf = &exp_rst_pof[6:4]   &&
+                          ~|exp_rst_pof[3:2]   &&
+                            exp_rst_pof[1]     &&
+                           !exp_rst_pof[0];
 
 
 //potential underflow when E1-E2 = -126/-1022
-assign ex2_doub_potnt_uf = &vfdsu_ex2_expnt_rst[12:10] &&
-                          ~|vfdsu_ex2_expnt_rst[9:2]   &&
-                            vfdsu_ex2_expnt_rst[1]     && 
-                           !vfdsu_ex2_expnt_rst[0];
-assign ex2_sing_potnt_uf = &vfdsu_ex2_expnt_rst[9:7]   &&
-                          ~|vfdsu_ex2_expnt_rst[6:2]   &&
-                            vfdsu_ex2_expnt_rst[1]     &&
-                           !vfdsu_ex2_expnt_rst[0];
-assign ex2_bfloat_potnt_uf = &vfdsu_ex2_expnt_rst[9:7]   &&
-                          ~|vfdsu_ex2_expnt_rst[6:2]   &&
-                            vfdsu_ex2_expnt_rst[1]     &&
-                           !vfdsu_ex2_expnt_rst[0];
+assign ex2_doub_potnt_uf = &exp_rst_pof[12:10] &&
+                          ~|exp_rst_pof[9:2]   &&
+                            exp_rst_pof[1]     && 
+                           !exp_rst_pof[0];
+assign ex2_sing_potnt_uf = &exp_rst_pof[9:7]   &&
+                          ~|exp_rst_pof[6:2]   &&
+                            exp_rst_pof[1]     &&
+                           !exp_rst_pof[0];
+assign ex2_bfloat_potnt_uf = &exp_rst_pof[9:7]   &&
+                          ~|exp_rst_pof[6:2]   &&
+                            exp_rst_pof[1]     &&
+                           !exp_rst_pof[0];
 
 assign ex2_potnt_uf      = (ex2_potnt_uf_pre && 
                             vfdsu_ex2_op0_norm && 
@@ -404,24 +413,29 @@ assign ex2_uf_plus = ex2_div_uf  && vfdsu_ex2_div;
 assign ex2_div_uf  = vfdsu_ex2_op0_norm && 
                      vfdsu_ex2_op1_norm && 
                      ex2_expnt_uf;
-assign ex2_double_id_nor_srt_skip =  vfdsu_ex2_expnt_rst[12] 
-                                     && (vfdsu_ex2_expnt_rst[11:0]<12'hbcd);
-assign ex2_single_id_nor_srt_skip =  vfdsu_ex2_expnt_rst[12] 
-                                     && (vfdsu_ex2_expnt_rst[11:0]<12'hf6a);
-assign ex2_half_id_nor_srt_skip   =  vfdsu_ex2_expnt_rst[12] 
-                                     && (vfdsu_ex2_expnt_rst[11:0]<12'hfe7);
-assign ex2_bfloat_id_nor_srt_skip =  vfdsu_ex2_expnt_rst[12]
-                                     && (vfdsu_ex2_expnt_rst[11:0]<12'hf6a);
+assign ex2_double_id_nor_srt_skip =  exp_rst_skip[12] 
+                                     && (exp_rst_skip[11:0]<12'hbcd);
+assign ex2_single_id_nor_srt_skip =  exp_rst_skip[12] 
+                                     && (exp_rst_skip[11:0]<12'hf6a);
+assign ex2_half_id_nor_srt_skip   =  exp_rst_skip[12] 
+                                     && (exp_rst_skip[11:0]<12'hfe7);
+assign ex2_bfloat_id_nor_srt_skip =  exp_rst_skip[12]
+                                     && (exp_rst_skip[11:0]<12'hf6a);
 assign ex2_rslt_denorm            = ex2_uf;
 
 //=======================EX2 skip srt iteration======================
 assign srt_ctrl_skip_srt   =  ex2_of || ex2_id_nor_srt_skip
                                      || vfdsu_ex2_srt_skip;
+wire [12:0] exp_rst_den_d  = ex2_sqrt_sel_hi ? {ex2_sqrt_expnt_result[12:7], (ex2_sqrt_sel_lo ? ex2_sqrt_expnt_result[6:0] : ex2_expnt_result[6:0])}
+                                             : {ex2_expnt_result[12:7],      (ex2_sqrt_sel_lo ? ex2_sqrt_expnt_result[6:0] : ex2_expnt_result[6:0])};
+wire [12:0] exp_rst_den_s  = vfdsu_ex2_sqrt ? ex2_sqrt_expnt_result[12:0] : ex2_expnt_result[12:0];
+wire [12:0] exp_rst_den_h  = vfdsu_ex2_sqrt ? ex2_sqrt_expnt_result[12:0] : ex2_expnt_result[12:0];
+wire [12:0] exp_rst_den_bf = vfdsu_ex2_sqrt ? ex2_sqrt_expnt_result[12:0] : ex2_expnt_result[12:0];
 //===============ex2 round prepare for denormal round======
 // &CombBeg; @146
-always @( vfdsu_ex2_expnt_rst[12:0])
+always @( exp_rst_den_d[12:0])
 begin
-case(vfdsu_ex2_expnt_rst[12:0])
+case(exp_rst_den_d[12:0])
   13'h1c02:ex2_result_double_denorm_round_add_num[52:0] = 53'h1; //-1022 1
   13'h1c01:ex2_result_double_denorm_round_add_num[52:0] = 53'h2; //-1023 0
   13'h1c00:ex2_result_double_denorm_round_add_num[52:0] = 53'h4; //-1024 -1
@@ -480,9 +494,9 @@ endcase
 // &CombEnd; @203
 end
 // &CombBeg; @204
-always @( vfdsu_ex2_expnt_rst[12:0])
+always @( exp_rst_den_s[12:0])
 begin
-case(vfdsu_ex2_expnt_rst[12:0])
+case(exp_rst_den_s[12:0])
   13'h1f82:ex2_result_single_denorm_round_add_num[52:0] = 53'h20000000; //-126 1
   13'h1f81:ex2_result_single_denorm_round_add_num[52:0] = 53'h40000000; //-127 0
   13'h1f80:ex2_result_single_denorm_round_add_num[52:0] = 53'h80000000; //-128 -1
@@ -512,9 +526,9 @@ endcase
 // &CombEnd; @232
 end
 // &CombBeg; @233
-always @( vfdsu_ex2_expnt_rst[12:0])
+always @( exp_rst_den_h[12:0])
 begin
-case(vfdsu_ex2_expnt_rst[12:0])
+case(exp_rst_den_h[12:0])
   13'h1ff2:ex2_result_half_denorm_round_add_num[52:0] = 53'h40000000000; //-14 1
   13'h1ff1:ex2_result_half_denorm_round_add_num[52:0] = 53'h80000000000; //-15 0
   13'h1ff0:ex2_result_half_denorm_round_add_num[52:0] = 53'h100000000000; //-16 -1
@@ -531,9 +545,9 @@ endcase
 // &CombEnd; @248
 end
 
-always @( vfdsu_ex2_expnt_rst[12:0])
+always @( exp_rst_den_bf[12:0])
 begin
-case(vfdsu_ex2_expnt_rst[12:0])
+case(exp_rst_den_bf[12:0])
   13'h1f82:ex2_result_bfloat_denorm_round_add_num[52:0] = 53'h200000000000; //-126 1
   13'h1f81:ex2_result_bfloat_denorm_round_add_num[52:0] = 53'h400000000000; //-127 0
   13'h1f80:ex2_result_bfloat_denorm_round_add_num[52:0] = 53'h800000000000; //-128 -1

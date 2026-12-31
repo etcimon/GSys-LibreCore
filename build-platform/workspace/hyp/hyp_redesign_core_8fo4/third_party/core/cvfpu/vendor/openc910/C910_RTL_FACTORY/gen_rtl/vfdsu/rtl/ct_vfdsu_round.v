@@ -377,8 +377,13 @@ assign ex3_sing_zero        = (total_qt_rt_58[56])
                             ? ~|total_qt_rt_58[32:28]
                             : ~|total_qt_rt_58[31:28];
 //quotient is 1.00000..00 need special dealt with in the following
-assign ex3_doub_rst_eq_1    = total_qt_rt_58[56] && ~|total_qt_rt_58[55:4];
-assign ex3_sing_rst_eq_1    = total_qt_rt_58[56] && ~|total_qt_rt_58[55:33];
+wire ex3_qt_z_55_49 = ~|total_qt_rt_58[55:49];
+wire ex3_qt_z_48_46 = ~|total_qt_rt_58[48:46];
+wire ex3_qt_z_45_33 = (~|total_qt_rt_58[45:40]) && (~|total_qt_rt_58[39:33]);
+wire ex3_qt_z_32_19 = (~|total_qt_rt_58[32:26]) && (~|total_qt_rt_58[25:19]);
+wire ex3_qt_z_18_4  = (~|total_qt_rt_58[18:11]) && (~|total_qt_rt_58[10:4]);
+assign ex3_doub_rst_eq_1    = total_qt_rt_58[56] && ex3_qt_z_55_49 && ex3_qt_z_48_46 && ex3_qt_z_45_33 && ex3_qt_z_32_19 && ex3_qt_z_18_4;
+assign ex3_sing_rst_eq_1    = total_qt_rt_58[56] && ex3_qt_z_55_49 && ex3_qt_z_48_46 && ex3_qt_z_45_33;
 // for denormal result, first select the quotation num for rounding
 //  specially for the result e=-126 and e=-1022,the denorm depends on the
 //  MSB of the quotient
@@ -392,9 +397,10 @@ assign ex3_denorm_potnt_norm      = vfdsu_ex3_double ? ex3_doub_denorm_potnt_nor
                                                        vfdsu_ex3_single ? ex3_sing_denorm_potnt_norm :
                                                        vfdsu_ex3_half   ? ex3_half_denorm_potnt_norm
                                                                         : ex3_bfloat_denorm_potnt_norm;
-assign ex3_rst_eq_1         = (vfdsu_ex3_double)? ex3_doub_rst_eq_1 :
-                               vfdsu_ex3_single ? ex3_sing_rst_eq_1 :
-                               vfdsu_ex3_half   ? ex3_half_rst_eq_1 : ex3_bfloat_rst_eq_1;
+wire ex3_rst_eq_1_tail = vfdsu_ex3_double ? (ex3_qt_z_48_46 && ex3_qt_z_45_33 && ex3_qt_z_32_19 && ex3_qt_z_18_4) :
+                         vfdsu_ex3_single ? (ex3_qt_z_48_46 && ex3_qt_z_45_33) :
+                         vfdsu_ex3_half   ? ex3_qt_z_48_46 : 1'b1;
+assign ex3_rst_eq_1    = total_qt_rt_58[56] && ex3_qt_z_55_49 && ex3_rst_eq_1_tail;
 assign ex3_qt_eq            = (vfdsu_ex3_double)? ex3_doub_eq :
                                vfdsu_ex3_single ? ex3_sing_eq :
                                vfdsu_ex3_half   ? ex3_half_eq : ex3_bfloat_eq;

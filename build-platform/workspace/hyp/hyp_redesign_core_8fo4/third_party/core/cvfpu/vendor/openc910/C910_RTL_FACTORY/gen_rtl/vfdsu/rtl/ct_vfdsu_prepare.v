@@ -328,8 +328,12 @@ assign ex1_frac0_msb               = ex1_double ? ex1_oper0[51] :
 assign ex1_frac1_msb               = ex1_double ? ex1_oper1[51] :
                                      ex1_single ? ex1_oper1[22] :
                                      ex1_half   ? ex1_oper1[9]  : ex1_oper1[6];
-assign ex1_oper0_high_all1         = ex1_single ? &ex1_oper0[63:32] : &ex1_oper0[63:16]; 
-assign ex1_oper1_high_all1         = ex1_single ? &ex1_oper1[63:32] : &ex1_oper1[63:16];
+wire ex1_op0_hi32_all1 = (&ex1_oper0[63:56]) & (&ex1_oper0[55:48]) & (&ex1_oper0[47:40]) & (&ex1_oper0[39:32]);
+wire ex1_op0_m16_all1  = (&ex1_oper0[31:24]) & (&ex1_oper0[23:16]);
+wire ex1_op1_hi32_all1 = (&ex1_oper1[63:56]) & (&ex1_oper1[55:48]) & (&ex1_oper1[47:40]) & (&ex1_oper1[39:32]);
+wire ex1_op1_m16_all1  = (&ex1_oper1[31:24]) & (&ex1_oper1[23:16]);
+assign ex1_oper0_high_all1         = ex1_single ? ex1_op0_hi32_all1 : (ex1_op0_hi32_all1 & ex1_op0_m16_all1);
+assign ex1_oper1_high_all1         = ex1_single ? ex1_op1_hi32_all1 : (ex1_op1_hi32_all1 & ex1_op1_m16_all1);
  
 
 //infinity number
@@ -634,58 +638,46 @@ assign ex1_op0_is_snan      = ex1_op0_snan;
 assign ex1_op1_is_snan      = ex1_op1_snan && ex1_div;
 assign ex1_op0_is_qnan      = ex1_op0_qnan;
 assign ex1_op1_is_qnan      = ex1_op1_qnan && ex1_div;
-assign ex1_op0_f[51:0]      = (ex1_op0_cnan) ? 52'b0: ex1_oper0[51:0];
-assign ex1_op1_f[51:0]      = (ex1_op1_cnan) ? 52'b0: ex1_oper1[51:0];
+generate
+  genvar g_cf;
+  for (g_cf = 0; g_cf < 6; g_cf = g_cf + 1) begin : gen_cnan_f_b
+    wire nc0_b = ~ex1_op0_cnan;
+    wire nc1_b = ~ex1_op1_cnan;
+    assign ex1_op0_f[g_cf*8 +: 8] = {8{nc0_b}} & ex1_oper0[g_cf*8 +: 8];
+    assign ex1_op1_f[g_cf*8 +: 8] = {8{nc1_b}} & ex1_oper1[g_cf*8 +: 8];
+  end
+endgenerate
+wire nc0_top = ~ex1_op0_cnan;
+wire nc1_top = ~ex1_op1_cnan;
+assign ex1_op0_f[51:48] = {4{nc0_top}} & ex1_oper0[51:48];
+assign ex1_op1_f[51:48] = {4{nc1_top}} & ex1_oper1[51:48];
 // &CombBeg; @359
-always @( ex1_op0_is_snan
-       or ex1_op0_is_qnan
-       or ex1_op0_f[51:0]
-       or ex1_rst_default_qnan
-       or ex1_op1_f[51:0]
-       or vfpu_yy_xx_dqnan
-       or ex1_op1_is_snan
-       or ex1_op1_is_qnan)
-begin
-if(ex1_rst_default_qnan)
-  ex1_qnan_f[51:0] = {1'b1, 51'b0};
-else if(ex1_op0_is_snan && vfpu_yy_xx_dqnan)
-  ex1_qnan_f[51:0] = ex1_op0_f[51:0];
-else if(ex1_op1_is_snan && vfpu_yy_xx_dqnan)
-  ex1_qnan_f[51:0] = ex1_op1_f[51:0];
-else if(ex1_op0_is_qnan && vfpu_yy_xx_dqnan)
-  ex1_qnan_f[51:0] = ex1_op0_f[51:0];
-else if(ex1_op1_is_qnan && vfpu_yy_xx_dqnan)
-  ex1_qnan_f[51:0] = ex1_op1_f[51:0];
-else
-  ex1_qnan_f[51:0] = {1'b1, 51'b0};
-// &CombEnd; @372
-end
+wire ex1_qnan_dq      = !ex1_rst_default_qnan && vfpu_yy_xx_dqnan;
+wire ex1_qnan_sel_op0 = ex1_qnan_dq && (ex1_op0_is_snan || (!ex1_op1_is_snan && ex1_op0_is_qnan));
+wire ex1_qnan_sel_op1 = ex1_qnan_dq && !ex1_op0_is_snan && (ex1_op1_is_snan || (!ex1_op0_is_qnan && ex1_op1_is_qnan));
+wire [51:0] ex1_qnan_f_w;
+generate
+  genvar g_qf;
+  for (g_qf = 0; g_qf < 6; g_qf = g_qf + 1) begin : gen_qnan_f_slice
+    wire s0_b = ex1_qnan_sel_op0;
+    wire s1_b = ex1_qnan_sel_op1;
+    assign ex1_qnan_f_w[g_qf*8 +: 8] = ({8{s0_b}} & ex1_op0_f[g_qf*8 +: 8])
+                                     | ({8{s1_b}} & ex1_op1_f[g_qf*8 +: 8]);
+  end
+endgenerate
+wire s0_top = ex1_qnan_sel_op0;
+wire s1_top = ex1_qnan_sel_op1;
+wire sd_top = !ex1_qnan_sel_op0 && !ex1_qnan_sel_op1;
+assign ex1_qnan_f_w[51:48] = ({4{s0_top}} & ex1_op0_f[51:48])
+                           | ({4{s1_top}} & ex1_op1_f[51:48])
+                           | {sd_top, 3'b0};
 
-// &CombBeg; @374
-always @( ex1_op0_is_snan
-       or ex1_op0_cnan
-       or ex1_op0_is_qnan
-       or ex1_op1_sign
-       or ex1_op0_sign
-       or ex1_rst_default_qnan
-       or vfpu_yy_xx_dqnan
-       or ex1_op1_cnan
-       or ex1_op1_is_snan
-       or ex1_op1_is_qnan)
+wire ex1_qnan_s0 = ex1_op0_sign && (ex1_op0_is_snan || !ex1_op0_cnan);
+wire ex1_qnan_s1 = ex1_op1_sign && (ex1_op1_is_snan || !ex1_op1_cnan);
+always @*
 begin
-if(ex1_rst_default_qnan)
-  ex1_qnan_sign = 1'b0;
-else if(ex1_op0_is_snan && vfpu_yy_xx_dqnan)
-  ex1_qnan_sign = ex1_op0_sign;
-else if(ex1_op1_is_snan && vfpu_yy_xx_dqnan)
-  ex1_qnan_sign = ex1_op1_sign;
-else if(ex1_op0_is_qnan && vfpu_yy_xx_dqnan)
-  ex1_qnan_sign = ex1_op0_sign && !ex1_op0_cnan;
-else if(ex1_op1_is_qnan && vfpu_yy_xx_dqnan)
-  ex1_qnan_sign = ex1_op1_sign && !ex1_op1_cnan;
-else
-  ex1_qnan_sign = 1'b0;
-// &CombEnd; @387
+  ex1_qnan_f[51:0] = ex1_qnan_f_w[51:0];
+  ex1_qnan_sign    = (ex1_qnan_sel_op0 && ex1_qnan_s0) || (ex1_qnan_sel_op1 && ex1_qnan_s1);
 end
 
 

@@ -604,7 +604,8 @@ module g6lc_apu_rast
       S_BL_MMB, S_BL_F1A, S_BL_F1C,
       S_OCB, S_CP_PDNB, S_LC_T0B,
       S_LN_INIT2, S_LN_PIX0, S_LN_BSTEP, S_BATNEXT2,
-      S_OP_DRAW, S_GA_CVT_F16, S_GA_U8SB, S_SCAN_WRAP, S_SCAN_XWRAP, S_SCAN_XSKIP, S_SCAN_YSKIP, S_DZ_C2A, S_BL_F10, S_BL_F1B0
+      S_OP_DRAW, S_GA_CVT_F16, S_GA_U8SB, S_SCAN_WRAP, S_SCAN_XWRAP, S_SCAN_XSKIP, S_SCAN_YSKIP, S_DZ_C2A, S_BL_F10, S_BL_F1B0,
+      S_FMA_HOLD
     } st_e;
     st_e st_q;
 
@@ -794,12 +795,23 @@ module g6lc_apu_rast
     // exactly like cv_res.  Tied to 0 when the generate block is off.
     logic [31:0]          cv2_res, cv3_res;
 
-    // RP1: fma and cvt drop the unit input register — the operands
-    // already sit in the fp_a_q/fp_b_q/fp_c_q flops for the whole
-    // job, so that register was a second, redundant stage; the
-    // operand-flop → unit → fp_res_q path is the same logic depth as
-    // operand-flop → unit-reg → unit → fp_res_q was.  i_dsq keeps its
-    // register (the divider's own latency is unchanged).
+    // The FSM holds one operand bundle. Issue each lane once and let
+    // its output register park the result until the whole bundle retires.
+    logic [3:0] fma_sent_q;
+    wire [3:0] fma_req_w = {fma4_iv, fma3_iv, fma2_iv, fma_iv};
+    wire [3:0] fma_valid_w = {fma4_ov, fma3_ov, fma2_ov, fma_ov};
+    wire [3:0] fma_offer_w = fma_req_w & ~fma_sent_q;
+    wire [3:0] fma_fire_w = fma_offer_w & {fma4_ir, fma3_ir, fma2_ir, fma_ir};
+    wire fma_stall_w = |(fma_req_w & ~fma_valid_w);
+    wire fma_write_wait_w;
+    wire fma_out_ready_w = !fma_stall_w && !fma_write_wait_w;
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) fma_sent_q <= '0;
+      else if (fma_out_ready_w) fma_sent_q <= '0;
+      else fma_sent_q <= fma_sent_q | fma_fire_w;
+    end
+
     g6lc_apu_fpnew_fma #(
       .FpFormat(fpnew_pkg::FP32), .NumPipeRegs(0),
       .PipeConfig(fpnew_pkg::BEFORE),
@@ -809,11 +821,11 @@ module g6lc_apu_rast
       .operands_i(fma_ops), .is_boxed_i(3'b111),
       .rnd_mode_i(fpnew_pkg::RNE), .op_i(fma_op),
       .op_mod_i(fma_mod), .tag_i(1'b0), .mask_i(1'b1), .aux_i(1'b0),
-      .in_valid_i(fma_iv), .in_ready_o(fma_ir),
+      .in_valid_i(fma_offer_w[0]), .in_ready_o(fma_ir),
       .flush_i(1'b0),
       .result_o(fma_res), .status_o(),
       .extension_bit_o(), .tag_o(), .mask_o(), .aux_o(),
-      .out_valid_o(fma_ov), .out_ready_i(1'b1),
+      .out_valid_o(fma_ov), .out_ready_i(fma_out_ready_w),
       .busy_o(), .reg_ena_i('0), .early_out_valid_o()
     );
     // FP6-opt(i): dedicated second FMA lane, used only by the S_F_V0
@@ -832,11 +844,11 @@ module g6lc_apu_rast
         .operands_i(fma2_ops), .is_boxed_i(3'b111),
         .rnd_mode_i(fpnew_pkg::RNE), .op_i(fma2_op),
         .op_mod_i(fma2_mod), .tag_i(1'b0), .mask_i(1'b1), .aux_i(1'b0),
-        .in_valid_i(fma2_iv), .in_ready_o(fma2_ir),
+        .in_valid_i(fma_offer_w[1]), .in_ready_o(fma2_ir),
         .flush_i(1'b0),
         .result_o(fma2_res), .status_o(),
         .extension_bit_o(), .tag_o(), .mask_o(), .aux_o(),
-        .out_valid_o(fma2_ov), .out_ready_i(1'b1),
+        .out_valid_o(fma2_ov), .out_ready_i(fma_out_ready_w),
         .busy_o(), .reg_ena_i('0), .early_out_valid_o()
       );
     end else begin : gen_no_fma2
@@ -858,11 +870,11 @@ module g6lc_apu_rast
         .operands_i(fma3_ops), .is_boxed_i(3'b111),
         .rnd_mode_i(fpnew_pkg::RNE), .op_i(fma3_op),
         .op_mod_i(fma3_mod), .tag_i(1'b0), .mask_i(1'b1), .aux_i(1'b0),
-        .in_valid_i(fma3_iv), .in_ready_o(fma3_ir),
+        .in_valid_i(fma_offer_w[2]), .in_ready_o(fma3_ir),
         .flush_i(1'b0),
         .result_o(fma3_res), .status_o(),
         .extension_bit_o(), .tag_o(), .mask_o(), .aux_o(),
-        .out_valid_o(fma3_ov), .out_ready_i(1'b1),
+        .out_valid_o(fma3_ov), .out_ready_i(fma_out_ready_w),
         .busy_o(), .reg_ena_i('0), .early_out_valid_o()
       );
       g6lc_apu_fpnew_fma #(
@@ -874,11 +886,11 @@ module g6lc_apu_rast
         .operands_i(fma4_ops), .is_boxed_i(3'b111),
         .rnd_mode_i(fpnew_pkg::RNE), .op_i(fma4_op),
         .op_mod_i(fma4_mod), .tag_i(1'b0), .mask_i(1'b1), .aux_i(1'b0),
-        .in_valid_i(fma4_iv), .in_ready_o(fma4_ir),
+        .in_valid_i(fma_offer_w[3]), .in_ready_o(fma4_ir),
         .flush_i(1'b0),
         .result_o(fma4_res), .status_o(),
         .extension_bit_o(), .tag_o(), .mask_o(), .aux_o(),
-        .out_valid_o(fma4_ov), .out_ready_i(1'b1),
+        .out_valid_o(fma4_ov), .out_ready_i(fma_out_ready_w),
         .busy_o(), .reg_ena_i('0), .early_out_valid_o()
       );
     end else begin : gen_no_fma34
@@ -3389,10 +3401,11 @@ module g6lc_apu_rast
     // direct S_F_LE0(ik=2) fold".  fold_quad_w is OR-ed into take_quad so
     // the slot/active/walk advance stays in lockstep with the folded
     // fragment launch (head_quad==slot_q because slot_valid_q==1).
-    wire frag_done_fire_w = (st_q == S_F_LSET && lc_q == 4'd8) ||
+    wire frag_done_fire_w = !fma_stall_w && (
+        (st_q == S_F_LSET && lc_q == 4'd8) ||
         (st_q == S_F_W1 && pipe4_w && (|dr_q.fs_bary_mask == 2'b00) &&
          (first_var_w == 4'd8) && coord_ready_w && !rdiv_q) ||
-        (st_q == S_F_VW1 && wq_ok && pipe4_w && (nva_w == 4'd8));
+        (st_q == S_F_VW1 && wq_ok && pipe4_w && (nva_w == 4'd8)));
     wire fold_nobf_w = !ln_q && (({1'b0, f_q} + 7'd1) != 7'(FSB));
     wire fold_lane_w = ahead_mode && frag_done_fire_w && fold_nobf_w &&
         (lane_q != 2'd3) && ahead_valid_q && !ahead_is_quad_q &&
@@ -3404,10 +3417,10 @@ module g6lc_apu_rast
                      fold_quad_w;
     // Start on ik3 normally. A fast ik4 entry has no outstanding pair;
     // retry there also when a quad slot appeared one cycle late.
-    assign cast_pair = ahead_mode && st_q == S_F_LE0 &&
+    assign cast_pair = !fma_stall_w && ahead_mode && st_q == S_F_LE0 &&
                        (lane_q != 2'd3 || slot_valid_q) &&
                        (ik_q == 3 || (ik_q == 4 && !ahead_pair_q));
-    assign cast_last = ahead_mode && st_q == S_F_LE0 &&
+    assign cast_last = !fma_stall_w && ahead_mode && st_q == S_F_LE0 &&
                        ahead_pair_q && (ik_q == 4 || ik_q == 5);
     always_ff @(posedge clk_i or negedge rst_ni) begin
       if (!rst_ni) begin
@@ -3420,7 +3433,7 @@ module g6lc_apu_rast
         slot_valid_q     <= 1'b0;
         walk_q           <= 1'b0;
       end else begin
-        ahead_pair_q <= cast_pair;
+        if (!fma_stall_w) ahead_pair_q <= cast_pair;
         if (cast_pair) begin
           ahead_cv_q[0] <= cv2_res;
           ahead_cv_q[1] <= cv3_res;
@@ -4382,10 +4395,8 @@ module g6lc_apu_rast
       logic [31:0]           dvw_q, wqw_q;
       assign cls_w = (st_cls_q inside {S_MPW, S_FPS, S_FPW}) ? cls_q
                                                              : f_cls(st_cls_q);
-      wire [5:0] fpn_ev_w = {(cv_iv && cv_ir), (dq_iv && dq_ir),
-                             ((InterpFmaLanes >= 4) ? fma4_iv : 1'b0),
-                             ((InterpFmaLanes >= 4) ? fma3_iv : 1'b0),
-                             fma2_iv, (fma_iv && fma_ir)};
+      wire [5:0] fpn_ev_w = {(!fma_stall_w && cv_iv && cv_ir), (dq_iv && dq_ir),
+                             fma_fire_w};
       for (genvar gc = 0; gc < NCLS; gc++) begin : g_cyc_row
         always_ff @(posedge clk_i or negedge rst_ni) begin
           if (!rst_ni) cyc_q[gc] <= '0;
@@ -4582,7 +4593,7 @@ module g6lc_apu_rast
     // Never use the previous pixel's zc_w for the HiZ decision here.
     wire depth_cache_safe_w = HasTileRcache && !wq_v_q[0] && !xy_hazard_w &&
                               rcache_a_hit_w;
-    wire depth_inline_w = pipe4_w && st_q == S_F_LE0 && ik_q == 5'd5 &&
+    wire depth_inline_w = !fma_stall_w && pipe4_w && st_q == S_F_LE0 && ik_q == 5'd5 &&
                           (!need_rs_w || wsum_rcp_w[32]) && !help_q &&
                           dr_q.da_valid && !dr_q.fs_late && dr_q.depth_test &&
                           !dr_q.depth_bias_en && !dr_q.depth_bounds_en &&
@@ -4829,7 +4840,7 @@ module g6lc_apu_rast
     // or bank stall retains the high pair in the C/D addend flops.
     wire split_first_w = first_smooth_w && !dr_q.depth_bounds_en &&
                          (!dr_q.da_valid || help_q || dr_q.fs_late);
-    wire split_take_w = split_first_w && st_q == S_F_LE0 && ik_q == 5'd5;
+    wire split_take_w = !fma_stall_w && split_first_w && st_q == S_F_LE0 && ik_q == 5'd5;
     // Set when the ik5 inline split XY stalls in S_F_W0: the op0 high pair
     // is parked in fp3_c_q/fp4_c_q while conv_q[2:3] keeps the low pair, so
     // the retry resumes at op1 instead of discarding and restarting op0.
@@ -5202,12 +5213,16 @@ module g6lc_apu_rast
         S_TESS_GO, S_TESS_RUN,
         S_GS_GO, S_GS_RUN, S_GS_END
     });
+    assign fma_write_wait_w = ((st_q == S_F_W1) && !coord_ready_w) ||
+                              ((st_q == S_F_VW0 || st_q == S_F_VW1) && !wq_ok);
+
     st_e st_eff;
     if (!GeomFeOnly && !PixBeMode) begin : g_st_direct
-      assign st_eff = st_q;
+      assign st_eff = fma_stall_w ? S_FMA_HOLD : st_q;
     end else begin : g_st_strip
-      assign st_eff = ((GeomFeOnly && fe_pix_st_w) ||
-                       (PixBeMode && fe_peer_w && pb_fe_st_w)) ? S_IDLE : st_q;
+      assign st_eff = fma_stall_w ? S_FMA_HOLD :
+                      (((GeomFeOnly && fe_pix_st_w) ||
+                        (PixBeMode && fe_peer_w && pb_fe_st_w)) ? S_IDLE : st_q);
     end
 
     // Pre-registered helper wires/flops for Pass 4 (< 20 FO4)
@@ -5667,10 +5682,10 @@ module g6lc_apu_rast
         end
         // split_hold_q survives an S_F_W0 XY stall only until the push is
         // accepted (or the fragment leaves W0); clear it in every other case.
-        if (st_eff != S_F_W0 || (coord_ready_w && !frag_bank_hold_w)) split_hold_q <= 1'b0;
+        if (!fma_stall_w && (st_eff != S_F_W0 || (coord_ready_w && !frag_bank_hold_w))) split_hold_q <= 1'b0;
         // Keep the tag with the held FMA operands until the second write
         // is accepted. S_F_V0 can arm a new tag later in this same block.
-        if (!(st_eff inside {S_F_VW0,S_F_VW1}) || wq_ok) vw1_pre_q <= 2'd0;
+        if (!fma_stall_w && (!(st_eff inside {S_F_VW0,S_F_VW1}) || wq_ok)) vw1_pre_q <= 2'd0;
         unique case (st_eff)
           // ============================================================
           S_IDLE: begin
@@ -10234,13 +10249,13 @@ module g6lc_apu_rast
             st_q <= S_FPW;
           end
           S_FPW: begin
-            if ((fp_kind_q == 2'd0 && fma_ir) ||
+            if ((fp_kind_q == 2'd0 && fma_ov) ||
                 (fp_kind_q == 2'd1 && dq_ir) ||
                 (fp_kind_q == 2'd2 && cv_ir)) fp_iss_q <= 1'b0;
             // FP10-A: release the merge-borrowed i_fma2 lane once it has
             // accepted dst*df.  fp2_iss_q is only raised by the S_BL_* dual
             // issue (S_F_V0 drives it outside FPW), so this is inert there.
-            if (fma2_ir) fp2_iss_q <= 1'b0;
+            if (fma2_ov) fp2_iss_q <= 1'b0;
             if (fma_ov || dq_ov || cv_ov) begin
               fp_res_q <= fma_ov ? fma_res : dq_ov ? dq_res : cv_res;
               st_q <= fp_ret_q;
@@ -10404,6 +10419,7 @@ module g6lc_apu_rast
               st_q <= S_IDLE;
             end
           end
+          S_FMA_HOLD: ;
           default: st_q <= S_IDLE;
         endcase
         // FP6 deferred divider capture: while rdiv_q is armed the FSM
@@ -10414,6 +10430,9 @@ module g6lc_apu_rast
         if (dq_ov && rdiv_q) begin
           rs_q   <= dq_res;
           rdiv_q <= 1'b0;
+        end else if (fma_stall_w && dq_ov && st_q == S_F_LE0 && ik_q == 5'd15) begin
+          rs_q  <= dq_res;
+          rsd_q <= 1'b1;
         end
       end
     end
@@ -10485,6 +10504,12 @@ module g6lc_apu_rast
     assert property (@(posedge clk_i) disable iff (!rst_ni)
         ahead_mode && st_q == S_F_LNEXT |-> ahead_valid_q);
     assert property (@(posedge clk_i) disable iff (!rst_ni)
+        (fma_valid_w & ~fma_sent_q) == '0);
+    assert property (@(posedge clk_i) disable iff (!rst_ni)
+        (|fma_req_w) && !fma_out_ready_w |=> $stable(fma_req_w));
+    assert property (@(posedge clk_i) disable iff (!rst_ni)
+        fma_out_ready_w |-> fma_valid_w == fma_req_w);
+    assert property (@(posedge clk_i) disable iff (!rst_ni)
         drain_done |-> xy_sb_empty_w);
     assert property (@(posedge clk_i) disable iff (!rst_ni)
         (st_q == S_T2ZF && !area_busy_w) |-> (area_w === area_ref_w));
@@ -10495,7 +10520,7 @@ module g6lc_apu_rast
              (ec[0] === ec_ref_w[0]) &&
              (ec[1] === ec_ref_w[1]) &&
              (ec[2] === ec_ref_w[2])));
-    wire interp_window_hit = pipe4_w && st_q == S_F_LE0 && ik_q == 5'd5 &&
+    wire interp_window_hit = !fma_stall_w && pipe4_w && st_q == S_F_LE0 && ik_q == 5'd5 &&
                              need_rs_w && wsum_rcp_w[32] && fma2_res != 32'h3f800000;
     wire interp_div_wait = pipe4_w && st_q == S_F_V0 && ik_q == 5'd5 && rdiv_q;
     wire interp_vary = pipe4_w && st_q == S_F_V0;
@@ -10535,7 +10560,7 @@ module g6lc_apu_rast
         interp_reuse |=> (st_q == S_F_W1 && ik_q == 5'd2 && !split_hold_q &&
           {fp4_c_q,fp3_c_q,fp2_c_q,fp_c_q} == $past({fp4_c_q,fp3_c_q,conv_q[3],conv_q[2]})));
     assert property (@(posedge clk_i) disable iff (!rst_ni)
-        (st_q == S_F_LE0 && split_first_w && (ik_q == 5'd4 || ik_q == 5'd5))
+        (!fma_stall_w && st_q == S_F_LE0 && split_first_w && (ik_q == 5'd4 || ik_q == 5'd5))
         |-> (fma3_ov && fma4_ov));
     assert property (@(posedge clk_i) disable iff (!rst_ni)
         (split_take_w && wsum_rcp_w[32] && coord_ready_w && !frag_bank_hold_w)
@@ -10593,31 +10618,31 @@ module g6lc_apu_rast
          st_q == S_ROP_DI || st_q == S_TVP_A || st_q == S_TVP ||
          st_q inside {S_F_WB0, S_F_WB1, S_F_WB2}));
     assert property (@(posedge clk_i) disable iff (!rst_ni)
-        (st_q == S_F_V0 && unit_norm_w) |=>
+        (!fma_stall_w && st_q == S_F_V0 && unit_norm_w) |=>
         (st_q == S_F_VW1 && {conv_q[3], conv_q[2]} == $past({fma4_res, fma3_res})));
     assert property (@(posedge clk_i) disable iff (!rst_ni)
-        (st_q == S_F_W1 && first_smooth_w) |-> (fma_ov && fma2_ov && fma3_ov && fma4_ov));
+        (!fma_stall_w && st_q == S_F_W1 && first_smooth_w) |-> (fma_ov && fma2_ov && fma3_ov && fma4_ov));
     assert property (@(posedge clk_i) disable iff (!rst_ni)
         (st_q == S_DZ_RD && dpipe_busy) |=> st_q != S_MPW);
     assert property (@(posedge clk_i) disable iff (!rst_ni)
-        (st_q == S_F_VW1 && vw1_pre_q[1] && wq_ok) |-> (fold_lane_w || fold_quad_w));
-    wire interp_look = st_q == S_F_VW1 && vw1_pre_q == 2'd3 && wq_ok;
+        (!fma_stall_w && st_q == S_F_VW1 && vw1_pre_q[1] && wq_ok) |-> (fold_lane_w || fold_quad_w));
+    wire interp_look = !fma_stall_w && st_q == S_F_VW1 && vw1_pre_q == 2'd3 && wq_ok;
     assert property (@(posedge clk_i) disable iff (!rst_ni)
-        (vw1_pre_q == 2'd3) |-> !dr_q.da_valid && st_q == S_F_VW1 &&
+        (!fma_stall_w && vw1_pre_q == 2'd3) |-> !dr_q.da_valid && st_q == S_F_VW1 &&
         fma_ov && fma2_ov && fma3_ov && fma4_ov);
     // Cut Q2: the z0/P lookahead now resolves on the low (S_F_VW0) write,
     // so a tag still parked at S_F_VW1 simply holds — assert only that the
     // fragment bookkeeping and the tag itself stay stable through the stall.
     assert property (@(posedge clk_i) disable iff (!rst_ni)
-        (st_q == S_F_VW1 && vw1_pre_q[1] && !wq_ok) |=>
+        (st_q == S_F_VW1 && vw1_pre_q[1] && (!wq_ok || fma_stall_w)) |=>
         $stable({px_q,py_q,lane_q,f_q,wr_bank_q,conv_q[3],conv_q[2],vw1_pre_q}));
     assert property (@(posedge clk_i) disable iff (!rst_ni)
         interp_look |=> st_q == S_F_LE0 && ik_q == 5'd4 && split_first_w == $past(split_first_w));
     assert property (@(posedge clk_i) disable iff (!rst_ni)
-        (st_q == S_F_VW0 && vw1_pre_q == 2'd2) |->
+        (!fma_stall_w && st_q == S_F_VW0 && vw1_pre_q == 2'd2) |->
         fma2_ov && fma3_ov && fma4_ov && can_pre_edge_w);
     assert property (@(posedge clk_i) disable iff (!rst_ni)
-        (st_q == S_F_V0 && early_unit_w) |=>
+        (!fma_stall_w && st_q == S_F_V0 && early_unit_w) |=>
         st_q == S_F_VW0 && vw1_pre_q == 2'd2 &&
         {conv_q[3],conv_q[2],conv_q[1],conv_q[0]} ==
         $past({fma4_res,fma3_res,fma2_res,fma_res}));
