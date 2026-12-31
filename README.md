@@ -4,10 +4,6 @@
 
 **A source-available, Linux-capable RISC-V application-class super-processor — and the super-intelligence agentic custom-build platform that carries it from core to silicon through bios and pytorch to any GHz desired.**
 
-<img src="superprocessor.jpg" alt="GSys LibreCore — artistic rendering of a RISC-V processor die" width="760"/>
-
-<img src="made-in-canada.jpg" alt="Made in Canada" width="760"/>
-
 <p>
   <a href="https://etcimon.github.io/GSys-LibreCore/">
     <img src="docs/website/public/docs-button.svg" alt="DOCS — GSys LibreCore Engineering Handbook & Guides" width="440"/>
