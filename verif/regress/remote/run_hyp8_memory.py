@@ -314,7 +314,8 @@ LEAFS = {
     # model; drives the h33 pattern (forward at request distances 0..4,
     # byte merge, coalesce). Default builds Hyp8 (DcacheHitExtra=2);
     # HYP8_EXTRA_DEFINES=G6LC_HYP8_DCHX0 builds the same bench against the
-    # DcacheHitExtra=0 reference single-cycle read-ctrl arm.
+    # DcacheHitExtra=0 reference single-cycle read-ctrl arm. Add
+    # G6LC_HYP8_WBUF_PIPE for pipelined W3/drain overlap under backpressure.
     'dcache': {
         'flist': 'core/Flist.g6lc_hyp8',
         'bench': 'verif/tb/core/tb_g6lc_hyp8_control.sv',

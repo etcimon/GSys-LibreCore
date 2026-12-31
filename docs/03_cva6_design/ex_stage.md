@@ -1,5 +1,21 @@
 # Execute Stage
 
+**Hyp8 pipelined WT store drain.** When `WbufPipelined` is enabled, the
+write buffer holds its offered payload until grant. An XLEN/8-bit mask
+records same-slot byte writes from the snapshot edge through the stall.
+Those bytes remain dirty on grant; same-edge writes take priority in the
+array update. The old return releases the slot's transmission block so
+the new bytes can drain. This adds eight resettable bits on RV64 and
+slot comparisons, no extra stage, clock, SRAM or software-visible control.
+The live drain uses a zero mask. Cache geometry, ISA and DTB are unchanged.
+
+**Hyp8 load faults.** OoO uses the pending exception queue even with
+`LoadExPubStages=1`. A matching dummy response makes the queued fault
+ready, but cannot release its slot ahead of publication. This reuses the
+existing pending bits and queue, without a new clock, reset or stage.
+Full detection reduces the configured slot vector, including in small
+test configurations. Neither change alters the architectural trap format.
+
 The A139 [module-driven pipeline designs](../../architecture/RTL-PIPELINE-PLANS.md)
 describe proposed changes to FU arithmetic, completion arbitration, issue,
 retirement and memory transactions. Matching `svt-plan:` comments live beside

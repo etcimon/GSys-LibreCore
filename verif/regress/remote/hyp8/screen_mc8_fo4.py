@@ -12,6 +12,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -53,6 +54,7 @@ TEST_ONLY_MODULES = frozenset({
 # HPDCache, RVZCMP=0, XLEN=64, G6LC_AI_DRAM_ISLAND_PORT unset) but selectable via
 # g6lc config_pkg or Storamic/uncore configuration parameters.
 CONFIG_SELECTABLE_MODULES = frozenset({
+    "g6lc_apu_xbar_hart",
     "wt_dcache",
     "wt_dcache_ctrl",
     "wt_dcache_mem",
@@ -84,6 +86,9 @@ CONFIG_SELECTABLE_MODULES = frozenset({
 def is_test_only_module(module):
     name = module["name"]
     norm = module["file"].replace("\\", "/")
+    # The timing frontend attributes this included RTL to the harness.
+    if name == "g6lc_apu_xbar_hart":
+        return False
     if name in TEST_ONLY_MODULES:
         return True
     parts = Path(norm).parts
@@ -102,6 +107,38 @@ def is_config_selectable_module(module, off_flist_files=frozenset()):
 
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def include_hashes(sources, flags):
+    """Pin literal include dependencies without adding duplicate compilation units."""
+    dirs = [Path(flag[2:]) for flag in flags if flag.startswith("-I")]
+    pending = [p.resolve() for p in sources]
+    seen = set(pending)
+    hashes = {}
+    while pending:
+        path = pending.pop()
+        text = path.read_text(encoding="utf-8", errors="replace")
+        for name in re.findall(r'^\s*`include\s+"([^"\n]+)"', text, re.MULTILINE):
+            # Pin every possible resolution, including shadowed headers.
+            # Inactive OpenPiton/UVM branches can reference absent files.
+            for directory in (path.parent, *dirs):
+                candidate = directory / name
+                if candidate.is_file():
+                    resolved = candidate.resolve()
+                    if resolved not in seen:
+                        seen.add(resolved)
+                        pending.append(resolved)
+                        hashes[resolved.relative_to(ROOT).as_posix()] = digest(resolved)
+    return hashes
+
+
+def check_files(board, sources):
+    expected = {path.resolve() for path in sources}
+    actual = {Path(f["path"]).resolve() for f in board["files"]}
+    if (board["skipped_files"] or len(board["files"]) != len(sources)
+            or len(expected) != len(sources) or expected != actual
+            or not all(f["parse_ok"] for f in board["files"])):
+        raise ValueError("partial or mismatched timing board")
 
 
 def venus_entries():
@@ -313,6 +350,8 @@ def main():
     env.setdefault("RUST_MIN_STACK", str(64 * 1024 * 1024))
     identity = dict(argv=cmd, tool=digest(args.tool), params=digest(args.param_map),
                     rust_min_stack=env["RUST_MIN_STACK"],
+                    includes=include_hashes(sources + extra, flags),
+                    generated_flist=digest(manifest),
                     manifests={p.relative_to(ROOT).as_posix(): digest(p) for p in manifests},
                     flist_count=len(sources), additional=[p.name for p in extra],
                     inputs={p.relative_to(ROOT).as_posix(): digest(p) for p in sources + extra})
@@ -321,11 +360,14 @@ def main():
         subprocess.run(cmd, cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
     changed = [name for kind in ("inputs", "manifests") for name, sha in identity[kind].items()
                if not (ROOT / name).is_file() or digest(ROOT / name) != sha]
+    if digest(manifest) != identity["generated_flist"]:
+        raise ValueError("generated timing file list changed during analysis")
+    if include_hashes(sources + extra, flags) != identity["includes"]:
+        raise ValueError("timing include dependencies changed during analysis")
     if changed or digest(args.param_map) != identity["params"] or digest(args.tool) != identity["tool"]:
         raise ValueError(f"timing inputs, parameters or tool changed during analysis: {changed}")
     data = json.loads(board.read_bytes())
-    if data["skipped_files"] or len(data["files"]) != len(sources + extra):
-        raise ValueError("partial timing board")
+    check_files(data, sources + extra)
     off_flist = frozenset(
         p.resolve() for p in extra
         if not any(seg in p.parts for seg in ("ai_island", "can", "net", "usb", "pcie"))

@@ -230,6 +230,17 @@ configuration, PMA/PMP/CSR/DTS capability, clock/reset, timing/PPA, DFT/PMU
 feature or native provider. Earlier fixtures and CPU source/model identities
 are unchanged; native checkpoint authority remains unbound.
 
+## Hyp8 WT load value after overlapping stores
+
+`#sec:memorymodel`: in the timing tree's `core/cache_subsystem/wt_dcache_wbuffer.sv`,
+`gen_drain_reg` tracks W3 writes newer than a captured transaction in
+`dr_rewritten`. The grant clears only transmitted bytes not overwritten
+since capture. This applies to the pipelined WT cache, not HPDcache.
+`store_buffer.sv` includes pending committed beats and the age-qualified
+S2 insert in its byte-source check. `load_unit.sv` keeps an OoO fault's
+slot until the captured exception is consumed, even with one configured
+exception stage; full detection reduces only the configured valid bits.
+
 ## Hyp8 part7m - HPDcache pending-store drain ownership
 
 `#insns-fence` and `#zifencei` require older stores accepted from the core

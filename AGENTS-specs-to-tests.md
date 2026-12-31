@@ -1375,6 +1375,27 @@ the WT shape does not land two responses on the decision cycles. Verdicts owed o
 `ooocoh-t49-server1-pgo-build`: the 2-hart L1 past 1.267 s to the shell (T39) and the
 single-hart L1 past `Run /init` to the shell with the oracle (T44).
 
+**Hyp8 RVWMO load value (`#sec:memorymodel`), overlapping stores.**
+`verif/tests/custom/hyp8_pointer_merge.S` exercises older 32-bit stores
+overwritten by a 64-bit pointer, then a dependent load before and after
+`fence rw,rw`. The scalar IPC smoke uses the integration-built ELF.
+Proxy `hyp8-pointer-1798672293698627700`: Spike and part8d pass; r132
+returns the older low word on iteration two. This is a single-hart
+regression, not a Linux boot or multicore ordering verdict.
+
+`run_hyp8_memory.py` with `HYP8_LEAF=dcache` and
+`HYP8_EXTRA_DEFINES=G6LC_HYP8_WBUF_PIPE` stalls a word drain across a
+full pointer overwrite, then a doubleword drain across two byte stores.
+It checks stable offers, the memory-side bytes and transferred byte counts.
+Add `G6LC_HYP8_DCHX0` for live reads. `+oracle_negative` must fail
+`MERGE_SENT_BYTES`; `G6LC_MUT_WBUF_CLEAN_REWRITE` must fail `MERGE_MEMORY_BYTE_0`.
+
+`tb_g6lc_hyp8_memory.sv` queries T10 from younger T11 at S2 and during
+the committed handoff under `StoreFwdCycles=1`. This tests the STQ pins,
+not permission for OoO to retire an untagged forward. The two-slot load
+fixture checks precise fault publication, cancellation, delayed dummy
+responses and a denied grant across the pending exception.
+
 ## The fixup queue's deferred write never supersedes a younger store (2026-10-18, T47)
 
 No leaf yet (owed; the shape needs an ACK-before-check word followed by a second store to the

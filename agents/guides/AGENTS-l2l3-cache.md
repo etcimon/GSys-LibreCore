@@ -207,6 +207,12 @@ cache-block-size = <64>; cache-sets; }` block whose parameters must equal the in
 `corev_apu/`. Block size must be 64 bytes when `Zic64b` is present (`#ext:zic64b`).
 
 ## 7. Invariants and pitfalls
+
+Hyp8 pipelined WT: an ACK retires a captured byte version, not necessarily
+the latest buffered byte. Check `+smt_mem_watch=<pa>` for `wt_alloc` while
+a drain is pending, then compare `wt_tx` and the next refill. A correct
+forwarded load can hide a lost external write until the line is evicted.
+Use the `G6LC_HYP8_WBUF_PIPE` D-cache leaf to check the memory-side result.
 The write-back `std_*` subsystem is deprecated — prefer `WT` or `HPDCACHE_*`. The coherence knobs
 (`213-215`) trade performance for DMA correctness; the in-source rationale (`195-212`) recommends
 `RVZiCbom`/CBO instead on uniprocessor or non-coherent SoCs. Any L2 must honor `#pma` region

@@ -710,7 +710,7 @@ Cluster AMOCAS and SMT cookie soaks remain the named-package controls.
 | Base RV32I / RV64I | Implemented & tested |
 | Address space & memory (1.4) | Implemented & tested |
 | Exceptions / traps / interrupts (1.6) | Implemented & tested |
-| RVWMO memory model (3.1) | Implemented (limited test; single-hart directed in `spec-deep-tests`) |
+| RVWMO memory model (3.1) | Implemented (limited single-hart directed tests, including overlapping stores, STQ handoffs and stalled WT drains) |
 | Ztso total store ordering (3.2) | Not implemented |
 | Zifencei — FENCE.I (4.1) | Implemented & tested |
 | Zicsr — CSR instructions | Implemented & tested |

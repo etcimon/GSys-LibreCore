@@ -1598,28 +1598,37 @@ module wt_dcache_wbuffer
   logic                        dr_vld;
   wbuffer_t                    dr_mux;
   logic [(G6LCCfg.XLEN/8)-1:0] dr_bdirty;
+  logic [(G6LCCfg.XLEN/8)-1:0] dr_rewritten;
   logic [$clog2(G6LCCfg.WtDcacheWbufDepth)-1:0] dr_ptr;
   generate
     if (WbufPipeEn) begin : gen_drain_reg
-      logic drain_hold_q;
+      // W3 writes at the capture edge are newer than the D1 snapshot.
+      // A stalled offer must stay stable, but its eventual grant must not
+      // clean any byte overwritten since capture (including that edge).
+      wire capture = !miss_req_o || miss_ack_i;
+      wire merge_pick = w3_vld_q && (w3_ptr_q == dirty_ptr);
+      wire merge_held = w3_vld_q && (w3_ptr_q == dr_ptr);
       always_ff @(posedge clk_i or negedge rst_ni) begin : p_drain
         if (~rst_ni) begin
-          drain_hold_q <= 1'b0;
+          dr_rewritten <= '0;
           dr_ptr       <= '0;
           dr_mux       <= '0;
           dr_bdirty    <= '0;
           dr_vld       <= 1'b0;
         end else begin
-          drain_hold_q <= miss_req_o && !miss_ack_i;
-          if (!drain_hold_q || miss_ack_i) begin
+          if (capture) begin
+            dr_rewritten <= merge_pick ? w3_be_q : '0;
             dr_ptr    <= dirty_ptr;
             dr_mux    <= wbuffer_dirty_mux;
             dr_bdirty <= bdirty[dirty_ptr];
             dr_vld    <= |dirty_sendable;
+          end else if (merge_held) begin
+            dr_rewritten <= dr_rewritten | w3_be_q;
           end
         end
       end
     end else begin : gen_drain_live
+      assign dr_rewritten = '0;
       assign dr_vld    = |dirty;
       assign dr_mux    = wbuffer_dirty_mux;
       assign dr_bdirty = bdirty[dirty_ptr];
@@ -2370,7 +2379,7 @@ module wt_dcache_wbuffer
   // granted drain entry is the registered dr_ptr — ordering only, not
   // correctness.
   // hyp8 r41v2: LockIn must stay off here. The pipelined drain already
-  // holds its offer in dr_*/drain_hold_q, so the arbiter lock is
+  // holds its offer in dr_* until grant, so the arbiter lock is
   // redundant — and while lock_q holds, req_d replays the FROZEN
   // request mask, so the grant-cycle recapture's drn_hit mask cannot
   // remove the just-granted entry: the capture stores the frozen pick
@@ -2568,7 +2577,11 @@ module wt_dcache_wbuffer
     for (genvar k = 0; k < (G6LCCfg.XLEN / 8); k++) begin : gen_wbf
       wire wr_d = (k < 4) ? wr_gi_dat0 : wr_gi_dat1;
       // Precompute non-wr byte states in parallel with rdy/wr_gi (PushSelect A122)!
+`ifdef G6LC_MUT_WBUF_CLEAN_REWRITE
       wire drty_non_wr = (drn_gi && tx_be[k]) ? 1'b0 : wbuffer_q[gi].dirty[k];
+`else
+      wire drty_non_wr = (drn_gi && tx_be[k]) ? dr_rewritten[k] : wbuffer_q[gi].dirty[k];
+`endif
       wire txb_non_wr  = (drn_gi && tx_be[k]) ? 1'b1 :
                          (ev_gi && rtrn_tx.vld && evbe[k]) ? (vkhold_gi && !wbuffer_q[gi].dirty[k]) :
                          vkc_gi ? 1'b0 : wbuffer_q[gi].txblock[k];

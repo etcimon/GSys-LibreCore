@@ -784,10 +784,10 @@ module store_buffer
   logic [DEPTH_COMMIT-1:0] po_cmt_q_vec;
   logic [DEPTH_SPEC-1:0]   po_spec_q_vec;
   for (genvar gc = 0; gc < DEPTH_COMMIT; gc++) begin : gen_po_cmt
-    assign po_cmt_q_vec[gc] = commit_queue_q[gc].valid &&
-        (po_eq(commit_queue_q[gc].address[11:0], page_offset_i) ||
-         (G6LCCfg.RVZiCboz && (commit_queue_q[gc].cbo_op == CBO_ZERO) &&
-          ((commit_queue_q[gc].address[11:0] >> CBOZ_OFF_W) == (page_offset_i >> CBOZ_OFF_W))));
+    wire lane_hit = commit_queue_q[gc].address[11:LANE_W] == page_offset_i[11:LANE_W];
+    wire line_hit = commit_queue_q[gc].address[11:CBOZ_OFF_W] == page_offset_i[11:CBOZ_OFF_W];
+    wire zero_line = G6LCCfg.RVZiCboz && (commit_queue_q[gc].cbo_op == CBO_ZERO);
+    assign po_cmt_q_vec[gc] = commit_queue_q[gc].valid && (lane_hit || (zero_line && line_hit));
   end
   for (genvar gs = 0; gs < DEPTH_SPEC; gs++) begin : gen_po_spec
     wire [PO_TIDW-1:0] st_dist_gs = speculative_queue_q[gs].trans_id - oldest_live_tid_i;
@@ -952,12 +952,12 @@ module store_buffer
       always_comb begin : st_fwd_merge
         automatic logic [G6LCCfg.XLEN-1:0]     data_m;
         automatic logic [(G6LCCfg.XLEN/8)-1:0] be_m;
-        automatic logic [$clog2(DEPTH_COMMIT)-1:0] cidx;
         data_m = '0;
         be_m   = '0;
-        cidx   = '0;
 
-        if (load_paddr_valid_i) begin
+        // Assign every per-entry temporary even on idle cycles. Qualify
+        // the assembled result, not the local combinational reductions.
+        begin
           // hyp8: A141 pairwise youngest-writer form for the commit-queue
           // layer — the emit's ring walk wrote data_m/be_m entry-by-entry
           // (a DEPTH_COMMIT x NB serial patch chain). Ring distance
@@ -1138,6 +1138,10 @@ module store_buffer
           end
         end
 
+        if (!load_paddr_valid_i) begin
+          data_m = '0;
+          be_m   = '0;
+        end
         st_fwd_live_be = be_m;
         g1ao_hold_hit  = 1'b0;
         // G1ao: if the live STQ already drained, replay the last
@@ -1299,6 +1303,19 @@ module store_buffer
                 (G6LCCfg.RVZiCboz && cboz_covers(speculative_queue_q[i].cbo_op, speculative_queue_q[i].address,
                                                  load_paddr_i + G6LCCfg.PLEN'(b))))
               ooo_fwd_visible_cover[b] = 1'b1;
+      // S2 and the committed handoff beats can be the sole source between
+      // the upstream pop and the destination queue's registered write.
+      if (s2_wr_valid && spec_visible(s2_entry.trans_id) &&
+          (!HART_OWN || s2_entry.hart == load_hart_i) &&
+          (pa_eq(s2_entry.address, load_paddr_i) ||
+           cboz_covers(s2_entry.cbo_op, s2_entry.address, load_paddr_i)))
+        ooo_fwd_visible_cover |= s2_entry.be;
+      if (commit_push_valid && pa_eq(commit_push_entry.address, load_paddr_i))
+        ooo_fwd_visible_cover |= commit_push_entry.be;
+      if (commit_pend2_v && pa_eq(commit_pend2_entry.address, load_paddr_i))
+        ooo_fwd_visible_cover |= commit_pend2_entry.be;
+      if (commit_push2_valid && pa_eq(commit_push2_entry.address, load_paddr_i))
+        ooo_fwd_visible_cover |= commit_push2_entry.be;
       if (valid_without_flush_i && spec_visible(trans_id_i) && (!HART_OWN || st_hart_i == load_hart_i))
         for (int unsigned b = 0; b < (G6LCCfg.XLEN / 8); b++)
           if ((pa_eq(paddr_i, load_paddr_i) && be_i[b]) ||

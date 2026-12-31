@@ -3,6 +3,9 @@
 Live tracker for **this package only**. Read [`AGENTS.md`](AGENTS.md) and
 [`architecture/DESIGN.md`](architecture/DESIGN.md) first. Update this file every pass.
 
+- [x] delay-v52: distinguish module-local calls from package-qualified calls
+  when their short names collide. Retain the maximum for ambiguous imports.
+
 - [x] Document manual support/fallback reasoning at A20 and the owner/window
   decision at A33 in `ALGORITHMS-EXPERTS.md`. No new detector, score,
   timing-model credit, or emitter behavior. Source study only.

@@ -45,6 +45,7 @@ module tb_g6lc_hyp8_memory;
     // scalar config's tval contract, two load-buffer slots so the kill-cycle
     // publish can be checked against the tag's own rid.
     c.GPLEN = 64; c.TvalEn = 1; c.NrLoadBufEntries = 2;
+    c.XLEN_ALIGN_BYTES = $clog2(c.XLEN / 8);
     c.PPNW = 44;  // XLEN64 physical-tag width (build_config); cfg_empty
                   // leaves it 0 and dtlb_ppn_i degenerates to [-1:0]
     // The Hyp8 cacheable region (g6lc64_hyp8_config_pkg): stb_fwd never
@@ -64,6 +65,8 @@ module tb_g6lc_hyp8_memory;
 `else
   localparam g6lc_hyp_pkg::g6lc_hyp_cfg_t TB_HYP = g6lc_hyp_pkg::Hyp8;
 `endif
+  // OoO always queues a killed tag's exception, even in the shallow profile.
+  localparam bit DeferredEx = C.OoOEn || (TB_HYP.LoadExPubStages == 2);
   localparam type cbo_t = logic [7:0];
   localparam cbo_t CBO_NONE_V = cbo_t'(g6lc_core_pkg::CBO_NONE);
   localparam cbo_t CBO_ZERO_V = cbo_t'(g6lc_core_pkg::CBO_ZERO);
@@ -153,6 +156,7 @@ module tb_g6lc_hyp8_memory;
       .G6LCCfg(C), .DEPTH_SPEC(DS), .entry_t(entry_t), .cbo_t(cbo_t),
       .AGE_EN(1'b1)
   ) i_ins (
+      .s1_tid_o(),
       .clk_i(clk), .rst_ni(rst_n), .flush_i(flush),
       .cancelled_mask_i(cancel),
       .valid_i(st_valid), .paddr_i(st_pa), .data_i(st_data), .be_i(st_be),
@@ -337,6 +341,7 @@ module tb_g6lc_hyp8_memory;
       .dcache_req_i_t(dcache_req_i_t), .dcache_req_o_t(dcache_req_o_t),
       .cbo_t(cbo_t)
   ) i_stb (
+      .rvfi_st_push_valid_o(), .rvfi_st_push_tid_o(), .rvfi_st_push_paddr_o(),
       .clk_i(clk), .rst_ni(rst_n), .flush_i(flush),
       .cancelled_mask_i(cancel), .sb_live_i('1), .stall_st_pending_i(1'b0),
       .no_st_pending_o(sb_nopend), .store_buffer_empty_o(sb_empty),
@@ -455,6 +460,7 @@ module tb_g6lc_hyp8_memory;
       .dcache_req_i_t(dcache_req_i_t), .dcache_req_o_t(dcache_req_o_t),
       .exception_t(lu_exception_t), .lsu_ctrl_t(lu_ctrl_t)
   ) i_lu (
+      .load_rvalid_early_v_o(), .load_rvalid_early_tid_o(),
       .clk_i(clk), .rst_ni(rst_n), .flush_i(flush),
       .cancelled_mask_i(cancel),
       .valid_i(lu_vld), .lsu_ctrl_i(lu_ctrl), .pop_ld_o(lu_d_pop),
@@ -562,6 +568,10 @@ module tb_g6lc_hyp8_memory;
     check(i_stb.spec_head_valid && i_stb.spec_head.trans_id == sb_ctid,
           {tag, "_HEAD"});
     sb_commit = 1; tick(); sb_commit = 0;
+    if (TB_HYP.StoreFwdCycles == 1 && ld_pav) begin
+      check(i_stb.commit_push_valid && sb_fwd_v && sb_fwd_be == expbe &&
+            sb_fwd_d == expdata, {tag, "_PENDING_FORWARD"});
+    end
     guard = 0;
     while (reqs == 0) begin
       if (sb_rpo.data_req) begin
@@ -892,13 +902,19 @@ module tb_g6lc_hyp8_memory;
     st_valid = 1; st_valid_wof = 1; st_tid = 4'd10;
     st_pa = 56'h00_8000_5000; st_data = 64'hAAAA_0000_0000_00AA;
     st_be = 8'hFF; st_cbo = CBO_NONE_V;
+    ld_pav = TB_HYP.StoreFwdCycles == 1;
+    ld_pa = st_pa; ld_tid = TID'(11);
     tick();                                // S1 capture edge
     st_valid = 0; st_valid_wof = 0;
+    #2;
+    if (ld_pav)
+      check(sb_fwd_v && sb_fwd_be == 8'hff && sb_fwd_d == st_data, "SB_T10_S2_FORWARD");
     sb_ctid = 4'd10;
     check(!sb_cready, "SB_RDY_HELD_S1");   // staged, not yet installed
     tick();                                // S2 writeback -> installed
     check(sb_cready, "SB_RDY_INSTALLED");
     sb_commit_and_drain(44'h80005, 64'hAAAA_0000_0000_00AA, 8'hFF, "SB_T10");
+    ld_pav = 1'b0;
 
     // D2: a tid that was never inserted must never become committable
     sb_ctid = 4'd15;
@@ -1006,7 +1022,7 @@ module tb_g6lc_hyp8_memory;
     lu_rpi.data_rdata = 64'hDEAD_BEEF;
     #2;
     check(lu_rpo.kill_req && lu_rpo.tag_valid, "LU_MIS_KILL");
-    if (TB_HYP.LoadExPubStages == 2) begin
+    if (DeferredEx) begin
       // r84: the kill pushes the pending record — the exception
       // presents on the following cycle.
       tick(); #2;
@@ -1017,7 +1033,7 @@ module tb_g6lc_hyp8_memory;
     tick();                               // publish consumed -> IDLE, freed
     lu_rpi = '{default: '0}; lu_ex_i = '{default: '0}; #2;
     check(!lu_rdy_v, "LU_MIS_ONCE");
-    if (TB_HYP.LoadExPubStages == 2) begin
+    if (DeferredEx) begin
       // r129: the slot is held until its record has popped, then drains.
       tick(); #2;
     end
@@ -1036,14 +1052,14 @@ module tb_g6lc_hyp8_memory;
     lu_ex_i.valid = 1'b1; lu_ex_i.cause = 64'd4; lu_ex_i.tval = 64'h5;
     lu_rpi.data_rvalid = 1'b1; lu_rpi.data_rid = lu_rid; #2;
     check(lu_rpo.kill_req, "LU_MIS2_KILL");
-    if (TB_HYP.LoadExPubStages == 2) begin
+    if (DeferredEx) begin
       tick(); #2;
     end
     check(lu_rdy_v && lu_ex_o.valid && lu_ex_o.cause == 64'd4 &&
           lu_tid_o == TID'(7), "LU_MIS2_EX_PUBLISH");
     tick();
     lu_rpi = '{default: '0}; lu_ex_i = '{default: '0}; #2;
-    if (TB_HYP.LoadExPubStages == 2) begin
+    if (DeferredEx) begin
       check(!lu_rdy_v, "LU_MIS2_ONCE");
       tick(); #2;
     end
@@ -1176,7 +1192,7 @@ module tb_g6lc_hyp8_memory;
     lu_lchk[8] = 1'b1;                        // A eligible this same cycle
     #2;
     check(lu_rpo.kill_req && lu_rpo.tag_valid, "I1_KILL");
-    if (TB_HYP.LoadExPubStages == 1) begin
+    if (!DeferredEx) begin
       check(lu_rdy_v && lu_ex_o.valid && lu_ex_o.cause == 64'd4 &&
             lu_ex_o.tval == 64'h6001 && lu_tid_o == TID'(9), "I1_EX_WINS");
       tick();                                 // publish consumed
@@ -1195,7 +1211,7 @@ module tb_g6lc_hyp8_memory;
     end
     tick(); #2;
     check(!lu_rdy_v, "I1_ONCE");
-    if (TB_HYP.LoadExPubStages == 2) begin
+    if (DeferredEx) begin
       tick(); #2;
     end
     check(!(|i_lu.ldbuf_valid_q), "I1_FREED");
@@ -1259,7 +1275,7 @@ module tb_g6lc_hyp8_memory;
     #2;
     check(lu_rpo.kill_req && lu_rpo.tag_valid, "I4_KILL");
     check(lu_rpo.data_req, "I4_B_REQ");
-    if (TB_HYP.LoadExPubStages == 1) begin
+    if (!DeferredEx) begin
       check(lu_rdy_v && lu_ex_o.valid && lu_ex_o.cause == 64'd4 &&
             lu_ex_o.tval == 64'hB003 && lu_tid_o == TID'(10), "I4_EX_AT_KILL");
     end else begin
@@ -1273,7 +1289,7 @@ module tb_g6lc_hyp8_memory;
     check(!lu_rdy_v, "I4_HELD");
     tick(); #2;                               // second cycle without a grant
     check(i_lu.state_q[1] && !lu_rdy_v, "I4_HELD2");
-    if (TB_HYP.LoadExPubStages == 2)
+    if (DeferredEx)
       check(i_lu.ldbuf_valid_q[ridA], "I4_SLOT_HELD");
     else
       check(!i_lu.ldbuf_valid_q[ridA], "I4_SLOT_FREED_AT_KILL");
@@ -1282,7 +1298,7 @@ module tb_g6lc_hyp8_memory;
     tick();                                   // B granted -> SEND_TAG
     lu_vld = 0; lu_ctrl = '0; lu_rpi.data_gnt = 0; #2;
     check(i_lu.state_q[2], "I4_B_SEND_TAG");
-    if (TB_HYP.LoadExPubStages == 2) begin
+    if (DeferredEx) begin
       check(lu_rdy_v && lu_ex_o.valid && lu_ex_o.cause == 64'd4 &&
             lu_ex_o.tval == 64'hB003 && lu_tid_o == TID'(10),
             "I4_EX_AFTER_HOLD");
@@ -1329,7 +1345,8 @@ module tb_g6lc_hyp8_memory;
     lu_pom = 1'b1; lu_sfv = 1'b1;
     lu_sfd = 64'hDEAD_0000_0000_00F0; lu_sfbe = '1;
     #2;
-    if (TB_HYP.StoreFwdCycles > 1) begin
+    // OoO disallows untagged head completion even with a live STQ.
+    if (C.OoOEn || TB_HYP.StoreFwdCycles > 1) begin
       check(i_lu.st_fwd_covers == 1'b0, "F15_NO_ST_FWD_COVERS");
       check(i_lu.fwd_final == 1'b0, "F15_NO_FWD_FINAL");
       tick();                                  // IDLE -> WAIT_PAGE_OFFSET

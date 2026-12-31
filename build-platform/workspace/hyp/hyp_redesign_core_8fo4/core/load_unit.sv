@@ -470,11 +470,7 @@ module load_unit
 // end
 // ----------------------------------------------------------------
   // END sv-timing auto-correct (balance_mux rewrite)
-  wire [7:0] ldbuf_v_grp = {&ldbuf_valid_q[31:28], &ldbuf_valid_q[27:24],
-                            &ldbuf_valid_q[23:20], &ldbuf_valid_q[19:16],
-                            &ldbuf_valid_q[15:12], &ldbuf_valid_q[11:8],
-                            &ldbuf_valid_q[7:4],   &ldbuf_valid_q[3:0]};
-  assign ldbuf_full = (&ldbuf_v_grp[3:0]) & (&ldbuf_v_grp[7:4]);
+  assign ldbuf_full = &ldbuf_valid_q;
 
   //
   //  buffer of outstanding loads
@@ -631,12 +627,10 @@ module load_unit
   // already happened. A slot dying on this edge (flush/cancel/flush-
   // tombstone) drains without ever publishing: ldbuf_flushed_d covers
   // flush_i, the per-slot cancel hit and a same-cycle cancelled grant.
-  // r84 LoadExPubStages==2: the same-cycle exception kill pushes the
-  // pending record instead of presenting (a_expub gated below). The
-  // deferred arm already subsumes ex_pub's predicates — today the push
-  // is dead-on-arrival because a_expub pops the slot the same edge —
-  // so the LU_EXPEND arm is an explicit no-op on the ==1 profile.
-  localparam bit LU_EXPEND = (HypCfg.LoadExPubStages == 2);
+  // OoO and two-stage exception publication always queue exceptions.
+  // The dummy response must mark that
+  // record ready and must not free its slot before publication.
+  localparam bit LU_EXPEND = G6LCCfg.OoOEn || (HypCfg.LoadExPubStages == 2);
   // r127: the TLB answers two cycles after the request (HypCfg.TlbStages >= 2).
   localparam bit LU_TLB_STAGED = (HypCfg.TlbStages >= 2);
   logic ex_pend_set;
@@ -2409,7 +2403,7 @@ module load_unit
 `else
     if (ex_pend_sel) begin
       ref_tid = pend_q[0].tid; ref_valid = 1'b1; ref_ex_valid = 1'b1;
-    end else if (ex_pub) begin
+    end else if (ex_pub && !LU_EXPEND) begin
       ref_tid = ldbuf_q[rresp_idx].trans_id; ref_valid = 1'b1;
       ref_ex_valid = 1'b1; ref_r = 1'b1; ref_rindex = rresp_idx;
     end else if (pub_fire) begin
@@ -2437,7 +2431,7 @@ module load_unit
   int unsigned lu_l5_oh_n = 0;
   lu_l5_onehot_eq :
   assert property (@(posedge clk_i) disable iff (~rst_ni)
-      (!LU_EXPEND) |->
+      (HypCfg.LoadExPubStages == 1) |->
       ({valid_o, ex_o.valid, trans_id_o, ldbuf_r, ldbuf_rindex,
         retire_idx} ===
        {ref_valid, ref_ex_valid, ref_tid, ref_r, ref_rindex, ref_retire}))

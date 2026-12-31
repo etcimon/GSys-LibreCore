@@ -144,6 +144,7 @@ module tb_g6lc_hyp8_csr;
       .scoreboard_entry_t(sbe_t)
   ) i_commit (
       .clk_i(clk), .rst_ni(rst_n), .halt_i(halt),
+      .commit_store_tid_o(),
       .flush_dcache_i(1'b0), .flush_i(flush),
       .exception_o(ex_commit), .dirty_fp_state_o(),
       .single_step_i(1'b0), .step_hart_i('0),
@@ -198,6 +199,7 @@ module tb_g6lc_hyp8_csr;
       .VmidWidth(1), .MHPMCounterNum(6), .N_Triggers(4)
   ) i_csr (
       .clk_i(clk), .rst_ni(rst_n), .flush_i(flush),
+      .res_snoop_i(1'b0),
       .time_irq_i(1'b0), .rtc_time_i('0),
       .flush_o(flush_csr), .flush_pc_o(), .flush_hart_o(), .halt_csr_o(halt_csr), .wfi_wake_o(),
       .commit_instr_i(ci[0]), .commit_ack_i(ack),
@@ -704,6 +706,8 @@ module tb_g6lc_hyp8_issue;
       .PRF_W(PRF_W), .NPORTS(NPORTS), .scoreboard_entry_t(sbe_t)
   ) i_arb (
       .clk_i(clk), .rst_ni(rst_n), .flush_i(flush),
+      .cand_ewk_i('0), .cand_prd_i('0), .take_idx_o(),
+      .grant_ewk_v_o(), .grant_ewk_prd_o(),
       .cancelled_mask_i(cancel), .commit_ptr_i(commit_ptr),
       .cand_v_i(cand_v), .cand_i_i(cand_i), .cand_tid_i(cand_tid),
       .cand_fp_i(cand_fp), .cand_spec_i(cand_spec),
@@ -743,6 +747,8 @@ module tb_g6lc_hyp8_issue;
       .PRF_W(PRF_W), .NPORTS(NPORTS), .scoreboard_entry_t(sbe_t)
   ) i_arb2 (
       .clk_i(clk), .rst_ni(rst_n), .flush_i(flush),
+      .cand_ewk_i('0), .cand_prd_i('0), .take_idx_o(),
+      .grant_ewk_v_o(), .grant_ewk_prd_o(),
       .cancelled_mask_i(cancel), .commit_ptr_i(commit_ptr),
       .cand_v_i(cand_v), .cand_i_i(cand_i), .cand_tid_i(cand_tid),
       .cand_fp_i(cand_fp), .cand_spec_i(cand_spec),
@@ -858,6 +864,7 @@ module tb_g6lc_hyp8_issue;
       .x_commit_t(iro_xcmt_t)
   ) i_iro (
       .clk_i(clk), .rst_ni(rst_n), .flush_i(flush), .stall_i(1'b0),
+      .alu_fwd_htid_i('0),
       .issue_instr_i(iro_sbe), .issue_instr_i_prev('0),
       .orig_instr_i(iro_orig),
       .issue_instr_valid_i(iro_v), .issue_ack_o(iro_ack),
@@ -1537,6 +1544,7 @@ module tb_g6lc_hyp8_dispatch;
       .G6LCCfg(C), .HypCfg(H), .scoreboard_entry_t(sbe_t))
   i_dispatch (
       .clk_i(clk), .rst_ni(rst_n),
+      .load_rvalid_early_valid_i(1'b0), .load_rvalid_early_tid_i('0),
       .phys_valid_i(phys_v), .phys_addr_i(phys_addr),
       .phys_id_i(phys_id), .phys_hart_i(phys_hart),
       .phys_size_i(phys_size),
@@ -3854,6 +3862,7 @@ module tb_g6lc_hyp8_alu;
   ) i_alu (
       .clk_i           (clk),
       .rst_ni          (rst_n),
+      .alu_fwd_htid_o  (),
       .fu_data_i       (fud),
       .result_valid_i  (rv),
       .fu_data_cpop_i  ('0),
@@ -4637,6 +4646,9 @@ module tb_g6lc_hyp8_dcache;
   function automatic g6lc_hyp_pkg::g6lc_hyp_cfg_t leaf_hyp_cfg();
     g6lc_hyp_pkg::g6lc_hyp_cfg_t h = g6lc_hyp_pkg::Hyp8;
     h.DcacheHitExtra = DCHX;
+`ifdef G6LC_HYP8_WBUF_PIPE
+    h.WbufPipelined = 1'b1;
+`endif
     return h;
   endfunction
   localparam g6lc_hyp_pkg::g6lc_hyp_cfg_t HC = leaf_hyp_cfg();
@@ -4722,6 +4734,13 @@ module tb_g6lc_hyp8_dcache;
   localparam int MEM_LAT = 4;
   int unsigned  mem_lat = MEM_LAT;
   logic         mem_hold = 1'b0;
+  logic         block_accept = 1'b0;
+`ifdef G6LC_HYP8_WBUF_PIPE
+  localparam int MERGE_STORES = 5;
+  int unsigned sent_bytes = 0;
+`else
+  localparam int MERGE_STORES = 0;
+`endif
   logic         mem_req;
   logic         mem_ack = 1'b0;
   dcache_req_t  mem_d;
@@ -4763,6 +4782,9 @@ module tb_g6lc_hyp8_dcache;
 
   task automatic mem_capture(input dcache_req_t d);
     begin
+`ifdef G6LC_HYP8_WBUF_PIPE
+      if (d.rtype == DCACHE_STORE_REQ) sent_bytes += 1 << d.size;
+`endif
       if (d.rtype == DCACHE_STORE_REQ)
         for (int i = 0; i < (1 << d.size); i++)
           shadow[longint'(d.paddr) + i] = d.data[i*8 +: 8];
@@ -4807,7 +4829,7 @@ module tb_g6lc_hyp8_dcache;
       mem_ack      <= 1'b0;
       mem_rtrn_vld_ff <= 1'b0;
       // ---- accepts ----------------------------------------------------
-      if (mem_req && !mem_busy && !mem_rtrn_vld_ff) begin
+      if (mem_req && !block_accept && !mem_busy && !mem_rtrn_vld_ff) begin
         mem_ack   <= 1'b1;
         mem_busy  <= 1'b1;
         mem_cnt   <= mem_lat;
@@ -4861,6 +4883,7 @@ module tb_g6lc_hyp8_dcache;
   logic      wbuf_empty, wbuf_nni, dcache_miss;
   logic      pm_fx_wr, pm_fx_inv, pm_fx_full, pm_void_ack;
   int        fx_wr_pulses = 0, fx_inv_pulses = 0;
+  int        fx_wr_before, fx_inv_before;
 
   wt_dcache #(
       .G6LCCfg        (C),
@@ -4875,6 +4898,7 @@ module tb_g6lc_hyp8_dcache;
       .clk_i            (clk),
       .rst_ni           (rst_n),
       .enable_i         (1'b1),
+      .dbg_ctrl_st_o    (),
       .flush_i          (1'b0),
       .flush_ack_o      (),
       .miss_o           (dcache_miss),
@@ -5604,6 +5628,45 @@ module tb_g6lc_hyp8_dcache;
     $finish;
 `endif
 
+`ifdef G6LC_HYP8_WBUF_PIPE
+    // An offered drain may not change while stalled. Newer merged bytes
+    // must still reach memory after that stale offer is granted.
+    begin : held_merge
+      localparam logic [63:0] Addr = 64'h8000_2518;
+      localparam logic [63:0] Value = 64'h0000_0040_bf68_6549;
+      block_accept = 1'b1;
+      store(Addr, 64'h1, 8'h0f, 2'b10);
+      for (int n = 0; n < 2000 && !mem_req; n++) tick();
+      check(mem_req && mem_d.paddr == C.PLEN'(Addr) && mem_d.data[31:0] == 1, "MERGE_OFFER");
+      store(Addr, Value, 8'hff, 2'b11);
+      repeat (4) tick();
+      check(mem_req && mem_d.paddr == C.PLEN'(Addr) && mem_d.data[31:0] == 1, "MERGE_STABLE");
+      block_accept = 1'b0;
+      drain_stores("MERGE");
+      for (int i = 0; i < 8; i++)
+        check(shadow.exists(Addr + 64'(i)) != 0 && shadow[Addr + 64'(i)] == Value[8*i +: 8],
+              $sformatf("MERGE_MEMORY_BYTE_%0d", i));
+      check(sent_bytes == ($test$plusargs("oracle_negative") ? 13 : 12), "MERGE_SENT_BYTES");
+      // Check that separate, non-overlapping writes accumulate during a
+      // single stall, without losing or re-sending the untouched lanes.
+      block_accept = 1'b1;
+      store(Addr, Value, 8'hff, 2'b11);
+      for (int n = 0; n < 2000 && !mem_req; n++) tick();
+      check(mem_req && mem_d.data == Value, "MERGE_SECOND_OFFER");
+      store(Addr, 64'h5a, 8'h01, 2'b00);
+      store(Addr + 7, 64'ha500_0000_0000_0000, 8'h80, 2'b00);
+      repeat (4) tick();
+      check(mem_req && mem_d.data == Value, "MERGE_SECOND_STABLE");
+      block_accept = 1'b0;
+      drain_stores("MERGE_SECOND");
+      check(sent_bytes == 22, "MERGE_SECOND_SENT_BYTES");
+      for (int i = 0; i < 8; i++)
+        check(shadow[Addr + 64'(i)] == (i == 0 ? 8'h5a : i == 7 ? 8'ha5 : Value[8*i +: 8]),
+              $sformatf("MERGE_SECOND_BYTE_%0d", i));
+      $display("HYP8_WBUF_MERGE_PASS checked=%0d", checked);
+      wait_fixup_empty("MERGE_SECOND");
+    end
+`endif
     // ---- A: same-word store->load forward at distances 0..4 (h33 sc1) ---
     for (int d = 0; d <= 4; d++) begin
       store_load_dist(BASE + 64'(d) * 8, D0, d, 3'(d), $sformatf("D%0d", d));
@@ -5636,12 +5699,15 @@ module tb_g6lc_hyp8_dcache;
     // miss with no same-index MSHR must retire the entry through the
     // dead-entry path -- no array write, no invalidation, no PMU pulse.
     // The bytes are already in memory, so a later load refills them.
+    wait_fixup_empty("C");
+    fx_wr_before = fx_wr_pulses;
+    fx_inv_before = fx_inv_pulses;
     store(FIXA, D0, 8'hff, 2'b11);
     wait_store_memack("D");
     wait_store_rtrn("D");           // STORE_ACK return -> fixup push
     wait_fixup_nonempty("D");       // push lands a few cycles after the ACK
     wait_fixup_empty("D");          // tag miss + no MSHR -> drop
-    check(fx_wr_pulses == 0 && fx_inv_pulses == 0, "D_NO_PMU_PULSE");
+    check(fx_wr_pulses == fx_wr_before && fx_inv_pulses == fx_inv_before, "D_NO_PMU_PULSE");
     load(FIXA, 2'b11, 3'd2, D0, "D_LATER_REFILL");
 
     // ---- E: fixup waits on a same-index in-flight refill, then drops ----
@@ -5716,6 +5782,7 @@ module tb_g6lc_hyp8_dcache;
     // a later load reads them back.  mshr_cnt is a cumulative allocation
     // counter, robust to the MSHR completing before a wait observes it.
     mshr_m0 = mshr_cnt;
+    fx_wr_before = fx_wr_pulses;
     store(FIXD, D2, 8'hff, 2'b11);
     wait_store_memack_paddr(FIXD, "F2");
     for (int i = 0; i < 8; i++)
@@ -5733,7 +5800,7 @@ module tb_g6lc_hyp8_dcache;
     drain_stores("F2");              // every store evicted -> every leg eval ran
     wait_fixup_empty("F2");          // FIXD: tag hit -> RETIRE; blockers: drop
     check(mshr_cnt > mshr_m0, "F2_MSHR");
-    check(fx_wr_pulses >= 1, "F2_FIXUP_WRITE");
+    check(fx_wr_pulses > fx_wr_before, "F2_FIXUP_WRITE");
     load(FIXD, 2'b11, 3'd7, D2, "F2_POST_HIT");
 
     // ---- G: zero-gap back-to-back stores (stb_drain head advance) -------
@@ -5825,6 +5892,7 @@ module tb_g6lc_hyp8_dcache;
     // pop, which is the lifecycle the r38 caller's lw rode.
     // I_A: pop after T2 -- the forward rides the still-live entry.
     mshr_m0 = mshr_cnt;
+    fx_wr_before = fx_wr_pulses;
     store(FWIN, D1, 8'hff, 2'b11);
     wait_store_memack_paddr(FWIN, "I");
     for (int i = 0; i < 8; i++)
@@ -5843,7 +5911,7 @@ module tb_g6lc_hyp8_dcache;
     drain_stores("I");
     wait_fixup_empty("I");
     check(mshr_cnt > mshr_m0, "I_MSHR_A");
-    check(fx_wr_pulses >= 1, "I_FIXUP_WRITE_A");
+    check(fx_wr_pulses > fx_wr_before, "I_FIXUP_WRITE_A");
     // I_B: pop before T1 -- the deferred array write already landed, so a
     // plain array read returns the new data.
     mshr_m0 = mshr_cnt;
@@ -6191,7 +6259,8 @@ module tb_g6lc_hyp8_dcache;
     // K1: three sources, three groups, all bytes overlap -> the group0
     // wbuffer entry wins every byte; all covered -> fwd_hit.
     km_req_send(KTAG, KIDX, KOFF);
-    tick(); tick();
+    // The live response is already present at the capture edge.
+    repeat (DCHX) tick();
     check(km_rdata[P_LD] == KD1, "K1_G0_WINS_DATA");
     check(km_ruser[P_LD] == C.DCACHE_USER_WIDTH'(KU1), "K1_G0_WINS_USER");
     check(km_fwd_hit[P_LD], "K1_FWD_HIT");
@@ -6199,7 +6268,7 @@ module tb_g6lc_hyp8_dcache;
     // group2 slot covers all bytes -> partial overlay across groups.
     km_wbuf_r = '{default: '0}; km_fx_r[0].valid = 8'h0f;
     km_req_send(KTAG, KIDX, KOFF);
-    tick(); tick();
+    repeat (DCHX) tick();
     check(km_rdata[P_LD] == {KD3[63:32], KD2[31:0]}, "K2_XGROUP_OVERLAY_DATA");
     check(km_ruser[P_LD] == km_uexp(KU2, KU3, 4), "K2_XGROUP_OVERLAY_USER");
     check(km_fwd_hit[P_LD], "K2_FWD_HIT");
@@ -6211,13 +6280,13 @@ module tb_g6lc_hyp8_dcache;
     km_fx_r[6] = '{default: '0};
     km_req_send(KTAG, KIDX, KOFF);
     km_fx_r[0] = km_ent(KTAG, KIDX, KOFF, KD4, KU4, 8'hff); // pop+reuse
-    tick(); tick();
+    repeat (DCHX) tick();
     check(km_rdata[P_LD] == KD1, "K3_T1_SNAPSHOT_DATA");
     check(km_ruser[P_LD] == C.DCACHE_USER_WIDTH'(KU1), "K3_T1_SNAPSHOT_USER");
     // K4: no matching source — no forward hit.
     km_wbuf_r = '{default: '0}; km_fx_r = '{default: '0};
     km_req_send(KTAG, KIDX, KOFF);
-    tick(); tick();
+    repeat (DCHX) tick();
     check(!km_fwd_hit[P_LD], "K4_NO_FWD_HIT");
 
     // ---- every store drained out of the wbuffer -------------------------
@@ -6229,10 +6298,10 @@ module tb_g6lc_hyp8_dcache;
     $display("  [st] final st_count=%0d win_n=%0d", st_count, win_n);
 `ifdef G6LC_MUT_WBUF_DRAIN_RECAPTURE
     // J carries six stores under the recapture mutant (J1 3 + J2 2 + J0 1).
-    check(st_count == 38 + 5 * win_n, "ST_COUNT");
+    check(st_count == 38 + 5 * win_n + MERGE_STORES, "ST_COUNT");
 `else
     // Plain build: J0 is the only J store (r41 single send).
-    check(st_count == 33 + 5 * win_n, "ST_COUNT");
+    check(st_count == 33 + 5 * win_n + MERGE_STORES, "ST_COUNT");
 `endif
 
     // ---- L: SC backoff ownership — the retry exponent tracks the owned
@@ -7166,6 +7235,11 @@ module tb_g6lc_hyp8_ctrl;
       .clk_i               (clk),
       .rst_ni              (rst_n),
       .v_i                 (1'b0),
+      .halt_storamic_i     (1'b0),
+      .resync_storamic_flush_i(1'b0),
+      .resync_storamic_squash_i(1'b0),
+      .resync_storamic_nopc_i(1'b0),
+      .resync_storamic_dack_o(),
       .set_pc_commit_o     (f_spc),
       .flush_if_o          (f_fif),
       .flush_unissued_instr_o (f_uniss),
@@ -7180,11 +7254,6 @@ module tb_g6lc_hyp8_ctrl;
       .flush_tlb_gvma_o    (f_ftlbg),
       .halt_csr_i          (1'b0),
       .halt_acc_i          (1'b0),
-`ifdef G6LC_CTRL_STORAMIC_PORTS
-      // main-tree controller only (core/controller.sv C4/C5 hooks); the
-      // hyp8 controller has no Storamic pause/resync ports.
-      .halt_storamic_i     (1'b0),
-`endif
       .halt_frontend_o     (f_hf),
       .halt_o              (f_halt),
       .eret_i              (eret),
@@ -7205,12 +7274,6 @@ module tb_g6lc_hyp8_ctrl;
       .flush_acc_i         (1'b0),
       .smt_switch_i        (1'b0),
       .drain_force_i       (1'b0),
-`ifdef G6LC_CTRL_STORAMIC_PORTS
-      .resync_storamic_flush_i(1'b0),
-      .resync_storamic_squash_i(1'b0),
-      .resync_storamic_nopc_i (1'b0),
-      .resync_storamic_dack_o (),
-`endif
       .pc_commit_i         ('0),
       .commit_hart_i       ('0),
       .pc_commit_hold_o    (f_pchold),

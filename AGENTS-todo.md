@@ -1,5 +1,43 @@
 # AGENTS workflow todo / pending-log
 
+- [x] **Hyp8 part8l WT stale drain**: `hyp8-pointer-1798672293698627700/`
+  `watch-1798673616529929394` accepts 0x40bf686549 at PA 0x80002518
+  (cycle 725), sends old low bytes (727), then refills 0x4000000000
+  (825). Pipelined W3 rewrites now remain dirty across capture/stall.
+  Proxy D-cache leaf (`hyp8-drain-` tags 1798674548320849500,
+  1798674592723111200, 1798674662491649200, 1798674706095741100):
+  DCHX 0/2 x pipelined/live pass; mutation 1798674747817847900
+  fails MERGE_MEMORY_BYTE_0, oracle fails MERGE_SENT_BYTES.
+  Focused 19.45 FO4 both arms; timing RTL only, no config/ISA/DTB change.
+- [x] **Hyp8 part8l LSU leaves**: realigned the pending-exception hold and
+  readiness with OoO publication and removed hardcoded 32-slot reduction.
+  Live forwarding temporaries are assigned even without a query. The
+  visible-source assertion reproduced at TID 11 (1798675859151671200);
+  added missing S2/committed handoffs. Proxy `hyp8-memory-8l-` runs
+  1798676237398715300 (single-cycle STQ 254 checks), 1798676240340479800
+  (default 252), 1798676281994606200 (deep 252) passed with assertions.
+  No LATCH/PINMISSING/SELRANGE; width and UNOPTFLAT warnings remain.
+  Not a full single-cycle configuration or kernel qualification.
+- [x] **APU state equivalence**: `apu_qual/induct2-1798673475004860800`
+  reset + induction PASS GNH, VCD, VCI, VAM, VND, VGP, VXI and VGPU_AVAIL;
+  independently mutated GNH SAT in the transition miter.
+- [ ] **Timing identity**: part8j/k/l predate LSU changes. Do not accept
+  those boards. Adding axi_pkg alone reproduced four erroneous local
+  beat_addr costs (RDR 25.8, GPW/WFR 22.8, RBF 21.5). Rerun with
+  delay-v52 scoped function costs, all 1393 inputs + 16 dependencies.
+  `part8m-system-1393` started with `part8k-wt/sv-timing-v52.exe`
+  (715a6b300e4d), identical to the linked release/deps binary; Windows
+  locked the old release launcher. Compared to 8k only the three LSU
+  sources and tool changed. Focused with AXI present, zero skips:
+  GPW/WFR 8.30, RBF 9.368, RDR 16.958; load 19.75, WT 19.45,
+  store 18.55/18.20 (one/three-cycle). Timing-core library 277 pass,
+  1 ignored; upstream-symbol independence audit still fails outside
+  the edited files. Physical timing and aggregate verify remain open.
+  `hyp8-dispatch-8l-1798675150357215200` single-stage rename build hit
+  proxy timeout; `resume-1798677005261656774` waits for the original
+  compiler, checks source digests and resumes make before simulation.
+  Require fresh Venus harness lint, aggregate verification and physical STA.
+
 - [x] **Hyp8 part8i11 focused shader** (`7cdd43123a` SHA-256 prefix):
   split operand and lane-label banks, stage subgroup masks and mip select,
   share image/store and workgroup decode. No new config, ISA or DTB interface.
@@ -25,10 +63,24 @@
   QTB/QBN), `apu8j-1798670820928906300` 5/5, final SPN rerun
   `apu8j-1798671128638301000` passed. 12-step miters passed on VLN,
   SPN, VSP, RDR, WFR, GPW; VCD timed out at 600s after repair.
-- [ ] **Historical r132 init panic:** RVFI store of ffffffc63f002fd8
-  at ffffffd6bf006550 followed by read of ffffffc600000000. Correlate
-  physical mappings, partial stores and intervening writes before assigning
-  cause. Current part8d replay at 39.4M cycles is not a boot verdict.
+- [ ] **Historical r132 init panic:** corrected from `part8d-r132-init`
+  RVFI lines 5878108..5878130. Store 0x3fbf686548 at 0x3fbf686558
+  (322147862), read 0x3f00000000 (322147973), invalid PTE for that
+  returned pointer (322148574). Some traced opcodes disagree with their
+  effects; use the actual ELF for instruction attribution.
+  `hyp8-pointer-1798672293698627700` reproduces the stale low word in
+  bare metal: Spike pass, r132 fails at 916 cycles, part8d passes at
+  43853. `discrim-1798672490419065540` tags the older SW with 1:
+  both the first read and a fenced reread return 0x4000000001, not
+  0x40bf686549. Removing those SWs or fencing before the first load
+  passes. The bare-metal WT failure is isolated above. Part8d uses the
+  live drain (Hyp8 changed in 4cceafc99), not a fix to the pipelined
+  arm. Rebuild and replay Linux to confirm panic attribution. Part8d
+  kernel replay past 40.97M is not boot qualification.
+- [x] **Venus lint** `apu_qual/venus8k-1798671747671095400` includes
+  relative SV dependencies: SoC and DP attach clean; harness rc=0,
+  86 warnings (75 UNOPTFLAT). Timing identity now pins 16 additional
+  includes and counts the four hart decoder paths as selectable.
 - [ ] **MC8 memory:** Dec 30 remote journal confirms Verilator OOM at
   14:25:49 (PID 380945, soc4 MC lint), and at 06:03:03 (PID 367012,
   four seconds before part8f build log closed). Reserve capacity for an

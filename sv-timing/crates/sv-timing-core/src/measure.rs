@@ -1557,23 +1557,33 @@ fn function_body_costs(
     widths: &crate::width::WidthResolver<'_>,
     model: &CostModel,
 ) -> BTreeMap<String, f64> {
-    let bodies: Vec<&crate::ir::FunctionBody> = module
-        .function_bodies
-        .iter()
-        .chain(packages.values().flat_map(|p| p.function_bodies.iter()))
-        .filter(|fb| !fb.body_text.is_empty())
-        .collect();
-    let mut out: BTreeMap<String, f64> = BTreeMap::new();
+    // A module's local declaration shadows a wildcard import, not an
+    // explicit pkg::call. Package bodies cannot see the caller's locals.
+    let mut imported = BTreeMap::new();
+    let mut out = BTreeMap::new();
     for _round in 0..4 {
-        let mut next: BTreeMap<String, f64> = BTreeMap::new();
-        for fb in &bodies {
-            let c = function_text_cost(&fb.body_text, widths, model, &out);
-            if c > 0.0 {
-                let e = next.entry(fb.name.clone()).or_insert(0.0_f64);
+        let mut next_imported = BTreeMap::new();
+        for pkg in packages.values() {
+            for fb in &pkg.function_bodies {
+                if fb.body_text.is_empty() {
+                    continue;
+                }
+                let c = function_text_cost(&fb.body_text, widths, model, &imported);
+                next_imported.insert(format!("{}::{}", pkg.name, fb.name), c);
+                // Unknown import scope: retain the conservative short-name bound.
+                let e = next_imported.entry(fb.name.clone()).or_insert(0.0_f64);
                 *e = e.max(c);
             }
         }
-        let stable = next == out;
+        let mut next = next_imported.clone();
+        for fb in &module.function_bodies {
+            if !fb.body_text.is_empty() {
+                let c = function_text_cost(&fb.body_text, widths, model, &out);
+                next.insert(fb.name.clone(), c);
+            }
+        }
+        let stable = next == out && next_imported == imported;
+        imported = next_imported;
         out = next;
         if stable {
             break;
@@ -2008,7 +2018,7 @@ fn call_body_extra(ex: &Expr, fn_costs: &BTreeMap<String, f64>, model: &CostMode
     let mut worst = 0.0_f64;
     for n in names {
         let short = n.rsplit("::").next().unwrap_or(n);
-        if let Some(c) = fn_costs.get(short).or_else(|| fn_costs.get(n)) {
+        if let Some(c) = fn_costs.get(n).or_else(|| fn_costs.get(short)) {
             worst = worst.max(*c);
         }
     }
@@ -3123,10 +3133,39 @@ mod tests {
         let text = format!(
             "module opportunity_test(input logic clk_i, input logic [31:0] a, b, c, output logic [31:0] q, r);\n{process} begin\nq = a + b;\nr = q + c;\nend\nendmodule\n"
         );
+        lower_test_source(&text)
+    }
+
+    #[test]
+    fn local_function_shadows_package_but_not_qualified_calls() {
+        let pkg = "package bus_pkg;
+            function automatic logic [31:0] addr(input logic [31:0] x);
+                addr = x * x;
+            endfunction
+        endpackage";
+        let cost = |package: &str, call: &str| {
+            let design = lower_test_source(&format!(
+                "{package}
+                module local_test(input logic clk_i, input logic [31:0] x, output logic [31:0] q);
+                    function automatic logic [31:0] addr(input logic [31:0] x);
+                        addr = {{x[26:0], 5'b0}};
+                    endfunction
+                    always_ff @(posedge clk_i) q <= {call}(x);
+                endmodule"
+            ));
+            assert!(!design.paths.is_empty());
+            design.paths.iter().map(|p| p.total_fo4).fold(0.0, f64::max)
+        };
+        let local = cost("", "addr");
+        assert_eq!(cost(pkg, "addr"), local);
+        assert!(cost(pkg, "bus_pkg::addr") > local);
+    }
+
+    fn lower_test_source(text: &str) -> TimingDesign {
         let path = std::path::PathBuf::from("opportunity_test.sv");
         let defines: sv_parser::Defines = Default::default();
         let (tree, _) = sv_parser::parse_sv_str(
-            &text,
+            text,
             &path,
             &defines,
             &[] as &[std::path::PathBuf],

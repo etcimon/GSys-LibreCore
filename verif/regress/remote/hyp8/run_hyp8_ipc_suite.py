@@ -43,6 +43,7 @@ SCALAR_SMOKES = [
     "hyp8_amo_store_order",
     "hyp8_amo_ready_order",
     "hyp8_h35_subword",
+    "hyp8_pointer_merge",
     "hyp8_h37_ldst_viol_strlen",
     "hyp8_h38_zbb_zero",
     "hyp8_sv39_load",
