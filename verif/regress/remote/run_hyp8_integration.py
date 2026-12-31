@@ -20,6 +20,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -176,6 +177,47 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def model_identity(mdir, compiler_sha, header, header_sha):
+    # The driver and the compiler it executes can live in different prefixes.
+    metadata = mdir / 'Vg6lc_testharness__verFiles.dat'
+    binaries = []
+    if metadata.is_file():
+        for line in metadata.read_text().splitlines():
+            if line.startswith('S '):
+                path = Path(shlex.split(line)[-1])
+                if path.name == 'verilator_bin':
+                    binaries.append(path)
+    actual = (digest(binaries[0]) if len(binaries) == 1 and binaries[0].is_file()
+              else None)
+    deps = list(mdir.rglob('*.d'))
+    headers = set()
+    for dep in deps:
+        for token in dep.read_text(errors='replace').split():
+            if token.endswith('verilated_funcs.h') and Path(token).name == 'verilated_funcs.h':
+                headers.add(token)
+    return {
+        'compilerDeps': [str(p) for p in binaries],
+        'compilerDepSha256': actual,
+        'compilerDepChecked': actual is not None and actual == compiler_sha,
+        'runtimeDepFiles': len(deps),
+        'runtimeHeaders': sorted(headers),
+        'runtimeDepChecked': (headers == {str(header)} and header.is_file()
+                              and digest(header) == header_sha),
+    }
+
+
+def build_status(build):
+    if build['rc'] != 0:
+        return 'build_failed'
+    if not build['compilerDepChecked']:
+        return 'build_identity_mismatch'
+    if build['simPgoStage'] == 'verilate':
+        return 'verilated'
+    if not build['modelSha256']:
+        return 'build_failed'
+    return 'build_complete' if build['runtimeDepChecked'] else 'build_identity_mismatch'
+
+
 def run(cmd, log, env=None, cwd=None, timeout=None, append=False):
     """Run in its own process group; a timeout takes the whole group down.
 
@@ -247,6 +289,7 @@ def main():
     report_out = out
     if resume_tag:
         out = Path('/opt/testharness/runs') / resume_tag / 'output'
+        previous = json.loads((out / 'results.json').read_text())
         assert (out / 'source').is_dir(), f'no source closure in {out}'
         assert (out / 'model' / 'Vg6lc_testharness__verFiles.dat').is_file(), \
             f'no completed verilation in {out}/model'
@@ -309,9 +352,6 @@ def main():
     for tool in (f'{RISCV}/bin/riscv-none-elf-gcc',
                  f'{RISCV}/bin/riscv-none-elf-nm'):
         assert Path(tool).is_file(), f'pinned toolchain missing: {tool}'
-    ver = subprocess.run([VERILATOR, '--version'], capture_output=True,
-                         text=True).stdout.strip()
-    results['verilator'] = ver
     # Toolchain identity is evidence: hash the actual compiler object and
     # the perl driver, not merely the absolute path/version string.
     verilator_obj = Path(VERILATOR).parent / 'verilator_bin'
@@ -321,9 +361,19 @@ def main():
     # The perl driver execs $VERILATOR_ROOT/bin/verilator_bin when present:
     # record that binary too, so the executed instrument is never ambiguous.
     rt_bin = RUNTIME / 'bin/verilator_bin'
+    if not os.access(rt_bin, os.X_OK):
+        rt_bin = RUNTIME / 'verilator_bin'
     if rt_bin.is_file():
         results['runtimeBinSha256'] = digest(rt_bin)
     results['runtimeVerilatedFuncsSha256'] = digest(RUNTIME / 'include/verilated_funcs.h')
+    # A reused Mdir can name a compiler path that has since been overwritten.
+    # Check the original receipt, not just the bytes at that path today.
+    if resume_tag:
+        old = previous['build']
+        if (old.get('compilerDepChecked') is not True
+                or old['compilerDepSha256'] != results.get('verilatorBinSha256')
+                or previous.get('runtimeVerilatedFuncsSha256') != RUNTIME_DIGEST):
+            raise SystemExit('resume lacks matching compiler/runtime evidence; use a fresh build')
     # Compiler-PGO evidence: install-verilator-g6lc.sh with VLT_PGO=1 installs
     # the instrumented pass-1 prefix at <prefix>.pgo-train beside the profile-use
     # <prefix>. Its presence marks a PGO-built verilator_bin; a plain fork or
@@ -332,8 +382,17 @@ def main():
     results['compilerPgo'] = Path(f'{VERILATOR_DIR}.pgo-train').is_dir()
     env = dict(os.environ, CVA6_REPO_DIR=str(src),
                VERILATOR_ROOT=str(RUNTIME),
+               VERILATOR_BIN='verilator_bin',
                VPATH=f'{RUNTIME}/include:{src}',
                SPIKE_INSTALL_DIR=SPIKE, RISCV=RISCV)
+    if (not verilator_obj.is_file() or not os.access(rt_bin, os.X_OK)
+            or results['runtimeBinSha256'] != results['verilatorBinSha256']):
+        results['status'] = 'compiler_identity_mismatch'
+        publish()
+        raise SystemExit('VERILATOR_ROOT compiler missing or differs from requested compiler')
+    results['verilator'] = subprocess.run(
+        [VERILATOR, '--version'], env=env, capture_output=True, check=True,
+        text=True).stdout.strip()
 
     # Optional validation composition override for the network datapath. The
     # configuration value remains the default; this is the same explicit lint/
@@ -423,9 +482,9 @@ def main():
         if resume_tag:
             # the resumed run linted this same source; its logs are the record
             assert log.is_file(), f'resumed run has no {log.name}'
-            results['lint'][name] = {'rc': 0, 'warnings': census(log),
+            results['lint'][name] = {'rc': previous['lint'][name]['rc'], 'warnings': census(log),
                                      'log': f'lint-{name}.log',
-                                     'rcSource': 'resumed run log census'}
+                                     'rcSource': 'resumed run results.json'}
             continue
         cmd = [VERILATOR, '--lint-only', '--no-timing', '--assert',
                *defs, *net_top_args, '-Wall', *WARN_POLICY,
@@ -531,7 +590,7 @@ def main():
                  'CVA6_REPO_DIR', 'SOFT_LADDER_BUILD_TARGET',
                  'SOFT_LADDER_VERLIB', 'SOFT_LADDER_BUILD_JOBS',
                  'SOFT_LADDER_VERILATOR_THREADS', 'VERILATOR_FLAVOUR',
-                 'VERILATOR_INSTALL_DIR', 'VERILATOR_ROOT', 'VLT_HOME',
+                 'VERILATOR_INSTALL_DIR', 'VERILATOR_ROOT', 'VERILATOR_BIN', 'VLT_HOME',
                  'SPIKE_INSTALL_DIR', 'RISCV', 'BUILD_VLT_ARGS',
                  'SOFT_LADDER_BUILD_VLT_ARGS')} | {
                  k: v for k, v in build_env.items()
@@ -545,19 +604,11 @@ def main():
                  timeout=int(os.environ.get('HYP8_BUILD_TIMEOUT', '7200')),
                  append=bool(resume_tag))
         model = out / 'model' / 'Variane_testharness'
-        # Full built-model dependency check, same as the leaf runner: the
-        # generated .d files must cite the pinned private runtime header.
-        dep_ok = None
-        dep_files = list((out / 'model').rglob('*.d'))
-        if dep_files:
-            dep_text = '\n'.join(f.read_text(errors='replace')
-                                 for f in dep_files)
-            dep_ok = str(RUNTIME / 'include/verilated_funcs.h') in dep_text
         results['build'] = {
             'rc': rc,
             'modelSha256': digest(model) if model.is_file() else None,
-            'runtimeDepFiles': len(dep_files),
-            'runtimeDepChecked': dep_ok,
+            **model_identity(model.parent, results['verilatorBinSha256'],
+                             RUNTIME / 'include/verilated_funcs.h', RUNTIME_DIGEST),
             'warnings': census(out / 'model' / 'build.log')
             if (out / 'model' / 'build.log').is_file() else {},
             'harnessLog': 'build-harness.log',
@@ -572,12 +623,7 @@ def main():
                     json.loads(receipt.read_text())['summary'], receiptSha256=digest(receipt))
             elif build_log.is_file() and 'native_tuning=off' in build_log.read_text(errors='replace'):
                 results['build']['nativeTuning'] = {'profile': 'off'}
-        results['status'] = 'build_complete' if (rc == 0 and model.is_file()) \
-            else 'build_failed'
-        if (rc == 0 and build_env.get('HYP8_BUILD_PGO_STAGE') == 'verilate'
-                and (out / 'model' / 'Vg6lc_testharness__verFiles.dat').is_file()):
-            # stage 1 of a staged build: generated C++ only, no model yet
-            results['status'] = 'verilated'
+        results['status'] = build_status(results['build'])
 
     # --- 6. bounded test inputs (assembled fresh, never a copied elf) -----
     gcc = f'{RISCV}/bin/riscv-none-elf-gcc'

@@ -94,12 +94,20 @@ class Campaign:
                 self.record("build", False, status="training_error", log=str(log), error=fault.strip())
                 raise SystemExit("training simulation failed; not launching qualification")
         env_args = json.loads((self.build / "output/command-build.json").read_bytes())["env"]
-        cfg = json.loads((self.build / "cfg/mc-param-map.json").read_bytes())
+        cfg_path = self.build / "cfg/mc-param-map.json"
+        cfg = json.loads(cfg_path.read_bytes())
+        capture = json.loads((self.build / "cfg/cfg-capture.json").read_bytes())
         ok = (
             (self.driver / "driver.rc").read_text(encoding="utf-8").strip() == "0"
             and (not self.args.resume_tag or data.get("resumedFrom") == self.build.name)
             and data["status"] == "build_complete"
             and data["build"]["rc"] == 0
+            and data["build"].get("compilerDepChecked") is True
+            and data["build"].get("runtimeDepChecked") is True
+            and data["build"]["compilerDepSha256"] == data["verilatorBinSha256"]
+            and capture.get("compilerSha256") == data["verilatorBinSha256"]
+            and capture["runtimeHeaderSha256"] == data["runtimeVerilatedFuncsSha256"]
+            and capture["profiles"]["mc"]["paramMapSha256"] == digest(cfg_path)
             and digest(model) == data["build"]["modelSha256"]
             and env_args["SOFT_LADDER_BUILD_TARGET"] == "g6lc64_hyp8_mc"
             and env_args["HYP8_STORAMIC_CKPT_WORDS"] == "33554432"

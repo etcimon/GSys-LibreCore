@@ -4,6 +4,7 @@
 """Unit tests for hyp8_fixval_gate.py — fake runner, tmp dirs, no network."""
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -224,6 +225,16 @@ class RunCampaignTest(GateTestBase):
         self.assertTrue(launched.is_file())
         self.assertIn('"pid"', launched.read_text())
 
+    def test_pid_probe_preserves_live_owner_and_detects_exit(self):
+        with subprocess.Popen([sys.executable, "-c", "input(); raise SystemExit(17)"],
+                              stdin=subprocess.PIPE) as owner:
+            try:
+                self.assertTrue(g._pid_alive(owner.pid))
+            finally:
+                owner.communicate(b"\n", timeout=10)
+            self.assertEqual(owner.returncode, 17)
+            self.assertFalse(g._pid_alive(owner.pid))
+
     def test_old_passed_record_does_not_authorize_fresh_record(self):
         # an old passed record for the same campaign name, different nonce
         old = {"schema": g.SCHEMA, "campaign": "casack2-4a", "nonce": "oldnonce00",
@@ -233,7 +244,7 @@ class RunCampaignTest(GateTestBase):
                "started": "2020-01-01T00:00:00+00:00"}
         self.write_record("casack2-4a", "oldnonce00", old)
         # fresh record: running with a dead pid
-        dead = __import__("subprocess").Popen(["true"])
+        dead = subprocess.Popen([sys.executable, "-c", "pass"])
         dead.wait()
         fresh = {"schema": g.SCHEMA, "campaign": "casack2-4a", "nonce": "newnonce00",
                  "intTag": INT, "expectedModelSha256": None, "pid": dead.pid,

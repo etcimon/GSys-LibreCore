@@ -59,6 +59,9 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
+if os.name == "nt":
+    import _winapi
+
 REPO_ROOT = Path(__file__).resolve().parents[4]
 PROXY = REPO_ROOT / "verif" / "regress" / "remote" / "testharness_proxy.py"
 DIRECTED_RUNNER = "verif/regress/remote/run_hyp8_mc_directed.py"
@@ -617,7 +620,17 @@ def _pid_alive(pid):
     if not pid:
         return False
     try:
-        os.kill(int(pid), 0)
+        pid = int(pid)
+        if pid <= 0:
+            return False
+        if os.name == "nt":
+            # Unlike POSIX, os.kill(pid, 0) terminates the process on Windows.
+            handle = _winapi.OpenProcess(_winapi.SYNCHRONIZE, False, pid)
+            try:
+                return _winapi.WaitForSingleObject(handle, 0) == _winapi.WAIT_TIMEOUT
+            finally:
+                _winapi.CloseHandle(handle)
+        os.kill(pid, 0)
         return True
     except ProcessLookupError:
         return False

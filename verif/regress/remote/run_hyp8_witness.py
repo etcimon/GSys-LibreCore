@@ -8,7 +8,7 @@ return and the run is collected later with `testharness_proxy.py pull`.
   HYP8_INT_TAG    integration run tag (model under its output/model)
   HYP8_FW_SHA256  sha256 of the frozen fw_payload.elf to run (located under
                   /opt/testharness/runs; identity is checked, not assumed)
-  HYP8_TOHOST     tohost address of that ELF (nm-derived, e.g. 0x80041730)
+  HYP8_TOHOST     nm-derived address, or 0 for boot-only firmware without tohost
   HYP8_MAX_CYCLES budget (default 60000000)
   HYP8_TIME_OUT   RVFI tracer timeout (default: HYP8_MAX_CYCLES)
   HYP8_PLUSARGS   extra plusargs; an explicit +time_out=<n> there wins
@@ -28,10 +28,25 @@ import subprocess
 from pathlib import Path
 
 RUNS = Path('/opt/testharness/runs')
+NM = Path('/opt/testharness/toolchains/xpack-riscv-none-elf-gcc-14.2.0-3/bin/riscv-none-elf-nm')
 
 
 def sha(p):
     return hashlib.sha256(p.read_bytes()).hexdigest()
+
+
+def verify_tohost(elf, requested, extra):
+    if any(arg.startswith('+tohost_addr') for arg in extra):
+        raise ValueError('set tohost only through HYP8_TOHOST')
+    symbols = subprocess.run([str(NM), '--defined-only', str(elf)],
+                             capture_output=True, text=True, check=True).stdout
+    addresses = [int(line.split()[0], 16) for line in symbols.splitlines()
+                 if line.endswith(' tohost')]
+    if not addresses and int(requested, 16) == 0:
+        return '0'
+    if len(addresses) != 1 or not addresses[0] or addresses[0] != int(requested, 16):
+        raise ValueError(f'expected one ELF tohost at {requested}, found {addresses}')
+    return hex(addresses[0])
 
 
 def main():
@@ -52,6 +67,12 @@ def main():
     model = intdir / 'model' / 'Variane_testharness'
     assert model.is_file(), f'model missing: {model}'
     results = json.loads((intdir / 'results.json').read_text())
+    build = results['build']
+    if (results['status'] != 'build_complete' or build['rc'] != 0
+            or build.get('compilerDepChecked') is not True
+            or build.get('runtimeDepChecked') is not True
+            or build['compilerDepSha256'] != results['verilatorBinSha256']):
+        raise ValueError('witness requires a completed, identity-verified build')
     if sha(model) != results['build']['modelSha256']:
         raise ValueError('witness model does not match build identity')
     elf = None
@@ -60,6 +81,8 @@ def main():
             elf = cand
             break
     assert elf is not None, f'no fw_payload.elf with sha {want} under {RUNS}'
+    tohost = verify_tohost(elf, tohost, extra)
+    nm_sha = sha(NM)
     # Line-buffer the model's stdout: these witnesses run for days and every
     # diagnostic ([cycprog]/[hang]/[stall-census]) goes through stdio -> a
     # block-buffered run-hyp8.log, leaving the run blind until ~1.5M cycles or
@@ -87,7 +110,9 @@ def main():
     (out / 'witness.json').write_text(json.dumps({
         'intTag': tag, 'modelSha256': results['build'].get('modelSha256'),
         'nativeTuning': results['build'].get('nativeTuning'),
-        'elf': str(elf), 'elfSha256': want, 'argv': cmd, 'pid': p.pid,
+        'elf': str(elf), 'elfSha256': want, 'tohost': tohost, 'nmSha256': nm_sha,
+        'bootOnly': tohost == '0', 'compilerSha256': build['compilerDepSha256'],
+        'argv': cmd, 'pid': p.pid,
         'budget': budget, 'timeOut': timeout, 'waitPids': wait}, indent=2))
     print(f'launched pid={p.pid} model={results["build"].get("modelSha256")} elf={elf}')
     return 0

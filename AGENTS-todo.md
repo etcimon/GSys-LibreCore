@@ -30827,3 +30827,28 @@ unknown flag. It produced no simulation verdict.
   bfd9b7ba0 PGO training predates the scheduler fix. Rebuild and verify
   the new pin before PGO qualification. Nangate45 liberty exists in the
   remote backup; no installed OpenROAD or STA executable verified.
+
+### Hyp8 integration identity and MC8 staging (2026-12-31)
+
+- `hyp8-identity-1798721852533928800`: historical `part8d-scalar` model
+  references the runtime compiler (`d1ab113a...`), not the requested prefix
+  compiler (`8b390b26...`). The new gate rejects the latter attribution;
+  the runtime header matches across the 916-file dependency census.
+  No historical model was rebuilt or reclassified as current evidence.
+  `fw1cpu-snapready01` has no defined tohost: explicit zero is boot-only,
+  not a success write. Nonzero launch rejected against the real ELF.
+- `hyp8-g6lc-pgo-1798719131085901900` (superseded bfd9b7ba0) completed
+  pass 2 with 132 profiles; both installed compiler copies hash to
+  `3e0f111c79ca341bcfb82c725822e834b2190bccbcc5ad4ee25444053f5cd928`.
+- `hyp8-select-1798720508603054000`: 15 recheck leaves and five extra
+  configurations returned zero; dispatch pending. `hyp8-select-lint-n4kazx`
+  plain rc=0, 72 UNOPTFLAT, 6 STMTDLY, 4 IMPLICITSTATIC, 1 COMBDLY.
+- [ ] `hyp8-pgo-bafe499ef-1798721551604908000`: check training exit,
+  profile-use compiler, runtime hashes, issue/CSR/memory/LSQ-credit parity.
+- [ ] `hyp8-mc8-bafe-1798721945711946900`: 1246 files verified; non-PGO
+  probe matched nine MC8 requirements, map SHA256
+  `981b0a8cc5888da9a9c6540710bf2061d31374eb1e97c6dec00da0647e2fce98`.
+  `queue-checked.sh` waits for PGO and lint completion and capacity, compares
+  leaf source hashes and logs (normalizing source roots), then repeats the
+  probe and compares maps before integration. Inspect queue.rc, driver.rc
+  and output/results.json. No directed, boot or STA pass implied.

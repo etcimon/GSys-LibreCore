@@ -13,13 +13,16 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 
 
-TOOLCHAIN = Path("/opt/testharness/toolchains/verilator-v5.008-g6lc-clkskip")
-RUNTIME = TOOLCHAIN / "runtime"
-RUNTIME_HASH = "1248bcd5fbaec2640ef0ef0422a54d948618bb154c0f16a881b78b09b47786a4"
+TOOLCHAIN = Path(os.environ.get(
+    "HYP8_VERILATOR_DIR", "/opt/testharness/toolchains/verilator-v5.008-g6lc-clkskip"))
+RUNTIME = Path(os.environ.get("HYP8_RUNTIME_DIR", TOOLCHAIN / "runtime"))
+RUNTIME_HASH = os.environ.get(
+    "HYP8_RUNTIME_DIGEST", "1248bcd5fbaec2640ef0ef0422a54d948618bb154c0f16a881b78b09b47786a4")
 DRIVER = TOOLCHAIN / "bin/verilator"
 COMMON = ("config_pkg.sv", "build_config_pkg.sv", "g6lc_hyp_pkg.sv")
 PROFILES = {
@@ -97,10 +100,15 @@ def main():
         "  $finish;\nend\nendmodule\n")
     if sha(RUNTIME / "include/verilated_funcs.h") != RUNTIME_HASH:
         raise ValueError("runtime identity changed")
-    env = dict(os.environ, VERILATOR_ROOT=str(RUNTIME),
+    # Legacy standalone probes used the private runtime's compiler. Integration
+    # probes must match the explicitly selected prefix, not just its driver.
+    compiler_root = TOOLCHAIN if "HYP8_VERILATOR_DIR" in os.environ else RUNTIME
+    compiler_sha = sha(compiler_root / "bin/verilator_bin")
+    env = dict(os.environ, VERILATOR_ROOT=str(RUNTIME), VERILATOR_BIN="verilator_bin",
                VPATH=str(RUNTIME / "include"))
     report = {"sourceHashes": hashes, "probeSha256": sha(probe),
               "runnerSha256": sha(Path(__file__)),
+              "compilerSha256": compiler_sha,
               "runtimeHeaderSha256": RUNTIME_HASH, "driverSha256": sha(DRIVER),
               "scope": "scalar fields evaluated by the configured elaborator; no CPU execution",
               "excludedDeclarations": {"G6LCCfg": skipped,
@@ -117,6 +125,11 @@ def main():
             subprocess.run(cmd, env=env, stdout=log, stderr=subprocess.STDOUT,
                            check=True, timeout=300)
         exe = model / "Vg6lc_hyp8_cfg_probe"
+        metadata = model / "Vg6lc_hyp8_cfg_probe__verFiles.dat"
+        binaries = [Path(shlex.split(line)[-1]) for line in metadata.read_text().splitlines()
+                    if line.startswith("S ") and line.endswith('/verilator_bin"')]
+        if len(binaries) != 1 or sha(binaries[0]) != compiler_sha:
+            raise ValueError(f"configuration compiler mismatch: {binaries}")
         execution = subprocess.run([str(exe)], capture_output=True, text=True,
                                    check=True, timeout=30)
         (out / (name + "-probe.log")).write_text(execution.stdout + execution.stderr)
