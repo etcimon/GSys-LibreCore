@@ -37,7 +37,8 @@ module tb_g6lc_hyp8_csr;
     c.NrHarts = 1;
     c.NrIssuePorts = 2; c.NrCommitPorts = 2; c.NrWbPorts = 2;
     c.NrRgprPorts = 2;
-    c.NR_SB_ENTRIES = 16; c.TRANS_ID_BITS = 4;
+    // Dispatch, cancel and liveness probes must address distinct IDs through 50.
+    c.NR_SB_ENTRIES = 64; c.TRANS_ID_BITS = $clog2(c.NR_SB_ENTRIES);
     c.OoOEn = 1; c.SpeculativeSb = 1; c.SuperscalarEn = 1;
     c.RVS = 1; c.RVU = 1; c.RVA = 1; c.MmuPresent = 1;
     c.MODE_SV = config_pkg::ModeSv39; c.PtLevels = 3; c.VpnLen = 27;
@@ -593,6 +594,7 @@ module tb_g6lc_hyp8_issue;
     c.XLEN = 64; c.VLEN = 64; c.PLEN = 56; c.GPLEN = 64; c.IS_XLEN64 = 1;
     c.NrHarts = 1; c.NrIssuePorts = 2; c.NrCommitPorts = 2;
     c.NrWbPorts = 4; c.NrRgprPorts = 4;
+    c.NrALUs = 2;
     c.NR_SB_ENTRIES = 16; c.TRANS_ID_BITS = 4;
     c.OoOEn = 1; c.SpeculativeSb = 1; c.SuperscalarEn = 1;
     c.MultStages = 8;
@@ -1286,12 +1288,16 @@ module tb_g6lc_hyp8_issue;
     iro_expect_ack(1, 4, "IRO_STALE_ALU_P1_ACK");
     iro_v[1] = 1'b0; res_drain();
 
-    // -- PAIR_ALU: positive throttle. Both lanes live ALU in the same
-    //   cycle: port 1 must NOT ack that cycle (the in-order serialize is
-    //   the throttle's contract), then must ack once port 0 drains even
-    //   though the stale record behind it is still fu==ALU.
+    // ADD can use ALU2 on port 1. SLL needs the shared full ALU, so it
+    // must wait for port 0 to drain even though both are ALU operations.
     iro_sbe[0] = mk_sbe(12); iro_sbe[0].ooo_renamed = 1'b1;
     iro_sbe[1] = mk_sbe(6);  iro_sbe[1].ooo_renamed = 1'b1;
+    iro_v = 2'b11; #2;
+    check(iro_ack == 2'b11, "IRO_PAIR_DUAL_ADD_ACK");
+    tick(); iro_v = '0; res_drain();
+    iro_sbe[0] = mk_sbe(13); iro_sbe[0].ooo_renamed = 1'b1;
+    iro_sbe[1] = mk_sbe(7);  iro_sbe[1].ooo_renamed = 1'b1;
+    iro_sbe[1].op = SLL;
     iro_v = 2'b11; #2;
     check(iro_ack[0],  "IRO_PAIR_P0_ACK");
     check(!iro_ack[1], "IRO_PAIR_P1_HELD");

@@ -78,13 +78,14 @@ LEAFS = {
             # leaf had stopped verilating on PKGNODECL).
             'g6lc_ooo_pkg.sv', 'cf_math_pkg.sv',
             'csr_decode.sv', 'csr_read.sv', 'csr_trap.sv', 'csr_irq.sv',
-            'csr_counters.sv', 'csr_write.sv', 'csr_regfile.sv',
+            'csr_counters.sv', 'csr_write.sv', 'g6lc_zawrs.sv', 'csr_regfile.sv',
             'csr_buffer.sv', 'commit_stage.sv',
             'mut_commit_stage_delayed.sv', 'mut_csr_buffer_gated.sv',
             'tb_g6lc_hyp8_control.sv',
         ],
         'includes': ['g6lc_core_types.svh', 'rvfi_types.svh'],
         'top': 'tb_g6lc_hyp8_csr',
+        'verify_manifest': True,
         'model': 'hyp8_csr',
         'token': 'HYP8_CSR_PASS',
     },
@@ -126,6 +127,8 @@ LEAFS = {
         ],
         'includes': ['g6lc_core_types.svh', 'rvfi_types.svh'],
         'top': 'tb_g6lc_hyp8_issue',
+        'verify_manifest': True,
+        'extra_flags': ['--public-flat-rw'],
         'model': 'hyp8_issue',
         'token': 'HYP8_ISSUE_PASS',
     },
@@ -581,6 +584,7 @@ def main():
                VPATH=str(runtime / 'include'))
     verilator = [str(verilator_drv), '--cc', '--main', '--exe', '--timing',
                  '--assert',
+                 *spec.get('extra_flags', []),
                  *(['--x-initial-edge'] if spec.get('x_initial_edge') else []),
                  *(['-Werror-WIDTH', '-Werror-WIDTHEXPAND', '-Werror-WIDTHTRUNC']
                    if spec.get('strict_widths') else []),

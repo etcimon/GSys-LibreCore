@@ -30795,3 +30795,35 @@ unknown flag. It produced no simulation verdict.
   before claiming timing or PGO qualification. `hyp8-w16-part8f-mc8-sto`
   ended with signal 9, not a bootable model. MC8, Linux/OpenSBI, aggregate
   verification and physical STA remain open.
+
+### Hyp8 timed select scheduling and control leaves
+
+- `hyp8-all-leaves-0633-1798719876894299500`: issue stopped at
+  `IRO_PAIR_P1_HELD`; `issue-public-rFh0z1` instead failed `a_div_hold`.
+  CSR omitted `g6lc_zawrs.sv` and indexed 16 slots with IDs up to 50.
+  MSHR and PMP-write lack reference sources (catalog TB-STALE).
+- Give CSR 64 slots and six ID bits; use two ALUs in the superscalar
+  issue bench. Check both simultaneous ADD acceptance and the shared
+  full-ALU conflict (ADD/SLL), including release after port 0 drains.
+  Restore the catalog issue flag and verify both source manifests.
+  Verification-only edits; no hardware, timing, ISA or DT change.
+- `hyp8-control-1798720319072876900` still failed both issue modes.
+  `hyp8-iro-trace-IPsj1b` reproduced both failures on stock 5.008 and
+  bfd9b7ba0. The older-lane FU comparison was emitted only in settle;
+  the scheduler skipped writes under selects in suspendable processes.
+  `-fno-dfg` failed the LSU pulse check instead. No assertions disabled.
+- `hyp8-select-1798720508603054000` (Verilator bafe499ef, executable
+  SHA256 `108764a57091e5e285d56fb25695debae7a876c064dc4709e1b6e2df18452dc4`):
+  the initial packed-only probe passed both builds; the committed array
+  select regression failed on bfd9b7ba0 at line 17 and passed after the
+  scheduler fix. Focused driver suite 10/10. Verified 1239 inputs from
+  the control closure; issue 100 checks both normal and public-flat-rw,
+  CSR 76 (empty diagnostic census), IQ legality 26 and SMT2 32, memory
+  252 and strict LSQ credit 252 passed. Issue still reports SELRANGE,
+  width and UNOPTFLAT warnings. Not whole-core or warning-free evidence.
+- [ ] Collect remaining `recheck/status` and `more.status` results,
+  `hyp8-select-lint-n4kazx` (paired split/no-split on historical Venus
+  inputs, hierarchical traces off in both), and part8r. The earlier
+  bfd9b7ba0 PGO training predates the scheduler fix. Rebuild and verify
+  the new pin before PGO qualification. Nangate45 liberty exists in the
+  remote backup; no installed OpenROAD or STA executable verified.
