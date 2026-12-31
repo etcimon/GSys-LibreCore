@@ -169,7 +169,8 @@ pub const CORRECTION_VERSION: &str = "correction-v5";
 /// on the next iteration (`cid = cid + 1` in a ring walk), so the carried
 /// update is not pruned as dead. Liveness only; `dep_pred` stays acyclic.
 /// `delay-v52`: resolve local and package-qualified function costs separately.
-pub const MEASUREMENT_VERSION: &str = "delay-v52";
+/// `delay-v53`: assign scalar equality guard fanout to its driving net.
+pub const MEASUREMENT_VERSION: &str = "delay-v53";
 
 /// Hint for which upstream pin the vendored tree should track (see tools/sv-parser.rev).
 pub const PARSER_PIN_HINT: &str = "v0.13.5";

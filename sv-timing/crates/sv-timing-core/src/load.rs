@@ -73,6 +73,30 @@ fn bare_select_ident(e: &Expr) -> Option<&str> {
     }
 }
 
+// A scalar equality to a one-bit constant is the net or its complement,
+// not a separate comparator driving the entire arm. Keep vector reductions
+// and unknown-width operands on the compound-predicate path.
+fn scalar_guard_ident<'a>(expr: &'a Expr, widths: &WidthResolver<'_>) -> Option<&'a str> {
+    match expr {
+        Expr::Unary { op, arg } if op == "!" || op == "~" => scalar_guard_ident(arg, widths),
+        Expr::Binary { op, left, right, .. } if op == "==" || op == "!=" => {
+            let (net, literal) = match (left.as_ref(), right.as_ref()) {
+                (net @ Expr::Ident { .. }, Expr::Literal { text })
+                | (Expr::Literal { text }, net @ Expr::Ident { .. }) => (net, text),
+                _ => return None,
+            };
+            if matches!(literal.as_str(), "1'b0" | "1'b1" | "'0" | "'1")
+                && widths.expr_width(net) == Some(1)
+            {
+                bare_select_ident(net)
+            } else {
+                None
+            }
+        }
+        _ => bare_select_ident(expr),
+    }
+}
+
 #[derive(Default)]
 struct LoadCounts {
     net: BTreeMap<String, f64>,
@@ -254,7 +278,7 @@ pub fn node_loads(
             if gex.is_opaque() {
                 continue;
             }
-            if let Some(idn) = bare_select_ident(&gex) {
+            if let Some(idn) = scalar_guard_ident(&gex, widths) {
                 counts.add(idn, w);
                 continue;
             }
@@ -365,6 +389,32 @@ pub fn node_loads(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scalar_comparison_loads_the_driver_not_the_guarded_registers() {
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/scalar_guard_load.sv");
+        let mut out = crate::lower::analyze_files(
+            &[file],
+            &crate::ParseOptions::default(),
+            &crate::lower::LowerOptions::default(),
+        )
+        .unwrap();
+        crate::measure::attribute_costs(&mut out.design, &CostModel::default());
+        let module = out.design.modules.values().next().unwrap();
+        let peak = |lhs: &str| {
+            module
+                .nodes
+                .values()
+                .filter(|node| node.lhs.as_deref() == Some(lhs))
+                .map(|node| node.fo4_cost)
+                .reduce(f64::max)
+                .unwrap()
+        };
+        assert_eq!(peak("scalar_q"), peak("inverted_q"));
+        assert!(peak("vector_q") > peak("scalar_q") + 8.0);
+        assert!(peak("enable") > 8.0, "the driver must still pay for fanout");
+    }
 
     #[test]
     fn load_is_linear_to_the_cap_then_buffered() {

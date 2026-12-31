@@ -1,5 +1,94 @@
 # AGENTS workflow todo / pending-log
 
+- [ ] **Hyp8 strict timing gate**: `multi_cycle` is heuristic, including
+  module-name matches and over-budget arithmetic. Count tagged paths in
+  every applicable synthesizable partition. On stale 8k this restores
+  1,654 paths, 43 at or above 20 FO4, in addition to the four scoped-call
+  discrepancies. `part8k-wt/arith-v52.f` reproduces the 43 in 15 modules
+  with zero skips (delay-v52); largest is APU FPnew FMA 101.718 FO4.
+  The rasterizer explicitly instantiates zero-register FP32 FMAs. Do not
+  assume extra cycles or change their latency without updating consumers.
+  Completed `part8m-system-1393/summary-strict.json`: 43 of 39792
+  paths violate, board digest ed93bf0f31fa, no drift in 1412 hashes.
+- [ ] **Hyp8 part8n staging only**: `part8n-overlay-1393` substitutes
+  17 files, preserving the other 1376 inputs, flags and 16 includes.
+  `arith-all16-v2` had zero violations before the rounding generate
+  guard (avoids group-zero [-1:0]). Not active-source or STA evidence.
+  The fixed 10-stage APU FMA replaces 0/1/2-stage callers; multi-format
+  adds five stages. Review latency, external enables, early-valid,
+  backpressure, area and throughput before promotion. No ISA/DT change.
+  Proxy `hyp8-apu-fma10-qual-1798683887596698100`: default and pipe4
+  raster each 97 cases/70816 checks after capturing a divider response
+  across an FMA wait and retaining the pending lookahead pair. Shader
+  1005 cases/222498 checks with stock BLKANDNBLK suppressed; repeat
+  on pinned build. Pinned `1798685024441461900` exec/alu64/mathelper
+  61/129/576 checks. These are directed tests, not strict lint.
+  `hyp8-fmam-lockstep-1798684903543847900`: pinned multi-format
+  cross0/1/2/8 BEFORE/AFTER/INSIDE/DISTRIBUTED 118773 comparisons.
+  Stock 5.008 with BLKANDNBLK suppressed disagreed on NV at tag 148;
+  same bench passed pinned. Do not qualify with that suppression.
+  SAT 8-bit multiplier and extracted CSA/CPA equations at 8/16/22/48/106
+  bits passed; removing CSA input C produced a counterexample. Discard
+  earlier carry mutant: solver actually proved it. `1798685178074430400`
+  APU FP32(0/1), FP64(2) 29714 comparisons each. Scoreboards compare
+  retired packets between flushes, not cycle equivalence or full proofs.
+- [ ] **FMA early-valid (staging only)**: `part8n-overlay-1393` predates
+  this fix. Without output registers, predict the next normalization
+  valid from its held output and last middle-stage valid. Original failed
+  `EARLY_MISMATCH` at 72 ns (cross0). `hyp8-early-1798685502686870300`
+  passed 16 two-step SAT cases (four configs x flush x early) and
+  118773 packet comparisons with the prediction assertion. Focused peak
+  19.70 FO4, no skips. APU FMA consumers and the core opgroup block tie
+  external enables low; nonzero external enables remain unqualified.
+- [ ] **Active part8o**: `part8o-active-1393` changes only serdiv and
+  fpnew_rounding from 8m. No new config, state, clock, latency or ISA/DT
+  effect. Guard group zero at elaboration to avoid [-1:0] in the
+  rounding carry. In `hyp8-early-1798685502686870300/cross0`, direct
+  old/new rounding SAT passed 2/7/15/16; the old expression hit a Yosys
+  frontend assertion at 17. Independent arithmetic SAT for defined modes
+  passed 2/7/15/16/17/31/32/63/64/65 and caught a first-carry mutant.
+  Venus `venus8o-1798685873086946600` prechecked 941 hashes, SoC and
+  DP attach each zero errors/warnings. Harness 0 errors, 86 warnings
+  (75 UNOPTFLAT, 6 STMTDLY, 4 IMPLICITSTATIC, 1 COMBDLY); 941 hashes
+  identical before and after. Focused active divider/rounding 18.668/11.
+- [ ] **Raster bundle handshake (staged)**: replaced ten-cycle countdown
+  with per-lane accepted bits and all-requested-lanes output retirement;
+  deferred reciprocal capture restricted to LE0 step 15. `hyp8-apu-fma10-qual-1798686165799217700`
+  passed stock default and pipe4+ahead+blend+dpipe+rcache (97 cases,
+  70816 checks each, 13541245/4293999 cycles). Extracted lane controller
+  passed induction; marking offered rather than accepted lanes failed.
+  Focused delay-v52 peak 19.90; no full FSM proof or physical timing.
+  Pinned old snapshot 1798685093202378200 timed out during -Os compile
+  of 192 MB coroutine; terminated only its orphan group. New snapshot
+  1798686996762065500 uses -O0 with a remote process-group deadline.
+- [ ] **Timing model**: 8n and 8o use delay-v52. SyncDpRam's scalar
+  reset equality assigned a spurious 21 FO4 compound broadcast to
+  both output flops; changing zero literal sizing alone had no effect.
+  Original vendor RAM with delay-v53 (dae204411b76): output path 4.50,
+  module 5.00. Scalar fixture still charges 22 FO4 to the loaded driver.
+  Core tests 278 passed/1 ignored; independence audit remains red on
+  pre-existing host symbols. Focused `part8n-stage/focus53.json` has
+  1814 paths, zero >=20, peak 19.90. `part8p-overlay` freezes the 14
+  remaining replacements; full analysis queued after 8n completes.
+  Not active-source qualification or a physical reset timing waiver.
+- [x] **Divider sign fix**: promoted `part8k-wt/serdiv.sv` (58b426fc9c46).
+  Active `hyp8-serdiv-8l-1798685760512121100` repeated 20000 operations,
+  1536 flushes, latency sum 63980. Warning census: LITENDIAN 7,
+  WIDTHEXPAND 16, WIDTHTRUNC 3. Prefix-based sign fixup
+  reduced 26.0 to 18.668 FO4 (`arith-v52b`, 42 violations remain).
+  Proxy `hyp8-serdiv-sign-1798677759884379200` proved result equivalence
+  at widths 8/16/32/64 and caught an inclusive-prefix mutation. Staged /
+  original `hyp8-serdiv-8l-1798677879024911500` / `1798677893036244300`
+  both passed n=20000 flushes=1536 lat_sum=63980. First attempted link
+  omitted the full-flist DPI stub; it did not run.
+- [x] **Venus lint 868d2f955**: `apu_qual/venus8m-1798676963030266000`
+  all 941 pre/post hashes match. SoC and DP attach 0 errors/0 warnings,
+  harness 0 errors/86 warnings (75 UNOPTFLAT, 6 STMTDLY, 4 IMPLICITSTATIC,
+  1 COMBDLY). Policy pass, not warning-free. Proxy build process-group
+  timeout control `hyp8-build-control-1798677600748590700` passed normal,
+  nonzero and timeout/child-cleanup cases. Single-cycle memory rerun
+  `hyp8-memory-8l-1798677609341118100` passed 254 checks.
+
 - [x] **Hyp8 part8l WT stale drain**: `hyp8-pointer-1798672293698627700/`
   `watch-1798673616529929394` accepts 0x40bf686549 at PA 0x80002518
   (cycle 725), sends old low bytes (727), then refills 0x4000000000
@@ -34,9 +123,15 @@
   1 ignored; upstream-symbol independence audit still fails outside
   the edited files. Physical timing and aggregate verify remain open.
   `hyp8-dispatch-8l-1798675150357215200` single-stage rename build hit
-  proxy timeout; `resume-1798677005261656774` waits for the original
-  compiler, checks source digests and resumes make before simulation.
-  Require fresh Venus harness lint, aggregate verification and physical STA.
+  proxy timeout; `resume-1798677005261656774` verified the manifest and
+  completed 135 checks (model 04243b5ffd1f). Its input list predates the
+  load/store fixes. Fresh `hyp8-dispatch-8l-1798678021262215600` uses
+  337 files checked against the working tree with only the Hyp8 rename
+  setting overridden and passed 135 checks. Dispatch builds with OPT_FAST=-O0: the timed
+  stimulus alone generated a 62 MiB coroutine with 7331 suspension sites
+  and took over 40 min with -Os. No change to simulation clock or RTL.
+  Full scalar workloads, aggregate verification and physical STA remain
+  open. Historical part8d kernel trace reached 42.37M cycles, not boot.
 
 - [x] **Hyp8 part8i11 focused shader** (`7cdd43123a` SHA-256 prefix):
   split operand and lane-label banks, stage subgroup masks and mip select,

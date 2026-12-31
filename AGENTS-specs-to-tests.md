@@ -17,6 +17,16 @@ matching row here so "which spec chapter is this test protecting?" stays answera
 
 ---
 
+## Hyp8 timing evidence
+
+`verif/regress/remote/hyp8/test_screen_mc8_fo4.py` checks that a tagged
+divider path exactly at 20 FO4 fails the same structural threshold as
+untagged RTL. Test harness paths remain separate. A `multi_cycle` flag
+is not evidence of an STA exception or an ISA compliance test.
+`sv-timing/fixtures/scalar_guard_load.sv` checks that scalar equality
+loads its driving net while vector comparisons retain their broadcast
+cost. This analyzer test does not exercise an architectural instruction.
+
 ## Hyp8 AI arithmetic - component evidence
 
 `verif/tb/ai_island/hyp8_fp_widen.ys` compares the MAC input converter

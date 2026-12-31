@@ -35,6 +35,7 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 
 COMMON = [
@@ -200,6 +201,9 @@ LEAFS = {
         'top': 'tb_g6lc_hyp8_dispatch',
         'model': 'hyp8_dispatch',
         'token': 'HYP8_DISPATCH_PASS',
+        # The timed stimulus expands to a single large coroutine. Optimizing
+        # it for size takes longer than the entire directed build budget.
+        'make_args': ['OPT_FAST=-O0'],
         'verilate_timeout': 1800,
         'make_timeout': 1800,
     },
@@ -410,6 +414,23 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def run_build(command, log, env, timeout):
+    # The proxy runs on Linux. Killing just make or the Verilator driver
+    # leaves compilers running and writing into an already failed build.
+    with subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT,
+                          env=env, start_new_session=True) as process:
+        try:
+            return process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait()
+            log.write(f"\n[build] {command[0]} timed out after {timeout}s\n")
+            raise
+
+
 def main():
     leaf = os.environ.get('HYP8_LEAF', 'memory')
     if leaf not in LEAFS:
@@ -561,17 +582,13 @@ def main():
         {'leaf': leaf, 'top': spec['top'], 'token': spec['token']}, indent=2))
     (out / f'command-{mdir}.json').write_text(json.dumps(command, indent=2))
     with (out / f'build-{mdir}.log').open('w') as log:
-        build = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT,
-                               env=env,
-                               timeout=spec.get('verilate_timeout', 300))
-        if build.returncode != 0:
+        if run_build(command, log, env, spec.get('verilate_timeout', 300)):
             raise RuntimeError(f'Verilator failed: build-{mdir}.log')
-        build = subprocess.run(
-            ['make', '-C', str(out / mdir), '-f', f'V{spec["top"]}.mk',
-             '-j2'],
-            stdout=log, stderr=subprocess.STDOUT, env=env,
-            timeout=spec.get('make_timeout', 300))
-    if build.returncode:
+        make = ['make', '-C', str(out / mdir), '-f', f'V{spec["top"]}.mk',
+                '-j2', *spec.get('make_args', [])]
+        (out / 'command-make.json').write_text(json.dumps(make, indent=2))
+        build_rc = run_build(make, log, env, spec.get('make_timeout', 300))
+    if build_rc:
         print((out / f'build-{mdir}.log').read_text()[-6000:])
         raise RuntimeError(f'hyp8 {leaf} leaf build failed ({mdir})')
     deps = '\n'.join(path.read_text() for path in (out / mdir).glob('*.d'))

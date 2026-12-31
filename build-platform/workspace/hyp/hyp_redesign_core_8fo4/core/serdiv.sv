@@ -176,8 +176,12 @@ module serdiv
   // in case of bad timing, we could output from regs -> needs a cycle more in the FSM
   assign out_mux     = (rem_sel_q) ? (op_b_neg_one_q ? '0 : op_a_q) : (op_b_zero_q ? '1 : (op_b_neg_one_q ? op_a_q : res_q));
 
-  // invert if necessary
-  assign res_o = (res_inv_q) ? -$signed(out_mux) : out_mux;
+  // Two's complement preserves bits through the lowest one and flips
+  // only the bits above it. No carry chain after the quotient select.
+  assign res_o[0] = out_mux[0];
+  for (genvar i = 1; i < WIDTH; i++) begin : gen_result_sign
+    assign res_o[i] = out_mux[i] ^ (res_inv_q & (|out_mux[i-1:0]));
+  end
 
   // hyp8 r90: the digit step is one 65-bit subtract; the carry-select
   // form paid a 64-bit select on the speculative high halves

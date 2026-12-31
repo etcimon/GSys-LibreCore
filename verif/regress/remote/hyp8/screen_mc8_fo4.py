@@ -5,7 +5,8 @@
 
 Input: capture_cfg.py's mc-param-map.json for the 256 MiB no-boot-clear
 checkpoint build. This is structural screening, not elaborated reachability
-or STA. Keep stitches and off-flist modules visible, not folded into passes.
+or STA. Heuristic multi-cycle tags do not establish timing exceptions.
+Keep stitches and off-flist modules visible, not folded into passes.
 """
 import argparse
 import hashlib
@@ -263,9 +264,9 @@ def report(board, off_flist_files=frozenset()):
         "l3_cache": [],
     }
     excluded_test_only = []
+    tagged = []
+    untagged = []
     for path in board["paths"]:
-        if path["multi_cycle"]:
-            continue
         module = modules[path["module_id"]]
         name = module["name"]
         entry = (path["total_fo4"], name, path["path_id"])
@@ -273,6 +274,9 @@ def report(board, off_flist_files=frozenset()):
             excluded_test_only.append(entry)
             continue
         groups["synthesizable_all"].append(entry)
+        # A module-name match or an expensive atomic operator can set this
+        # flag. Neither proves that the destination can wait another cycle.
+        (tagged if path["multi_cycle"] else untagged).append(entry)
         if path["module_id"] in apu_bucket:
             groups[apu_bucket[path["module_id"]]].append(entry)
         if is_config_selectable_module(module, off_flist_files):
@@ -311,9 +315,13 @@ def report(board, off_flist_files=frozenset()):
         print(f"{group:18} paths={s['paths']:5} >=20={len(s['at_least_20']):4} peak={s['peak'][0]:.6f} {s['peak'][1]}")
 
     info = {
+        "synthesizable_tagged": summarize_bucket(tagged),
+        "synthesizable_untagged": summarize_bucket(untagged),
         "excluded_test_only": summarize_bucket(excluded_test_only),
         "raw_pre_classification_stitches": summarize_bucket(raw_stitches),
     }
+    print(f"multi_cycle tagged paths={len(tagged):5} "
+          f">=20={len(info['synthesizable_tagged']['at_least_20']):4} (included)")
     ex = info["excluded_test_only"]
     if ex["peak"]:
         print(f"{'excluded_test_only':18} paths={ex['paths']:5} >=20={len(ex['at_least_20']):4} peak={ex['peak'][0]:.6f} {ex['peak'][1]} (non-silicon, excluded)")

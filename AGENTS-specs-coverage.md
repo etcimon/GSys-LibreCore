@@ -87,6 +87,9 @@ not inferred from error-response tests.
 
 ## Hypothetical core timing refactor - targeted boundary evidence only
 
+The structural timing gate includes heuristically tagged multi-cycle RTL.
+This is not a change to M/F/D compliance coverage or physical timing status.
+
 The r114 tests establish SC retry-state ownership across the staged memory
 response, including a failing frozen baseline. They do not promote overall
 A-extension compliance, constrained LR/SC forward-progress guarantees,

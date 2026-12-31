@@ -9,6 +9,23 @@ import screen_mc8_fo4 as screen
 
 
 class TimingEvidence(unittest.TestCase):
+    def test_tag_does_not_waive_threshold_or_include_test_harness(self):
+        files = ["core/serdiv.sv", "tb/g6lc_testharness.sv", "apu/venus.sv",
+                 "apu/other.sv", "ai_island/g6lc_ai_pmu_rate.sv"]
+        files.extend(f"{d}/unit_{d}.sv" for d in
+                     ("net", "usb", "can", "pcie", "storamic", "l2_cache", "l3_cache"))
+        modules = [{"id": i, "name": Path(f).stem, "file": f} for i, f in enumerate(files)]
+        paths = [{"module_id": i, "path_id": i, "multi_cycle": i < 2,
+                  "total_fo4": 20.0 if i < 2 else 19.99} for i in range(len(files))]
+        board = {"modules": modules, "paths": paths, "cross_module_paths": []}
+        with patch.object(screen, "venus_entries", return_value=["apu/venus.sv"]):
+            groups, info = screen.report(board)
+        expected = [(20.0, "serdiv", 0)]
+        self.assertEqual(groups["synthesizable_all"]["at_least_20"], expected)
+        self.assertEqual(info["synthesizable_tagged"]["at_least_20"], expected)
+        self.assertEqual(info["synthesizable_untagged"]["at_least_20"], [])
+        self.assertEqual(info["excluded_test_only"]["paths"], 1)
+
     def test_nested_and_shadowed_dependencies(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()

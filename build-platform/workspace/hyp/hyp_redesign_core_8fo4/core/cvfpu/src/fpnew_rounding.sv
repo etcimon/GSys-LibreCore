@@ -76,7 +76,12 @@ module fpnew_rounding #(
     localparam int unsigned GLO = g * 16;
     localparam int unsigned GHI = ((GLO + 15) < AbsWidth) ? (GLO + 15) : (AbsWidth - 1);
     localparam int unsigned GW  = GHI - GLO + 1;
-    wire cin_g = (g == 0) ? 1'b1 : (&grp_all1[g-1:0]);
+    wire cin_g;
+    if (g == 0) begin : gen_first
+      assign cin_g = 1'b1;
+    end else begin : gen_carry
+      assign cin_g = &grp_all1[g-1:0];
+    end
     assign abs_p1[GHI:GLO] = cin_g ? (abs_value_i[GHI:GLO] + GW'(1)) : abs_value_i[GHI:GLO];
   end
   for (genvar bg = 0; bg < (AbsWidth + 7) / 8; bg++) begin : gen_abs_out_b

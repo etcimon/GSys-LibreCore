@@ -3,6 +3,10 @@
 Live tracker for **this package only**. Read [`AGENTS.md`](AGENTS.md) and
 [`architecture/DESIGN.md`](architecture/DESIGN.md) first. Update this file every pass.
 
+- [x] delay-v53: charge scalar equality guard fanout to the source net,
+  retaining compound loads on multi-bit and unresolved guards. Library
+  tests 278 passed, one ignored. Independence check still flags existing
+  host symbols elsewhere in the crate.
 - [x] delay-v52: distinguish module-local calls from package-qualified calls
   when their short names collide. Retain the maximum for ambiguous imports.
 
