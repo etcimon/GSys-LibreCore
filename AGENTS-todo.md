@@ -30758,3 +30758,40 @@ unknown flag. It produced no simulation verdict.
   external register enables low. The shader issues ALU64 in W_A640 and
   waits in W_A641 for valid before advancing. This is a wiring review,
   not an aggregate SoC qualification.
+
+### Corrected compiler requalification and LSQ strict widths
+
+- Discard `hyp8-pinned-qualified-0633-r6` and `hyp8-fmam-lockstep-1798718737357573700`
+  as corrected-compiler evidence. The driver selected `runtime/verilator_bin`
+  (old PGO), not the sibling binary the leaf hashed. The memory runner now
+  checks the recorded `S` dependency in `V<top>__verFiles.dat` before make.
+  The r6 metadata fails that check against `vlt-0633` as intended. The p4Fix
+  raster record independently names `vlt-0633/bin/verilator_bin`.
+- With the source build as both runtime and compiler (binary SHA-256
+  `10841bb10f031b5f2cac71b37fb90aa87831e12d1fa0e245238dcfeccc029d60`),
+  `hyp8-cross-jP86Zp` cross0/1/2/8 passed 29770/29741/29711/29551
+  comparisons including early-valid prediction. `hyp8-fixed-fma-oqgSle/apu`
+  passed 29714 each for FP32 0/1 and FP64 2; the separate cross attempts
+  in that directory failed on dangling source links. Each passing case had
+  30 flushes. These are unit comparisons, not multi-lane opgroup proofs.
+- `hyp8-fixed-leaves-1798718903081109100`: memory 252, MMU 847 (1098 miter),
+  LSQ 2830, D-cache 302 and SC backoff 55 passed. Strict LSQ credit failed
+  on two width expansions and two truncations. Bound the last-byte offset
+  arithmetic to four bits for the two-bit size, make the index predicate
+  boolean, and elaborate only nonempty priority-mask prefix slices.
+  No pipeline, state, port, reset, clock, config or ISA/DT change.
+- `hyp8-lsq-width-1798719071730362100`: verified 1239 closure hashes;
+  credit 252 PASS (zero width diagnostics), LSQ 2830 PASS (only the finish
+  path differs), no SELRANGE on either. Extracted last-address, slot OR
+  and lowest-set selection SAT passed for 1/8/9/16/17/32 entries, PLEN=56.
+  Removing the minus-one offset produced a counterexample. Not whole-LSQ
+  equivalence. PINMISSING, UNSIGNED and five UNOPTFLAT remain on credit.
+- Split-variable lint A/B: LSQ credit 5 -> 0 UNOPTFLAT (translate-off
+  reference tournaments), memory 1 -> 0 (spec_lvl), MMU 1 -> 0 (rsp_tree).
+  Two one-bit LSQ instances report SPLITVAR; no policy change or suppression.
+  This does not update the full-harness warning count.
+- [ ] Check `part8r-active-1393` (only the two LSQ inputs differ from 8q)
+  and isolated `hyp8-g6lc-pgo-1798719131085901900` (git archive bfd9b7ba0)
+  before claiming timing or PGO qualification. `hyp8-w16-part8f-mc8-sto`
+  ended with signal 9, not a bootable model. MC8, Linux/OpenSBI, aggregate
+  verification and physical STA remain open.

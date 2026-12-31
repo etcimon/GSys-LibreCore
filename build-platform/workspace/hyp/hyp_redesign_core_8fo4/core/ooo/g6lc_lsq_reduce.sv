@@ -220,8 +220,17 @@ module g6lc_lsq_reduce #(
     end else begin : gen_n
       localparam int unsigned IB = i / 8;
       localparam int unsigned IR = i % 8;
-      wire p_blk = (IB == 0) ? 1'b0 : (|sel_mask[IB*8-1:0]);
-      wire p_rem = (IR == 0) ? 1'b0 : (|sel_mask[i-1:IB*8]);
+      wire p_blk, p_rem;
+      if (IB == 0) begin : gen_no_blocks
+        assign p_blk = 1'b0;
+      end else begin : gen_blocks
+        assign p_blk = |sel_mask[IB*8-1:0];
+      end
+      if (IR == 0) begin : gen_no_remainder
+        assign p_rem = 1'b0;
+      end else begin : gen_remainder
+        assign p_rem = |sel_mask[i-1:IB*8];
+      end
       assign sel_oh_w[i] = sel_mask[i] & ~(p_blk | p_rem);
     end
   end

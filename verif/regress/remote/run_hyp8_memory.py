@@ -414,6 +414,21 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def verify_compiler(model_dir, top, expected):
+    # The Perl driver resolves verilator_bin under VERILATOR_ROOT, not
+    # necessarily beside the driver. Check the executable Verilator recorded.
+    metadata = model_dir / f'V{top}__verFiles.dat'
+    binaries = []
+    for line in metadata.read_text().splitlines():
+        if line.startswith('S '):
+            path = Path(shlex.split(line)[-1])
+            if path.name == 'verilator_bin':
+                binaries.append(path)
+    if len(binaries) != 1 or digest(binaries[0]) != digest(expected):
+        raise RuntimeError(f'compiler mismatch: expected {expected}, recorded {binaries}')
+    return binaries[0].resolve()
+
+
 def run_build(command, log, env, timeout):
     # The proxy runs on Linux. Killing just make or the Verilator driver
     # leaves compilers running and writing into an already failed build.
@@ -584,6 +599,7 @@ def main():
     with (out / f'build-{mdir}.log').open('w') as log:
         if run_build(command, log, env, spec.get('verilate_timeout', 300)):
             raise RuntimeError(f'Verilator failed: build-{mdir}.log')
+        compiler = verify_compiler(out / mdir, spec['top'], verilator_bin)
         make = ['make', '-C', str(out / mdir), '-f', f'V{spec["top"]}.mk',
                 '-j2', *spec.get('make_args', [])]
         (out / 'command-make.json').write_text(json.dumps(make, indent=2))
@@ -605,7 +621,8 @@ def main():
                 'warningCensus': warn_census,
                 'openDiagnostics': {c: warn_census.get(c, 0)
                                     for c in OPEN_WARN_CLASSES},
-                'verilatorBinSha256': digest(verilator_bin),
+                'verilatorBinPath': str(compiler),
+                'verilatorBinSha256': digest(compiler),
                 'verilatorDriverSha256': digest(verilator_drv),
                 'modelSha256': digest(out / mdir / spec['model'])}]
     # HYP8_LEAF_ARGS carries explicit plusargs for a single diagnostic run

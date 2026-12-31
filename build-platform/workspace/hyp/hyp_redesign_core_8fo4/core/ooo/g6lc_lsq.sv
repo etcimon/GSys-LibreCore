@@ -1430,7 +1430,8 @@ module g6lc_lsq #(
     assign lkn       = ld_q[l].addr_v || levt;
     assign laddr     = levt ? ev_phys_addr[0] : ld_q[l].addr;
     assign lsize     = levt ? ev_phys_size[0] : ld_q[l].size;
-    assign laddr_end = laddr + G6LCCfg.PLEN'((4'd1 << lsize) - 4'd1);
+    wire [3:0] last_byte = (4'd1 << lsize) - 4'd1;
+    assign laddr_end = laddr + G6LCCfg.PLEN'(last_byte);
     assign lbe       = lane_be(laddr, lsize);
     assign lbe_hi    = lane_be_hi(laddr, lsize);
     assign outer_l = ld_q[l].valid && sb_live_i[ld_q[l].id] &&
@@ -1515,7 +1516,7 @@ module g6lc_lsq #(
   for (genvar b = 0; b < LdSelW; b++) begin : gen_pv_slot_b
     wire [LD_ENTRIES-1:0] scol;
     for (genvar j = 0; j < LD_ENTRIES; j++) begin : gen_j
-      assign scol[j] = ((j >> b) & 1) ? pv_win_oh[j] : 1'b0;
+      assign scol[j] = ((j >> b) & 1) != 0 ? pv_win_oh[j] : 1'b0;
     end
     assign pv_pick_slot[1][b] = |scol;
   end
