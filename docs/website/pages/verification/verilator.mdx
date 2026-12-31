@@ -1,6 +1,6 @@
 ---
 title: Optimize Verilated models
-description: Identify the compiler that ran, separate compiler and model PGO, and compare identical workloads.
+description: Pin the compiler, preview Lua tuning policies, inspect Sentinel evidence and compare compiler and model PGO.
 ---
 
 # Optimize Verilated models
@@ -56,6 +56,119 @@ The active region evaluates triggered logic; the NBA region commits nonblocking 
 
 `UNOPTFLAT` is not proof of a physical loop, nor is its disappearance proof of safety. Draw the edges at bit granularity. A tree where level `i+1` reads only `i` has a topological order; a `ready` signal that reads itself through a grant may not. Check lint and synthesis independently.
 
+## How Lua tuning policies work
+
+A `.lua` file is a **build recipe for one model**, not code that runs every simulated cycle. The Python build tools ask Lua which optimizations to request. The compiler and the generated C++ build do the work. You do not pass the file to Verilator as RTL or load it into the guest.
+
+For example, a recovery unit can update many rows of a packed matrix. A policy can ask the C++ build to handle those rows in groups rather than evaluating each bit separately. That helps only if the generated code has the expected layout **and** the workload spends time there.
+
+| When | What Lua can see | What it can request |
+| --- | --- | --- |
+| Before Verilation (`vlt-flags`) | Model prefix, command, supplied source names and any prior observations | Allowlisted compiler flags, such as bitwise mux packing |
+| After C++ emission (`overlay`) | Generated markers, available compiler statistics and Sentinel observations | Checked transformations for matching generated classes, such as `packed-rows` |
+| Profiling and follow-up | Named symbol groups, hot functions and structural counts | Attribute samples, inspect candidates or plan a separate build |
+
+`verif/regress/remote/g6lc_tuning_driver.lua` provides the policy functions. `g6lc_tuning_policy.py` validates their output. `g6lc_hyp8_tuning.py` checks the actual C++ layout and writes an overlay for Make. Use trusted policies with Lua 5.3 or 5.4 on the **build host**. Running a policy directly with `lua file.lua` won't supply the `model` or `sentinel` tables.
+
+### Preview a policy without building RTL
+
+From the repository root, run this read-only query with Python 3 and Lua on `PATH`. The quoted command describes a model; it is not executed.
+
+```bash
+remote=verif/regress/remote
+policy="$remote/hyp8/policies/hyp8_mc_sentinel.lua"
+python3 "$remote/g6lc_tuning_policy.py" --plan-vlt-flags \
+  --plugin "$policy" --prefix Vg6lc_testharness \
+  --command '-DG6LC_HYP8_MC --threads 2'
+```
+
+Expected first-pass output for this example:
+
+```text
+-fclock-skip-sink -fdfg-peephole-pack-bitwise-mux
+```
+
+These are **requests**, not the complete build command. The harness checks compiler support separately and can skip unsupported flags. `HYP8_BUILD_SENTINEL=1` controls the observer dumps independently. The preview has no prior data-flow graph (DFG) evidence, so it doesn't request the conditional second-pass flags.
+
+### Choose a policy or a baseline
+
+For `hyp8/hyp8-build-harness.sh`, set the following in the [isolated builder environment](/verification/remote) before launching your usual MC build. The harness accepts a **filename** under `verif/regress/remote/hyp8/policies/`, not a path. Use a fresh model directory for each variant.
+
+```bash
+# A: no tuning overlay. Keep observer settings identical in A and B.
+unset HYP8_BUILD_TUNING_PLUGIN
+export HYP8_BUILD_TUNING=off HYP8_BUILD_SENTINEL=1
+```
+
+```bash
+# B: explicitly select the MC policy in a separate build.
+export HYP8_BUILD_TUNING=lua HYP8_BUILD_SENTINEL=1
+export HYP8_BUILD_TUNING_PLUGIN=hyp8_mc_sentinel.lua
+```
+
+Leaving both tuning variables unset is **not** a reliable baseline. With Lua available, `g6lc64_hyp8_mc` and `g6lc64_hyp8_mc_sleep` can select the Sentinel policy automatically. The separate `auto` path can select the built-in `packed-tiled` profile for eligible two-thread MC builds. Turning tuning off doesn't undo unrelated compiler flags.
+
+| Policy | When to use it |
+| --- | --- |
+| `recovery.lua` | Narrow two-thread MC comparison for packed recovery rows and tiled columns |
+| `hyp8_mc_sentinel.lua` | MC marker-based rules, structural probes and follow-up DFG experiments |
+| `hyp8_mc_sleep.lua`, `hyp8_mc_perf.lua` | Study sleep gating or broader MC throughput; include wakeups and an all-awake workload |
+| `hyp8_scalar_layout.lua`, `hyp8_scalar_perf.lua` | Compare scalar layout work without and with a sink clock-skip request |
+| `hyp8_mc_fast.lua` | Throughput experiment requesting `--no-assert`. **Not an assertion-enabled qualification run.** |
+| `compute_families.lua` | Classify samples by generated symbol family, not a substitute for a build policy |
+
+<details className="deep-dive">
+<summary>Read a Lua rule: from a generated marker to a packed-row candidate</summary>
+
+This shortened example illustrates the MC policy. It keeps just one class and one transform; the shipped policy also handles specialized class suffixes.
+
+```lua
+select_clock_skip("sink", "opportunistic")
+select_verilator_flag("-fdfg-peephole-pack-bitwise-mux")
+
+if model.phase == "overlay" and model.has_marker("u_recover__DOT__") then
+    local cls = model.prefix .. "_g6lc_core"
+    select_rule(cls, "u_recover__DOT__", "packed-rows")
+end
+```
+
+`..` concatenates strings. `select_rule` takes a generated class glob, a marker inside the generated code and a named transform. The marker narrows the search; it doesn't prove that the expression can be rewritten. The Python driver checks the expression shape. A requested transform with no matches can produce `unsupported packed-tiled layout` (exit 3). Inspect the new generated code rather than broadening the glob until something matches.
+
+`model.has_define("G6LC_HYP8_MC_SLEEP")` lets the shipped Sentinel policy make sink skipping `required` for sleep builds. With compiler statistics available, zero matching groups then fails the check. `opportunistic` allows a miss. Missing statistics are not proof of an active group.
+
+</details>
+
+### Use Sentinel to plan a second build
+
+Sentinel snapshots describe generated structure, not how often it executes. On the builder, set `model` to a clean MC generation directory containing the matching compiler metadata and Sentinel JSON. Reuse `remote` and `policy` from the preview.
+
+```bash
+python3 "$remote/g6lc_hyp8_tuning.py" "${model:?set MC model directory}" \
+  --plugin "$policy" --observe
+python3 "$remote/g6lc_hyp8_tuning.py" "$model" \
+  --plugin "$policy" --dfg-plan
+```
+
+`--observe` reports static probes without rewriting C++. `--dfg-plan` proposes flags for another generation, not a change to the existing executable. For example, `sentinel.has_dfg()` and a positive `sentinel.dfg_count("pack_byte_plane")` let the MC policy request `-fdfg-peephole-pack-byte-plane`. Check that the pattern overlaps a sampled hot function before spending another build on it.
+
+### Tune the Venus APU
+
+The [Vulkan bridge](/vulkan/verification) and a standalone APU benchmark are different runs. For builds using `verif/tb/apu/apu_sim_pgo.py`, `APU_SIM_TUNING=apu_vgsys_perf` selects the remote policy by stem; `APU_SIM_TUNING=off` disables it. An unset variable can select the default. Preview the single-thread VGSYS requests with:
+
+```bash
+python3 verif/regress/remote/g6lc_tuning_policy.py --plan-vlt-flags \
+  --plugin verif/regress/remote/apu_vgsys_perf.lua \
+  --prefix Vtb_g6lc_apu_vgsys --command='--threads 1'
+```
+
+This plan requests fast X initialization and assignment, inlining and output splitting as well as clock-skip flags. Fast X handling can change what a reset test exposes. Keep a separate correctness run with the original X settings. For VGTOP/VGSYS the standard overlay can also select `apu_pow2.lua` when the `pow2-i32` marker is supplied. Check the companion hash rather than assuming it ran. The isolated CTS runner has its own `verif/apu/verilator/apu_cts_isolated_perf.lua`; it is not a guest CTS verdict.
+
+### Verify what actually ran
+
+In the Hyp8 model directory, inspect `hyp8-packed-tiled/manifest.json` and `hyp8-packed-tiled/rules.mk`. The directory name is shared by Lua overlays and the built-in profile. Check `summary.plugin`, `pluginSha256`, `runtime`, `translationUnits`, transform counts and, when present, `sentinelProbeCounts` and `clockSkipStats`. Compare with the actual Verilator invocation and Make log. An APU log saying `SIM TUNING overlay unavailable; building untuned` means the executable is **not** a tuned sample.
+
+For a C++-only experiment, start from identical emitted sources and vary only the overlay. For a policy that changes Verilator flags, record both generations and attribute the result to the combination until you isolate each change. A nonzero rewrite count proves application, not speedup.
+
 ## Profile and compare
 
 1. Freeze the ELF, initialization, plusargs, seed, run length and end signature. Record the generated C++ tree and tool hashes. Use the same C++ for C++ flag comparisons; a Verilator transformation necessarily regenerates it.
@@ -80,7 +193,7 @@ For deeper analysis, `verif/regress/remote/g6lc_hotpath_ingest.py` joins sampled
 <details className="deep-dive">
 <summary>Expected behaviors &amp; measured simulation speed advantages</summary>
 
-- **Single-thread determinism vs MTask sync tax:** Because Verilator's `unordered_*` pass iteration causes ±20–22% dynamic host-instruction swing across re-verilations, reusing identical generated `.cpp` with retired-instruction measurement + C++ PGO + AVX-512 word kernels delivers reproducible wall-clock speedups without multi-thread barrier spin.
-- **109-entry `verilator-split-loops-hyp8.vlt`:** Splitting false packed-array sensitivity loops (`rr_arb_tree.req_nodes`, `lzc.sel_nodes`, level-indexed tournament arrays) eliminates cyclic `_eval_act` re-evaluations.
+- **Single thread versus workers:** Compare retired instructions and wall time separately. A policy that reduces arithmetic can leave workers waiting longer at a barrier. Check worker spin samples before attributing a slowdown to the rewritten expression.
+- **Packed arrays:** `verilator-split-loops-hyp8.vlt` targets false sensitivity cycles. Compare `_eval_act` activity and warnings before and after splitting; do not assume every `UNOPTFLAT` report is a false dependency.
 
 </details>
