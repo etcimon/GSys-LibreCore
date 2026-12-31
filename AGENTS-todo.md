@@ -30684,10 +30684,21 @@ Outstanding unchanged: MC8 (memory), Linux boot, physical STA, 75 UNOPTFLAT.
 - Still outstanding: MC8 (memory), Linux boot, physical STA, 75 UNOPTFLAT,
   remaining FMA/raster caller qualification, git commit of promoted RTL.
 
-### Raster p4 discrepancy — isolated to pinned Verilator frontend
+### Raster p4 discrepancy — separate qualification from diagnostic builds
 
-Controlled A/B on identical RTL (md5 f97c8ae0…), identical p4 `-G` params,
-identical unroll/output-split flags:
+Qualification of `515a329ed`: pinned run `hyp8-apu-fma10-qual-1798698083329423400`
+passed default (13,541,245 cycles) and p4 (4,293,999 cycles), each 97 cases
+and 70,816 checks, with `--unroll-stmts 30000` and `-O0`. Rechecked all 89
+remote manifest hashes; all 88 repository inputs match the commit byte for
+byte. The other input is generated `mathelper_golden.svh`.
+
+The committed raster SHA-256 starts `fe2d73dabb66`. The us2000 experiments
+in `1798702312903403000` use a simulation-only source rewrite (`014d73c22982`),
+the only manifest difference. Their failures are not failures of the exact
+committed source. Neither equivalence of the rewrite nor a specific compiler
+defect has been established.
+
+Historical p4 comparisons (us2000 rows use the rewritten raster):
 
 | Variant | verilator_bin | Runtime | Extra | OPT | Result |
 |---|---|---|---|---|---|
@@ -30696,32 +30707,25 @@ identical unroll/output-split flags:
 | A2 | pinned | fork | us2000 | -Os/-Os(default) | FAIL |
 | C | stock | stock | us2000 | -O1/-O0 | PASS 4,293,999 cyc |
 | 1798698083 | pinned | fork | us30000 | -O0/-O0 | PASS |
-| F | pinned | fork | us2000, -fno-trigger-words | -O1/-O0 | FAIL |
+| F | pinned | default headers | us2000, -fno-trigger-words | -O1/-O0 | FAIL |
 | D | pinned | fork | us2000 | -O0/-O0 | running |
-| G | pinned | **stock** | us2000, -fno-trigger-words | -O1/-O0 | running |
-| H | clkskip (≈HEAD) | fork-new | us2000 | -O1/-O0 | running |
+| G2 | pinned | stock | us2000, -fno-trigger-words | -O1/-O0 | FAIL |
+| H2 | clkskip (revision unknown) | fork-new | us2000 | -O1/-O0 | FAIL |
 
-Conclusions so far: not g++ opt level (A2 -Os fails, C -O1 passes), not
-trigger-words (F fails), not RTL (stock passes bit-identical cycle counts).
-Pinned fork `verilator_bin` miscompiles the p4 raster config deterministically
-(same $time watchdog, st_q=104 parked). DFG passes don't exist in pinned
-binary (added post-350e57f2). Remaining suspects: fork default-on frontend
-changes ≤350e57f2 (unroll-before-SplitVar ec4d3cd12, V3SplitVar
-runtime-index b596e96c9, V3Table slicing 63c0953ce, V3Delayed NBA queue
-87daf1eab, V3Sched change-flagged prev-copies 20e9b4ae1) or fork runtime
-headers (G tests this).
+The watchdog reproduces with stock headers and trigger words disabled.
+The no-DFG E2 build failed on a missing `wordAny` runtime method, not an
+unknown flag. It produced no simulation verdict.
 
-### p4 bisection progress (pinned fork frontend miscompile)
+### p4 bisection progress (simulation-only source)
 
-- G2 (pinned `verilator_bin` + **stock** runtime headers, -fno-trigger-words):
-  **FAIL** → fork runtime headers exonerated; fork frontend codegen is the bug.
-- H2 (`verilator-v5.008-g6lc-clkskip`, ≈local HEAD): **FAIL** → not fixed at HEAD.
 - Param bisection (pinned, us2000, -O1/-O0):
   - H1 {FmaLanes=4,InterpPipeEn,RopFastEn,RopWcEn,ScanQuads=2,QuadPipeEn}: **FAIL**
   - H2 {InterpAheadEn,RopPipeEn,RopBlendEn,DepthPipeEn,TileRcacheEn}: PASS
   - S1 {FmaLanes=4}: PASS; S2 {+InterpPipeEn}: PASS;
     S3 {InterpPipeEn,ScanQuads=2,QuadPipeEn}: PASS
-  - → failure needs ≥3 H1 params incl. untested RopFastEn/RopWcEn.
   - T1 {RopFastEn,RopWcEn}, T2 {FmaLanes,PipeEn,RopFast,RopWc,ScanQuads},
-    T3 {FmaLanes,PipeEn,RopFast,RopWc,QuadPipe}: running.
+    T3 {FmaLanes,PipeEn,RopFast,RopWc,QuadPipe}: all FAIL.
+  - T1 alone reproduces 1,056 channel mismatches and a watchdog. Stock T1
+    passes 70,816 checks in 13,063,391 cycles. U1 and U3 fail; U2 (four
+    lanes, interpolation pipeline, quad pipeline) passes in 5,818,051 cycles.
 - D (pinned, us2000, -O0/-O0): still simulating (~2h, slow).
