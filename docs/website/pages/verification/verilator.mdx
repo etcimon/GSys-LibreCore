@@ -68,3 +68,19 @@ Measure link-time optimization (LTO) separately: it can inline across generated 
 For deeper analysis, `verif/regress/remote/g6lc_hotpath_ingest.py` joins sampled native addresses with compiler metadata. Preserve the ELF and matching symbols; a static operation count is not a sample count. See the fork guide's profiling and walk-back sections for ID mapping.
 
 **Agent assignment:** vary one knob, report whether it actually applied, include a reset/stall case, return both digests and the cost per simulated cycle. Stop on any trace mismatch and [reduce it](/verification/debugging) before optimizing further.
+
+## `G6LCCfg` &amp; Verilator performance flags
+
+| Surface | Flag / Knob | Effect |
+| --- | --- | --- |
+| `G6LCCfg` (`config_pkg.sv`) | `CoreSleepGate` (`0` default on boot witnesses) | Per-core WFI clock gate (`~17%` awake sim-speed cost measured in `T22`; kept opt-in via `-DG6LC_HYP8_MC_SLEEP`) |
+| `tools/verilator` (`5.008-g6lc-clkskip`) | `-fclock-skip`, `-fclock-skip-sink`, `-fclock-skip-epoch`, `-fdirty`, `-fwake` | Skips idle sequential domains and narrows wide packed-word wakeups |
+| `tools/verilator` DFG &amp; SIMD | `-fdfg-peephole-pack-*`, `-march=native -DVL_SIMD_PREFER_512`, `VLT_PGO=1` | Wide-word AVX2/AVX-512 kernels and C++ profile-guided compiler/model optimization |
+
+<details className="deep-dive">
+<summary>Expected behaviors &amp; measured simulation speed advantages</summary>
+
+- **Single-thread determinism vs MTask sync tax:** Because Verilator's `unordered_*` pass iteration causes ±20–22% dynamic host-instruction swing across re-verilations, reusing identical generated `.cpp` with retired-instruction measurement + C++ PGO + AVX-512 word kernels delivers reproducible wall-clock speedups without multi-thread barrier spin.
+- **109-entry `verilator-split-loops-hyp8.vlt`:** Splitting false packed-array sensitivity loops (`rr_arb_tree.req_nodes`, `lzc.sel_nodes`, level-indexed tournament arrays) eliminates cyclic `_eval_act` re-evaluations.
+
+</details>

@@ -72,3 +72,18 @@ Interactive human docs via Grok headless (when the Grok Build CLI is available):
 ./build.sh man "How does tools install dual-hart work?"
 ./build.sh man --list
 ```
+
+## `verify` &amp; `diag` configuration flags
+
+| Flag / Config Key | Surface | Role |
+| --- | --- | --- |
+| `--target <pkg>`, `--ai-overlay [--ai-overlay-int]` | `verify` | Selects `G6LCCfg` target package (e.g. `g6lc64_smt2_ooo_int`) or splices `AiCfgIsland` |
+| `--lint`, `--formal`, `--sim`, `--synth`, `--remote` | `verify` | Runs individual or combined §0.2 readiness stages on the remote Linux builder |
+| `host \| core \| smt2 \| ooo \| ai \| apu \| residual` | `diag run` | Compartmentalized per-test Verilator lint &amp; ISA red-line checks (36 fast surfaces) |
+
+<details className="deep-dive">
+<summary>Expected behaviors &amp; compartmentalized lint speed advantages</summary>
+
+- **Per-target synthesis recipes &amp; isolated lint compartments:** `verify.synthPassesByTarget` automatically drops `opt -fast` on huge targets like `g6lc64_ooo_server` (where `OPT_MERGE` otherwise stalls), while `diag run core` checks ISA/firmware red lines and multi-SKU Verilator lint in minutes on CI (`ci.yml` `rtl-lint` lane).
+
+</details>

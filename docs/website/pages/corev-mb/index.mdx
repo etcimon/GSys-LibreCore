@@ -5,6 +5,13 @@ description: The motherboard / board layer around the CVA6 die.
 
 # corev-mb
 
+<div className="badge-row">
+  <span className="status-badge incomplete">Incomplete</span>
+  <span className="status-badge authoring">Board &amp; PHY Layer</span>
+</div>
+
+> **Status — Incomplete:** Board JSON schemas, generated `<id>_board_pkg.sv` overlays, and SKiDL/MCP schematic scaffolding are implemented, while physical PCB layout, SI/PI sign-off, and multi-board hardware bring-up remain incomplete. New functional CPU and peripheral RTL belongs in `core/` and `corev_apu/`, not `corev-mb/`.
+
 `corev-mb/` is the **motherboard / board layer** around the CVA6 die. It is the
 board counterpart to `corev_apu` (the die/uncore). It describes the physical
 board, the SoC-to-PHY pin mappings, the power rails, and the generated board
@@ -118,3 +125,33 @@ be parameterized by the same config that drives the core and APU. A change to
 the SoC pinout or the selected PHY can propagate through the SKiDL netlist,
 ERC, BOM, and placement hints without manual redraw. This is the same
 parameterization philosophy applied to the PCB domain.
+
+## `G6LCCfg` & `.config.ts` flags
+
+| Surface | Flag / Parameter | Purpose |
+| --- | --- | --- |
+| `G6LCCfg` (`core/include/config_pkg.sv`) | `FpgaEn`, `FpgaAlteraEn` | Selects Xilinx/Altera FPGA-friendly register-file and RAM wrappers when targeting emulation boards |
+| `G6LCCfg` (`core/include/config_pkg.sv`) | `AxiAddrWidth`, `AxiDataWidth`, `AxiIdWidth`, `AxiUserWidth` | Must match `<id>_board_pkg.sv` and memory/controller adapters |
+| `G6LCCfg` (`core/include/config_pkg.sv`) | `NetPhyMode`, `NetDataWidth`, `NetNumPorts`, `NetSpeedMbps` | Selects wire-stream (`0`), GMII (`1`), or XGMII (`2`) board PHY boundaries |
+| Generated `<id>_board_pkg.sv` | `CoreConfig`, `MbCtrl_<id>_En`, `MbIf_<ID>_En`, `MbIf_<ID>_Phy` | Board-derived localparams consumed by top-level `corev_apu/` wrappers |
+| `.config.ts` / `.config.local.ts` | `motherboard.activeBoard`, `soc.coreConfig` | Pins active board target and validates SoC compatibility |
+
+<details className="deep-dive">
+<summary>Expected behaviors &amp; turnaround advantages</summary>
+
+- **Zero-fork board retargeting:** `mb select <id>` emits `corev-mb/boards/<id>/generated/<id>_board_pkg.sv` and `.config.local.ts` without modifying `core/` or `corev_apu/`, eliminating per-board RTL branch drift.
+- **Deterministic pre-layout gate:** `mb check <id>` fails immediately (exit code `3`) when XLEN, bus width, or required uncore controllers conflict with `soc.coreConfig`, catching integration mismatches in milliseconds instead of multi-hour FPGA synthesis or respin cycles.
+- **Cache-first offline repeatability:** `pcbparts_mcp.py` resolves cached part/pinout metadata offline by default, keeping schematic generation deterministic across CI and air-gapped hosts.
+
+</details>
+
+<details className="deep-dive">
+<summary>&lt;20 FO4 SystemVerilog intrinsics (pad &amp; PHY boundary)</summary>
+
+In `build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/`, board-facing digital controllers (`dp`, `hdmi`, `net`, `usb`, `pcie`, `can`) enforce three strict pad-boundary rules so board I/O never pollutes the `<20 FO4` on-die clock domain:
+
+1. **Registered boundary symbols (`lane_sym_o`, `tmds_o`, `can_tx_o`):** Every outgoing symbol or bit-stream pin is driven directly from an `always_ff` flop with zero combinational logic between the final stage register and the pad wrapper.
+2. **Explicit Gray-pointer / toggle CDC:** Independent PHY clocks (GMII 125 MHz, XGMII 156.25 MHz, UTMI/ULPI 60 MHz, PIPE Gen1–3) cross into the uncore clock exclusively via dedicated CDC modules (`g6lc_net_async_fifo`, `g6lc_net_inval_cdc`, `g6lc_storamic_sync`).
+3. **Zero-cell disabled tie-offs:** Disabled board peripherals (`DpEn=1'b0`, `HdmiEn=1'b0`) fold away all sequential state in `generate` blocks and tie outputs to `'0`.
+
+</details>

@@ -50,3 +50,19 @@ On PowerShell use `$env:PYTHONPATH='python;tools'`. Missing optional frameworks 
 Next compare [B3 software evaluation](/software/qemu), a QEMU guest submission and [a hardware counter run](/software/gpt2). Use the same bytes and descriptor geometry throughout.
 
 **Agent task:** add an odd-K INT4 case to the packing tests, compare the last nibble and row stride across language bindings, and require a negative capability test. Keep the ABI unchanged unless all producers and consumers are explicitly versioned.
+
+## `G6LCCfg.AiCfg` &amp; `ai-tensor` runtime flags
+
+| Hardware / Runtime Flag | Source | Contract |
+| --- | --- | --- |
+| `G6LCCfg.AiCfg.FormatMask` (`CAP_OFF_DTYPE_MASK`) | `core/include/config_pkg.sv` | Bitmap (`0x00FB` when `IslandFpEn=1`) checked by `gemm_native` — ungranted formats raise an immediate error |
+| `G6LCCfg.AiCfg.{Queues, QueueDepth, DmaInvalEn}` | `config_pkg.sv` | Sizes 64-byte T2 descriptor rings and indicates hardware CMO output coherence (`CAP_OFF_COH[0]`) |
+| `AI_TENSOR_STORAMIC_RTL_CMD`, `AI_TENSOR_STORAMIC_LIVE512_CMD` | `ai-tensor` env | Connects `StoramicRtlDevice` over RPC to live Verilated `<20 FO4` island models |
+
+<details className="deep-dive">
+<summary>Expected behaviors &amp; layout / offload speed advantages</summary>
+
+- **Contiguous-K `[n][k]` B-packing eliminates transpose stalls:** Storing each output column's weights contiguously along `K` lets the 64-bit / wide AXI port stream `B` at a measured **1.002–1.008 cycles/beat** directly into 512 parallel MAC lanes.
+- **Calibrated `ai_tensor.cost_model`:** Classifies shapes into byte-bound vs MAC-bound regimes before submission so tiny shapes aren't offloaded at negative ROI.
+
+</details>

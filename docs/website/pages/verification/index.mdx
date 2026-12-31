@@ -54,3 +54,18 @@ The remote runner verifies hashes and returns `leaf-result.json`. If the connect
 For a new bench, extend `build_registry()` in `run_hyp8_regress.py` using a neighboring entry of the same kind. Set the top, files, flags, expected marker, tier and subsystem. Add a selection/verdict test in `test_hyp8_regress.py`. Make a known-bad implementation fail before trusting the positive result.
 
 **Ask an agent:** “Which assertion distinguishes the old and new behavior? List every skipped test, explain the toolchain and show the first failing input.” Continue with [trace diagnosis](/verification/debugging) or [system qualification](/verification/boot).
+
+## Verification &amp; `G6LCCfg` observability flags
+
+| Surface | Flag / Parameter | Role |
+| --- | --- | --- |
+| `G6LCCfg` (`config_pkg.sv`) | `PerfCounterEn`, `SscofpmfEn`, `DebugEn`, `SDTRIG` | Enables hardware PMU counters (groups 0/1/2), overflow interrupts, and debug triggers |
+| `g6lc64_*_config_pkg.sv` | `G6LCConfigRvfiTrace` (`1` in sim) | Enables per-hart RVFI retirement probes (`trace_rvfi_hart_NN.dasm`) |
+| `g6lc-build test` | `--coverage quick\|standard\|full`, `--strict` | Scales `apu-ci` / `storamic-ci` bench cohorts and fails on unexpected skips (exit `4`) |
+
+<details className="deep-dive">
+<summary>Expected behaviors &amp; tiered-regression speed advantages</summary>
+
+- **100×–1,000× faster bug localization:** Catching handshake/width errors in `t0` leaf benches (`lf_issue`, `lf_lsq_credit`, `lf_csr` — seconds to compile and run) avoids 40-minute full-SoC Verilation cycles until leaf invariants are green.
+
+</details>

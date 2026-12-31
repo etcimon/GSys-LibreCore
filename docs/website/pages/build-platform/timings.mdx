@@ -76,6 +76,23 @@ Implementation map:
 
 ## Related
 
-- [sv-timing host integration](../sv-timing/host-integration)
-- [sv-timing pipeline](../sv-timing/pipeline)
-- [Extending the platform](./extending) — pattern for independent package adapters
+- [Port a feature to &lt;20 FO4 with agents](/hyp8/porting)
+- [&lt;20 FO4 SystemVerilog coding manual](/hyp8/sv-intrinsics)
+- [sv-timing host integration](/sv-timing/host-integration)
+- [sv-timing pipeline](/sv-timing/pipeline)
+- [Extending the platform](/build-platform/extending) — pattern for independent package adapters
+
+## `timings` CLI &amp; `G6LCCfg` expansion flags
+
+| Flag | Purpose |
+| --- | --- |
+| `--target <cfg>`, `--flist <path>` | Selects `TARGET_CFG` (`G6LCCfg` package) or explicit manifest (e.g. `Flist.g6lc_hyp8`) |
+| `--budget-fo4 8` / `--target-mhz 5000 --fo4-ps 20 --budget-margin 0.2` | Sets the `8 FO4` kernel target (`<20 FO4` integrated system screen) |
+| `--from-timing DIR`, `--platform nangate45`, `--remote` | Validates a timing package or launches remote Yosys+OpenSTA gate-level correlation |
+
+<details className="deep-dive">
+<summary>Expected behaviors &amp; manifest-flattening speed advantages</summary>
+
+- **POSIX-normalized cross-OS manifest expansion:** `writePortableTimingsFlist` expands `${CVA6_REPO_DIR}`, `${HYP_CORE_DIR}`, `${HPDCACHE_DIR}`, and `${TARGET_CFG}` into forward-slash paths (`323` files, `6` include dirs for `hyp8` in `<100 ms`) and snapshots `CVA6Cfg` widths via `yosys-slang` when available.
+
+</details>

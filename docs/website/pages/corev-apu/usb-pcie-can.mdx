@@ -1,0 +1,81 @@
+---
+title: USB 2/3, PCIe RC/EP & CAN 2.0B
+description: First-party stock-driver peripherals in corev_apu/{usb,pcie,can} — xHCI USB 2/3 host & DRD, dual-role PCIe Root Complex / AI-card Endpoint, and SJA1000 SocketCAN controller with G6LCCfg flags and <20 FO4 intrinsics.
+---
+
+# USB 2/3, PCIe RC/EP &amp; CAN 2.0B
+
+<div className="badge-row">
+  <span className="status-badge authoring">Author in corev_apu/{'{usb,pcie,can}'}/</span>
+  <span className="status-badge fo4">&lt;20 FO4 in out_rtl (USB 12.00 · PCIe 12.50 · CAN 16.55 FO4)</span>
+</div>
+
+LibreCore ships three **first-party, stock-Linux-driver digital I/O subsystems** in `corev_apu/`: **`g6lc_usb`** (xHCI USB 2.0 / 3.x host + DWC3-subset device), **`g6lc_pcie`** (dual-role PCIe Root Complex + AI accelerator Endpoint), and **`g6lc_can`** (SJA1000 PeliCAN ISO 11898-1 CAN 2.0B controller). Every module is clean-room tier-R SystemVerilog authored in `corev_apu/` and ported via `sv-timing` to `build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/`, where all three strata close with wide margin below `20 FO4`.
+
+---
+
+## 1. USB 2/3/3.1 subsystem (`corev_apu/usb/` — `12.00 FO4` peak)
+
+- **Aperture &amp; Interrupts:** `0x6000_0000` (`16 KiB` stride `0x4000` per controller: `+0x0000` Cap, `+0x0400` Oper/PORTSC, `+0x1000` Runtime, `+0x2000` Doorbell, `+0x3000` Extended Cap `xECP=0xC00`, `+0x8000` DRD, `+0xf000` native diagnostics); PLIC interrupt `<17 + c>` (`irq_sources[16 + c]`), DMA master on xbar slave port 4.
+- **Stock Linux driver:** Binds built-in `generic-xhci` (`xhci_hcd`) with zero kernel patches. Includes spec §5.5.2.3 hardware DMA fetch of Event Ring Segment Table entry 0 (`ERSTBA`) and spec §4.6.1.1 lowest-free-slot allocation.
+- **Key modules:** `g6lc_usb_pkg.sv`, `g6lc_xhci_{regs,ring_walk,cmd,xfer,slot,irq,portsc}.sv`, `g6lc_usb2_{pkt_tx,pkt_rx,link}.sv`, `g6lc_usb3_link.sv`, `g6lc_usb_{crc5,crc16,crc32,nrzi,8b10b_enc,8b10b_dec,128b132b_enc,128b132b_dec}.sv`, `g6lc_usbd_{regs,ep0,xfer}.sv`.
+
+---
+
+## 2. PCI Express Root Complex &amp; Endpoint (`corev_apu/pcie/` — `12.50 FO4` peak)
+
+- **Dual roles from one shared TLP/DLL/LTSSM stack:**
+  1. **Root Complex (`g6lc_pcie_rc.sv`):** Enumerates NVMe/NIC/GPU endpoints via stock Linux `pci-host-ecam-generic`. Contiguous `256 MiB` window per host at `0x6100_0000 + h*0x1000_0000` (low `16 MiB` ECAM, middle 32-bit MMIO, top `4 KiB` MSI doorbell → `g6lc_pcie_msi_irq.sv` → PLIC). Enforces inbound endpoint-DMA PMA/PMP address checking.
+  2. **Endpoint (`g6lc_pcie_ep.sv`):** Turns LibreCore into a plug-in RISC-V + SI Tensor PCIe accelerator card! Type-0 header exposing **BAR0** (`64 KiB` management + virtio fallback), **BAR2** (`1 MiB` MSI-X virtio window), and **BAR4** (resizable `256 MiB → 4 GiB` bulk tensor aperture).
+- **Key modules:** `g6lc_pcie_pkg.sv`, `g6lc_pcie_tlp_{tx,rx}.sv`, `g6lc_pcie_cpl_mgmt.sv`, `g6lc_pcie_dll_{tx,rx}.sv`, `g6lc_pcie_replay.sv`, `g6lc_pcie_ltssm.sv`, `g6lc_pcie_lane_mux.sv` (`x4/x8/x16`), `g6lc_pcie_{8b10b,128b130b,scramble}.sv`.
+
+---
+
+## 3. CAN 2.0B Automotive / Industrial Controller (`corev_apu/can/` — `16.55 FO4` peak)
+
+- **Stock Linux SocketCAN ABI:** Register-faithful **NXP SJA1000 PeliCAN** personality (`nxp,sja1000` DTB binding → `can0` interface via mainline `drivers/net/can/sja1000/`).
+- **Protocol coverage:** ISO 11898-1 CAN 2.0B (11-bit standard &amp; 29-bit extended IDs, RTR, non-destructive bitwise arbitration, bit-stuffing, CRC-15, acceptance code/mask filter, RX FIFO, and full `TEC`/`REC` active/passive/bus-off error confinement).
+- **Key modules:** `g6lc_can.sv`, `g6lc_can_btl.sv` (bit-timing prescaler &amp; sample strobe), `g6lc_can_tx.sv`, `g6lc_can_rx.sv`, `g6lc_can_err.sv`, `g6lc_can_filter.sv`, `g6lc_can_fifo.sv`, `g6lc_can_pelican.sv` / `g6lc_can_regs.sv`.
+
+---
+
+## Configuration flags (`g6lc_usb_cfg_t`, `g6lc_pcie_cfg_t`, `G6LCCfg`)
+
+| Subsystem | Package / Struct | Configuration Flags | Legality &amp; Role |
+| --- | --- | --- | --- |
+| **USB** | `g6lc_usb_pkg::g6lc_usb_cfg_t` | `UsbEn`, `UsbNumPorts2`, `UsbNumPorts3`, `UsbGen2En`, `UsbDrdEn`, port protocol map | Parameterizes `HCSPARAMS1`, extended protocol caps (`xECP`), `tc_sram` slot/EP contexts, and optional DRD window |
+| **PCIe** | `g6lc_pcie_pkg::g6lc_pcie_cfg_t` | `PcieEn`, `PcieRcEn`, `PcieEpEn`, `PcieNumHosts`, `PcieGen` (`1..3`), `PcieLanes` (`4,8,16`), `PcieMsiXTableSize` | Gates Gen1/2 (`8b/10b`) vs Gen3 (`128b/130b`), lane striping (up to `128 GT/s` Gen3×16), and BAR4 resize capability |
+| **CAN** | `g6lc_can_pkg` / SoC wrapper | `CanEn`, `NumNodes` / instance count, `reg-shift` | Instantiates SJA1000 PeliCAN register core, frame FIFO depth, and PLIC interrupt line |
+| **Core PMA** | `G6LCCfg` (`config_pkg.sv`) | `NrNonIdempotentRules`, `NonIdempotentAddrBase`, `NonIdempotentLength` | Marks `0x0002_0000..0x7FFF_FFFF` (`USB` `0x6000_0000`, `PCIE` `0x6100_0000`, CAN/UART/PLIC) non-idempotent so OoO loads issue only at commit |
+
+---
+
+## Running peripheral regressions
+
+```bash
+# Inspect all catalogued USB, PCIe, and CAN leaf + witness tests
+python verif/regress/remote/hyp8/run_hyp8_regress.py --tier all --stratum usb --list
+python verif/regress/remote/hyp8/run_hyp8_regress.py --tier all --stratum pcie --list
+python verif/regress/remote/hyp8/run_hyp8_regress.py --tier all --stratum can --list
+```
+
+<details className="deep-dive" open>
+<summary>Expected behaviors, fault-isolation &amp; speed advantages</summary>
+
+- **Zero-wedge PCIe ECAM scan (`g6lc_pcie_rc.sv`):** Unpopulated PCIe bus/device/function probes complete deterministically with `32'hFFFF_FFFF` on the hardware 3,000-cycle completion timeout, while `MWr` and `CfgWr0` terminate with posted `host_rvalid_o` pulses on TLP emission — eliminating the classic CPU bus-hang when Linux scans empty slots (`tb_g6lc_pcie_rc_subsystem`).
+- **Multi-lane PCIe striping (`x4 / x8 / x16`) &amp; Resizable BAR4:** Scaling from `x4` Gen2 to `x16` Gen3 (`128 GT/s` raw) reuses the exact same `g6lc_pcie_tlp_*` / `dll_*` stack via parameterized `g6lc_pcie_lane_mux`, while Endpoint BAR4 exposes up to **4 GiB of direct zero-copy peer-to-peer / host tensor memory** for `ai-tensor` (`QemuUioSession` / VFIO).
+- **Hardware TRB ring walker &amp; `tc_sram` slot contexts (`g6lc_usb`):** Shared `g6lc_xhci_ring_walk` handles producer/consumer cycle bits and Link-TRB wrap-around in hardware while keeping slot/endpoint contexts in `tc_sram`, avoiding firmware microcontroller bottlenecks on bulk scatter-gather transfers.
+- **Multi-ECU wired-AND CAN fault confinement (`g6lc_can`):** Isolates bit errors, stuff errors, CRC mismatches, and automatic `TEC`/`REC` bus-off recovery in hardware without host interrupt storms.
+
+</details>
+
+<details className="deep-dive">
+<summary>&lt;20 FO4 SystemVerilog intrinsics (USB 12.00 · PCIe 12.50 · CAN 16.55 FO4)</summary>
+
+Why do `usb`, `pcie`, and `can` achieve some of the lowest FO4 peaks in the entire chip (`12.00–16.55 FO4`, **0 paths &ge; 20 FO4**)?
+
+1. **Slot-strobe physical-bus decoupling (`g6lc_can_btl.sv` → `tx`/`rx`/`err`):** The CAN bit-timing logic registers the incoming physical wire into a clean `(slot_valid, slot_bit)` strobe once per bit quantum, and `can_tx_o` is registered on the same edge. **Zero combinational paths cross the wired-AND bus medium**, collapsing bit-stuffing, arbitration loss, and CRC-15 updates to `16.55 FO4`.
+2. **Single-rule internal aperture decode (`g6lc_pcie_rc.sv`, `g6lc_usb_soc_ep.sv`):** Instead of adding dozens of 64-bit address-range comparators to the central SoC AXI crossbar (which bloats crossbar mux FO4 for *every* master, including CPU L2 misses!), both USB and PCIe claim **one contiguous power-of-two xbar rule** and demultiplex ECAM / MMIO / MSI / xHCI-cap / doorbell locally on registered slave slices (`12.00–12.50 FO4`).
+3. **Tabular / factored parallel codecs (`8b/10b`, `128b/130b`, `128b/132b`, parallel CRC):** Symbol encoders/decoders and additive LFSR scramblers are factored into independent leaf modules (`g6lc_pcie_lcrc32`, `g6lc_usb_8b10b_enc`) with registered PIPE/UTMI pipe stages and `test_en_i` threaded from day one.
+
+</details>

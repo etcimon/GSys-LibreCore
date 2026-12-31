@@ -3,11 +3,14 @@ title: CPU Core
 description: The CVA6 RISC-V core and how to develop it.
 ---
 
-# CPU Core
+# CPU Core (`core/`)
 
-The `core/` directory contains the CVA6 RISC-V CPU. It is designed to be
-compiled, simulated, and synthesized stand-alone. It has no dependency on the
-APU, the board layer, or the build platform.
+<div className="badge-row">
+  <span className="status-badge authoring">Author New CPU &amp; ISA Features Here</span>
+  <span className="status-badge fo4">Port via sv-timing → hyp_redesign_core_8fo4/ (&lt;20 FO4)</span>
+</div>
+
+The top-level `core/` directory contains the standalone RISC-V CPU IP. It has zero dependency on `corev_apu/`, `corev-mb/`, or `build-platform/`. **Every new instruction, CSR, predictor, OoO structure, or SMT capability is authored and functionally proven in `core/` first**, then [ported through `sv-timing`](/hyp8/porting) into `build-platform/workspace/hyp/hyp_redesign_core_8fo4/core/` (`out_rtl/`).
 
 This independence is the foundation of CVA6's industrial value. In a commercial
 IP flow, the CPU core is often licensed separately from the SoC integration
@@ -155,4 +158,18 @@ while allowing rich configurability.
    `AGENTS-dts-validation.md` if needed.
 
 See [CPU Architecture Guidelines](/core/cpu-architecture) for a deeper look at the
-development patterns.
+development patterns, and [&lt;20 FO4 SystemVerilog Coding Manual](/hyp8/sv-intrinsics) for the retimed structural idioms in `out_rtl/`.
+
+<details className="deep-dive">
+<summary>Expected behaviors &amp; single-codebase SKU speed advantages</summary>
+
+- **Zero-overhead minimal SKUs, server-class ceiling:** Gating every upgrade (`SuperscalarEn`, `OoOEn`, `NrHarts`, `BPType=TAGE_LITE`, `RVH`, `RVZacas`) through `cva6_cfg_t` (`G6LCCfg`) preserves exact in-order netlist identity on embedded targets while scaling up to 8-wide OoO, dual-hart SMT2, and 5 GHz nameplate `<20 FO4` pipelines from one specification map.
+
+</details>
+
+<details className="deep-dive">
+<summary>&lt;20 FO4 SystemVerilog intrinsics (core/ → hyp_redesign_core_8fo4/core/)</summary>
+
+In `hyp_redesign_core_8fo4/core/` (39,815 synthesizable paths, `19.97 FO4` peak on `part8r`), modules pair `G6LCCfg` (feature presence) with `HypCfg` (stage counts &amp; banking: staggered 32+32 `alu.sv`, 3-stage `g6lc_rename.sv`, 8×8 banked `g6lc_iq.sv`, 2-stage age-matrix `g6lc_lsq_reduce.sv`, and read-ahead `g6lc_fe_nextline.sv`).
+
+</details>

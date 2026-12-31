@@ -179,5 +179,21 @@ When asked to add an ISA-visible feature, an LLM agent should:
 5. Update `AGENTS-specs-to-impl.md` and the test map.
 6. If the feature changes a device-tree-visible property, update
    `AGENTS-dts-validation.md` and the relevant `.dts`.
-7. Run `g6lc-build test --open-source` (or the relevant suite) before declaring
+7. Run `g6lc-build test --open-source --dry-run` (and execute on the [remote builder](/verification/remote)) before declaring
    done.
+
+## `G6LCCfg` ↔ `.dts` triple-alignment flags
+
+| `G6LCCfg` Field | `.dts` Property / Node | Requirement |
+| --- | --- | --- |
+| `XLEN`, `RVA/B/C/F/D/H/V`, `RVZacas`, `RVZiCbom`, `RVZiCboz`, `SstcEn`, `SscofpmfEn`, `SvpbmtEn` | `riscv,isa`, `riscv,isa-extensions` | Every advertised ISA token must be enabled in `G6LCCfg`; `CBO_BLOCK_BYTES = 64` matches `riscv,cbom-block-size = <64>` |
+| `NrCores`, `NrHarts` | `cpus { cpu@0 .. cpu@N }` + PLIC `interrupts-extended` | Consecutive `reg` hart IDs (`NrCores × NrHarts`), 2 PLIC contexts (M/S) per software hart (`<= 16`) |
+| `L2En`, `L2ByteSize`, `L3En`, `L3ByteSize` | `l2-cache`, `l3-cache`, `next-level-cache` | Cache sets/sizes must match `build_config_pkg` inference |
+| `NetNumPorts`, `AiCfg.MatrixEn`, `StoramicIoEn` | `virtio_mmio@30008000+`, `g6lc,ai-matrix`, `simple-framebuffer` | Interrupt numbers (`12+p` for net, `17+c` for USB) and MMIO ranges must match crossbar rules |
+
+<details className="deep-dive">
+<summary>Expected behaviors &amp; boot-reliability advantages</summary>
+
+- **Prevents silent Linux clear_page / IRQ corruption:** Fixing `CBO_BLOCK_BYTES = 64` independently of `DcacheLineWidth = 128` (`T44`) prevented `cbo.zero` from zeroing only 16 of 64 bytes during Linux `clear_page`, while `CVA6_MAX_SW_HARTS = 8` prevents silent PLIC target truncation when `NrCores × NrHarts` scales.
+
+</details>

@@ -81,3 +81,14 @@ under `sv-timing/js/` documents the same shapes for Bun consumers.
 Structural reports can produce **hints** (path comments, SDC-oriented notes)
 for design review. Sign-off remains with the project’s STA flow and PDK
 libraries. See `sv-timing/architecture/STA-HANDOFF.md`.
+
+## Width &amp; configuration inputs (`G6LCCfg` → `param-map.json`)
+
+`sv-timing` stays monorepo-independent by accepting elaborated `G6LCCfg.*` and `HypCfg.*` constants through `--param-map` JSON rather than importing `config_pkg.sv` directly into Rust crates.
+
+<details className="deep-dive">
+<summary>Expected behaviors &amp; SQLite IR cache speed advantages</summary>
+
+- **Sub-second incremental re-ranking:** Unchanged SystemVerilog files bypass preprocessing, CST parsing, and HIR lowering via content-addressed `ir.sqlite` entries, accelerating iterative `<20 FO4` cone tuning across hundreds of modules.
+
+</details>

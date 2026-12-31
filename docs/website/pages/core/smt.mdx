@@ -5,6 +5,11 @@ description: SMT2 on GSys LibreCore — banked arch state, fine-grain switch, Li
 
 # Simultaneous Multithreading (SMT)
 
+<div className="badge-row">
+  <span className="status-badge authoring">Author in core/smt/</span>
+  <span className="status-badge fo4">&lt;20 FO4 in out_rtl (-DG6LC_HYP8_SMT2 · MC8 4×2 harts)</span>
+</div>
+
 GSys LibreCore supports **two hardware threads** (`NrHarts=2`) sharing pipeline
 resources with **per-hart architectural state**. Default packages keep
 `NrHarts=1` for identity netlists.
@@ -137,3 +142,28 @@ Verilator surfaces.
 ## Review exercise
 
 For a focused agent task, stall one hart while the other retires. Check per-hart progress and ensure a flush cannot cancel the other hart’s work. Use [the remote harness](/verification/remote) for RTL and [record the actual verdict](/verification); a suite dry run only previews selection.
+
+## Complete SMT `G6LCCfg` &amp; `HypCfg` flags
+
+| Flag | Struct | Purpose |
+| --- | --- | --- |
+| `NrHarts` (`1` or `2`), `SmtPolicy` (`SMT_RR \| SMT_SWITCH_ON_MISS \| SMT_HYBRID`) | `G6LCCfg` | Hardware thread count per core (`CVA6_MAX_SW_HARTS = 8` cluster cap) and fetch-switch policy |
+| `SmtFetchQuantum`, `SmtStarveLimit` | `G6LCCfg` | Consecutive fetch grants before RR switch and anti-starvation cycle limit |
+| `SmtDrainedHandoff`, `SmtDrainForceCycles` | `G6LCCfg` | Drained OoO thread switch (`1` on multi-core/FP OoO; `0` mixed residency on `smt2_ooo_int`) and WFI/stall force counter |
+| `SmtCycleQuantum` | `HypCfg` | Resident-cycle bound forcing spin-loop harts with low fetch rates to yield fairly |
+
+<details className="deep-dive">
+<summary>Expected behaviors &amp; latency-hiding speed advantages</summary>
+
+- **Zero-idle miss hiding (`SMT_HYBRID` + mixed OoO residency):** When hart 0 stalls on an L1/L2 miss or long divider chain, hart 1 immediately utilizes fetch, decode, and ALU issue slots — booting two harts through OpenSBI on `g6lc64_smt2_ooo_int` in **`10,459,588` cycles** (`~5.23M` cycles/hart).
+- **AMO lottery livelock prevention:** Sizing `SmtFetchQuantum` (and `HypCfg.SmtCycleQuantum` for tight spin loops) prevents premature thread switches from squashing multi-cycle cold-boot `amoswap` sequences before retirement.
+
+</details>
+
+<details className="deep-dive">
+<summary>&lt;20 FO4 SystemVerilog intrinsics (hart-qualified kills &amp; conditional TLB tags)</summary>
+
+1. **Conditional TLB hart tagging (`g6lc_tlb.sv:91`):** `localparam bit HART_TAG = (G6LCCfg.NrHarts > 1) && !G6LCCfg.SmtDrainedHandoff;` compares `lu_hart_i` in the TLB hit cone **only** under mixed residency, keeping single-hart and drained-handoff TLB tag comparators narrower.
+2. **Hart-scoped rename &amp; IQ flush (`flush_hart_i`):** In `g6lc_rename.sv`, single-hart traps kill only matching `hart_i` lanes while sibling-hart allocations in the same 3-stage pipe still publish cleanly (`lf_iqleg` SMT2 32/32 PASS).
+
+</details>

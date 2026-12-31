@@ -274,3 +274,19 @@ config-specific manuals and classical pipeline prose.
 - `.github/`, `.gitlab-ci/` and `ci/` define automation; `.grok/workflows/` holds agent workflows. `CLA/`, `NOTICE`, `.licensing-tiers` and `LICENSE*` describe contribution and reuse terms. LibreCore RTL is dual-licensed, tools and docs are generally MIT and upstream IP retains its own terms. Verify the specific path, including submodules, before redistribution.
 
 **Agent task:** run `git ls-tree -d --name-only HEAD` to distinguish tracked project areas from local outputs. Then reconcile the selected sources, [agent guidance](/architecture/ai-development) and [regression catalog](/verification) for the target. A directory present on disk is not necessarily part of the design.
+
+## Authoring vs `<20 FO4` porting map &amp; `G6LCCfg` owners
+
+| Directory | Role in Feature Lifecycle | Governing Config Struct |
+| --- | --- | --- |
+| `core/` | **Primary functional authoring tree** for CPU, ISA, OoO, SMT, MMU, L1, T0 AI | `config_pkg::cva6_cfg_t` (`G6LCCfg` / `CVA6Cfg`) |
+| `corev_apu/` | **Primary functional authoring tree** for cluster hub, eWT L2/L3, T2 AI island, Venus APU, DP, HDMI, Net, USB, PCIe, CAN, Storamic | `G6LCCfg` + per-peripheral `g6lc_{apu,usb,pcie,can,dp}_pkg` |
+| `sv-timing/` | Standalone Rust structural FO4 analyzer &amp; CST-safe auto-correct engine | `--target-mhz`, `--fo4-ps`, `--param-map` |
+| `out_rtl/` (`build-platform/workspace/hyp/`) | **`<20 FO4` retimed destination** ported from `core/` &amp; `corev_apu/` via [agentic FO4 porting](/hyp8/porting) | `G6LCCfg` + `g6lc_hyp_pkg::g6lc_hyp_cfg_t` (`HypCfg`) |
+
+<details className="deep-dive">
+<summary>Expected behaviors &amp; modular isolation speed advantages</summary>
+
+- **Independent subproject green gates:** Because `core/` has zero dependency on `corev_apu/`, and `sv-timing/`, `ai-tensor/`, `g6lc_qemu/`, and `g6lc_bios/` enforce strict hostless independence (`check_independence.py`), CI and local developers compile and test individual subsystems in seconds without rebuilding the entire monorepo.
+
+</details>

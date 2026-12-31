@@ -77,3 +77,18 @@ Inspect `live_512mac_gpt2_decode_residency` and `pytorch_gpt2_kv_decode_e2e`. Th
 Record cold and resident outputs, read beats, phase counters, token IDs, fallback count, restore behavior and raw JSON. If a gain disappears, first check geometry, eviction, `FLAG_REUSE_B` and the memory backend. Never reuse a stale panel across changed weights or owners.
 
 **Agent experiment:** keep the exact INT8 bytes fixed and compare cold, valid reuse and forced eviction. Predict which reads return before running. For model-level work, vary precision and residency separately; report accuracy and the additional setup cost alongside cycles.
+
+## `G6LCCfg` &amp; RTL bench parameters for the GPT-2 experiment
+
+| Parameter / Flag | Bench Value | Role |
+| --- | --- | --- |
+| `PE_LANES` (`8` vs `512`), `ACC_TILE_M/N/K` (`1024×512×16/512`) | `HYP_DEFINE` | Selects 7-format verification island vs 512-MAC live decode island |
+| `ISLAND_FP_EN` (`1` / `0`), `ReuseBSlots` (`2`), `FLAG_REUSE_B` | `G6LCCfg.AiCfg` / Descriptor | Grants `0x00FB` float formats and keeps two alternating weight panels resident |
+| `HYP_STORAMIC_PROFILE=model`, `StoramicEn` | Storamic seam | Backs weight panels with persistent Storamic memory across power-cut/restore tests |
+
+<details className="deep-dive">
+<summary>Expected behaviors &amp; why decode reaches 60.07×–70.92×</summary>
+
+- **Eliminating memory-wall read beats (`32,896 → 128` beats):** Autoregressive `M=1` token decode has arithmetic intensity ~1 MAC/byte when weights stream from DRAM. Keeping `B` resident in on-island SRAM banks (`ReuseBSlots=2`) drops the `B`-load phase counter (`0x0F54`) to **`0` cycles**, collapsing `1×512×512` INT8 from `133,478` to **`1,882` cycles (`70.92×`)**, alternating half-panels to **`2,228` cycles (`60.07×`)**, and end-to-end 2-layer mixed-precision GPT-2 from `223,617` to **`85,165` cycles (`2.626×`)** at `>0.99` logit cosine similarity.
+
+</details>

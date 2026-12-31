@@ -5,6 +5,13 @@ description: Adding uncore controllers and PHY to corev_apu, with AXI seams and 
 
 # Controllers & PHY
 
+<div className="badge-row">
+  <span className="status-badge authoring">Author Wrappers in corev_apu/src/</span>
+  <span className="status-badge fo4">Port Verified Seams via sv-timing → out_rtl (&lt;20 FO4)</span>
+</div>
+
+> For LibreCore's **first-party** high-speed controllers (authored directly in `corev_apu/` rather than vendored), see [Graphics &amp; Compute APU](/corev-apu/apu), [DisplayPort &amp; HDMI](/corev-apu/display), [Ethernet &amp; 10G Network](/corev-apu/net), [USB, PCIe &amp; CAN](/corev-apu/usb-pcie-can), and [Storamic](/corev-apu/storamic).
+
 The `corev_apu` layer is where on-die digital controllers connect to the CVA6
 core. The analog or board-side PHY is described in `corev-mb/`. This split is
 intentional: a controller can be reused across boards, while the PHY and pin
@@ -136,3 +143,18 @@ surface at a different point in the program: AXI issues in simulation, PHY
 issues in board bring-up, DTS issues in Linux boot, and DFT issues in
 production test. Completing the list before declaring done is what makes the
 integration durable.
+
+<details className="deep-dive">
+<summary>Expected behaviors &amp; integration speed advantages</summary>
+
+- **Catalog-driven `vendor sync` &amp; license audit:** `.config.ts` (`vendor.controllers`) pins exact upstream URLs, refs, licenses, and `scanPaths`, letting `g6lc-build vendor sync <id> --dry-run` validate third-party controllers (LiteDRAM, Ara, LiteSATA) before a single line of wrapper RTL is touched.
+- **Reusable digital IP across FPGA &amp; ASIC:** Separating digital protocol FSMs (`corev_apu/`) from analog PHYs (`corev-mb/` + `pd/pdk/`) lets the exact same controller netlist run against behavioral simulation reactors, Xilinx/Altera transceivers, and ASIC hard macros.
+
+</details>
+
+<details className="deep-dive">
+<summary>&lt;20 FO4 SystemVerilog intrinsics (AXI cut slices &amp; CDC seams)</summary>
+
+When attaching a vendored or custom controller into `hyp_redesign_corev_apu_8fo4/`, place an AXI register slice (`axi_cut`, as in `g6lc_ai_axi_cut.sv`) at the crossbar boundary so peripheral decode cones never sum with central interconnect arbitration, and synchronize external PHY resets with async-assert / sync-deassert reset bridges gated by `testmode_i`.
+
+</details>

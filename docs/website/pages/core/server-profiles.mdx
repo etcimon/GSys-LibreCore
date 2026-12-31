@@ -5,6 +5,11 @@ description: Production config packages for server, OoO, math, and hypervisor-or
 
 # Server Profiles
 
+<div className="badge-row">
+  <span className="status-badge authoring">Defined in core/include/g6lc64_*_config_pkg.sv</span>
+  <span className="status-badge fo4">&lt;20 FO4 Profiles: g6lc64_hyp8 &amp; g6lc64_hyp8_mc</span>
+</div>
+
 “Server” on this project means **Linux-class configs** that compose multi-issue
 or OoO, optional SMT, L2/L3, hypervisor timer extensions, and math/memory
 acceleration — always through **named config packages**, never ad hoc RTL
@@ -95,3 +100,17 @@ Cross-check: `AGENTS-dts-validation.md` and
 ## Review exercise
 
 For a focused agent task, check the advertised ISA and hart topology against firmware and DTS before attempting a boot. Use [the remote harness](/verification/remote) for RTL and [record the actual verdict](/verification); a suite dry run only previews selection.
+
+<details className="deep-dive">
+<summary>Expected behaviors &amp; SKU-specialization speed advantages</summary>
+
+- **Workload-matched silicon Pareto points:** Router/gateway SKUs (`g6lc64_smt2_ooo_int`, `g6lc64_hyp8_mc`) pair multi-port `virtio-net` + coherent eWT L2/L3 + Zacas/Zkn crypto; AI server cards (`g6lc64_ai`, `<pkg>_ai` overlays) splice 512–32,768 MAC `Xg6lcai` islands with `AiCfg.DmaInvalEn=1` onto any core package via `g6lc-build ai-overlay pin` without duplicating core RTL.
+
+</details>
+
+<details className="deep-dive">
+<summary>&lt;20 FO4 SystemVerilog intrinsics (build_config_pkg normalization)</summary>
+
+`build_config_pkg.sv` computes derived widths (`RobEntries`, `PrfEntries`, `L2ByteSize`, `SnoopFilterEntries`, `AccBanks`) via pure compile-time constant functions from `g6lc_user_cfg_t` before any module elaborates — ensuring zero runtime sizing muxes exist in synthesized silicon.
+
+</details>

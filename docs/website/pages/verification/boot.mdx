@@ -48,3 +48,18 @@ Inspect `python verif/regress/remote/hyp8/run_hyp8_mc8_qualify.py --help` on the
 6. Restore and execute `resumecheck.ts`. A skipped resume or OpenWrt stage stays unqualified.
 
 See `verif/regress/remote/hyp8/SNAPSHOTS.md` for the state contract. Ask an agent for a row per gate with its model digest, marker, observed value and missing evidence. A new RTL build requires new qualification, not an old snapshot relabeled with a fresh tag.
+
+## MC8 &amp; Boot `G6LCCfg` configuration flags
+
+| `G6LCCfg` Field | MC8 Value | Boot &amp; Snapshot Role |
+| --- | --- | --- |
+| `NrCores` (`4`), `NrHarts` (`2`), `NrIssuePorts` (`8`) | `8` software harts | Must match OpenSBI `expected_harts`, CLINT/PLIC contexts (`2×8 = 16`), and DTB `cpu@0..7` |
+| `StoramicEn`, `StoramicCheckpointEn`, `DcacheInvalidateOnFlush` | `1` on ckpt builds | Enables live `--savable` / native Storamic save, restore, and `FLUSH_INVAL_ALL` L1 directory resync |
+| `SstcEn`, `SscofpmfEn`, `RVZacas`, `RVZiCbom`, `RVZiCboz` | `1` | Required by stock OpenSBI ≥ 1.4 and Linux ≥ 6.6 / OpenWrt SMP payloads |
+
+<details className="deep-dive">
+<summary>Expected behaviors &amp; snapshot boot-skip speed advantages</summary>
+
+- **Hours-to-seconds post-boot regression (`--savable` &amp; Storamic boot-skip):** Checkpointing at `G6LC_OPENWRT_READY` skips 10M–50M+ kernel bring-up cycles, allowing `netvalidate.ts`, `periphcheck.ts`, and `resumecheck.ts` userland tests to run immediately from live SMP state.
+
+</details>

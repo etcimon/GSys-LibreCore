@@ -57,10 +57,11 @@ under a different root; the workflow derives it from the repository name and
 | Handbook | `pages/index.mdx`, `Handbook.tsx` | Task-oriented entry points and timing diagram |
 | Getting Started | `pages/getting-started.mdx` | Configuration + first host-only tests |
 | Verification | `pages/verification/` | Remote Linux, tracedb, Verilated performance, MC8, boot and restore |
-| Hyp8 | `pages/hyp8/` | `out_rtl` source selection, pipeline configuration and qualification |
+| Hyp8 & `<20 FO4` | `pages/hyp8/` | `core/`/`corev_apu/` → `sv-timing` → `out_rtl` agentic porting, `<20 FO4` SV manual, `HypCfg` & qualification |
 | Software | `pages/software/` | BIOS, QEMU, tensor and GPT-2, Storamic, libraries and compilers |
 | Architecture | `pages/architecture/` | Worktree, upgrade program, SKU matrix, specs/DTS, SI development |
-| Core / APU / MB / Tech | `pages/core/`, `corev-apu/`, `corev-mb/`, `technology/` | Layer + product features (OoO, SMT, H, RVV, L2/L3, multi-core, …) |
+| Core & Uncore Peripherals | `pages/core/`, `corev-apu/` | OoO, SMT, H, RVV, Coherence & eWT L1/L2/L3 prefetch, SI Island, Venus APU, DP/HDMI, Net, USB/PCIe/CAN, Storamic |
+| Boards & PDK (`Incomplete`) | `pages/corev-mb/`, `technology/` | Board JSON/SKiDL and foundry PDK guard-macro workflows (marked `Incomplete` in sidebar & headers) |
 | Build Platform | `pages/build-platform/` | Commands, probe/verify, timings, extending |
 | sv-timing | `pages/sv-timing/` | Structural FO4 tutorial, analyzer internals and mapped STA |
 | Guides | `pages/guides/` | Agent workflow, building docs |

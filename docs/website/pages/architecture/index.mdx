@@ -26,4 +26,19 @@ A file list (often `Flist.*`) is an ordered set of sources, include paths and co
 
 ## Where to go next
 
-Use the [repository map](/architecture/worktree) for ownership, the [SKU matrix](/architecture/sku-matrix) for design families and the [upgrade program](/architecture/upgrade-program) for historical intent. A planned feature or named SKU is not evidence that a specific model ran. For a concrete change, give an agent one target and ask it to trace the configuration field to its first consumer, the test that observes it and one disabled configuration.
+Use the [repository map](/architecture/worktree) for ownership, the [SKU matrix](/architecture/sku-matrix) for design families, [Coherence &amp; eWT Prefetching](/corev-apu/coherence-ewt) for memory-hierarchy transactions, and [Port a feature to &lt;20 FO4](/hyp8/porting) for how functional changes in `core/` and `corev_apu/` carry into `out_rtl/`. For a concrete change, give an agent one target and ask it to trace the configuration field to its first consumer, the test that observes it and one disabled configuration.
+
+## `G6LCCfg` &amp; `HypCfg` system-boundary flags
+
+| Boundary | Key `G6LCCfg` / `HypCfg` Flags | Contract |
+| --- | --- | --- |
+| **Core (`core/`)** | `XLEN`, `OoOEn`, `NrIssuePorts`, `NrHarts`, `MmuPresent`, `DCacheType` | Governs fetch/decode/issue/LSU/MMU inside `core/` |
+| **Uncore (`corev_apu/`)** | `NrCores`, `CohPolicy`, `L2En`, `L3En`, `WtAxiAllocEn`, `L2WriteUpdateEn`, `L2PostedWriteEn`, `AiCfg`, `NetNumPorts`, `StoramicEn` | Governs coherence hub, shared eWT caches, SI island, and peripherals |
+| **`<20 FO4` (`out_rtl/`)** | `HypCfg.{AluStages, AluStaggered, RenameStages, IqBanks, LsqReduceStages, WbReserve}` | Governs `<20 FO4` pipeline staging ported via `sv-timing` |
+
+<details className="deep-dive">
+<summary>Expected behaviors &amp; end-to-end latency advantages</summary>
+
+- **3-cycle shared L2 read hits &amp; non-blocking posted stores:** Along the load/store path above, `L2WriteUpdateEn` + `L2PostedWriteEn` keep written lines warm in L2 (`~3` cycles to first beat on peer read misses instead of a 40+ cycle DRAM round-trip) while `COH_OOO` physical-address validation guarantees strict RVWMO ordering across speculative OoO harts.
+
+</details>

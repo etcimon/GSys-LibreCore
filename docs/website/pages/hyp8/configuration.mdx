@@ -64,3 +64,31 @@ assert property (@(posedge clk_i) disable iff (!rst_ni)
 Adapt this to the actual cancellation contract; a fixed-latency pulse without `ready` needs a different property. Test the property with a deliberately unstable payload. Check scan bypass, clock enable, reset and RVFI visibility for any added state.
 
 **Agent task:** request a table of acceptance, forwarding, writeback and retirement cycles for a simple ADD and a full shift, with a consumer stall and flush. Require [leaf and caller checks](/hyp8/qualification) before [comparing FO4](/sv-timing/reduction).
+
+## Key `HypCfg` &amp; `G6LCCfg` pipeline flags
+
+| Flag | Struct | `HypDefault` | `Hyp8` (`<20 FO4`) | Effect |
+| --- | --- | ---: | ---: | --- |
+| `AluStages` / `AluStaggered` | `HypCfg` | `1` / `0` | `2` / `1` (`3` legal) | 2-stage staggered 32+32 ALU (`+1` cyc low-half forward); `3` splits shifts/bitmanip into A3 |
+| `RenameStages` / `RenameResolveStages` / `FreelistBanks` | `HypCfg` | `1` / `1` / `1` | `3` / `2` / `2` | 3-stage `R1/R2/R3` rename with 2-bank freelist |
+| `IqBanks` / `IqBankEntries` / `IqArbStages` / `IqSteer` | `HypCfg` | `1` / `0` / `1` / `0` | `8` / `8` / `2` / `1` | 8×8 banked IQ with 2-stage matrix tournament (`ARB1` opt-in costs `+22.1 FO4`) |
+| `WbReserve` / `CrossAluFwd` / `SplitLsuAgu` / `DualStoreCommit` | `HypCfg` | `0` | `1` | Writeback slot reservation, 4×4 cross-ALU bypass, parallel Load+Store AGU, 2-store commit |
+| `LoadUseExtra` / `StoreFwdCycles` / `LsqReduceStages` | `HypCfg` | `0` / `1` / `1` | `2` / `3` / `2` | Retimed D$ hit, 3-cycle store-to-load forward, 2-stage LSQ age-matrix tournament |
+| `NrIssuePorts` / `NrCommitPorts` / `MultStages` | `G6LCCfg` | `1..2` / `2` / `1..2` | `4..8` / `4` / `8` | Superscalar OoO width (up to 8-wide in MC8) and 8-stage pipelined multiplier |
+
+<details className="deep-dive">
+<summary>Expected behaviors &amp; IPC-recovery speed advantages</summary>
+
+Deeper `<20 FO4` pipelines buy clock frequency at the risk of extra cycle latency; `Hyp8` recovers IPC through four coupled microarchitectural features:
+- **`AluStaggered=1` + `CrossAluFwd=1`:** Keeps common 32-bit/pointer/index `ADD`/logic dependent chains at **1 cycle** and forwards registered results across all 4 ALU lanes with zero combinational loop.
+- **`SplitLsuAgu=1` + `DualStoreCommit=1`:** Issues 1 load + 1 plain store simultaneously and retires **2 stores per cycle**, preventing store-heavy prologues/memcpy loops from bottlenecking wide issue.
+- **Right-sized `AluStages=2` (`r5`):** Dropping from 3 to 2 ALU stages removed 1 cycle from every shift/compare dependence chain while keeping the ALU cone well inside budget.
+
+</details>
+
+<details className="deep-dive">
+<summary>&lt;20 FO4 SystemVerilog intrinsics (compile-time HypCfg functional composition)</summary>
+
+In `g6lc64_hyp8_mc_config_pkg.sv`, feature overlays compose via **pure constant functions** (`hyp_mmu_unstaged(HypCfgSel)`, `hyp_iq_steer2(...)`, `hyp_aes3(...)`) verified at elaboration by `localparam int _hyp_cfg_ok_check = hyp_cfg_check(HypCfg);` — avoiding mutating global macros inside child RTL modules.
+
+</details>

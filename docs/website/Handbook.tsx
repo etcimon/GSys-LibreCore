@@ -3,20 +3,20 @@
 import Link from 'next/link'
 
 const journeys = [
-  ['/architecture/worktree', 'Find a subsystem', 'Trace a feature from its config package to its consumers and tests.'],
-  ['/guides/agent-workflow', 'Plan an agent task', 'Give Devin a bounded change, a failing case and a stopping rule.'],
-  ['/verification/remote', 'Bring up a builder', 'Provision Linux, run an isolated bench and collect its verdict.'],
-  ['/verification/debugging', 'Investigate a failure', 'Turn a boot log into a timeline, then into a small regression.'],
-  ['/sv-timing/reduction', 'Shorten a critical path', 'Reduce priority logic in Hyp8 without changing the winning lane.'],
-  ['/software/gpt2', 'Measure GPT-2 decode', 'See which weight transfers disappear and what the cycle count means.'],
+  ['/hyp8/porting', 'Port a feature to <20 FO4', 'Author functional RTL in core/ or corev_apu/, screen with sv-timing, and port to out_rtl with agents.'],
+  ['/hyp8/sv-intrinsics', 'Read the <20 FO4 SV manual', 'Explore staggered ALUs, age-matrix tournaments, SRAM launch reads and cut-minimized RTL intrinsics.'],
+  ['/corev-apu/coherence-ewt', 'Coherence & eWT prefetching', 'Understand hub-owned invalidation, write-update, posted WR_ID writes and L1/L2/L3 stream prefetchers.'],
+  ['/corev-apu/apu', 'Explore SoC peripherals', 'Inspect the Venus Vulkan APU, 10G Ethernet, xHCI USB, PCIe RC/EP, CAN 2.0B, DisplayPort, HDMI and Storamic.'],
+  ['/guides/agent-workflow', 'Delegate to Devin & Carbon', 'Pair Devin + GPT-6.3 for integration and trace triage with Gemini 4 Carbon for algorithmic FO4 cuts.'],
+  ['/software/gpt2', 'Measure GPT-2 decode (~60x)', 'Trace resident weight panels from Python and QEMU to 512-MAC Storamic RTL cycle counters.'],
 ]
 
 export default function Handbook() {
   return <>
     <div className="scope">
-      <span className="instrument">G6LC / ENGINEERING HANDBOOK</span>
+      <span className="instrument">G6LC / ENGINEERING HANDBOOK · CORE/ + COREV_APU/ → &lt;20 FO4 OUT_RTL</span>
       <h1>GSys LibreCore</h1>
-      <p>Build and test a configurable RISC-V system, from a single instruction to a multicore Linux machine.</p>
+      <p>Author clean RISC-V CPU, coherent eWT cache, SI tensor and desktop/router peripheral RTL in core/ and corev_apu/ — then port through sv-timing to &lt;20 FO4.</p>
       <Link href="/getting-started">Get started <span aria-hidden="true">→</span></Link>
       <svg viewBox="0 0 560 94" role="img" aria-label="Example handshake: valid holds during a stall and transfers when ready rises.">
         <g fill="currentColor" fontSize="12">

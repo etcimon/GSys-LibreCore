@@ -1,0 +1,122 @@
+---
+title: Coherence & L1/L2/L3 eWT Prefetching
+description: Hub-owned write-invalidate coherence (COH_OOO / COH_FILTERED), enhanced write-through (eWT) L1/L2/L3 hierarchy, CMO propagation, and multi-level stream/stride prefetching.
+---
+
+# Coherence &amp; L1/L2/L3 eWT prefetching
+
+<div className="badge-row">
+  <span className="status-badge authoring">Author in core/cache_subsystem/ &amp; corev_apu/{'{coherence,l2_cache,l3_cache}'}</span>
+  <span className="status-badge fo4">&lt;20 FO4 in out_rtl (18.60 FO4 L2 · 19.10 FO4 L3)</span>
+</div>
+
+GSys LibreCore implements **enhanced write-through (eWT)** across every cache level — L1, shared L2, and optional shared L3 — paired with **hub-owned write-invalidate coherence** and **multi-level hardware prefetching**. Write-back caches are deliberately refused on multi-core configurations (`check_cfg`): keeping DRAM and shared levels clean eliminates dirty-owner state machines (M/E/S/I), cache-to-cache intervention deadlocks, victim writeback engines, and pre-DMA cache flushes while recovering write-back-class hit rates and store throughput through five architectural mechanisms.
+
+---
+
+## Top-level vs `<20 FO4` (`out_rtl`) ownership
+
+New cache, coherence, CMO, and prefetcher features are authored and functionally verified in `core/` and `corev_apu/`, then [ported through `sv-timing`](/hyp8/porting) into `build-platform/workspace/hyp/`:
+
+| Subsystem | Functional authoring path | `<20 FO4` (`out_rtl`) path | Synthesizable peak |
+| --- | --- | --- | ---: |
+| **L1 I$ / WT D$ / HPDCACHE_WT** | `core/cache_subsystem/` | `hyp_redesign_core_8fo4/core/cache_subsystem/` | `<20 FO4` |
+| **Coherence hub, snoop filter, CMO** | `corev_apu/coherence/` (`g6lc_coherence_hub.sv`, `g6lc_ooo_snoop_filter.sv`, `g6lc_cmo_engine.sv`) | `hyp_redesign_corev_apu_8fo4/corev_apu/coherence/` | `<20 FO4` |
+| **Shared L2 + write tracker + L2 PF** | `corev_apu/l2_cache/` (`g6lc_l2_top.sv`, `g6lc_l2_tag.sv`, `g6lc_l2_wtrk.sv`, `g6lc_l2_pf.sv`) | `hyp_redesign_corev_apu_8fo4/corev_apu/l2_cache/` | `18.60 FO4` |
+| **Shared L3 + server prefetcher** | `corev_apu/l3_cache/` (`g6lc_l3_top.sv`, `g6lc_l3_inclusive_inv.sv`, `g6lc_server_prefetcher.sv`) | `hyp_redesign_corev_apu_8fo4/corev_apu/l3_cache/` | `19.10 FO4` |
+
+---
+
+## Complete `G6LCCfg` flag reference
+
+| `G6LCCfg` Field | Type / Legal Values | Architectural Effect |
+| --- | --- | --- |
+| `DCacheType` | `WT` \| `HPDCACHE_WT` | Selects legacy write-through L1 (`COH_OOO` envelope) or CV-HPDcache write-through L1 (`COH_FILTERED` / stride-PF envelope) |
+| `WtDcacheWbufDepth` | `int` (typically `8`) | Coalescing L1 write-buffer depth absorbing core store latency |
+| `WtDcacheFixupDepth` | `int` (`8` on SMT2/MC8; `0` off) | SL-W post-ACK L1 fixup queue preventing stale L1 reads right after store-buffer handoff |
+| `WtAxiAllocEn` | `bit` (`1` on WT eWT SKUs; `0` on HPDCACHE) | Emits `BUFFERABLE\|MODIFIABLE\|RD_ALLOC\|WR_ALLOC` on WT AXI adapter (without this, L2/L3 act as a 0-hit bypass!) |
+| `NrCores`, `CohPolicy` | `1..8`, `COH_OOO` \| `COH_FILTERED` \| `COH_BROADCAST` \| `COH_WRITE_INVAL` | Cluster core count and invalidation protocol (`COH_OOO` uses SRAM monotone signatures; `COH_FILTERED` uses tagged presence) |
+| `SnoopFilterEn`, `SnoopFilterEntries` | `bit`, `0` (auto `64×NrCores`) or pow2 | Enables hub snoop filter so private stores do not spam peer L1 invalidation ports |
+| `CohMaxOutstanding`, `CohInvalDepth`, `CohAxiStarveLimit` | `2..14` (`0`→`4`, `8` on int2/MC), `int`, `int` | Shared AR/AW hub transaction slots, per-core invalidation FIFO depth, and anti-starvation threshold |
+| `L2En`, `L2ByteSize`, `L2SetAssoc`, `L2LineWidth`, `L2MshrDepth`, `L2DataBanks` | `bit`, bytes (`256 KiB`+), ways (`8`), `512` (64 B), MSHRs (`8`/`16`), banks (`4`) | Shared L2 geometry (`tc_sram` banked data, hit-under-miss MSHR merging) |
+| `L2WriteUpdateEn` | `bit` | Merges cacheable WT stores into resident L2/L3 lines instead of self-invalidating/purging them; store misses write around |
+| `L2PostedWriteEn`, `L2WriteTrackDepth`, `L2ReadTrackDepth` | `bit`, `2..32` (`4`/`32`), `2..8` | Forwards postable writes on reserved downstream `WR_ID` (`14`) so L2/L3 serve hits/misses immediately while memory `B` drains |
+| `L2EarlyBEn` | `bit` (Hyp8 MC opt-in) | Early store-drain completion at L2 write-forward acceptance for cacheable stores |
+| `L2TagSramEn` | `bit` | Places L2/L3 tag rows in 1-cycle launched-read `tc_sram` while keeping `valid` and `pf` bits in flops |
+| `L2CmoEn`, `RVZiCbom`, `RVZiCboz`, `RVZiCbop` | `bit` | Routes `cbo.inval/clean/flush` across all L1s, L2, and L3 via `g6lc_cmo_engine`, plus device DMA writer invalidations |
+| `L3En`, `L3ByteSize`, `L3SetAssoc`, `L3MshrDepth`, `L3InclusiveEn` | `bit`, bytes (`1–4 MiB`), `16`, `8`, `bit` | Shared LLC below L2; `L3InclusiveEn=0` runs non-inclusive (default on WT/stream8_l3); `1` enables `g6lc_l3_inclusive_inv` |
+| `HwPrefetchEn`, `HwPrefetchStreams` | `bit`, `int` (`4`) | L1 D$ demand-trained stride prefetcher (HPDCACHE_WT) |
+| `FtqDepth`, `FdipEn`, `FdipDistance` | `int`, `bit`, `int` | Fetch-Target Queue decoupled frontend and Fetch-Directed Instruction Prefetch |
+| `IFetchPfEn`, `IFetchPfStreams`, `IFetchPfDistance`, `IFetchPfMaxOut` | `bit` (`0`), `4`, `16`, `8` | L2-targeted speculative I$-miss run-ahead prefetcher (held `0` by default — measured `+29%` thrash vs L2/L3 PF at lat80) |
+| `L2PrefetchEn`, `L2PfStreams`, `L2PfDistance`, `L2PfStrideEn`, `L2PfMshrReserve`, `L2PfMaxOutstanding`, `L2PfQuiet`, `L2PfEvictEn` | `bit`, `4`, `2..4`, `bit`, `1`, `1..4`, `2..8`, `bit` | Demand-miss-trained L2 stream/stride prefetcher (`g6lc_l2_pf`) with 2-delta confirmation, MSHR reserve, quiet window, and warm-evict control |
+| `L3PrefetchEn`, `L3PfGeometryEn`, `L3PfDistance`, `L3PfMaxOutstanding`, `L3PfQuiet` | `bit`, `bit`, `8`, `8`, `0` | Independent deep L3 lookahead prefetcher (`L3PfGeometryEn=1` allows exact `L3PfQuiet=0` without inheriting L2 quiet cycles) |
+| `ServerPrefetchEn`, `ServerPfStreams`, `ServerPfDistance` | `bit`, `int`, `int` | Outer LLC→DRAM multi-stream + next-line prefetcher (`g6lc_server_prefetcher`); yields AR immediately to demand misses |
+
+---
+
+## 1. Coherence architecture (`COH_OOO` & `COH_FILTERED`)
+
+Every core store leaves L1 as an AXI write and enters `g6lc_coherence_hub.sv`:
+
+1. **Presence tracking:** Under `COH_FILTERED` (in-order / `HPDCACHE_WT` clusters), `g6lc_snoop_filter.sv` tracks tagged line presence per core. Under `COH_OOO` (OoO + `WT` clusters), `g6lc_ooo_snoop_filter.sv` maintains **SRAM-backed monotone 1-byte-per-core sharer signatures** (`ImplKey("g6lc_coh_signature")`). Presence is acquired on **both `AR` and `AW`** because a write-first core still holds forwarding state in its write buffer or post-ACK fixup queue.
+2. **Invalidation-bounded `B` completion:** When core `i` writes cacheable line `A`, the hub enqueues invalidations on `g6lc_inval_bus.sv` to every peer marked in the snoop filter and **withholds the writer's `B` response** until all target L1s pop and apply the invalidation (`ACK_AFTER_INVAL=1`).
+3. **Speculative OoO physical-address load validation (`COH_OOO`):** In `core/ooo/g6lc_lsq.sv`, every granted speculative load records its **accepted physical address**, hart, and byte mask until retirement. Any remote invalidation, sibling-hart committed store, or local AMO/CAS apply event holds load retirement for 1 cycle and replays matching younger speculative loads through the precise cancel path.
+4. **Device DMA coherence (`AiCfg.DmaInvalEn`, `NetCacheInvalEn`, Storamic):** Because DRAM is always current after `B` in an eWT hierarchy, non-coherent DMA **reads** never need software cache flushes! For DMA **writes** bypassing the cluster (SI island `C` tiles, Ethernet RX buffers, Storamic restores), hardware writer ports on `g6lc_cmo_engine` (`g6lc_ai_inval_queue` / `g6lc_net_inval_join`) invalidate all L1s, L2, and L3 **before** publishing completion or raising an interrupt.
+
+---
+
+## 2. Enhanced Write-Through (eWT) vs Write-Back
+
+```text
+Core Store → L1 WT Write Buffer (coalesces, hart continues)
+           → Coherence Hub (acquires signature, invalidates peer L1s)
+           → Shared L2 (L2WriteUpdateEn merges bytes into resident way; misses write around)
+           → Posted Tracker g6lc_l2_wtrk (forwards on reserved WR_ID=14, L2 returns to S_IDLE!)
+           → Optional Shared L3 (same write-update + posted-write engine)
+           → DRAM Controller (returns B -> routed back via tracker to hub -> core)
+```
+
+- **Read-allocate (`WtAxiAllocEn`):** Ensures WT L1 read misses allocate into L2 and L3.
+- **Write-update (`L2WriteUpdateEn`):** Instead of purging a resident L2/L3 line on a store hit, merges the store's byte lanes directly into the resident SRAM bank while forwarding the write outward. Store misses **write around** (never paying write-allocate 64-byte read-for-ownership fills on streaming stores!).
+- **Posted writes on `WR_ID` (`L2PostedWriteEn`):** `g6lc_l2_wtrk` records `(slave_id, downstream_id, line_addr, blocking)` and forwards all normal postable writes on one reserved AXI ID (`WR_ID = 14`; `FILL_ID = 15` is reserved for fills). AXI same-ID ordering guarantees DRAM applies same-line posted writes in exact L2 merge order **with zero L2 serialization stalls**, freeing L2/L3 immediately to serve demand hits and misses!
+- **End-to-end CMO (`L2CmoEn`):** `cbo.inval` broadcasts across all L1s and match-invalidates L2 and L3; `cbo.clean` and `cbo.flush` simply wait for the core write buffer plus `l2_write_idle_o` / `l3_write_idle_o` to drain (zero dirty victim movement!).
+
+---
+
+## 3. Multi-level L1 / L2 / L3 prefetching
+
+LibreCore coordinates four distinct prefetch planes so inner tight loops and outer memory-latency-bound streams do not thrash each other:
+
+1. **Frontend FDIP (`FtqDepth`, `FdipEn`):** Decouples branch prediction from I$ fetch via the Fetch-Target Queue, prefetching predicted instruction blocks `FdipDistance` entries ahead.
+2. **L1 Stride Prefetcher (`HwPrefetchEn` on `HPDCACHE_WT`):** Demand-trained stride streams (`HwPrefetchStreams=4`) with hysteresis, chaining, lead-bounded pacing, and page-boundary disarm (**83% demand hit rate** verified on scan streams).
+3. **L2 Stream/Stride Prefetcher (`L2PrefetchEn`, `g6lc_l2_pf.sv`):** Requires **two confirmed deltas** before arming, reserves `L2PfMshrReserve` MSHRs strictly for demand misses, enforces a post-demand-miss quiet window (`L2PfQuiet`), and caps per-stream outstanding prefetches (`L2PfMaxOutstanding`).
+4. **Independent Deep L3 Lookahead (`L3PrefetchEn`, `L3PfGeometryEn=1`) &amp; Server Prefetcher (`ServerPrefetchEn`):** Runs deeper lookahead (`L3PfDistance=8`, `L3PfMaxOutstanding=8`, `L3PfQuiet=0`) behind L2 so L3 absorbs DRAM latency while L2 stays quiet during bursty demand misses.
+
+<details className="deep-dive" open>
+<summary>Expected behaviors &amp; measured speed advantages</summary>
+
+| Mechanism | Workload / Benchmark | Baseline | With Mechanism Enabled | Measured Advantage |
+| --- | --- | --- | --- | --- |
+| **`WtAxiAllocEn` + `L2WriteUpdateEn`** | 4-hart OpenSBI boot (`g6lc64_ooo_int2`) | `~103,000` L2 misses (`91.6k` self-purges) | **`1,532` L2 misses** (`817,606` store merges) | **98.5% L2 miss reduction**; **11.5–13.2% faster** boot at DRAM latency 40 |
+| **`L2PostedWriteEn` + `WR_ID=14`** | Latency-40 `mc_l2_write_read` kernel | `821,733` cycles (blocking bypass) | **`518,507` cycles** (`0` write-credit stalls at OT8) | **1.58× kernel speedup** (~37% cycle cut) + **0** same-line posted-write holds |
+| **Combined Hitmax L2 PF (`4/4/quiet2`) + L3 PF (`8/8/quiet0`)** | Hyp8 MC8 `mc_l2_write_read` &amp; `mc_l3_stride_scan` | `693,516` scan cycles (`0.2%` L2 hit coverage) | **`355,306` wr/rd cycles** (`82.0%` L2, `48.4%` L3 hit conv.); **`682,915` scan cycles** | **28.5% L2 &amp; 89.7% L3 conditional hit coverage**; **8–13% streaming kernel gain** |
+| **SL-W Fixup Queue (`WtDcacheFixupDepth=8`)** | SMT2 / MC8 OpenSBI FDT stack walk | Stale L1 read 13 cycles after store handoff (kernel oops) | Exact in-flight write-through byte forwarding | **Eliminates WT L1 post-ACK stale-read window** at full `WtDcacheWbufDepth` |
+| **eWT Streaming Store Write-Around** | Cold streaming buffer initialization / DMA read | WB pays 64 B read-for-ownership + later flush | Direct coalesced write-around; memory immediately current | **Saves ~100 exposed stall cycles per missed line** at DRAM lat 40; **0-cycle** pre-DMA read flush |
+
+**Recorded Negative Controls (kept off by default):**
+- Enabling `L2PrefetchEn` without `L3` on cold pointer-heavy boots cost `+0.33%` cycles (`T10b/T10e` proved idle PF overhead is `0.00%`; the `+0.33%` comes solely from live speculative fills competing on single-level L2).
+- Enabling `IFetchPfEn=1` alongside L2/L3 PF regressed latency-80 execution by **`+29%`** due to MSHR/bus contention and is kept `0`.
+
+</details>
+
+<details className="deep-dive">
+<summary>&lt;20 FO4 SystemVerilog intrinsics (coherence hub &amp; eWT cache)</summary>
+
+In `hyp_redesign_corev_apu_8fo4/`, the coherence and cache hierarchy closes at **`18.60 FO4` (`g6lc_l2_tag`)** and **`19.10 FO4` (`g6lc_server_prefetcher`)** through four RTL design rules:
+
+1. **Split `AR || AW` hub channels with slot-indexed AXI IDs (`g6lc_coherence_hub.sv`):** Read and write address grants arbitrate concurrently. Rather than concatenating `{core_id, orig_axi_id}` (which collides with `ICACHE_RDTXID`), the hub substitutes the **slot index (`0..OT_MAX-1`)** as the downstream AXI ID and restores the core's original ID from the slot table on `R`/`B` return.
+2. **Observation-only same-core AW collision counter (`hub_aw_sc_collide_o`):** `T10c/N4` removed the multi-bit same-line address comparator from the `aw_grant` critical path — downstream `WR_ID` already serializes posted writes safely in L2, keeping hub `aw_grant` shallow!
+3. **One-shot `pf` usefulness bit in flops (`g6lc_l2_tag.sv:26-32, 60-66`):** Prefetch hit accounting uses a 1-bit per-way flop set on `write_pf_i` and self-cleared **only** on `pf_consume_i` (real demand hits, never write-update or dedup probes), avoiding wide counter updates on the tag-lookup path.
+4. **Parked ATOP `R` response (`g6lc_coherence_hub.sv`):** When an invalidation to a core with an in-flight fill is held until the fill lands, any arriving atomic (`ATOP`) `R` beat is parked in its `AW` slot and replayed once `slot_applied` asserts — preventing cyclic wait without adding a combinational bypass loop.
+
+</details>

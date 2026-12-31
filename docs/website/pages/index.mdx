@@ -13,10 +13,21 @@ LibreCore is a RISC-V processor and system design derived from [OpenHW CVA6](htt
 
 The diagram above shows a transfer on the highlighted rising edge. The producer has already asserted `valid`; the consumer has finally asserted `ready`. Keeping the payload stable between those events is just as important in a one-stage unit as in a retimed design. The [Hyp8 guide](/hyp8/configuration) follows that contract across a pipeline change.
 
-## Choose the right source
+## Two-stage hardware workflow (`core/` &amp; `corev_apu/` → `sv-timing` → `<20 FO4` `out_rtl/`)
 
-- **Implement a feature** in the [CPU](/core) or [SoC](/corev-apu) reference tree. Start with the target's configuration package and enabled file list.
-- **Evaluate a timing change** in [the Hyp8 candidate tree](/hyp8). A shorter logic path is useful only if the next block still accepts the right result on the right cycle.
-- **Develop software first** with [software models and fixtures](/software). Move to [RTL tests](/verification) for hardware behavior, and [mapped timing](/sv-timing/mapping) for library-dependent delay.
+1. **Author &amp; verify features in [`core/`](/core) and [`corev_apu/`](/corev-apu):** Every new CPU extension, OoO/SMT capability, [coherent eWT L1/L2/L3 prefetcher](/corev-apu/coherence-ewt), [SI tensor engine](/corev-apu/ai-island), or peripheral ([Venus APU](/corev-apu/apu), [DisplayPort &amp; HDMI](/corev-apu/display), [Ethernet](/corev-apu/net), [USB, PCIe &amp; CAN](/corev-apu/usb-pcie-can), [Storamic](/corev-apu/storamic)) is built and functionally proven here behind `G6LCCfg` (`core/include/config_pkg.sv`).
+2. **Screen &amp; port to `<20 FO4` in [`out_rtl/`](/hyp8/porting):** Once functionally green, use [`sv-timing`](/sv-timing) with [Devin + GPT-6.3 and Gemini 4 Carbon](/hyp8/porting) to carry the feature into `build-platform/workspace/hyp/` (`HypCfg`), applying the patterns in the [&lt;20 FO4 SystemVerilog coding manual](/hyp8/sv-intrinsics).
+3. **Shift-left software &amp; system validation:** Test ABI and OS behavior early with [`g6lc_qemu`, `g6lc_bios`, and `ai-tensor`](/software), then qualify on [the remote Verilator builder](/verification/remote) and [mapped STA](/sv-timing/mapping).
+
+<details className="deep-dive">
+<summary>Quick configuration map: G6LCCfg vs HypCfg vs .config.ts</summary>
+
+| Control Surface | File | Governs |
+| --- | --- | --- |
+| **`.config.ts`** | Repo root + `.config.local.ts` | Host CLI target (`soc.coreConfig`), frequency goal, suites, boards (`Incomplete`), and PDK (`Incomplete`) |
+| **`G6LCCfg` (`cva6_cfg_t`)** | `core/include/config_pkg.sv` | Architectural &amp; uncore feature gates (`OoOEn`, `NrCores`, `NrHarts`, `CohPolicy`, `L2WriteUpdateEn`, `L2PostedWriteEn`, `L2PrefetchEn`, `L3PrefetchEn`, `AiCfg`, `NetNumPorts`, `StoramicEn`) |
+| **`HypCfg` (`g6lc_hyp_cfg_t`)** | `.../hyp_redesign_core_8fo4/core/include/g6lc_hyp_pkg.sv` | `<20 FO4` pipeline stage counts, staggered 32+32 ALU, 8-bank IQ, 2-stage LSQ tournament, and writeback reservations |
+
+</details>
 
 The [repository map](/architecture/worktree) covers supporting projects, licenses and reference manuals. The [contribution guide](/guides/building-the-docs) explains how to update this handbook.

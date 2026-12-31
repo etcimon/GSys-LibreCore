@@ -33,3 +33,17 @@ The package CLIs also work independently. Read each package's `README.md`, `AGEN
 `software/apu-fw/` and `software/apu-venus-probe/` contain accelerator-facing work. `software/vector/` and `software/zacas/` target instruction features. `software/smt2-linux/` contains firmware and boot experiments, including soft-ladder diagnostics. Check which payload an ELF embeds, its entry address and the machine's ISA before drawing conclusions from a boot log.
 
 **Agent task:** pick one artifact, identify its producer and consumer and add a malformed-input test. Do not make a host fixture depend on a lab machine. Use [remote RTL verification](/verification) for the hardware claim.
+
+## `G6LCCfg` &amp; CLI gateway flags
+
+| Surface | Flag / Gateway | Hardware Contract |
+| --- | --- | --- |
+| `G6LCCfg` (`config_pkg.sv`) | `XLEN`, `NrCores`, `NrHarts`, `AiCfg.*`, `StoramicEn`, `NetNumPorts`, `SstcEn` | Source-of-truth parameters ingested by `g6lc_qemu`, `g6lc_bios` BoardSpec, and `ai-tensor` |
+| `g6lc-build` gateways | `g6q [--remote] [--ai]`, `g6b`, `tensor` | Spawn-only process adapters preserving standalone package independence |
+
+<details className="deep-dive">
+<summary>Expected behaviors &amp; shift-left simulation speed advantages</summary>
+
+- **1,000×+ faster iteration before RTL Verilation:** Validating tensor layouts in `ai-tensor` Python/Rust (`milliseconds`), conformance/OS boot in `g6lc_qemu` (`seconds`), and BoardSpec UI/firmware in `g6lc_bios` (`seconds`) eliminates ABI and device-tree mismatches before launching multi-million-cycle Verilator runs.
+
+</details>

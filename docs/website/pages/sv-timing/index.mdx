@@ -123,6 +123,22 @@ claim, since it scales the whole budget linearly.
 
 ## Pages in this section
 
+- [Reduce a critical path](/sv-timing/reduction) — hands-on priority-tree rewrite + Gemini 4 Carbon workflow
+- [From FO4 to STA](/sv-timing/mapping) — Yosys/slang mapping and OpenSTA correlation
 - [Pipeline & IR](/sv-timing/pipeline) — multi-step stages, cost model, cache
 - [Auto-Correct & -O Levels](/sv-timing/auto-correct) — transforms, presets, safety
 - [Host Integration](/sv-timing/host-integration) — CLI/JSON contract and monorepo adapter
+
+## `G6LCCfg` &amp; `sv-timing` budget flags
+
+| Flag / Input | Surface | Role |
+| --- | --- | --- |
+| `--target-mhz` (`5000`), `--fo4-ps` (`20`), `--budget-margin` (`0.2`) | `sv-timing` / `timings` | Sets the `8.0 FO4` leaf design budget (`<20 FO4` integrated MC8 ceiling) |
+| `--param-map` (`*-param-map.json`) | `capture_cfg.py` → `sv-timing` | Supplies elaborated `G6LCCfg.*` and `HypCfg.*` widths so queue/CAM depths match silicon |
+
+<details className="deep-dive">
+<summary>Expected behaviors &amp; Incremental IR Cache speed advantages</summary>
+
+- **Seconds-scale turnarounds vs hours-scale EDA loops:** `sv-timing` caches parsed CSTs and lowered timing IR per file hash in `ir.sqlite` (`PERF-CACHE.md`), re-evaluating single-module edits across a 323–1,246 file SoC closure in seconds and enabling rapid agentic iteration before launching Yosys/OpenSTA.
+
+</details>

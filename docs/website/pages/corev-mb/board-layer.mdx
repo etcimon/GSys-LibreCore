@@ -5,6 +5,13 @@ description: How corev-mb fits around the die and how boards are described, sele
 
 # Board Layer
 
+<div className="badge-row">
+  <span className="status-badge incomplete">Incomplete</span>
+  <span className="status-badge authoring">Board Contract</span>
+</div>
+
+> **Status — Incomplete:** Machine-spec validation and board-package generation are operational; multi-board physical validation, IBIS/SI timing closure, and production PCB release artifacts remain incomplete.
+
 The `corev-mb` board layer sits **around the die** and is the PCB counterpart
 to the SoC integration layer. Its job is to describe the physical board, the
 SoC pins, the PHYs, the power rails, and the constraints that allow the die to
@@ -128,3 +135,20 @@ physical mapping (PHY, power rails), the generation flow (`mb select`), the
 software contract (DTS), and the functional validation (smoke tests). A board
 that passes all these gates is ready to move from design into layout,
 prototype, and eventually production.
+
+## `G6LCCfg` & generated board-package flags
+
+| Flag / Parameter | Owner | Role |
+| --- | --- | --- |
+| `G6LCCfg.AxiAddrWidth` / `AxiDataWidth` / `AxiIdWidth` | `core/include/config_pkg.sv` | Checked against `<id>_board_pkg::AxiDataWidth` at integration |
+| `G6LCCfg.CachedRegionAddrBase` / `CachedRegionLength` | `core/include/config_pkg.sv` | Must align with board DRAM aperture and `.dts` `memory@` node |
+| `G6LCCfg.NonIdempotentAddrBase` / `NonIdempotentLength` | `core/include/config_pkg.sv` | Covers MMIO windows so OoO/speculative loads never touch board devices early |
+| `MbCtrl_<id>_En`, `MbIf_<ID>_En`, `MbIf_<ID>_Count` | `<id>_board_pkg.sv` | Enables uncore controllers and interface counts in `corev_apu/` |
+
+<details className="deep-dive">
+<summary>Expected behaviors &amp; integration speed advantages</summary>
+
+- **PMA non-idempotence protection:** Proper `NonIdempotentAddrBase/Length` rules in `G6LCCfg` eliminated **18,131 speculative AXI DECERR reads per Linux boot** (`rfix131a`) and prevent speculative device-register side effects on real board MMIO.
+- **Single-command board switching:** Switching between `genesys2`, `virt-ai-pcie`, or router targets updates `.config.local.ts`, vendor controller checkouts, and `<id>_board_pkg.sv` atomically without recompiling unrelated packages.
+
+</details>

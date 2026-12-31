@@ -5,6 +5,13 @@ description: Step-by-step workflow for adding foundry technology optimizations u
 
 # NDA Optimization Pass
 
+<div className="badge-row">
+  <span className="status-badge incomplete">Incomplete</span>
+  <span className="status-badge authoring">Protected PDK Flow</span>
+</div>
+
+> **Status — Incomplete:** Guard-macro scaffolding, gitignore enforcement, and `.tech-spec.md` discovery (`g6lc-build tech check`) are active; commercial foundry `.lib`/`.lef` drop-ins, formal netlist equivalence automation, MBIST insertion, and sign-off STA remain incomplete.
+
 This page is the practical workflow for binding a foundry's proprietary cells to
 CVA6 while keeping the NDA content out of the repository.
 
@@ -205,3 +212,19 @@ Skipping the tech-spec removes the planning contract that makes the pass
 reviewable. And skipping equivalence/DFT/timing produces a netlist that may
 simulate but cannot be manufactured. The pass is designed to be safe only when
 all four are respected.
+
+## `G6LCCfg` & `technology.*` flags
+
+| Surface | Flag / Key | Purpose |
+| --- | --- | --- |
+| `.config.ts` | `technology.optimizationPass`, `technology.pdkMode` (`'omitted' \| 'open' \| 'nda'`) | Enables protected PDK checks and selects open vs NDA library rules |
+| `.config.ts` | `technology.guardMacro` (`'CVA6_TECH_OPT'`), `technology.protectedGlobs` | Enforces leaf-level macro fencing and `pd/pdk/**` gitignore safety |
+| `G6LCCfg` | `TechnoCut`, `L2TagSramEn`, `CoreSleepGate` | Selects SRAM-cut and clock-gate boundaries targeted by `*.tech-spec.md` plans |
+
+<details className="deep-dive">
+<summary>Expected behaviors &amp; silicon-readiness advantages</summary>
+
+- **Fail-closed NDA safety:** `g6lc-build tech check` exits `3` if `optimizationPass` is enabled while `pd/pdk/` gitignore protection or manifest consistency is violated, preventing accidental git staging of proprietary foundry views.
+- **Targeted `ImplKey` binding:** Specs such as `g6lc_l2_tag.tech-spec.md` and `g6lc_ooo_snoop_filter.tech-spec.md` map individual SRAM instances (`ImplKey("g6lc_coh_signature")`) to compiled single-port 1RW macros with Pipelined/1-cycle read timing.
+
+</details>

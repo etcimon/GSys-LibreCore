@@ -5,7 +5,12 @@ description: The LibreCore SI matrix plane — T0 core ops, the T2 GEMM island i
 
 # SI Island (`Xg6lcai`)
 
-For the hands-on path, start with [the tensor runtime](/software/tensor), check [QEMU device behavior](/software/qemu) and [measure GPT-2 decode](/software/gpt2). This page describes the reference design; the Hyp8 Storamic experiments use a separate candidate configuration.
+<div className="badge-row">
+  <span className="status-badge authoring">Author in core/cvxif_g6lc_ai/ &amp; corev_apu/ai_island/</span>
+  <span className="status-badge fo4">&lt;20 FO4 in out_rtl (19.80 FO4 peak · 9.00 FO4 PMU)</span>
+</div>
+
+For the hands-on path, start with [the tensor runtime](/software/tensor), check [QEMU device behavior](/software/qemu) and [measure GPT-2 decode](/software/gpt2). New functional formats, descriptor opcodes, and cluster-dispatch features belong in `core/cvxif_g6lc_ai/` and `corev_apu/ai_island/` first, then [port via `sv-timing`](/hyp8/porting) to `build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/ai_island/`.
 
 The super-intelligence (SI) plane has **two halves on two sides of the core boundary** (the *plane split* of
 `architecture/ai-matrix/scaling-100tops.md` §3):
@@ -131,3 +136,29 @@ boot-load bench (`ai_bench_smt2.S`, per-hart queues), the strict OpenSBI boot (`
 
 Playbooks: the AI section of `AGENTS-todo.md`, `architecture/ai-matrix/README.md`,
 `ai-tensor/AGENTS.md`, `g6lc_qemu/AGENTS.md`.
+
+## `G6LCCfg.AiCfg` &amp; island configuration flags
+
+| Struct / Surface | Flag / Field | Role |
+| --- | --- | --- |
+| `G6LCCfg.AiCfg` (`config_pkg::ai_cfg_t`) | `MatrixEn`, `AccelEn`, `UmodeEn`, `RequantEn`, `SparseEn` | Master `custom-2` (`Xg6lcai`) + AI CSR enable, CVXIF (`0`) vs Accel (`1`) seam, and T0 instruction groups |
+| `G6LCCfg.AiCfg` | `IslandFpEn`, `VaTurboEn`, `DmaInvalEn`, `Int4En`, `Sparse24En`, `FormatMask` | Enables FP formats (`0x00FB`), VA-Turbo 2-slot residency, and hardware CMO writer invalidation |
+| `G6LCCfg.AiCfg` | `TileM/N/K` (`8`), `TileCount`, `AccBanks` (`>= NrHarts`), `Queues` (`2`), `QueueDepth` (`64`), `QosClasses` | T0 per-hart tile/accumulator banks and T2 descriptor ring geometry |
+| Build / Flist overlays | `+define+G6LC_AI_OVERLAY[_INT]`, `PE_LANES`, `ACC_TILE_M/N/K`, `ReuseBSlots` | Splices `AiCfgIsland` onto any CPU SKU or scales uncore island MACs (`8..512`+) |
+
+<details className="deep-dive">
+<summary>Expected behaviors &amp; measured speed advantages (57×–70.92× resident decode)</summary>
+
+- **57×–70.92× single-panel &amp; 60.07× dual-slot decode cycle speedup:** On the SoC model (`g6lc64_ai`), `1×512×512` INT8 decode drops from **`34,136` cold to `590` resident cycles (`57.8×`)**; on the 512-MAC Hyp8 Storamic island, cold-to-resident drops from **`133,478` to `1,882` cycles (`70.92×`)** and alternating `ReuseBSlots=2` half-panels drop from **`133,836` to `2,228` cycles (`60.07×`)** as read beats plunge from `32,896` to `128`.
+- **Single-bitmap fail-closed format safety:** `ai_fmt_granted(FormatMask, fmt)` checks `mask[request]` across CSRs, descriptors, and `CAP_OFF_DTYPE_MASK` with one shared bit-position enumeration — ungranted formats are **refused**, never silently demoted to INT8.
+
+</details>
+
+<details className="deep-dive">
+<summary>&lt;20 FO4 SystemVerilog intrinsics (ai_island at 19.80 FO4 peak)</summary>
+
+All **2,064 synthesizable paths** in `hyp_redesign_corev_apu_8fo4/corev_apu/ai_island/` close at **`19.80 FO4` peak (`g6lc_ai_inval_queue`, `0` paths &ge; 20 FO4)** and **`9.00 FO4`** on `g6lc_ai_pmu_rate`:
+1. **Pipelined dot-product reduction trees (`g6lc_ai_pe_dot_pipe.sv`, `g6lc_ai_pe_dot_float_pipe.sv`):** Wide 512-MAC integer and multi-format FP8/FP16/BF16/FP32 dot trees insert balanced pipeline cuts with deterministic IEEE reduction ordering, proven under SymbiYosys (`g6lc_ai_gemm_flat_hyp_bench` / `live4ch` `PASS`).
+2. **Commit-head CVXIF issue under OoO (`g6lc_iq`):** Rather than building speculative rollback into custom matrix accumulators, `g6lc_iq` restricts CVXIF instructions to issue strictly at the ROB commit head on port 0.
+
+</details>

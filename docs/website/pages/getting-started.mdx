@@ -63,3 +63,20 @@ The first command checks how build records and firmware symbols are interpreted 
 | Delegate a bug | [Agent workflow](/guides/agent-workflow) | A reproducer, a bounded patch and a counterexample |
 
 For project Verilator builds, simulations, Spike comparisons and soaks, use the [remote testharness](/verification/remote), not a local Windows or WSL simulation. Inspect broad `verify` and suite plans before running them: older recipes can clean shared build outputs. No blanket installation or cleanup is required to read the design.
+
+## Core development model &amp; `G6LCCfg` flags
+
+New functional features are **always implemented first in top-level `core/` and `corev_apu/`** behind `G6LCCfg` (`core/include/config_pkg.sv`), and then [ported through `sv-timing`](/hyp8/porting) into `build-platform/workspace/hyp/` (`out_rtl/`) to close below `<20 FO4` (`HypCfg`):
+
+| Layer | Config Surface | Key Flags |
+| --- | --- | --- |
+| **Host Build CLI** | `.config.ts` / `.config.local.ts` | `soc.coreConfig` (`cv64a6_imafdc_sv39`), `soc.xlen` (`64`), `soc.targetFrequencyMHz` (`1250` / `5000`) |
+| **Functional RTL (`core/`, `corev_apu/`)** | `G6LCCfg` (`cva6_cfg_t`) | `OoOEn`, `NrIssuePorts`, `NrHarts`, `NrCores`, `L2En`, `L3En`, `AiCfg`, `NetNumPorts`, `StoramicEn` |
+| **`<20 FO4` Ported RTL (`out_rtl/`)** | `HypCfg` (`g6lc_hyp_cfg_t`) | `AluStages`, `AluStaggered`, `RenameStages`, `IqBanks`, `LsqReduceStages`, `WbReserve` |
+
+<details className="deep-dive">
+<summary>Expected behaviors &amp; onboarding speed advantages</summary>
+
+- **Zero-install Bun CLI &amp; millisecond dry-runs:** `build-platform/` has **zero runtime npm dependencies** (`bun run` executes immediately without `bun install`), letting new contributors inspect resolved configs, file lists, and 50+ host unit tests in seconds before provisioning a remote Linux builder.
+
+</details>

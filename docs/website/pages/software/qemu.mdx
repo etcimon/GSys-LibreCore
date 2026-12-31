@@ -62,3 +62,17 @@ python tools/g6q_remote.py test --ai-island --queue --model out/ai-model.json
 Compare queue submission and completion with [the runtime](/software/tensor). If the guest diverges, freeze timer settings, input seed, device events and interrupts. Compare the first differing retirement, then reproduce on the [RTL harness](/verification/debugging).
 
 **Agent task:** trace a new field through `g6q-svcfg`, `g6q-core`, `g6q-ingest`, schema and fixture. Require a conformance failure on a contradictory DTS, not a new hard-coded default in an emitter.
+
+## `G6LCCfg` fields ingested by `g6lc_qemu`
+
+| `G6LCCfg` Group | Ingested Fields | Generated QEMU Effect |
+| --- | --- | --- |
+| **Core &amp; Topology** | `XLEN`, `NrCores`, `NrHarts`, `RVA..RVV`, `RVZacas`, `RVZiCbom/z`, `SstcEn`, `SscofpmfEn` | Generates exact CPU property flags, `mhartid` count, CLINT/PLIC contexts, and `conform` checks |
+| **SI Island (`AiCfg`)** | `MatrixEn`, `FormatMask` (`0x00FB`), `Queues`, `QueueDepth`, `DmaInvalEn` | Configures B1/B3 `Xg6lcai` descriptor executor and capability window |
+
+<details className="deep-dive">
+<summary>Expected behaviors &amp; emulation speed advantages</summary>
+
+- **Full Ubuntu + Mesa Venus guest bring-up in minutes:** Generated `g6lc_qemu` machines (`g6lc-g6lc64_stream8`, `g6lc64_ai`) boot full Linux userlands and exercise stock `virtio_gpu` / `ai-tensor` queues orders of magnitude faster than cycle-accurate RTL while bridging descriptor/ring streams directly into RTL leaf co-simulation when cycle or pixel exactness is needed.
+
+</details>

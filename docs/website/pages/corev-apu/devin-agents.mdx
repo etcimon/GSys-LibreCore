@@ -135,4 +135,11 @@ weeks later.
 
 ## Review exercise
 
-For a focused agent task, ask for the address decoder, interrupt route and a disabled-device probe before accepting a new controller. Use [the remote harness](/verification/remote) for RTL and [record the actual verdict](/verification); a suite dry run only previews selection.
+For a focused agent task, ask for the address decoder, interrupt route and a disabled-device probe before accepting a new controller. Use [the remote harness](/verification/remote) for RTL and [record the actual verdict](/verification); a suite dry run only previews selection. Once functionally green in `corev_apu/`, follow [Port a feature to &lt;20 FO4 with agents](/hyp8/porting) to carry the verified uncore block through `sv-timing` into `build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/`.
+
+## `G6LCCfg` &amp; `.config.ts` flags checked by uncore agents
+
+| Surface | Flags | Agent Check |
+| --- | --- | --- |
+| `G6LCCfg` (`config_pkg.sv`) | `AxiAddrWidth`, `AxiDataWidth`, `AxiIdWidth`, `NrNonIdempotentRules`, `L2CmoEn` | Confirm bus widths match, MMIO aperture is marked non-idempotent, and DMA writes join `g6lc_cmo_engine` |
+| `.config.ts` | `vendor.controllers[]`, `verify.extraFlistsByTarget` | Register external IP cleanly and keep disabled configurations at 0-cell / byte-exact netlist identity |

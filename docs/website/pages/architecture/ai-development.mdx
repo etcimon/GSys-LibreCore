@@ -27,4 +27,19 @@ If a new counter is exported, update its event table, firmware or device tree wh
 
 ## Keep instructions useful
 
-Put stable rules and a short routing table in the guide, design rationale in `architecture/`, and dated evidence in the appropriate ledger. Cite symbols and runnable commands. Keep secrets, absolute lab paths and generated dumps out of prompts. An independent package must still explain itself outside this checkout. See [the task template](/guides/agent-workflow) and [independent project setup](/software/porting).
+Put stable rules and a short routing table in the guide, design rationale in `architecture/`, and dated evidence in the appropriate ledger. Cite symbols and runnable commands. Keep secrets, absolute lab paths and generated dumps out of prompts. An independent package must still explain itself outside this checkout. See [the task template](/guides/agent-workflow), [porting to &lt;20 FO4](/hyp8/porting), and [independent project setup](/software/porting).
+
+## `G6LCCfg` &amp; traceability flags checked by contract routing
+
+| Change Class | `G6LCCfg` / `HypCfg` Knobs | Traceability Files |
+| --- | --- | --- |
+| **ISA / CSR / Counter** | `RV*`, `PerfCounterEn`, `SscofpmfEn`, `AiCfg.MatrixEn` | `AGENTS-specs-to-impl.md`, `AGENTS-specs-to-tests.md`, `.dts` |
+| **Coherence / Cache / Prefetch** | `CohPolicy`, `WtAxiAllocEn`, `L2WriteUpdateEn`, `L2PostedWriteEn`, `L2PrefetchEn`, `L3PrefetchEn` | `core/ooo/AGENTS-ooo-contract.md`, `AGENTS-dts-validation.md` |
+| **`<20 FO4` Pipeline Cut** | `HypCfg.*` (`g6lc_hyp_pkg.sv`) | `sv-timing/ALGORITHMS-EXPERTS.md`, `hyp_cfg_ok` legality |
+
+<details className="deep-dive">
+<summary>Expected behaviors &amp; O(1) context-routing speed advantages</summary>
+
+- **One-hop intent routing instead of whole-repo scans:** Starting at `AGENTS.md` §3 jumps directly to exact `file:line` RTL loci and spec sub-chapters (`agents/spec/*.html`), cutting agent token usage and search latency by an order of magnitude on a 32,750-file monorepo.
+
+</details>

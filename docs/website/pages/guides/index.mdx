@@ -12,8 +12,23 @@ A useful first assignment is a **read-only trace**: “For this target, which co
 | [Fix a failure](/guides/agent-workflow) | Run tag, assertion, expected behavior | First bad event, minimal test, fix and negative control |
 | [Navigate the design](/architecture/ai-development) | Target, feature and scope | Files actually compiled, callers, configuration and evidence gaps |
 | [Improve FO4](/sv-timing/reduction) | Measured path, caller latency, frozen inputs | Alternatives, equivalence checks and recomputed path |
+| [Port to &lt;20 FO4](/hyp8/porting) | Verified `core/` or `corev_apu/` feature + `sv-timing` report | `HypCfg`-gated `out_rtl/` module, adapted references and leaf/slang parity |
 | [Tune simulation](/verification/verilator) | Model hash, workload and trace | Exactness comparison and instruction counts |
 | [Add a board](/corev-mb/devin-agents) | Board ID, electrical constraints | Validated connections and unresolved interfaces |
 | [Improve this site](/guides/building-the-docs) | Reader task and source of truth | A working example, expected result and static build |
 
 Agents are optional. The same plans make useful human review checklists. Keep approval for privileged setup, external publication, destructive operations and design-contract changes with the owner.
+
+## Configuration flags every agent session must respect
+
+| Surface | Key Flags | Agent Rule |
+| --- | --- | --- |
+| `core/` &amp; `corev_apu/` (`G6LCCfg`) | Feature gates (`OoOEn`, `L2En`, `AiCfg`, `NetNumPorts`, …) | Author functional features here first; preserve disabled netlist identity |
+| `out_rtl/` (`HypCfg`) | Pipeline &amp; bank knobs (`AluStages`, `IqBanks`, `LsqReduceStages`, …) | Port via `sv-timing` after functional proof; never relax `hyp_cfg_ok` |
+
+<details className="deep-dive">
+<summary>Expected behaviors &amp; specialist-pairing speed advantages</summary>
+
+- **Parallel read-only diagnosis + bounded specialist execution:** Pairing **Devin + GPT-6.3** (cross-package manifest, trace SQLite, and remote harness orchestration) with **Gemini 4 Carbon** (`sv-timing/ALGORITHMS-EXPERTS.md` `<20 FO4` cone restructuring) avoids whole-repo context thrash and turns multi-day RTL debugging/retiming passes into auditable, single-session receipts.
+
+</details>

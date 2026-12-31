@@ -1,0 +1,72 @@
+---
+title: DisplayPort & HDMI Scanout
+description: First-party VESA DisplayPort 1.2/1.4 SST transmitter (corev_apu/dp) and HDMI 1.4b TMDS scanout (corev_apu/hdmi) — AUX link training, burst line buffers, configuration flags, and <20 FO4 intrinsics.
+---
+
+# DisplayPort &amp; HDMI scanout
+
+<div className="badge-row">
+  <span className="status-badge authoring">Author in corev_apu/dp/ &amp; corev_apu/hdmi/</span>
+  <span className="status-badge fo4">&lt;20 FO4 in out_rtl (Flist.hyp8_venus_dp · 0 lint warnings)</span>
+</div>
+
+LibreCore provides two **default-off, first-party digital display transmitters** in `corev_apu/` that share a single deterministic AXI burst scanout frontend while driving distinct physical link protocols:
+
+- **DisplayPort 1.2 / 1.4 SST (`corev_apu/dp/`):** Full native AUX DPCD master, `TPS1 → TPS2 → ACTIVE` link training, VESA 16-bit LFSR scrambler, Main Stream Attribute (`MSA`) + `BS`/`VB-ID`/`BE` packetizer, 1–4 lane pixel striping, and ANSI X3.230 8b/10b symbol encoding (`g6lc_dp_display_top.sv`, plus APU attachment `g6lc_apu_dp_attach.sv`).
+- **HDMI / DVI TMDS (`corev_apu/hdmi/`):** 64-bit AXI `INCR` burst line buffer, video timing generator, 3-channel 8b/10b TMDS encoder with video preambles/guard bands, and 10:1 symbol shifter (`g6lc_hdmi_display_top.sv`), paired with an opt-in Linux `simple-framebuffer` device-tree fragment (`g6lc-simplefb.dtsi`).
+
+New display features (DSC, MST, audio islands, higher color depths) belong in `corev_apu/dp/` and `corev_apu/hdmi/` first, then port via `sv-timing` into `build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/{dp,hdmi}/`.
+
+---
+
+## Module breakdown &amp; controller/PHY split
+
+| Block | Module (`corev_apu/`) | On-die RTL responsibility | External Board / PHY responsibility |
+| --- | --- | --- | --- |
+| **Scanout &amp; Line Buffer** | `g6lc_hdmi_scanout.sv`, `g6lc_hdmi_linebuf.sv` | Issues one 160-beat 64-bit AXI `INCR` burst per 640-px line; VSync-latches base address &amp; 32bpp `B8G8R8X8` → `RGB565` / 24bpp conversion | System DRAM (`0x8ef00000` carve-out or APU scanout resource) |
+| **DP AUX &amp; Link Train** | `g6lc_dp_aux.sv`, `g6lc_dp_link_train.sv` | Native 4B/5B DPCD read/write framing, `DP_AUX_DEFER` retry, HPD debounce/IRQ, `TPS1`/`TPS2`/`ACTIVE` state machine | Differential Manchester AUX transceiver + HPD connector wiring |
+| **DP SST Stream &amp; Codec** | `g6lc_dp_stream.sv`, `g6lc_dp_scrambler.sv`, `g6lc_dp_8b10b.sv` | `MSA` vertical-blank packet, `DE_TAIL=16` lossless pixel FIFO drain, `x^16+x^5+x^4+x^3+1` LFSR, 256D + 12K running-disparity 8b/10b | High-speed multi-gigabit lane serializer (FPGA GT/OSERDES or ASIC SerDes PHY) |
+| **HDMI TMDS &amp; Shift** | `g6lc_hdmi_tmds.sv`, `g6lc_hdmi_ser.sv` | DC-balanced 10-bit TMDS encoding, HSYNC/VSYNC blanking tokens, 8-char preamble + 2-char guard band, bit-clock load/shift | TMDS differential drivers, PLL pixel/10× bit clock, ESD/level-shifter (e.g. TPD12S016) |
+
+---
+
+## Configuration &amp; `G6LCCfg` flags
+
+| Surface | Parameter / Flag | Default | Effect |
+| --- | --- | --- | --- |
+| `g6lc_dp_*` (`corev_apu/dp/`) | `parameter bit DpEn` | `1'b0` | `0` elaborates **zero sequential state / zero cells** and ties outputs `'0`; `1` enables full AUX + SST TX |
+| `g6lc_dp_display_top` | `parameter int unsigned NumLanes` | `4` (`1, 2, 4`) | Active SST lane count negotiated during `g6lc_dp_link_train` (`HBR` / `RBR`) |
+| `g6lc_hdmi_*` (`corev_apu/hdmi/`) | `parameter bit HdmiEn` | `1'b0` | `0` elaborates **0 cells / 0 AR requests**; inside `g6lc_dp_display_top`, scanout/linebuf are instantiated only inside `if (DpEn)` |
+| `G6LCCfg` (`config_pkg.sv`) | `AxiDataWidth` (`64`), `CachedRegionAddrBase/Length` | `64`, `0x8000_0000` | Must cover framebuffer DRAM; Linux reserves `0x8ef00000` (`0x96000` bytes) as `no-map` for `simple-framebuffer` |
+| APU Display Bridge | `VCFG_NUM_SCANOUTS`, `VGPU_EVENT_DISPLAY` | `g6lc_apu_pkg.sv` | Connects `virtio-gpu` scanout flushes and `display_event_o` VSync flips to `g6lc_apu_dp_attach` |
+
+---
+
+## Running the display regressions
+
+```bash
+# DisplayPort 5-case self-checking suite (exhaustive 8b/10b, VESA scrambler, AUX defer retry, 4-lane RGB recovery, DpEn=0)
+bash verif/tb/dp/run-dp-tx.sh
+
+# HDMI scanout, 160-beat AXI line buffer, TMDS symbol & serializer verification (307,200 pixels/frame)
+bash verif/tb/hdmi/run-hdmi-scanout.sh
+```
+
+<details className="deep-dive" open>
+<summary>Expected behaviors &amp; bandwidth / latency advantages</summary>
+
+- **99.4% fewer AXI AR transactions via full-line burst buffering (`g6lc_hdmi_linebuf`):** Instead of issuing per-pixel reads, each 640-pixel scanline (`1,280 B` at 16bpp) fetches as **one 160-beat 64-bit `INCR` burst** (`arlen = 159`, `arsize = 3'd3`) during horizontal blanking, tolerating multi-dozen-cycle DRAM/hub contention with zero pixel underflow (`307,200 / 307,200` pixels exact).
+- **Lossless 1:1 clock-domain DP pixel striping (`g6lc_dp_stream`):** At `NumLanes = 4`, the link emits **4 symbol bytes/cycle &ge; 3 RGB bytes/pixel** at a 1:1 symbol-to-pixel clock ratio, proving by construction that the 16-deep pixel FIFO never overflows while the `DE_TAIL = 16` extension drains every trailing sub-lane byte before blanking.
+- **Tear-free atomic VSync page flips:** `g6lc_dp_display_top` latches `scanout_i` base/format updates strictly on `vs_i` and emits a single-cycle `display_event_o` pulse, verified end-to-end with bit-exact 4-lane descramble/8b10b decode across 32bpp `B8G8R8X8` flips (`50/50` checks, `0` errors).
+- **True zero-cost dark silicon when disabled:** Yosys synthesis confirms `HdmiEn=0` and `DpEn=0` collapse scanout, linebuf, TMDS, serializer, and DP TX to **0 cells and 0 flip-flops** (ports wired to `'0`), costing zero area on headless server/router SKUs.
+
+</details>
+
+<details className="deep-dive">
+<summary>&lt;20 FO4 SystemVerilog intrinsics (DP &amp; HDMI in workspace/hyp)</summary>
+
+1. **8-step unrolled combinational LFSR mask (`g6lc_dp_scrambler.sv`):** VESA DP 1.4's polynomial `x^16 + x^5 + x^4 + x^3 + 1` is unrolled analytically across 8 bits into direct 2–3 XOR-tap equations per bit with synchronous `K28.0` (`DP_K_SR`) reset — closing an entire byte of scrambling + `g6lc_dp_8b10b` lookup within a single shallow `<20 FO4` stage.
+2. **Power-of-two padded line-buffer muxing (`g6lc_hdmi_linebuf.sv`):** Although active video uses beats `0..159`, the eight 16-bit lane arrays are sized to `256` entries (`2^8`) so the read address mux is fully specified without out-of-range default comparison cones, returning 1 pixel on the very next clock.
+3. **Registered symbol boundaries (`dp_sym_o`, `tmds_o`):** Every 10-bit encoded lane (`{j,h,g,f,i,e,d,c,b,a}`, LSB-first `a` on bit 0) is registered immediately before leaving the module so board serializer routing sees zero internal logic delay.
+
+</details>

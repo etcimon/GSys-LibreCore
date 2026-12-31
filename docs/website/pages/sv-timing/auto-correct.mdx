@@ -80,3 +80,17 @@ python tools/svt.py run -- correct \
   --files-from analyze.f --modules alu \
   --target-mhz 1250 --allow-latency --emit --out-dir build/svt-corrected
 ```
+
+## Transform &amp; host flags
+
+| Flag | Surface | Purpose |
+| --- | --- | --- |
+| `-O0..-O3`, `-Os`, `-Oz`, `--allow-latency` | `sv-timing correct` | Selects algebraic-only (`balance_mux`, `factorize`) vs latency-changing stage cuts |
+| `--from-timing DIR`, `--use-emit` | `g6lc-build` (`verify` / `test`) | Validates timing package and optionally binds emitted sources without mutating `core/` or `corev_apu/` |
+
+<details className="deep-dive">
+<summary>Expected behaviors &amp; CST origin-guard safety</summary>
+
+- **Macro-safe rewrites (`AGENTS-auto-correct.md`):** Every auto-correct transform validates preprocessor byte-offset provenance against the original CST before emitting SystemVerilog, refusing edits inside macro expansions rather than corrupting shared headers, and re-analyzes emitted RTL to prove monotonic FO4 improvement (`g6lc_l2_tag.sv` `always_ff factorize` reduced region makespan to `3.500 FO4`).
+
+</details>

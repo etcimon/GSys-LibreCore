@@ -104,3 +104,19 @@ and the board or config contract, makes a targeted change, and validates
 through `g6lc-build`. The pattern holds whether the task is an ISA-visible
 change, an uncore integration, or a technology optimization. Mastering this
 pattern is what makes an agent effective on CVA6.
+
+For carrying a completed `core/` or `corev_apu/` feature through `sv-timing` into `build-platform/workspace/hyp/` (`<20 FO4`), continue to [Port a feature to &lt;20 FO4 with agents](/hyp8/porting) and the [&lt;20 FO4 SystemVerilog manual](/hyp8/sv-intrinsics).
+
+## Session configuration &amp; safety flags
+
+| Flag / Env | Tool | Purpose |
+| --- | --- | --- |
+| `--dry-run`, `G6LC_NO_TOOL_PROMPT=1` | `g6lc-build` | Rehearses mutating commands and disables interactive prompts in automated runs |
+| `G6LCCfg` + `HypCfg` (`capture_cfg.py`) | RTL / `hyp8` | Verifies exact elaborated hardware parameters before comparing timing or boot runs |
+
+<details className="deep-dive">
+<summary>Expected behaviors &amp; receipt-driven speed advantages</summary>
+
+- **Zero wasted runs on stale binaries:** Enforcing SHA-256 checks on source closures (`manifest.json`), `verilator_bin`, and `.d`-recorded `verilated_funcs.h` before simulation prevents hours of debugging ghosts caused by `VERILATOR_ROOT` drift.
+
+</details>

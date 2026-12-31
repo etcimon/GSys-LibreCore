@@ -196,7 +196,9 @@ samp,
 .nextra-nav-container, .nextra-sidebar-container, .nextra-toc, .nextra-content table {
   font-family: var(--label);
 }
-.nextra-content :is(p, li, td) { overflow-wrap: anywhere; }
+.nextra-content :is(p, li) { overflow-wrap: anywhere; }
+.nextra-content td { overflow-wrap: break-word; }
+.nextra-content td code { overflow-wrap: anywhere; }
 .nextra-content :is(td, th) { font-size: .95rem; line-height: 1.55; }
 .nextra-content a:not(.subheading-anchor) { color: var(--signal); }
 .nextra-content .scope {
@@ -227,6 +229,127 @@ samp,
 }
 .journeys strong { display: block; margin: .4rem 0; font: 650 1.15rem/1.4 var(--label); }
 .journeys a:is(:hover,:focus-visible) strong { color: var(--signal); text-decoration: underline; }
+
+/* Sidebar Incomplete badges for Boards & PCB (/corev-mb) and Physical design & PDK (/technology). */
+.nextra-sidebar-container button[data-href="/corev-mb"] > svg,
+.nextra-sidebar-container button[data-href="/technology"] > svg {
+  order: 2;
+}
+.nextra-sidebar-container button[data-href="/corev-mb"]::after,
+.nextra-sidebar-container button[data-href="/technology"]::after {
+  content: "Incomplete";
+  order: 1;
+  margin-left: auto;
+  padding: 0.1rem 0.44rem;
+  border-radius: 999px;
+  font: 650 0.64rem/1.3 var(--label);
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: #9a5200;
+  background: #ffb35c2b;
+  border: 1px solid #d977064d;
+  flex-shrink: 0;
+}
+.dark .nextra-sidebar-container button[data-href="/corev-mb"]::after,
+.dark .nextra-sidebar-container button[data-href="/technology"]::after {
+  color: #ffc985;
+  background: #ffb35c24;
+  border-color: #ffb35c59;
+}
+
+/* Inline status badges & provenance pills on documentation pages. */
+.badge-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+  margin: 0.65rem 0 1.15rem;
+}
+.status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.18rem 0.62rem;
+  border-radius: 999px;
+  font: 650 0.74rem/1.35 var(--label);
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+.status-badge.incomplete {
+  color: #9a5200;
+  background: #ffb35c2b;
+  border: 1px solid #d9770659;
+}
+.dark .status-badge.incomplete {
+  color: #ffc985;
+  background: #ffb35c24;
+  border-color: #ffb35c66;
+}
+.status-badge.authoring {
+  color: #065f56;
+  background: #0d94881a;
+  border: 1px solid #0d948845;
+}
+.dark .status-badge.authoring {
+  color: #7ef0d4;
+  background: #2dd4bf1f;
+  border-color: #2dd4bf52;
+}
+.status-badge.fo4 {
+  color: #0b4f6c;
+  background: #0284c71a;
+  border: 1px solid #0284c745;
+}
+.dark .status-badge.fo4 {
+  color: #93ddff;
+  background: #38bdf81f;
+  border-color: #38bdf852;
+}
+
+/* Collapsible engineering deep-dives & <20 FO4 SystemVerilog coding-manual sections. */
+.nextra-content details.deep-dive {
+  margin: 1.35rem 0;
+  border-radius: 0.65rem;
+  border: 1px solid hsl(var(--nextra-primary-hue) 35% 45% / 0.24);
+  background: hsl(var(--nextra-primary-hue) 40% 50% / 0.035);
+  overflow: hidden;
+}
+.nextra-content details.deep-dive > summary {
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.8rem 1.05rem;
+  font: 650 0.98rem/1.4 var(--label);
+  color: var(--signal);
+  background: hsl(var(--nextra-primary-hue) 40% 50% / 0.06);
+  user-select: none;
+}
+.nextra-content details.deep-dive > summary::-webkit-details-marker {
+  display: none;
+}
+.nextra-content details.deep-dive > summary::after {
+  content: "+";
+  font: 700 1.15rem/1 var(--pazo-mono);
+  flex-shrink: 0;
+  transition: transform 0.18s ease;
+}
+.nextra-content details.deep-dive[open] > summary {
+  border-bottom: 1px solid hsl(var(--nextra-primary-hue) 35% 45% / 0.18);
+}
+.nextra-content details.deep-dive[open] > summary::after {
+  content: "−";
+}
+.nextra-content details.deep-dive > :not(summary) {
+  margin-left: 1.05rem;
+  margin-right: 1.05rem;
+}
+.nextra-content details.deep-dive > :last-child {
+  margin-bottom: 1rem;
+}
+
 @media (max-width: 640px) {
   .journeys { grid-template-columns: 1fr; }
   .nextra-content h1 { font-size: 2rem; }

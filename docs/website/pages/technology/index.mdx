@@ -5,6 +5,13 @@ description: Foundry PDK adaptation and technology optimization for CVA6.
 
 # Technology / PDK
 
+<div className="badge-row">
+  <span className="status-badge incomplete">Incomplete</span>
+  <span className="status-badge authoring">Foundry Seam</span>
+</div>
+
+> **Status — Incomplete:** The two-key `CVA6_TECH_OPT` guard-macro architecture, `tc_sram` / `tc_clk_gating` / `tc_pwr` seams, and OpenROAD/OpenSTA Nangate45 study scripts are wired, while commercial foundry SRAM macro binding, MBIST/ATPG insertion, UPF power sign-off, and post-route physical STA closure remain incomplete.
+
 The technology optimization pass adapts CVA6 to a specific foundry process by
 binding proprietary high-level abstractions — memory compilers, ICG / retention
 / level-shifter cells, power kits, and hard macros — at the existing **PDK-swap
@@ -132,3 +139,59 @@ optimized netlist passes the same functional and physical checks as the generic
 netlist is the technology adaptation complete.
 
 See [NDA Optimization Pass](/technology/nda-optimization) for the full agent workflow.
+
+## `G6LCCfg` & `.config.ts` flags
+
+| Surface | Flag / Macro | Role |
+| --- | --- | --- |
+| `G6LCCfg` (`core/include/config_pkg.sv`) | `TechnoCut` | Enables `sram_cache.sv` technology macro cut boundary |
+| `G6LCCfg` (`core/include/config_pkg.sv`) | `L2TagSramEn` | Moves L2/L3 tag arrays behind 1-cycle launched-read `tc_sram` (`g6lc_l2_tag.sv`) |
+| `G6LCCfg` (`core/include/config_pkg.sv`) | `CoreSleepGate` | Instantiates cluster WFI clock gate via `tc_clk_gating` |
+| Preprocessor guard | `CVA6_TECH_OPT` (`technology.guardMacro`) | Leaf-only macro switching generic `tc_*` cells to `pd/pdk/<tech>/` wrappers |
+| `.config.ts` | `technology.optimizationPass`, `technology.pdkMode`, `soc.processNode` | Two-key arming and process target (`tsmc12ffc-class` baseline) |
+
+<details className="deep-dive">
+<summary>Expected behaviors &amp; area/timing advantages</summary>
+
+- **Byte-identical generic netlist when disarmed:** With `optimizationPass: false` or `CVA6_TECH_OPT` undefined, every `tc_sram`, `tc_clk_gating`, and `tc_pwr` instance elaborates its open behavioral model unchanged.
+- **Launched-read SRAM readiness (`L2TagSramEn=1`):** Valid bits remain in resettable flip-flops while 48-bit tags move into synchronous `tc_sram` macros launched one cycle ahead (`launch_i`), eliminating huge combinational tag-mux trees without breaking single-cycle reset clearing.
+
+</details>
+
+<details className="deep-dive">
+<summary>&lt;20 FO4 SystemVerilog intrinsics (macro &amp; DFT seams)</summary>
+
+Every module in `core/`, `corev_apu/`, and `build-platform/workspace/hyp/` must preserve three physical-design seams:
+
+```systemverilog
+// 1. Never instantiate raw flip-flop arrays for large memories; route through tc_sram
+//    and thread testmode_i / ImplKey for foundry macro swap and MBIST:
+tc_sram_impl #(
+  .NumWords  ( NUM_SETS          ),
+  .DataWidth ( SET_ASSOC * TAG_W ),
+  .NumPorts  ( 32'd1             ),
+  .Latency   ( 32'd1             ),
+  .ImplKey   ( "g6lc_l2_tag"     )
+) i_tag_sram (
+  .clk_i,
+  .rst_ni,
+  .impl_i  ( '0          ),
+  .impl_o  (             ),
+  .req_i   ( sram_req    ),
+  .we_i    ( sram_we     ),
+  .addr_i  ( sram_addr   ),
+  .wdata_i ( sram_wdata  ),
+  .be_i    ( sram_be     ),
+  .rdata_o ( sram_rdata  )
+);
+
+// 2. Sanctioned clock gating ONLY via tc_clk_gating (never hand-written latches):
+tc_clk_gating i_sleep_cg (
+  .clk_i,
+  .en_i      ( core_clock_en ),
+  .test_en_i ( test_en_i     ), // bypasses gate during scan/ATPG
+  .clk_o     ( clk_gated     )
+);
+```
+
+</details>

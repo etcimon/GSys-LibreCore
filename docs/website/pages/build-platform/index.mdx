@@ -52,3 +52,18 @@ A shared setting belongs in the committed config; a new knob also needs a schema
 Follow `src/cli/index.ts` to `src/cli/registry.ts` and `src/cli/commands/`. The command layer parses intent. `src/tooling/` constructs tool invocations, `src/platform/` handles host differences and `src/workspace/` locates inputs. Check `workspace/tooling/`, `workspace/build/` and [the candidate tree](/hyp8) before attributing an artifact to the latest run.
 
 **Agent task:** add a default-off option following [the extension guide](/build-platform/extending). Require a test of defaults, override precedence, invalid values and the resulting command line. Keep the CLI free of new runtime dependencies and host-specific absolute paths. Test the actual package separately; a mocked command only verifies orchestration.
+
+## `.config.ts` ↔ `G6LCCfg` control-surface mapping
+
+| `.config.ts` Section | Key Fields | Downstream RTL / Tooling Effect |
+| --- | --- | --- |
+| `soc` | `coreConfig`, `xlen`, `targetFrequencyMHz`, `voltageV`, `processNode` | Selects `core/include/<coreConfig>_config_pkg.sv` (`G6LCCfg`) and default `sv-timing` MHz budget |
+| `verify` &amp; `diagnostics` | `targets`, `stages`, `flist`, `formalTasks`, `defaultCompartments` | Governs `./build.sh verify` and compartmentalized `./build.sh diag run` |
+| `vendor`, `motherboard`, `technology` | `controllers[]`, `activeBoard`, `optimizationPass`, `guardMacro` | Drives `vendor sync`, `<id>_board_pkg.sv`, and `CVA6_TECH_OPT` guards |
+
+<details className="deep-dive">
+<summary>Expected behaviors &amp; zero-dependency CLI speed advantages</summary>
+
+- **Instant startup &amp; `DeepPartial` forward compatibility:** Using pure Bun/Node built-ins (`zero` runtime npm packages) means `./build.sh` dispatches subcommands in tens of milliseconds on Linux, macOS, and Windows, while `DeepPartial` config merging keeps local `.config.local.ts` overrides working across upstream schema additions.
+
+</details>

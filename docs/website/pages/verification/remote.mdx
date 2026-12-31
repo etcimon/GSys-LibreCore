@@ -105,3 +105,17 @@ For Hyp8, [build the pinned fork](/verification/verilator) and use [an isolated 
 | Connection reset or exit 255 | Check `runs/TAG/` for output, process and completion markers. Reattach where supported; otherwise record incomplete |
 
 **Agent task:** request a capacity report and proposed command first. Require a unique tag, host alias, input manifest and collection path. Do not authorize installation or a shared sync as a side effect of diagnosis.
+
+## Remote proxy &amp; target configuration flags
+
+| Variable / Flag | Surface | Role |
+| --- | --- | --- |
+| `TH_REMOTE_HOST`, `TH_REMOTE_ROOT` (`/opt/testharness`) | `testharness_proxy.py` | Selects dedicated Linux builder SSH alias and isolated `/opt/testharness/runs/<tag>/` root |
+| `--jobs` (`2`), `--vthreads` (`1`), `--pull-exclude-build` | Proxy / runners | Bounds C++ compile parallelism per `AGENTS.md` §0.8 and pulls compact JSON/log receipts without multi-GB `obj_dir` binaries |
+
+<details className="deep-dive">
+<summary>Expected behaviors &amp; remote-execution speed advantages</summary>
+
+- **Non-blocking detached runs with `ccache` + `mold`:** Provisioning `/opt/testharness/toolchains/` with `ccache`, `mold`, and PGO-built `verilator-v5.008-g6lc` compiles 1,246-file SoC models on high-RAM Linux servers while keeping local workstations completely responsive.
+
+</details>

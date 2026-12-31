@@ -80,3 +80,19 @@ Expect `HYP8_CFG_CAPTURED`. Compare `cfg-capture.json` and `mc-param-map.json` w
 `run_hyp8_integration.py` verifies staged hashes, lints, builds and records the model. For MC8 select `HYP8_BUILD_TARGET=g6lc64_hyp8_mc` and `HYP8_LINT_MC=1`; check all required fields in `run_hyp8_mc8_qualify.py`. Keep `verilated`, `build_complete`, successful smokes and [boot qualification](/verification/boot) separate.
 
 **Agent handoff:** return the manifest hash, parameter differences, selected and skipped benches, warning changes, compiler/runtime receipts and first failing log. If any input changed since the screen, repeat the affected measurement rather than reusing its verdict.
+
+## `G6LCCfg` &amp; harness qualification flags
+
+| Flag / Env Variable | Consumer | Purpose |
+| --- | --- | --- |
+| `HYP8_CFG_PROFILE` (`scalar \| smt2 \| mc \| all`) | `capture_cfg.py` | Elaborates `G6LCCfg`, `G6LCCfg.AiCfg`, and `HypCfg` into `*-param-map.json` (validates `NrCores=4, NrHarts=2, NrIssuePorts=8` for MC8) |
+| `HYP8_BUILD_TARGET` (`g6lc64_hyp8` \| `g6lc64_hyp8_mc`), `HYP8_LINT_MC` | `run_hyp8_integration.py` | Selects single-core/SMT2 vs 4-core/8-hart MC8 integration build and lint gate |
+| `HYP8_VERILATOR_DIR`, `HYP8_RUNTIME_DIR`, `HYP8_RUNTIME_DIGEST` | Leaf &amp; integration runners | Enforces SHA-256 parity between requested `verilator_bin` and `.d`-recorded `verilated_funcs.h` |
+
+<details className="deep-dive">
+<summary>Expected behaviors &amp; qualification turnaround advantages</summary>
+
+- **Seconds-scale leaf isolation vs hours-scale SoC builds:** Running the 21-leaf directed suite (`issue`, `csr`, `lsq-credit`, `lsq`, `mmu`, `dcache`, `dispatch`, `realign`, …) catches width, slice, and pipeline-handshake defects in seconds on 2 threads before launching a full MC8 Verilation.
+- **Zero false-attribution builds:** Checking `Vg6lc_testharness__verFiles.dat` and `.d` header digests caught historical runs where `VERILATOR_ROOT` silently resolved an unpatched compiler binary despite hashing the requested wrapper.
+
+</details>

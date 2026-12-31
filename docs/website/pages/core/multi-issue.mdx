@@ -5,6 +5,11 @@ description: Config-gated multi-issue (2–8 ports) on GSys LibreCore — width,
 
 # Multi-Issue
 
+<div className="badge-row">
+  <span className="status-badge authoring">Author in core/issue_stage.sv &amp; issue_read_operands.sv</span>
+  <span className="status-badge fo4">&lt;20 FO4 in out_rtl (2–8 ports · CrossAluFwd · SplitLsuAgu)</span>
+</div>
+
 GSys LibreCore can elaborate **more than one issue port** so independent ops leave
 decode/issue in the same cycle. Width is a **config product choice**, not a
 hardwired pipeline rewrite.
@@ -84,3 +89,26 @@ packages; open-source smoke remains the minimum for every change.
 ## Review exercise
 
 For a focused agent task, drive dependent and independent instruction pairs. Measure accepted lanes and confirm the stalled instruction issues exactly once. Use [the remote harness](/verification/remote) for RTL and [record the actual verdict](/verification); a suite dry run only previews selection.
+
+## Complete Multi-Issue `G6LCCfg` &amp; `HypCfg` flags
+
+| Flag | Struct | Role |
+| --- | --- | --- |
+| `SuperscalarEn`, `NrIssuePorts` (`1..8`), `NrCommitPorts` (`1..4`) | `G6LCCfg` | Enables multi-lane decode/issue (`CVA6_MAX_ISSUE_PORTS = 8`) and multi-instruction retirement |
+| `ALUBypass`, `MultiAluWbEn` | `G6LCCfg` | Same-group/cross-lane ALU bypass and parallel writeback ports |
+| `CrossAluFwd`, `SplitLsuAgu`, `DualStoreCommit`, `WbReserve`, `WbLanes` | `HypCfg` | `<20 FO4` 4×4 registered cross-ALU bypass, simultaneous Load+Store AGU issue, dual store commit, and WB reservation |
+
+<details className="deep-dive">
+<summary>Expected behaviors &amp; multi-lane IPC speed advantages</summary>
+
+- **Simultaneous dual-ALU + Load + Store throughput:** With `NrIssuePorts` scaled (up to `8` in MC8) plus `SplitLsuAgu=1` and `DualStoreCommit=1`, independent integer arithmetic, loads, and plain stores issue and retire in parallel instead of serializing behind a single memory or commit port.
+- **Shared-unit backpressure precision:** Independent `ADD` pairs accept concurrently across dual ALUs while shared-resource pairs (such as `ADD` + `SLL` when barrel shifters aren't duplicated) serialize cleanly without dropping or duplicating issue (`lf_issue` 100/100 checks PASS).
+
+</details>
+
+<details className="deep-dive">
+<summary>&lt;20 FO4 SystemVerilog intrinsics (flop-only CrossAluFwd &amp; WbReserve)</summary>
+
+In `hyp_redesign_core_8fo4/core/issue_read_operands.sv` and `g6lc_flu_reserve.sv`, `CrossAluFwd` sources cross-lane operands strictly from **registered `result_o` flip-flops** matched against IQ spec-arm producer TIDs (zero combinational cross-lane loop!), while `WbReserve` arbitrates fixed-latency writeback lanes **at issue time** rather than adding wide mux/stall cones at EX completion.
+
+</details>

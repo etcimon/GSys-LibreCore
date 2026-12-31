@@ -5,8 +5,13 @@ description: How an LLM agent develops CPU core features in CVA6.
 
 # Agent Workflow for Core Development
 
-This page is a concrete playbook for an LLM agent (Devin, grok-build, or
-otherwise) that is asked to modify the CVA6 CPU core.
+<div className="badge-row">
+  <span className="status-badge authoring">1. Implement in core/</span>
+  <span className="status-badge fo4">2. Port via sv-timing → hyp_redesign_core_8fo4/ (&lt;20 FO4)</span>
+</div>
+
+This page is a concrete playbook for an LLM agent (Devin + GPT-6.3, Gemini 4 Carbon, or
+otherwise) that is asked to modify the CVA6 / LibreCore CPU core — first in `core/` for clean functional proof, and then through [agentic `<20 FO4` porting](/hyp8/porting).
 
 A CPU core is a high-stakes target for automated editing. Unlike a web
 application, where a bug can be rolled back with a deployment, a CPU bug may not
@@ -122,3 +127,10 @@ silicon-debug work later.
 ## Review exercise
 
 For a focused agent task, ask for the first violated architectural invariant, the smallest failing instruction sequence and a passing baseline. Use [the remote harness](/verification/remote) for RTL and [record the actual verdict](/verification); a suite dry run only previews selection.
+
+## `G6LCCfg` &amp; `HypCfg` flags in agent core reviews
+
+| Surface | Flags to Verify | Why |
+| --- | --- | --- |
+| `core/include/config_pkg.sv` (`G6LCCfg`) | New feature bit + `check_cfg` assertion + default `0` in `cv64a6_imafdc_sv39` | Guarantees netlist identity on baseline configs |
+| `g6lc_hyp_pkg.sv` (`HypCfg`) | Stage/bank knob when porting to `out_rtl/` (`HypDefault` = 1-stage identity) | Separates architectural presence from `<20 FO4` pipeline staging |

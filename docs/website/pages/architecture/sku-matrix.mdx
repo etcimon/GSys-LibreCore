@@ -142,3 +142,10 @@ STA remains sign-off.
 ## Review exercise
 
 For a focused agent task, select two profiles differing in one feature. Compare their resolved packages, actual tops and one disabled-feature test. Use [the remote harness](/verification/remote) for RTL and [record the actual verdict](/verification); a suite dry run only previews selection.
+
+<details className="deep-dive">
+<summary>Expected behaviors &amp; SKU scaling speed advantages</summary>
+
+- **From single-hart embedded to 8-hart `<20 FO4` MC8 &amp; 512-MAC AI:** Selecting a `core/include/*_config_pkg.sv` (or `g6lc64_hyp8_mc_config_pkg.sv` in `out_rtl/`) re-dimensions issue ports (`1..8`), ROB/IQ/LSQ queues, coherent cores (`1..8`), eWT L2/L3 caches, and `Xg6lcai` tensor rings at elaboration time with zero dead-feature area or mux delay on smaller SKUs.
+
+</details>

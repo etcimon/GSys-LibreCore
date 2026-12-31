@@ -5,6 +5,13 @@ description: Parameterized 1–8 coherent CVA6 cores — cluster wrapper, snoop 
 
 # Multi-Core Cluster
 
+<div className="badge-row">
+  <span className="status-badge authoring">Author in corev_apu/src/g6lc_cluster.sv &amp; corev_apu/coherence/</span>
+  <span className="status-badge fo4">&lt;20 FO4 in out_rtl (MC8 4-core × 2-hart)</span>
+</div>
+
+> See also [Coherence &amp; L1/L2/L3 eWT Prefetching](/corev-apu/coherence-ewt) for full `G6LCCfg` flags, eWT ordering rules, and measured hit-rate/cycle tables.
+
 GSys LibreCore multi-core is a **SoC product**, not a second copy of the core pipeline.
 Each core instance stays a single-tile CPU with a unique `mhartid` base; the
 **cluster** wires N masters through a coherence hub into shared L2/L3.
@@ -187,3 +194,19 @@ tests under `verif/tests/custom/multicore/`.
 ## Review exercise
 
 For a focused agent task, make two harts contend for one line, then check progress and ownership on both. A boot banner is not a coherence test. Use [the remote harness](/verification/remote) for RTL and [record the actual verdict](/verification); a suite dry run only previews selection.
+
+<details className="deep-dive">
+<summary>Expected behaviors &amp; multi-core speed advantages</summary>
+
+- **Snoop-filtered invalidation scalability (`SnoopFilterEn=1`):** `g6lc_snoop_filter` (`COH_FILTERED`) and `g6lc_ooo_snoop_filter` (`COH_OOO` `tc_sram` 1-byte-per-core presence table) suppress peer L1 invalidation broadcasts on thread-private stack and heap stores, preserving L1 read bandwidth across up to 8 cores.
+- **Concurrent split `AR || AW` hub slots (`CohMaxOutstanding=8`):** Independent read and write address arbitration with anti-starvation counters (`CohAxiStarveLimit=16`) lets all 8 slots saturate parallel fills and posted writes with `0` slot-exhaustion stalls on `int2_l3` boot (`hub_aw_hold_slot = 0`).
+
+</details>
+
+<details className="deep-dive">
+<summary>&lt;20 FO4 SystemVerilog intrinsics (coherence hub &amp; cluster ICG)</summary>
+
+1. **Slot-index AXI ID substitution (`g6lc_coherence_hub.sv`):** Instead of widening AXI IDs or overwriting `ICACHE_RDTXID` upper bits, the hub emits the `OT_W`-bit slot index downstream and restores `(core_id, orig_id)` from flop tables on `R`/`B` return.
+2. **Combinational wake cluster clock gate (`CoreSleepGate`):** Stops a core's clock via `tc_clk_gating` only when all its harts sit in `WFI` with zero NoC transactions in flight, waking combinationally on any IRQ, debug request, L1 invalidation, or CMO completion.
+
+</details>

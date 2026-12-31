@@ -35,3 +35,18 @@ For RISC-V work, establish the required ISA extensions, floating ABI, alignment,
 ## Hand off an independent checkout
 
 Ask an agent to follow the B0–B7 bootstrap sequence: inventory, read the code, write architecture notes, derive a local `AGENTS.md`, seed a task queue and test an independent change. Keep notes local unless publication was requested. The handoff is complete when another contributor can build, test and locate the next task without reading LibreCore's parent documentation. Preserve upstream licensing and conventions.
+
+## Target `G6LCCfg` ISA flags for RISC-V compiler/library ports
+
+| `G6LCCfg` Target Capabilities | Compiler `-march` / ABI Mapping |
+| --- | --- |
+| `XLEN=64`, `RVA`, `RVF`, `RVD`, `RVC` | `rv64imafdc` (`lp64d`) baseline |
+| `RVB`, `ZKN`, `RVZiCond`, `RVZacas`, `RVZiCbom`, `RVZiCboz`, `RVZfa`, `RVZfhmin` | `_zba_zbb_zbs_zknd_zkne_zknh_zicond_zacas_zicbom_zicboz_zfa_zfhmin` |
+| `RVV` (`g6lc64_server_math_v`) / `AiCfg.MatrixEn` (`Xg6lcai`) | RVV 1.0 vector codegen vs `ai-tensor` C ABI offload |
+
+<details className="deep-dive">
+<summary>Expected behaviors &amp; emancipated-scaffold speed advantages</summary>
+
+- **Zero monorepo coupling after B7:** Recording a project's own `green_command` and compiler pin (`ldc2 --version`, `riscv64-unknown-elf-gcc`) lets agents iterate inside the foreign library or compiler at native speed without dragging HDL dependencies into software CI.
+
+</details>

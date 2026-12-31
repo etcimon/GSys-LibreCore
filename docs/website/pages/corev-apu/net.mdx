@@ -1,0 +1,88 @@
+---
+title: Ethernet & 10G Network Subsystem (net)
+description: First-party multi-port virtio-net and 10G XGMII/PCS Ethernet controller in corev_apu/net — pipelined/burst-coalesced AXI DMA, CMO cache invalidation, G6LCCfg flags, measured speedups, and <20 FO4 intrinsics.
+---
+
+# Ethernet &amp; 10G network subsystem (`net`)
+
+<div className="badge-row">
+  <span className="status-badge authoring">Author in corev_apu/net/</span>
+  <span className="status-badge fo4">&lt;20 FO4 in out_rtl (19.10 FO4 peak on g6lc_net_txq · 0 paths &ge; 20 FO4)</span>
+</div>
+
+`corev_apu/net/` (`g6lc_net`) is LibreCore's **first-party multi-port 100M / 1G / 2.5G / 10G Ethernet subsystem** mapped into the canonical `0x3000_0000..0x3000_ffff` (64 KiB) SoC Ethernet aperture. All reusable MAC, virtqueue DMA, checksum, GMII, XGMII, and 64b/66b PCS RTL is original tier-R LibreCore SystemVerilog authored in `corev_apu/net/` and ported through `sv-timing` to `build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/corev_apu/net/`.
+
+---
+
+## Three non-overlapping software personalities
+
+```text
+0x3000_0000 + 0x0800..0x087f   Legacy lowRISC CSR shim (port 0 bring-up compatibility, PLIC source 3)
+            + 0x1000..0x7fff   Legacy TX / 8-slot RX CPU-copy frame buffers
+            + 0x8000..0x8fff   Stock virtio-mmio v2 net slots: port p at 0x3000_8000 + p*0x200 (PLIC 12+p)
+            + 0xf000..0xffff   Native G6LC ("G6NT" 0x4736_4e54) non-invasive wire/DMA counters & BER status
+```
+
+Stock Linux and OpenWrt bind immediately via the built-in `virtio-mmio` and `virtio_net` drivers (negotiating `SPEED_DUPLEX` bit 63 plus TX/RX checksum offload in feature bitmap `0x800001010001002b`) with zero custom driver patches.
+
+---
+
+## Module architecture (`corev_apu/net/`)
+
+| Layer | Modules | Function |
+| --- | --- | --- |
+| **Virtio &amp; Queues** | `g6lc_net_virtio_mmio.sv`, `g6lc_net_txq.sv`, `g6lc_net_rxq.sv`, `g6lc_net_virtio_switch64.sv` | Split-ring virtqueue walkers, speculative `avail` prefetch, back-to-back descriptor-half reads, TX/RX 16-bit parallel checksums (`g6lc_net_csum16x8.sv`) |
+| **Pipelined AXI DMA &amp; CMO** | `g6lc_net_dma64.sv`, `g6lc_net_dma_axi.sv`, `g6lc_net_port_mem_arb.sv`, `g6lc_net_inval_join.sv`, `g6lc_net_inval_cdc.sv` | Dedicated crossbar initiator: 8-deep pipelined reads, 4-beat `INCR` read/write burst coalescing, serialized write-completion ordering, and hardware L1/L2/L3 cache invalidation before RX IRQ |
+| **Wide 64-bit MAC &amp; SRAM** | `g6lc_net_mac_tx64.sv`, `g6lc_net_mac_rx64.sv`, `g6lc_net_crc32x8.sv`, `g6lc_net_sram_fifo.sv` | Parallel 8-byte/cycle Ethernet framing, minimum-60B zero-pad, parallel CRC-32 generation/check, and `tc_sram` frame FIFOs with 1-beat readahead |
+| **Physical Adaptation** | `g6lc_net_gmii_{tx,rx}.sv`, `g6lc_net_xgmii_{tx,rx}.sv`, `g6lc_net_pcs64_*.sv`, `g6lc_net_pma16_*.sv` | Gray-coded async CDC FIFOs, GMII (1G) IFG enforcement, lane-0/lane-4 XGMII (10G) deficit-idle-count (DIC) repacking, and 64b/66b scrambler/gearbox/block-lock leaves |
+
+---
+
+## `G6LCCfg` &amp; composition flags
+
+| Flag / Parameter | Owner | Legal Values / Default | Role |
+| --- | --- | --- | --- |
+| `G6LCCfg.NetNumPorts` | `config_pkg.sv` | `1..8` (`1` default) | Instantiates `NetNumPorts` independent virtio-net queues, MACs, and PLIC lines (`12+p`) |
+| `G6LCCfg.NetSpeedMbps` | `config_pkg.sv` | `100`, `1000`, `2500`, `10000` (`1000`) | Default port link rate published in `virtio_net_config` (`+0x0c`) and `+0xf010` |
+| `G6LCCfg.NetPortSpeedMbps` | `config_pkg.sv` | `logic [255:0]` (`0` = inherit) | Packed `8 × 32-bit` per-port speed overrides (mixed rates legal in `NetPhyMode=0`) |
+| `G6LCCfg.NetPhyMode` | `config_pkg.sv` / `g6lc_soc_top` | `0` (stream), `1` (GMII), `2` (XGMII) | Selects system-clock valid/ready stream, per-port async GMII, or 64-bit XGMII (`NetPhyMode=2` requires `NetDataWidth=64`) |
+| `G6LCCfg.NetDataWidth` | `config_pkg.sv` / `g6lc_soc_top` | `8` or `64` | Selects byte-wide compatibility endpoint vs wide 64-bit 10G-capable endpoint (`g6lc_net_soc_ep64`) |
+| `NetDeviceFeatures` | Composition param | `64'h8000_0101_0001_002b` | Negotiable virtio-net feature mask (`CSUM`, `GUEST_CSUM`, `MAC`, `VERSION_1`, `SPEED_DUPLEX`) |
+| `NetCacheInvalEn`, `LoopbackEn` | Composition params | `1'b1` (prod), `1'b0` (silicon) | Controls hardware DMA-write CMO sideband and simulation-only wire loopback (`LoopbackEn` never on in silicon) |
+
+---
+
+## Testing &amp; verification
+
+```bash
+# List all Hyp8 network leaf and full-system benches in the authoritative catalog
+python verif/regress/remote/hyp8/run_hyp8_regress.py --tier all --stratum net --list
+```
+
+<details className="deep-dive" open>
+<summary>Expected behaviors &amp; measured throughput / latency advantages</summary>
+
+Every optimization in `corev_apu/net/` is governed by the sustained-bandwidth inequality (`sustained internal BW >= aggregate wire BW × margin` in `architecture/g6lc-network-throughput.md`):
+
+| Optimization Slice | Directed / System Benchmark | Before | After | Measured Speed / Traffic Gain |
+| --- | --- | ---: | ---: | --- |
+| **Wide RX DMA write batching** | Unaligned 60-byte frame (`tb_g6lc_net_rxq`) | `72` write reqs | **`10` write reqs** | **7.20× fewer** DMA payload/header write transactions |
+| **Pipelined TX payload reads (`max_inflight=5`)** | 60-byte frame, 4-cycle mem (`tb_g6lc_net_txq64`) | `117` cycles | **`68` cycles** | **1.72× faster** TX queue completion |
+| **+ Back-to-back 16B descriptor-half reads** | Same unaligned 60-byte frame | `68` cycles | **`58` cycles** | **2.02× cumulative** queue speedup (coalesces into one 2-beat `INCR` burst) |
+| **+ Speculative `avail`-entry read** | Same unaligned 60-byte frame | `58` cycles | **`53` cycles** | **2.21× cumulative** queue speedup (discards harmlessly if `avail.idx` unchanged) |
+| **Full-system Hyp8 DMA loopback (`netboot7`)** | `hyp8_net_virtio_loopback_asm.elf` over real xbar | `6,076` cycles | **`4,614` cycles** | **1.32× full-system speedup** including MMIO, ring walk, TX64/RX64 MAC &amp; CMO |
+| **Hardware DMA-write CMO invalidation** | Clean &amp; dirty 32-line RX buffer witnesses (`netboot8/9`) | Required software `cbo.inval` loop | **`5,341` / `5,539` cycles** | **Zero software cache-maintenance instructions** with `0` stale reads |
+
+</details>
+
+<details className="deep-dive">
+<summary>&lt;20 FO4 SystemVerilog intrinsics (g6lc_net in workspace/hyp)</summary>
+
+The 1,068 synthesizable paths of `net` close at **`19.10 FO4` peak (`0` paths &ge; 20 FO4)** through four structural idioms:
+
+1. **1-beat `tc_sram` readahead FIFO (`g6lc_net_sram_fifo.sv`):** Hides the 1-cycle synchronous `tc_sram` read latency behind a registered prefetch skid buffer so `g6lc_net_mac_tx64` and `g6lc_net_mac_rx64` stream **one 64-bit beat every clock with zero bubbles** and zero loose flip-flop RAM arrays.
+2. **Cache-line-bounded 2-bit burst coalescer (`g6lc_net_dma_axi.sv`):** Rather than placing a 64-bit address adder on the AXI `AW`/`AR` issue path, contiguity bits are precomputed on enqueue and bursts cap at `4` × 8B beats inside a single 64-byte cache line — guaranteeing AXI 4 KiB legality and single-line CMO coverage in `<8 FO4`.
+3. **Owner-FIFO serialized write completions (`g6lc_net_port_mem_arb.sv`):** Multi-port DMA writes push their port ID into a shallow shift FIFO and raise the virtio used-ring IRQ **only after** both `BVALID` and the CMO invalidation handshake complete, eliminating race conditions without combinational cross-port stalls.
+4. **Sticky native-domain pulse capture (`+0xf118`):** Short PCS/gearbox underflow/overflow pulses latch as sticky levels in their native PHY clock domain *before* crossing into the uncore register domain, ensuring fast high-rate glitches are never missed by slow polling.
+
+</details>

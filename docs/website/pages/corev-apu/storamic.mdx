@@ -1,0 +1,73 @@
+---
+title: Storamic Memory, Block I/O & Persistence
+description: First-party Storamic memory, VirtIO-MMIO block storage, and coordinated whole-SoC checkpoint/restore hardware in g6lc_storamic and corev_apu/storamic.
+---
+
+# Storamic memory, block I/O &amp; persistence
+
+<div className="badge-row">
+  <span className="status-badge authoring">Author in g6lc_storamic/ &amp; corev_apu/storamic/</span>
+  <span className="status-badge fo4">&lt;20 FO4 in out_rtl (19.30 FO4 peak on g6lc_storamic_regs · 0 paths &ge; 20 FO4)</span>
+</div>
+
+**Storamic** is LibreCore's first-party unified **memory, non-volatile block I/O, and hardware checkpoint/restore subsystem**. Unlike a traditional split between passive DRAM controllers and slow PCIe/SD block storage, Storamic presents three coordinated hardware planes from a standalone IP stack (`g6lc_storamic/Flist.storamic`) integrated into the SoC via `corev_apu/storamic/` and retimed to `<20 FO4` in `build-platform/workspace/hyp/hyp_redesign_storamic_8fo4/` (see also [software recovery testing](/software/storamic)):
+
+1. **Native AXI Memory Plane (`g6lc_storamic_axi_memory.sv`):** Multi-stick, multi-channel (`1..8` channels, up to `64 GB/s` on desktop APU SKUs) low-latency addressable memory backing CPU caches, Venus APU VRAM, and persistent SI tensor weight banks.
+2. **VirtIO-MMIO Block Plane (`g6lc_storamic_virtio_blk.sv`):** Stock Linux `virtio_blk` host transport (`StoramicIoEn`) sharing the validated region-routing and store-guard fabric.
+3. **Hardware Quiesce &amp; Checkpoint Service (`g6lc_storamic_checkpoint_service.sv`):** Coordinated whole-machine pause, bus drain, hub seal, atomic media record commit, power-loss survival, and W1 cache-resync restore (`StoramicCheckpointEn`).
+
+---
+
+## Module inventory (`g6lc_storamic/rtl/`)
+
+| Directory | Key Modules | Responsibility |
+| --- | --- | --- |
+| `rtl/include/` | `g6lc_storamic_cfg_pkg.sv`, `g6lc_storamic_checkpoint_pkg.sv` | Contract v4 profiles (`ProfileOff`, `ProfileRefuse`, `ProfileModel`, `ProfileMapped`), `cfg_legal` &amp; `backend_legal` guards |
+| `rtl/frontend/` | `g6lc_storamic_axi_memory.sv`, `g6lc_storamic_axi_refuse.sv`, `g6lc_storamic_regs.sv` | AXI4 slave acceptance, fail-closed refusal when unbound, control/status MMIO (`19.30 FO4` peak) |
+| `rtl/fabric/` | `g6lc_storamic_slot_mux.sv`, `g6lc_storamic_store_guard.sv`, `g6lc_storamic_checkpoint_{ctrl,policy,io,media,service}.sv` | Multi-stick region routing, unmapped/sealed write blocking, producer drain accounting, and atomic checkpoint records |
+| `rtl/host/virtio/` | `g6lc_storamic_virtio_{mmio,ring,dev,blk}.sv` | Hardware `virtio-blk` descriptor ring engine with control-seal quiesce support |
+| `rtl/discovery/` | `g6lc_storamic_discovery.sv`, `g6lc_storamic_sync.sv` | Physical stick presence/capability discovery and CDC synchronization |
+
+---
+
+## `G6LCCfg` &amp; `storamic_cfg_t` configuration flags
+
+| Surface | Flag / Field | Values / Default | Architectural Role |
+| --- | --- | --- | --- |
+| `G6LCCfg` (`config_pkg.sv`) | `StoramicEn` | `bit` (`0` default) | Enables SoC Storamic integration; `backend_legal` forbids enabling alongside a conflicting direct DRAM wrapper |
+| `G6LCCfg` (`config_pkg.sv`) | `StoramicCheckpointEn` | `bit` (`0` default) | Arms CPU pause providers, coherence hub `hub_block_slv_i`/`hub_idle_o` drain, L1/L2 resync flush, and checkpoint service |
+| `G6LCCfg` (`config_pkg.sv`) | `StoramicIoEn` | `bit` (`0` default) | Exposes the hardware `virtio-blk` storage endpoint |
+| `G6LCCfg` (`g6lc64_hyp8_mc`) | `DcacheInvalidateOnFlush` | `1'b1` on MC8 ckpt | Forces `FLUSH_INVAL_ALL` on checkpoint release so pre-restore clean L1 lines never shadow restored memory! |
+| `storamic_cfg_t` | `Enable`, `Profile`, `MaxSticks` (`1..8`), `ModelBase`, `ModelBytes` | `StoramicOff` default | Standalone IP legality (`cfg_legal` checks 65-bit `model_end` overflow and `RequestedMediaCaps` mask) |
+| `apu_sku_cfg_t` / Island | `StoramicChannels` (`1..8`), `HYP_STORAMIC_PROFILE=model` | `1..8` | Scales parallel memory slices and binds the persistent Storamic model in SI/APU benches |
+
+---
+
+## Running Storamic CI &amp; Hyp8 strata
+
+```bash
+# Host & RTL protocol/recovery cohorts (quick | standard | full)
+./build.sh test --suite storamic-ci --coverage standard --strict --dry-run
+
+# Hyp8 <20 FO4 Storamic regression catalog
+python verif/regress/remote/hyp8/run_hyp8_regress.py --tier all --stratum storamic --list
+```
+
+<details className="deep-dive" open>
+<summary>Expected behaviors &amp; measured speed / recovery advantages</summary>
+
+- **60.07×–70.92× live decode cycle speedup with zero cold-reload penalty:** In the [512-MAC GPT-2 Storamic island](/software/gpt2), persistent Storamic backing + resident B-slots cut `1×512×512` INT8 decode from **`133,478` to `1,882` cycles (`70.92×`)** and dual-slot alternating panels from **`133,836` to `2,228` cycles (`60.07×`)**, while surviving simulated power-cut + checkpoint restore **bit-identically without host weight re-upload**.
+- **Multi-million-cycle Linux / OpenWrt boot-skip:** Saving a native Storamic whole-machine checkpoint after OpenSBI + Linux kernel initialization (~10M–47M simulation cycles) allows subsequent RTL regression, driver, or compiler debug runs to **restore directly into a live booted userland prompt**, turning multi-hour boot simulations into seconds-long targeted replays (`verif/regress/remote/hyp8/SNAPSHOTS.md`).
+- **Deadlock-free ordered quiesce &amp; epoch-tagged stale rejection:** Upstream gates close *before* frontend address admission seals so in-flight bursts finish cleanly; 3-bit sequence numbers + epoch/reset-generation tags (`apu-intrinsic-scaling.md`) guarantee stale responses raise diagnostic events without retiring live reads.
+
+</details>
+
+<details className="deep-dive">
+<summary>&lt;20 FO4 SystemVerilog intrinsics (Storamic at 19.30 FO4 peak)</summary>
+
+Across all **1,338 synthesizable paths**, `storamic` closes at **`19.30 FO4` peak (`g6lc_storamic_regs`, `0` paths &ge; 20 FO4)**:
+
+1. **65-bit zero-extended bounds &amp; fail-closed store guard (`g6lc_storamic_cfg_pkg.sv`, `g6lc_storamic_store_guard.sv`):** Region upper bounds compute `{1'b0, Base} + {1'b0, Bytes}` at elaboration/register latch time rather than chaining 64-bit subtract-and-borrow cones into `AWREADY`; sealed or out-of-range writes route to `g6lc_storamic_axi_refuse` in a single shallow decode stage.
+2. **Whole-set hardware cache resync (`inval_set_i` + `DcacheInvalidateOnFlush`):** Instead of walking byte addresses over AXI during checkpoint restore, `g6lc_l2_tag.sv` exposes a dedicated 1-cycle-per-set `inval_set_i` clear port (`NUM_SETS = 512` cycles total!) paired with L1 `FLUSH_INVAL_ALL`, guaranteeing restored memory images are immediately visible across all 8 harts.
+
+</details>

@@ -1,0 +1,208 @@
+---
+title: <20 FO4 SystemVerilog Coding Manual
+description: Practical SystemVerilog structural intrinsics pulled directly from build-platform/workspace/hyp to close CPU, cache, coherence, APU, and peripheral cones below 20 FO4.
+---
+
+# &lt;20 FO4 SystemVerilog coding manual
+
+<div className="badge-row">
+  <span className="status-badge fo4">&lt;20 FO4 Structural Intrinsics</span>
+  <span className="status-badge authoring">Pulled from build-platform/workspace/hyp/</span>
+</div>
+
+This manual documents the concrete SystemVerilog structural patterns used across `build-platform/workspace/hyp/` (`out_rtl/`) to bring an out-of-order, dual-hart, 4-core RISC-V processor, its coherent eWT L2/L3 cache hierarchy, SI tensor island, Venus GPU APU, Storamic controller, and high-speed peripherals under a **`<20 FO4` synthesizable path ceiling** (with leaf kernels targeting the **`8 FO4` / 5 GHz @ `fo4_ps=20`** design rule).
+
+Every pattern below is extracted from live production candidates in `hyp_redesign_core_8fo4/`, `hyp_redesign_corev_apu_8fo4/`, and `hyp_redesign_storamic_8fo4/`. Expand each chapter for the exact RTL template, timing rationale, and subtle correctness hazards.
+
+---
+
+## Stratum timing scorecard (`workspace/hyp` MC8 screen)
+
+| Stratum | Workspace path | Peak module | Synthesizable peak (FO4) | Paths &ge; 20 FO4 |
+| --- | --- | --- | ---: | ---: |
+| **APU (Venus + Display)** | `hyp_redesign_corev_apu_8fo4/corev_apu/apu/` | `g6lc_apu_vnfront` / `g6lc_apu_vgpu_sox` | `19.97` | `0` |
+| **SI Tensor Island** | `hyp_redesign_corev_apu_8fo4/corev_apu/ai_island/` | `g6lc_ai_inval_queue` | `19.80` | `0` |
+| **Storamic** | `hyp_redesign_storamic_8fo4/` | `g6lc_storamic_regs` | `19.30` | `0` |
+| **Ethernet (`net`)** | `hyp_redesign_corev_apu_8fo4/corev_apu/net/` | `g6lc_net_txq` | `19.10` | `0` |
+| **L3 Cache &amp; Prefetch** | `hyp_redesign_corev_apu_8fo4/corev_apu/l3_cache/` | `g6lc_server_prefetcher` | `19.10` | `0` |
+| **L2 Cache** | `hyp_redesign_corev_apu_8fo4/corev_apu/l2_cache/` | `g6lc_l2_tag` | `18.60` | `0` |
+| **CAN 2.0B (`can`)** | `hyp_redesign_corev_apu_8fo4/corev_apu/can/` | `g6lc_can_rx` | `16.55` | `0` |
+| **PCIe RC/EP (`pcie`)** | `hyp_redesign_corev_apu_8fo4/corev_apu/pcie/` | `g6lc_pcie_rc` | `12.50` | `0` |
+| **USB 2/3 (`usb`)** | `hyp_redesign_corev_apu_8fo4/corev_apu/usb/` | `g6lc_usb2_pkt_rx` | `12.00` | `0` |
+| **PMU** | `hyp_redesign_corev_apu_8fo4/corev_apu/ai_island/` | `g6lc_ai_pmu_rate` | `9.00` | `0` |
+| **CPU Core (`part8r` baseline)** | `hyp_redesign_core_8fo4/core/` | Core synthesizable set (39,815 paths) | `19.97` | `0` *(3 `g6lc_tlb` slang-overlay paths under active cut)* |
+
+---
+
+## Configuration flags governing `<20 FO4` structure
+
+| Flag / Field | Package | Structural Effect |
+| --- | --- | --- |
+| `HypCfg.AluStages` (`2` or `3`), `AluStaggered` (`1'b1`) | `g6lc_hyp_pkg` | Splits 64-bit ALU into A1 low-32 add + carry flop, A2 high-32 add/compare, optional A3 shift/bitmanip |
+| `HypCfg.RenameStages` (`3`), `RenameResolveStages` (`2`), `FreelistBanks` (`2`) | `g6lc_hyp_pkg` | Breaks ~115 FO4 single-cycle rename into `R1 read` → `R2 resolve` → `R3 publish` |
+| `HypCfg.IqBanks` (`8`), `IqBankEntries` (`8`), `IqArbStages` (`2`), `IqSteer` (`1'b1`) | `g6lc_hyp_pkg` | Replaces flat compacting IQ with 8 parallel banks + 2-stage matrix tournament |
+| `HypCfg.LsqCamBanks`, `LsqReduceStages` (`2`), `StoreFwdCycles` (`3`) | `g6lc_hyp_pkg` | Splits store-to-load CAM match from `R1`/`R2` age-matrix tournament |
+| `HypCfg.FeNextlineUntagged` (`1'b1`), `FeNextlineEntries` (`256`) | `g6lc_hyp_pkg` | Removes full response-side predictor from single-cycle `npc_d` recurrence |
+| `HypCfg.WbReserve` (`1'b1`), `CrossAluFwd` (`1'b1`), `SplitLsuAgu` (`1'b1`), `DualStoreCommit` (`1'b1`) | `g6lc_hyp_pkg` | Eliminates late WB arbitration stalls and recovers IPC across deeper pipelines |
+| `G6LCCfg.MultStages` (`8` in MC8, `2` in base OoO) | `config_pkg` | Splits 65×65 multiplier tree across registered partial-product stages with TID kill tracking |
+| `G6LCCfg.L2TagSramEn` (`1'b1`) | `config_pkg` | Launches `tc_sram` tag row read 1 cycle ahead while keeping resettable `valid` bits in flops |
+
+---
+
+## Collapsible `<20 FO4` coding-manual chapters
+
+<details className="deep-dive" open>
+<summary>Intrinsic 1 — Staggered 32+32 Arithmetic &amp; Early Low-Half Forwarding (alu.sv)</summary>
+
+**Problem:** A full 64-bit carry-lookahead add/sub preceded by operand conditioning (Zbb invert/sh1add/sh2add/sh3add) and followed by a multi-class result mux exceeds `25–35 FO4` in a single cycle, yet adding a full bubble to every dependent `ADD`/`ADDI` hurts pointer-chasing and loop-counter IPC.
+
+**`workspace/hyp` Intrinsic (`core/alu.sv`):** Split the 64-bit datapath horizontally and vertically (`AluStages >= 2 && AluStaggered`):
+- **Stage A1:** Perform operand conditioning and compute **only the low 32-bit sum + carry-out (`sum_lo_q`, `carry_lo_q`)**, registering the upper 32-bit operands (`a_hi_q`, `b_hi_q`) alongside `trans_id`. Export `alu_fwd_low_o` immediately so back-to-back 32-bit/low-half consumers proceed at **1-cycle dependent distance**.
+- **Stage A2:** Compute the upper 32-bit sum using the registered `carry_lo_q`, finalize branch comparisons (`alu_branch_res_o`), and register `result_q` (`LAT_ALU_LOW`).
+- **Stage A3 (`AluStages == 3`):** Isolate deep barrel-shift finalizing, bit-count (`cpop`/`clz`/`ctz`), and permutation ops (`LAT_ALU_FULL`) onto `result3_q` so rare bitmanip cones never bloat the critical `ADD`/branch mux!
+
+```systemverilog
+// Extracted pattern from hyp_redesign_core_8fo4/core/alu.sv
+logic [32:0] add_lo_d;
+logic [31:0] sum_lo_q, a_hi_q, b_hi_q;
+logic        carry_lo_q;
+
+always_comb begin
+  // A1: condition operands and add ONLY bits [31:0] + cin
+  add_lo_d = {1'b0, op_a_cond[31:0]} + {1'b0, op_b_cond[31:0]} + 33'(sub_cin);
+end
+
+always_ff @(posedge clk_i or negedge rst_ni) begin
+  if (!rst_ni) begin
+    sum_lo_q   <= '0;
+    carry_lo_q <= 1'b0;
+    a_hi_q     <= '0;
+    b_hi_q     <= '0;
+  end else begin
+    sum_lo_q   <= add_lo_d[31:0];
+    carry_lo_q <= add_lo_d[32];
+    a_hi_q     <= op_a_cond[63:32];
+    b_hi_q     <= op_b_cond[63:32];
+  end
+end
+
+// Early tap: available 1 cycle after issue; A2 completes [63:32] in parallel
+assign alu_fwd_low_o = sum_lo_q;
+wire [31:0] sum_hi_d = a_hi_q + b_hi_q + 32'(carry_lo_q);
+```
+
+</details>
+
+<details className="deep-dive">
+<summary>Intrinsic 2 — Pivot-Invariant Pairwise Age Matrices &amp; Frontier-Split Tournaments (g6lc_lsq_reduce.sv, g6lc_iq_arb.sv)</summary>
+
+**Problem:** Finding the oldest ready instruction or youngest older aliasing store by subtracting `commit_ptr_i` to form circular age distances and comparing `TRANS_ID_BITS`-wide magnitudes at every tree level stacks an adder + magnitude comparator at every log2 stage.
+
+**`workspace/hyp` Intrinsic (`core/ooo/g6lc_lsq_reduce.sv`, `g6lc_iq_arb.sv`):**
+1. **Snapshot pairwise age bits at the capture edge:** Compute `age_q[r][c]` ("candidate `r` is older than `c`") in parallel at the C-stage edge when candidate IDs are latched. Relative order of two live entries is **pivot-invariant** — `commit_ptr_i` advancing cannot flip `age_q[r][c]`!
+2. **Each tournament level reduces to a 1-bit lookup + 2:1 mux:** Comparing left winner `L` and right winner `R` inspects `age_q[L][R]` (1 bit!) instead of a wide comparator.
+3. **Mid-tree frontier cut (`LsqReduceStages == 2`):** Register the mid-tree frontier (`FBASE = LEAVES >> SL`) *along with* the snapshotted leaf payloads so inputs changing next cycle cannot corrupt stage `R2`'s final gather.
+
+```systemverilog
+// Pairwise tournament step using pre-registered age_q[NLEAF][NLEAF]:
+// Zero wide magnitude comparators inside the reduction cone!
+logic left_wins;
+always_comb begin
+  if (v_left && !v_right)      left_wins = 1'b1;
+  else if (!v_left && v_right) left_wins = 1'b0;
+  else                         left_wins = DIR ? age_q[idx_left][idx_right]
+                                               : age_q[idx_right][idx_left];
+end
+```
+
+</details>
+
+<details className="deep-dive">
+<summary>Intrinsic 3 — Row-Local Parallel Hit Reductions vs Dynamic-Index Packed Writes (UNOPTFLAT &amp; Cone Cure)</summary>
+
+**Problem:** Writing `for (int j = 0; j < NLEAF; j++) if (cand_nd[j]) dwait_d[ent_id_i[j]] = 1'b1;` infers a **serial chain of `NLEAF` 64-bit demux-OR updates** (deep FO4) AND causes Verilator to emit false `UNOPTFLAT` combinational-loop warnings when packed arrays or reduction-tree levels (`tree[lvl+1] = f(tree[lvl])`) share a single variable symbol.
+
+**`workspace/hyp` Intrinsic (`core/ooo/g6lc_lsq_reduce.sv:111-117`):** Invert the loop! Generate one independent, row-local `NLEAF`-bit equality vector per destination bit `t` and OR-reduce it:
+
+```systemverilog
+// GOOD (<20 FO4 + zero UNOPTFLAT): each bit t has an independent shallow cone
+// of depth (6-bit XNOR + NLEAF-input OR), zero cross-j serial dependency!
+for (genvar t = 0; t < G6LCCfg.NR_SB_ENTRIES; t++) begin : gen_dwait_row
+  logic [NLEAF-1:0] hit;
+  for (genvar j = 0; j < NLEAF; j++) begin : gen_dwait_hit
+    assign hit[j] = cand_nd[j] && (ent_id_i[j] == IDW'(t));
+  end
+  assign dwait_d[t] = |hit;
+end
+```
+
+**Bonus Verilator Scheduler Rule:** Avoid nonblocking (`<=`) writes to slices of a packed vector inside rolled runtime `for` loops or suspendable timed blocks without explicit per-element `generate` unrolling (`tools/verilator` commits `bfd9b7ba0` and `bafe499ef` fixed two generic scheduler bugs exposed by those exact patterns).
+
+</details>
+
+<details className="deep-dive">
+<summary>Intrinsic 4 — Read-Ahead Indexing &amp; Decoupled Valid-Flop / Tag-SRAM Arrays (g6lc_fe_nextline.sv, g6lc_l2_tag.sv)</summary>
+
+**Problem:**
+1. In instruction fetch, placing a tagged BTB/TAGE predictor inside `npc_q -> predictor -> npc_d` creates a 40+ FO4 single-cycle loop.
+2. In L2/L3 caches, storing 512 sets × 8 ways × 48-bit tags in flip-flops explodes area and read-mux fan-in, while putting `valid` bits inside synchronous SRAM breaks single-cycle reset and per-set/back-invalidation clearing.
+
+**`workspace/hyp` Intrinsics:**
+- **Frontend Next-Line Read-Ahead (`core/frontend/g6lc_fe_nextline.sv`):** Keep `npc_d` strictly `redirect ? red_pc : hold ? hold_pc : advance ? (line_taken_q ? line_target_q : next_block(npc_q)) : npc_q`. Index the 256-entry untagged next-line table **one cycle ahead** using a narrow `LIDX_W`-bit slice (`cursor[BLOCK_W +: LIDX_W]`) so `line_taken_q`/`line_target_q` are pure register outputs during `npc_d` muxing! Tagged BTB/TAGE/ITTAGE override asynchronously from a later pipeline stage and train/unlearn the line table.
+- **Hybrid Flop-Valid + Launched `tc_sram` Tags (`corev_apu/l2_cache/g6lc_l2_tag.sv`):** When `L2TagSramEn=1`, keep the 1-bit `valid` and `pf` flags in resettable flip-flops, and launch the `tc_sram` tag-row read on `launch_i` **one cycle before** `S_TAG` compares `tag_i`!
+
+```systemverilog
+// Hybrid SRAM tag + flop valid pattern (g6lc_l2_tag.sv):
+// Cycle T-1: FSM asserts launch_i + launch_index_i -> tc_sram latches row
+// Cycle T:   sram_tag_rdata is already at the flop output; parallel XNOR + valid_q AND!
+for (genvar w = 0; w < SET_ASSOC; w++) begin : gen_way_cmp
+  assign hit_way[w] = valid_q[index_i][w] && row_valid_o &&
+                      (sram_rdata[w*TAG_WIDTH +: TAG_WIDTH] == tag_i);
+end
+```
+
+</details>
+
+<details className="deep-dive">
+<summary>Intrinsic 5 — Multi-Stage Rename Split with Live Busy-Bitmap Bypass (g6lc_rename.sv)</summary>
+
+**Problem:** Multi-port OoO rename (`map read → intra-group RAW/WAW bypass → freelist pick → checkpoint snapshot → map write → mispredict restore`) measured **~115 FO4** as a single combinational cycle. Simply pipelining it into 3 stages (`R1 | R2 | R3`) introduces a deadly subtle bug: a writeback (`wb_valid_i`) landing while a group is in flight in `R1`/`R2` makes `R1`'s sampled `rs_ready` bit stale, causing the instruction to wait forever in the IQ!
+
+**`workspace/hyp` Intrinsic (`core/ooo/g6lc_rename.sv`):**
+- Split rename into four focused modules: `g6lc_rename_read` (`R1`), `g6lc_rename_resolve` (`R2` — the *only* intra-group dependency kernel), `g6lc_rename_publish` (`R3`), and `g6lc_rename_recover` (persistent maps + registered mispredict repair).
+- Export the **live** `int_busy_o` / `fp_busy_o` bitmaps directly to IQ allocation so any writeback that arrived while the group traversed `R1..R3` marks the operand ready on arrival!
+- Qualify every bypass and kill by `hart_i` (`flush_hart_i`) so SMT2 single-hart flushes return free-list/checkpoint reservations **exactly once** without contaminating the sibling hart.
+
+</details>
+
+<details className="deep-dive">
+<summary>Intrinsic 6 — Sticky Multi-Cycle Kill Accumulation &amp; Reservation Tables (g6lc_iq_arb.sv, g6lc_flu_reserve.sv)</summary>
+
+**Problem:** In a 1-stage arbiter, polling `cancelled_mask_i[tid]` at issue is enough. When `HypCfg.IqArbStages == 2` stretches `capture → CTL → GRN → take` across 3–4 edges, `cancelled_mask_i[tid]` may clear once the ROB drains the cancelled entry — **before** a stalled winner reaches `take`, letting a zombie instruction issue and corrupt a reused `trans_id` or reserve a writeback lane!
+
+**`workspace/hyp` Intrinsic (`core/ooo/g6lc_iq_arb.sv:40-53`):** Accumulate sticky kill bits across every stage register alongside the candidate record, and reserve writeback slots *before* launch (`HypCfg.WbReserve = 1'b1`):
+
+```systemverilog
+// Sticky kill coverage across C -> C+1 -> C+2 -> C+3:
+// Once killed in ANY cycle of flight, the record stays dead across stalls
+wire cand_killed_now = cand_cancl_q[b][s]
+                     | kill_h[b][s]
+                     | mask_q[cand_tid_q[b][s]]
+                     | cancelled_mask_i[cand_tid_q[b][s]];
+```
+
+**Measured Negative Result Kept as Guard (`IqGrantWake = 1'b0`):** Firing `T+0` early ALU wakeup at grant time gave woken consumers **zero slack** to operand read: a 1-cycle stall at `iqi_take`/IRO slipped `prf_we` one cycle late and caused silent stale-PRF reads (kernel `mm_init` panics). `Hyp8` therefore holds `IqGrantWake = 1'b0` in `g6lc_hyp_pkg.sv` and uses consumer-side `IqEarlyWake` + `CrossAluFwd` instead.
+
+</details>
+
+<details className="deep-dive">
+<summary>Intrinsic 7 — Pinned AXI Offer Ownership, Constant Shifts &amp; Burst Boundaries (APU &amp; Peripherals)</summary>
+
+Across `hyp_redesign_corev_apu_8fo4/`, peripheral and GPU engines close below `20 FO4` (`12.00–19.97 FO4`) by enforcing four uncore RTL intrinsics:
+
+1. **Pin AXI arbitration on first `VALID`, not `READY` (`g6lc_apu_apmem.sv`, `g6lc_apu_tdma.sv`):** Never recompute `ar_win` or `aw_win` combinationally while `*VALID && !*READY` (violates AXI stability AND stacks arbitration onto downstream crossbar muxes). Latch the winning port + pooled AXI ID on the first valid offer, and suppress `AWVALID` and `WVALID` **independently** as each channel handshakes.
+2. **Power-of-two constant shift base (`g6lc_apu_shwave.sv`):** Replace multipliers in SIMT wave/record address generation with a single constant left-shift `wave_base_w = 32'(wave_q) << $clog2(LAN)` reused across helper masks, invocation IDs, and late FS output completion.
+3. **64-byte cache-line-capped DMA bursts (`g6lc_net_dma_axi.sv`):** Cap coalesced write bursts (`<= 4` × 8-byte beats) inside a single 64-byte cache line using 2-bit counters and registered contiguity flags — simultaneously obeying the AXI 4 KiB rule without a 64-bit boundary adder and allowing **one** CMO invalidation address to cover the entire burst!
+4. **Registered slot-strobe state machines (`g6lc_can.sv`):** Break physical-bus combinational loops with a registered bit-timing sample strobe (`slot_valid`, `slot_bit`), collapsing TX/RX/error confinement to `16.55 FO4` max.
+
+</details>

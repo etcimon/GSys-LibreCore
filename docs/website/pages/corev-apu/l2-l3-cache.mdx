@@ -5,6 +5,13 @@ description: Memory-side L2/L3 hierarchy and server prefetcher in corev_apu — 
 
 # L2 / L3 Cache
 
+<div className="badge-row">
+  <span className="status-badge authoring">Author in corev_apu/{'{l2_cache,l3_cache}'}/</span>
+  <span className="status-badge fo4">&lt;20 FO4 in out_rtl (18.60 FO4 L2 · 19.10 FO4 L3)</span>
+</div>
+
+> See also [Coherence &amp; L1/L2/L3 eWT Prefetching](/corev-apu/coherence-ewt) for the unified end-to-end walkthrough of hub coherence, `WR_ID` posted writes, and Hitmax L2+L3 prefetching.
+
 GSys LibreCore places **L2 and optional L3 below L1**, on the **memory-side / APU**
 path. This is an integration product, not an L1 rewrite. L1 remains in
 `core/cache_subsystem/`; L2/L3 live under `corev_apu/l2_cache/` and
@@ -245,3 +252,20 @@ architecture README). Use counters when debugging thrash vs DRAM bandwidth.
 ## Review exercise
 
 For a focused agent task, force a dirty eviction during a competing read. Compare refill data and outstanding transaction counts with L3 enabled and disabled. Use [the remote harness](/verification/remote) for RTL and [record the actual verdict](/verification); a suite dry run only previews selection.
+
+<details className="deep-dive">
+<summary>Expected behaviors &amp; measured speed advantages (eWT L2/L3)</summary>
+
+- **98.5% boot L2 miss cut (`WtAxiAllocEn` + `L2WriteUpdateEn`):** On the 4-hart `g6lc64_ooo_int2` OpenSBI boot, merging cacheable write-through bytes into resident ways reduced L2 misses from `~103,000` (`91.6k` self-purges) to **`1,532`** (`817,606` merged stores) and sped up latency-40 boot by **11.5–13.2%**.
+- **Posted writes on `WR_ID=14` (`L2PostedWriteEn`):** Decoupling L2 hit/miss service from DRAM `B` acknowledgements cut the latency-40 write/read kernel from `821,733` to **`518,507` cycles (`1.58×` speedup)** with `0` write-credit stalls at `CohMaxOutstanding=8`.
+- **Hitmax L2+L3 Prefetching:** Combining `L2Pf` (`4/4/quiet2/evict1`) with independent `L3Pf` (`8/8/quiet0`) further cut `mc_l2_write_read` to **`355,306` cycles** (`82.0%` L2, `48.4%` L3 hit conversion).
+
+</details>
+
+<details className="deep-dive">
+<summary>&lt;20 FO4 SystemVerilog intrinsics (g6lc_l2_tag 18.60 FO4 · g6lc_server_prefetcher 19.10 FO4)</summary>
+
+1. **Launched 1-cycle-ahead `tc_sram` tag reads (`L2TagSramEn=1`):** `g6lc_l2_tag.sv` launches the `tc_sram` row read on transition into `S_TAG` while keeping `valid` and `pf` bits in resettable flip-flops — achieving cycle-identical behavior (`L2TB_EQ_TAGS`) at **`18.60 FO4` peak**.
+2. **Killed-fill &amp; same-edge back-invalidation guards:** Back-invalidated MSHRs set a sticky kill flag so subsequent readers cannot merge onto a doomed fill, and a refill arriving on the exact clock edge of its own invalidation is dropped before tag install.
+
+</details>

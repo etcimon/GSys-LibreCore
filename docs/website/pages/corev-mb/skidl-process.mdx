@@ -5,6 +5,13 @@ description: The SKiDL-based PCB design flow for custom corev-mb boards.
 
 # SKiDL Process
 
+<div className="badge-row">
+  <span className="status-badge incomplete">Incomplete</span>
+  <span className="status-badge authoring">Programmatic Schematic</span>
+</div>
+
+> **Status — Incomplete:** Python SKiDL netlist generation, `pcbparts` MCP lookup, and automated ERC rules run locally, while full KiCad board routing, stackup impedance sign-off, and DFM/Gerber tape-out flows remain incomplete.
+
 SKiDL is a Python library that lets you describe schematics in code. In
 `corev-mb/`, it is the **design-language for custom boards**. It is not a board
 id; it is the PCB counterpart to `AGENTS-coding-philosophy.md`.
@@ -168,3 +175,19 @@ manufacturing relationships that predate the CVA6 flow. In those cases, the
 JSON contract and per-board `AGENTS-mb-<id>.md` document are sufficient. The
 build platform can still select and configure these boards without running the
 SKiDL loop.
+
+## Configuration & `.config.ts` flags
+
+| Key | Location | Purpose |
+| --- | --- | --- |
+| `skidl: "omitted" \| "reference" \| "custom"` | `corev-mb/boards/<id>/board.json` | Controls whether `mb design` / `mb expand` synthesizes a programmatic netlist |
+| `motherboard.activeBoard` | `.config.ts` / `.config.local.ts` | Active board target for `mb design`, `mb expand`, and `mb test` |
+| `soc.voltageV`, `soc.targetFrequencyMHz` | `.config.ts` | Core rail and clock targets cross-checked against regulator and oscillator specs |
+
+<details className="deep-dive">
+<summary>Expected behaviors &amp; verification speed advantages</summary>
+
+- **Automated ERC before layout:** `erc.py` verifies pin directions, voltage-domain compatibility (e.g., 0.8 V core vs 1.8 V / 3.3 V I/O), differential-pair completeness, and decoupling presence in seconds on every change.
+- **Offline cache-first iteration:** Cached `pcbparts` responses keep `g6lc-build mb test <id>` fast and deterministic in CI, reserving live `--online` distributor queries for part selection updates.
+
+</details>

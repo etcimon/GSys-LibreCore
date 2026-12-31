@@ -5,6 +5,11 @@ description: Patterns and rules for developing the CVA6 CPU architecture.
 
 # CPU Architecture Guidelines
 
+<div className="badge-row">
+  <span className="status-badge authoring">Author in core/</span>
+  <span className="status-badge fo4">Port via sv-timing → out_rtl (&lt;20 FO4)</span>
+</div>
+
 This page is the practical counterpart to `AGENTS-coding-philosophy.md` and
 `AGENTS-configuration.md`. It explains the patterns that keep CVA6 synthesizable,
 timing-clean, and verifiable as the architecture grows.
@@ -184,3 +189,29 @@ question that will be asked during code review or silicon sign-off. Treating
 the checklist as a prerequisite rather than a postscript is the difference
 between a feature that merges cleanly and one that creates a month of follow-up
 work.
+
+## Core `G6LCCfg` / `CVA6Cfg` invariant flags
+
+| `G6LCCfg` Group | Key Fields (`core/include/config_pkg.sv`) | Rule |
+| --- | --- | --- |
+| **ISA &amp; Privilege** | `XLEN`, `RVA`, `RVZacas`, `RVB`, `ZKN`, `RVC`, `RVF`, `RVD`, `RVH`, `RVV`, `RVS`, `RVU`, `SstcEn`, `SscofpmfEn`, `SvpbmtEn`, `ZawrsEn` | Must align with `misa`, `.dts` `riscv,isa*`, and `AGENTS-specs-to-impl.md` |
+| **Pipeline &amp; Speculation** | `SuperscalarEn`, `NrIssuePorts`, `NrCommitPorts`, `OoOEn`, `SliceOoOEn`, `DeepSpecEn`, `NrScoreboardEntries`, `MultStages` | `OoOEn` and `SliceOoOEn` are mutually exclusive; `OoOEn=0` preserves in-order identity |
+| **Coprocessors** | `CvxifEn`, `CoproType`, `EnableAccelerator`, `AiCfg` | `CvxifEn` and `EnableAccelerator` are mutually exclusive by `cva6.sv` assertion |
+
+<details className="deep-dive">
+<summary>Expected behaviors &amp; silicon turnaround advantages</summary>
+
+- **Elaboration-time `check_cfg` proofs:** Illegal combinations (non-power-of-two caches, insufficient `DcacheIdWidth` for `NrLoadBufEntries`, mixed-residency FP without lazy-FS) fail at time 0 instead of surfacing after millions of Linux boot cycles.
+- **2-stage `MultStages=2` (`8` in MC8):** Splitting the 65×65 single-cycle multiplier (previously the core's deepest 5.3 ns Nangate45 cone) into registered partial-product sums removes the multiplier from the critical path at +1 cycle MUL latency with full flush/TID liveness tracking.
+
+</details>
+
+<details className="deep-dive">
+<summary>&lt;20 FO4 SystemVerilog intrinsics (cut minimization &amp; reset/pragmas)</summary>
+
+When preparing `core/` RTL so it ports cleanly through `sv-timing` to `<20 FO4` ([full manual](/hyp8/sv-intrinsics)):
+1. Keep `always_ff @(posedge clk_i or negedge rst_ni)` strictly separate from `always_comb`, initializing every combinational variable at top of block to prevent inferred latches.
+2. Prefer balanced binary reductions and parallel one-hot muxes (`for (genvar ...)` row-local ORs) over serial priority loops.
+3. Carry transaction liveness (`trans_id` + sticky `cancelled_mask_i`) explicitly whenever pipelining a multi-cycle unit.
+
+</details>

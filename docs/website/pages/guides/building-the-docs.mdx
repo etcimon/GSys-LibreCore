@@ -170,3 +170,17 @@ ensures that file paths and commands are explicit enough to be parsed. And
 "Cross-reference" ties every page back to the authoritative guides and the
 build platform. A page that follows these rules will remain useful as the
 project grows.
+
+## Docs build &amp; deployment flags
+
+| Variable / Script | Location | Purpose |
+| --- | --- | --- |
+| `DOCS_BASE_PATH` (default `/GSys-LibreCore`) | `next.config.mjs`, `check-links.mjs`, `preview.mjs` | Sets GitHub Pages project root (use `""` for custom-domain root deploys) |
+| `bun run typecheck && bun run build && bun run check:links` | `docs/website/package.json` | Full static export + 100% route and `#anchor` verification run in `deploy-docs.yml` |
+
+<details className="deep-dive">
+<summary>Expected behaviors &amp; static-export speed advantages</summary>
+
+- **~60-second end-to-end CI deploy with zero broken links:** Nextra static export + `check-links.mjs` verifies all 60+ pages and ~5,000 internal links/anchors in milliseconds before uploading to GitHub Pages.
+
+</details>

@@ -5,6 +5,11 @@ description: RVV 1.0 / Ara accelerator attach on GSys LibreCore — packages, fl
 
 # Vector (RVV) & Ara
 
+<div className="badge-row">
+  <span className="status-badge authoring">Author in core/acc_dispatcher.sv &amp; corev_apu/src/g6lc_ara_attach.sv</span>
+  <span className="status-badge fo4">Ported &amp; Leaf-Verified in out_rtl (ACCEL head-only port-0 seam)</span>
+</div>
+
 AVX-like memcpy/memset and bulk math map to **RISC-V Vector (RVV 1.0)** via the
 **PULP Ara** accelerator, attached at the existing **accelerator / scoreboard**
 seam — not a second execute datapath inside the classic ALU.
@@ -94,3 +99,18 @@ g6lc-build test --list          # ara / vector suites when present
 ## Review exercise
 
 For a focused agent task, compare the stub and live Ara file lists. Require a real vector result and a disabled-extension trap, not just successful elaboration. Use [the remote harness](/verification/remote) for RTL and [record the actual verdict](/verification); a suite dry run only previews selection.
+
+<details className="deep-dive">
+<summary>Expected behaviors &amp; SIMD speed advantages</summary>
+
+- **Wide memory-streaming `memcpy` / `memset` &amp; bulk FP/INT lanes:** Offloading `RVV 1.0` vector instructions through `acc_dispatcher` to PULP Ara streams full AXI bursts directly to shared L2/L3 while keeping the scalar core's ALU/FPU critical path completely untouched when `RVV=0`.
+- **Coherent L1 invalidation integration:** Vector store completions merge cleanly into the cluster invalidation path so scalar loads never read stale L1 D$ copies after `vse*`.
+
+</details>
+
+<details className="deep-dive">
+<summary>&lt;20 FO4 SystemVerilog intrinsics (OoO head-only port-0 ACCEL dispatch)</summary>
+
+In `hyp_redesign_core_8fo4/core/`, RVV/Ara (`G6LCConfigVExtEn`) uses the **`ACCEL` head-only + port-0 IQ issue contract** (`cand_port0_i` in `g6lc_iq_arb.sv`): vector instructions wait until they reach the non-speculative ROB head before dispatching to Ara, avoiding speculative VRF rollback complexity and keeping scalar issue banks below `20 FO4`. (Note: in 8-hart `g6lc64_hyp8_mc`, `VExtEn` defaults to `0` solely to stay within 104 GiB Verilator elaboration RAM on the builder.)
+
+</details>

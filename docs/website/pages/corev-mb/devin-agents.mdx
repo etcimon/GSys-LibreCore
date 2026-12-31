@@ -5,6 +5,13 @@ description: How an LLM agent selects, checks, and designs a CVA6 board.
 
 # Agent Workflow for corev-mb
 
+<div className="badge-row">
+  <span className="status-badge incomplete">Incomplete</span>
+  <span className="status-badge authoring">Agent Board Porting</span>
+</div>
+
+> **Status — Incomplete:** Agent-assisted `board.json` authoring, part search, and ERC validation are supported; physical board bring-up and layout sign-off remain incomplete.
+
 This page walks through an LLM agent task like:
 
 > "Port CVA6 to a new milkv-jupiter board."
@@ -144,6 +151,13 @@ to leave the overlay or ERC unvalidated. An agent that follows the prescribed
 workflow — governance → JSON → check → select → SKiDL → docs → validate — will
 avoid all of them. The workflow is designed to catch each mistake at the step
 where it is cheapest to fix.
+
+## Configuration flags verified by the agent
+
+| Surface | Flag / Field | Requirement |
+| --- | --- | --- |
+| `board.json` | `core`, `apu.controllers`, `interfaces`, `phys`, `skidl` | Must match `G6LCCfg` capabilities of the selected core package |
+| `G6LCCfg` | `NrCores`, `NrHarts`, `L2En`, `L3En`, `AiCfg.MatrixEn` | Must match generated board `.dts` topology, cache nodes, and interrupt targets |
 
 ## Review exercise
 

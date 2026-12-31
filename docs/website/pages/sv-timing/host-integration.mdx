@@ -78,3 +78,17 @@ leave the Rust package fully usable via `tools/svt.py` alone.
 Package CI-style checks include `tools/check_independence.py` so monorepo
 imports cannot creep into crates. Host tests may live in build-platform; package
 tests use **fixtures only**.
+
+## Host-adapter configuration flags
+
+| Setting | Owner | Role |
+| --- | --- | --- |
+| `verify.flist`, `soc.coreConfig`, `soc.targetFrequencyMHz` | `.config.ts` | Default manifest (`core/Flist.cva6`), `TARGET_CFG`, and MHz budget expanded into `portable.f` |
+| `HYP_CORE_DIR`, `CVA6_REPO_DIR`, `HPDCACHE_DIR` | `tooling/timings.ts` | Environment variables flattened into POSIX paths for standalone `sv-timing` execution |
+
+<details className="deep-dive">
+<summary>Expected behaviors &amp; portable-JSON boundary advantages</summary>
+
+- **Zero coupling between monorepo churn and timing engine:** Flattening nested `-F` manifests and `+define+G6LC_FETCH_B` directives into a self-contained `portable.f` + `param-map.json` lets `sv-timing` analyze both `core/`/`corev_apu/` and `out_rtl/` (`workspace/hyp/`) identically on Windows and Linux.
+
+</details>

@@ -95,3 +95,17 @@ For this workflow, try **Gemini 4 Carbon** with [`sv-timing/ALGORITHMS-EXPERTS.m
 > Derive the priority function from the source. Compare a balanced prefix and a banked prefix. Keep latency, reset and cancellation fixed. Identify fanout costs, show the N=1 case and give me a mutant that should fail. Do not change the cost table or exclude a path. Report the new worst caller even if the selected module improves.
 
 If the report points into a macro or a comment, check preprocessor origin mapping and the syntax tree before authorizing an edit. For analyzer bugs reduce to a package fixture and run `python tools/svt.py check` inside `sv-timing/`. Keep monorepo assumptions out of the Rust crates.
+
+## `G6LCCfg` &amp; `HypCfg` flags for path reduction
+
+| Flag | Surface | Impact on Cone Depth |
+| --- | --- | --- |
+| `G6LCCfg.NR_SB_ENTRIES`, `TRANS_ID_BITS`, `NrIssuePorts` | `config_pkg.sv` | Governs wakeup/CAM/tournament leaf count (`NLEAF`) in `param-map.json` |
+| `HypCfg.IqBanks`, `LsqCamBanks`, `LsqReduceStages`, `IqArbStages` | `g6lc_hyp_pkg.sv` | Controls bank partitioning and `R1`/`R2` mid-tree frontier cuts in [the `<20 FO4` SV manual](/hyp8/sv-intrinsics) |
+
+<details className="deep-dive">
+<summary>Expected behaviors &amp; logarithmic depth speed advantages</summary>
+
+- **$O(N) \rightarrow O(\log_2 N)$ cone collapse at zero cycle cost:** Rewriting an $N=16$ or $N=32$ serial `seen` scan into a balanced prefix/tree or two's-complement `req & (~req + 1'b1)` isolate cuts logic depth by **3×–5×** with **0 added pipeline latency cycles** (cut-minimization Rank 0).
+
+</details>

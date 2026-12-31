@@ -118,3 +118,19 @@ feedback. It does not replace STA on the target library.
 ## Review exercise
 
 For a focused agent task, trace one upgrade from its design note to a live configuration and an executed test. Label any gap between intent and implementation. Use [the remote harness](/verification/remote) for RTL and [record the actual verdict](/verification); a suite dry run only previews selection.
+
+## `G6LCCfg` master gates across U1–U10
+
+| Upgrade | Primary `G6LCCfg` Flags | Authoring → `<20 FO4` Path |
+| --- | --- | --- |
+| **U1 / U2 Frontend** | `BPType=TAGE_LITE`, `BPLoopEn`, `BPIndirectEn`, `FtqDepth`, `FdipEn`, `LoopBufEn` | `core/frontend/` → `hyp_redesign_core_8fo4/core/frontend/` |
+| **U3 / U6.3 eWT Cache** | `WayPredEn`, `ReplPolicy`, `HwPrefetchEn`, `WtAxiAllocEn`, `L2En`, `L2WriteUpdateEn`, `L2PostedWriteEn`, `L3En` | `core/cache_subsystem/` + `corev_apu/l2_cache/` → `out_rtl/` (`18.60–19.10 FO4`) |
+| **U5 / U6.1 / U6.2 OoO, SMT &amp; Cluster** | `OoOEn`, `NrIssuePorts`, `NrHarts`, `NrCores`, `CohPolicy` | `core/ooo/`, `core/smt/`, `corev_apu/coherence/` → `out_rtl/` |
+| **U7–U10 Server, H &amp; SI** | `RVH`, `SstcEn`, `SscofpmfEn`, `SvpbmtEn`, `ZawrsEn`, `RVZacas`, `RVV`, `AiCfg` | `core/` + `corev_apu/ai_island/` → `out_rtl/` (`19.80 FO4`) |
+
+<details className="deep-dive">
+<summary>Expected behaviors &amp; measured milestone speedups</summary>
+
+- **Ablation-governed adoption:** Every upgrade is measured against strict OpenSBI/kernel cycle anchors — keeping wins (`OoOEn` + ring-16 `-17%` boot cycles vs in-order SMT2; `L2WriteUpdateEn` `-98.5%` L2 misses; `L2PostedWriteEn` `1.58×` write/read kernel; `Xg6lcai` `60.07×–70.92×` resident decode) while holding regressions (`Ring-32` mark-and-drain penalty, `IFetchPfEn` `+29%` lat80 thrash) default-off behind `G6LCCfg`.
+
+</details>

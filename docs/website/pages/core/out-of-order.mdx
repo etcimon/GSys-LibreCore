@@ -5,6 +5,11 @@ description: Config-gated OoO backend (rename, IQ, ROB, LSQ), slice-OoO path, an
 
 # Out-of-Order Execution
 
+<div className="badge-row">
+  <span className="status-badge authoring">Author in core/ooo/</span>
+  <span className="status-badge fo4">&lt;20 FO4 in out_rtl (3-stage rename · 8×8 IQ · 2-stage LSQ)</span>
+</div>
+
 Full multi-issue out-of-order is a **config-gated** backend on
 GSys LibreCore. Minimal packages keep `OoOEn=0` for **netlist identity** with the
 in-order path — a product option, not a quality disclaimer.
@@ -185,3 +190,29 @@ Optional suites are long-running by design; gate them in CI deliberately.
 ## Review exercise
 
 For a focused agent task, exercise an older unresolved store, a younger aliasing load and a redirect. Compare retirement and store visibility with the reference. Use [the remote harness](/verification/remote) for RTL and [record the actual verdict](/verification); a suite dry run only previews selection.
+
+## Complete OoO `G6LCCfg` &amp; `HypCfg` flags
+
+| Flag | Struct | Purpose |
+| --- | --- | --- |
+| `OoOEn`, `SliceOoOEn`, `SpeculativeSb`, `DeepSpecEn` | `G6LCCfg` | Full OoO (`core/ooo/`) vs slice OoO (`XOR`), speculative scoreboard cancel, and deep STQ/ckpt floors |
+| `RobEntries`, `PrfEntries`, `IqEntries`, `LsqLoadEntries`, `LsqStoreEntries`, `OoORetireWidth`, `MemDepPredEn` | `G6LCCfg` | Window depths (`0` auto-derives from `NrScoreboardEntries` / `NrIssuePorts`) and store-set predictor |
+| `RenameStages` (`3`), `IqBanks` (`8`), `IqBankEntries` (`8`), `IqArbStages` (`2`), `LsqCamBanks`, `LsqReduceStages` (`2`) | `HypCfg` | `<20 FO4` staged rename, 8-bank IQ with 2-stage tournament, and 2-stage LSQ reduction |
+
+<details className="deep-dive">
+<summary>Expected behaviors &amp; measured OoO speed advantages</summary>
+
+- **17% faster dual-hart OpenSBI boot over in-order SMT2:** On identical eWT memory rules, mixed-residency `g6lc64_smt2_ooo_int` (`OoOEn=1`, ring 16) completes strict OpenSBI boot in **`10,459,588` cycles** versus `12,406,273` cycles on in-order `g6lc64_smt2`, hiding load-use and multi-cycle unit stalls across independent instructions.
+- **Ring-16 sweet spot (`T10d`):** Adopting `NrScoreboardEntries=16` sped up both `smt2_ooo_int` (`10.55M → 10.45M`) and 4-hart `ooo_int2_l3` (`18.42M → 18.29M`) while keeping mark-and-drain mispredict recovery bounded before M3b fast-squash lands.
+
+</details>
+
+<details className="deep-dive">
+<summary>&lt;20 FO4 SystemVerilog intrinsics (115 FO4 → &lt;20 FO4 OoO decomposition)</summary>
+
+Three flagship cuts in `hyp_redesign_core_8fo4/core/ooo/` make full OoO close below `20 FO4` ([code templates](/hyp8/sv-intrinsics)):
+1. **`g6lc_rename.sv` (`~115 FO4 → <20 FO4`):** Splits RAT/freelist into `R1 read` | `R2 resolve` | `R3 publish` + `recover`, exporting live `int_busy_o`/`fp_busy_o` bitmaps so writebacks during backpressure are never missed.
+2. **`g6lc_iq.sv` + `g6lc_iq_arb.sv`:** Replaces monolithic compacting queues with `8` independent banks (`IqBanks=8`), pre-snapshotted pairwise age matrices (`aq_q`), and 4-stage sticky `cancelled_mask_i` accumulation.
+3. **`g6lc_lsq_reduce.sv`:** Splits store-to-load forwarding and memory-order violation detection across `R1`/`R2` mid-tree frontiers using row-local parallel `dwait_d` hit reductions (`2,830` LSQ ordering checks + `6/6` formal SAT proofs PASS).
+
+</details>

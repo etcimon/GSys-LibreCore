@@ -3,13 +3,14 @@ title: corev_apu
 description: The CORE-V-APU uncore / FPGA emulation platform that wraps the CVA6 core.
 ---
 
-# corev_apu
+# SoC, Caches &amp; Peripherals (`corev_apu/`)
 
-`corev_apu/` is the on-die uncore and FPGA emulation platform **around** the
-CVA6 core. It depends on `core/` but the core does not depend on it. This
-separation lets the core be reused in different SoCs while the APU supplies the
-peripherals, memory interfaces, and board-specific glue for the reference FPGA
-targets.
+<div className="badge-row">
+  <span className="status-badge authoring">Author New Uncore &amp; Peripheral Features Here</span>
+  <span className="status-badge fo4">Port via sv-timing → hyp_redesign_corev_apu_8fo4/ (&lt;20 FO4)</span>
+</div>
+
+`corev_apu/` is the on-die uncore, coherent memory hierarchy, accelerator fabric, and peripheral platform **around** the `core/` CPU. It depends on `core/`, while `core/` never depends on `corev_apu/`. **All new uncore, cache, coherence, accelerator, and peripheral features are implemented and functionally verified in `corev_apu/` first**, then [ported through `sv-timing`](/hyp8/porting) into `build-platform/workspace/hyp/hyp_redesign_corev_apu_8fo4/` to meet the `<20 FO4` (`19.97 FO4` peak) budget.
 
 The uncore layer is the integration boundary of an SoC. It does not implement
 the instruction set, but it determines whether the core can boot Linux, access
@@ -37,7 +38,13 @@ concerns outward to `corev-mb/` and `pd/pdk/`.
   (sized for multi-hart / multi-core packages).
 - **FPGA support** — constraints and scripts under `fpga/`.
 - **Ara attach** — optional RVV SoC glue (`g6lc_ara_attach.sv`); see
-  [Vector (RVV) & Ara](../core/vector).
+  [Vector (RVV) & Ara](/core/vector).
+- **Coherence &amp; eWT Prefetching** — `coherence/`, `l2_cache/`, `l3_cache/` (`COH_OOO` / `COH_FILTERED`, write-update, posted `WR_ID` writes, L1/L2/L3 stream prefetchers) — see [Coherence &amp; eWT Prefetching](/corev-apu/coherence-ewt).
+- **Graphics &amp; Compute APU (Venus)** — `apu/` hardware `virtio-gpu` Vulkan/SPIR-V SIMT shader &amp; tile raster engine — see [Graphics &amp; Compute APU](/corev-apu/apu).
+- **DisplayPort &amp; HDMI** — `dp/` (VESA DP 1.2/1.4 SST + AUX link training) and `hdmi/` (160-beat burst scanout + TMDS) — see [DisplayPort &amp; HDMI](/corev-apu/display).
+- **Ethernet &amp; 10G Network (`net`)** — `net/` multi-port `virtio-net`, pipelined/burst AXI DMA, GMII/XGMII/64b66b PCS — see [Ethernet &amp; 10G Network](/corev-apu/net).
+- **USB 2/3, PCIe RC/EP &amp; CAN 2.0B** — `usb/` (stock `xhci-hcd`), `pcie/` (ECAM RC + 4 GiB BAR4 AI-card EP), `can/` (SJA1000 SocketCAN) — see [USB, PCIe &amp; CAN](/corev-apu/usb-pcie-can).
+- **Storamic Memory &amp; Persistence** — `storamic/` + `g6lc_storamic/` unified AXI RAM, `virtio-blk`, and whole-SoC checkpoint/restore — see [Storamic Memory &amp; Persistence](/corev-apu/storamic).
 
 ## Design contract
 
@@ -103,3 +110,27 @@ because a controller that is correct in isolation may be incompatible with the
 chosen board or core config. This multi-contract reading is the core skill of
 SoC integration: the ability to hold the core, the controller, the board, and
 the DTS in alignment at the same time.
+
+## Uncore `G6LCCfg` configuration summary
+
+| `G6LCCfg` Group | Fields (`core/include/config_pkg.sv`) | Controls |
+| --- | --- | --- |
+| **Cluster &amp; Coherence** | `NrCores`, `CohPolicy`, `SnoopFilterEn`, `CohMaxOutstanding`, `CoreSleepGate` | `g6lc_cluster.sv` core count, `COH_OOO`/`COH_FILTERED` hub, and WFI clock gating |
+| **eWT L2 / L3 &amp; Prefetch** | `L2En`, `L3En`, `WtAxiAllocEn`, `L2WriteUpdateEn`, `L2PostedWriteEn`, `L2CmoEn`, `L2TagSramEn`, `L2PrefetchEn`, `L3PrefetchEn`, `ServerPrefetchEn` | Shared cache hierarchy, write-update/posted `WR_ID` trackers, CMO broadcast, and multi-level prefetchers |
+| **SI Island (`Xg6lcai`)** | `AiCfg.{MatrixEn, IslandFpEn, VaTurboEn, DmaInvalEn, FormatMask, Queues}` | T0 core tile + T2 uncore GEMM island &amp; coherent DMA invalidation |
+| **Network &amp; Storage** | `NetNumPorts`, `NetSpeedMbps`, `NetPortSpeedMbps`, `NetPhyMode`, `NetDataWidth`, `StoramicEn`, `StoramicCheckpointEn`, `StoramicIoEn` | Multi-port Ethernet geometry and Storamic memory/block/checkpoint planes |
+
+<details className="deep-dive">
+<summary>Expected behaviors &amp; SoC-level speed advantages</summary>
+
+- **Zero-copy coherent DMA writes:** SI Island (`AiCfg.DmaInvalEn=1`), Ethernet (`NetCacheInvalEn=1`), and Storamic share the cluster `g6lc_cmo_engine` invalidation sideband so CPU harts read freshly DMA-written tensors and packets with **zero software `cbo.inval` loops**.
+- **Dedicated crossbar DMA initiators:** High-throughput engines (`ai_island`, `apu`, `net`, `usb`/`pcie`) occupy dedicated AXI crossbar ports with burst coalescing and up to 8–16 outstanding requests, preventing slow MMIO accesses from head-of-line blocking bulk transfers.
+
+</details>
+
+<details className="deep-dive">
+<summary>&lt;20 FO4 SystemVerilog intrinsics (uncore synthesis &amp; CDC rules)</summary>
+
+Every peripheral in `hyp_redesign_corev_apu_8fo4/` closes below `20 FO4` (`9.00–19.97 FO4`, **0 paths &ge; 20 FO4**) by isolating external protocol clocks behind Gray-pointer/toggle CDC FIFOs, decoding one contiguous crossbar rule per subsystem, routing all memories &ge; 64 words through `tc_sram` with 1-beat readahead or 1-cycle launch reads, and pinning AXI arbiter winners on first `VALID`.
+
+</details>

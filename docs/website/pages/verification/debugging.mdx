@@ -60,3 +60,17 @@ In this fork `tools/verilator/test_regress/t/t_nba_packed_loop.v` exercises this
 4. Record the delta, warnings, unresolved cases and evidence paths. Preserve failed tags and create a fresh tag per attempt.
 
 **Agent handoff:** ask for a cycle table with one row per transaction ID, the first violated invariant and a test that fails on the old source. Reject proposals that suppress the assertion, extend the budget without explanation or change the golden output to match the failure.
+
+## Trace &amp; `G6LCCfg` diagnostic flags
+
+| Surface | Flag / Probe | Role |
+| --- | --- | --- |
+| `G6LCCfg` / `HypCfg` | `PerfCounterEn`, `TRANS_ID_BITS` (`6`), `NR_SB_ENTRIES` (`64`) | Sizes unique transaction IDs and PMU counters correlated by `tracedb/ingest.py` |
+| Simulation plusargs | `+misp_stats`, `+smt_stats`, `HYP8_LEAF_ARGS` | Emits mispredict recovery cycle distributions and SMT drain telemetry |
+
+<details className="deep-dive">
+<summary>Expected behaviors &amp; SQLite tracedb triage speed advantages</summary>
+
+- **Multi-gigabyte log triage in milliseconds:** Indexing bounded RVFI windows, UART lines, assertions, and per-hart retirement progress into SQLite (`tracedb/query.py retirecheck | hangs | diff`) pinpoints the exact cycle and hart where forward progress stopped across 8-hart MC8 boots without grepping raw multi-GB disassembly dumps.
+
+</details>

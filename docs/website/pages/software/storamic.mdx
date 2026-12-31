@@ -32,3 +32,19 @@ Run the selected cases using [the isolated catalog flow](/hyp8/qualification).
 The [island benchmark](/software/gpt2) checks modeled weight recovery. A [whole-machine snapshot](/verification/boot) additionally requires the correct CPU, devices and resumed workload. Neither demonstrates physical-media endurance.
 
 **Agent task:** map one address through the active regions and prove a rejected request has no side effect. Check `g6lc_storamic/architecture/completion-plan.md` before treating a design note as implemented.
+
+> For the hardware uncore module breakdown, `19.30 FO4` synthesis metrics, and W1 cache-resync wiring, see [Storamic Memory, Block I/O &amp; Persistence](/corev-apu/storamic).
+
+## `G6LCCfg` &amp; `storamic_cfg_t` flags
+
+| Flag | Package | Purpose |
+| --- | --- | --- |
+| `G6LCCfg.{StoramicEn, StoramicCheckpointEn, StoramicIoEn}` | `core/include/config_pkg.sv` | SoC memory, checkpoint service, and `virtio-blk` host enables |
+| `storamic_cfg_t.{Enable, Profile, MaxSticks, ModelBase, ModelBytes}` | `g6lc_storamic_cfg_pkg.sv` | Standalone contract v4 profile (`ProfileOff \| ProfileRefuse \| ProfileModel \| ProfileMapped`) |
+
+<details className="deep-dive">
+<summary>Expected behaviors &amp; zero-reload recovery speed advantages</summary>
+
+- **Instant state &amp; weight availability after power restore:** Committed Storamic records survive simulated power cuts and restore addressable tensor weights and OS memory without host DMA re-upload, while incomplete/torn records fail closed per recovery policy.
+
+</details>

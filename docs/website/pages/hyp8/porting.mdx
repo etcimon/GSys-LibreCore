@@ -1,0 +1,198 @@
+---
+title: Port a Feature to <20 FO4 with Agents
+description: End-to-end methodology for authoring features in core/ and corev_apu/, screening with sv-timing, reducing FO4 with Gemini 4 Carbon and Devin + GPT-6.3, adapting references, and qualifying out_rtl.
+---
+
+# Port a feature to &lt;20 FO4 with agents
+
+<div className="badge-row">
+  <span className="status-badge authoring">1. Author in core/ &amp; corev_apu/</span>
+  <span className="status-badge fo4">2. Port via sv-timing → out_rtl (&lt;20 FO4)</span>
+</div>
+
+LibreCore deliberately separates **functional feature development** from **deep high-frequency retiming**:
+
+1. **Top-level `core/` and `corev_apu/` are the functional authoring trees.** Every new ISA extension, OoO/SMT capability, coherence rule, eWT cache mechanism, SI tensor feature, or uncore peripheral (`apu`, `net`, `usb`, `pcie`, `can`, `dp`, `hdmi`, `storamic`) is designed, config-gated behind `G6LCCfg`, and functionally proven here first.
+2. **`out_rtl/` (`build-platform/workspace/hyp/`) is the `<20 FO4` timing-redesigned target.** Once a feature's architecture and verification contract stabilize in `core/` or `corev_apu/`, it is screened with `sv-timing` and ported into `hyp_redesign_core_8fo4/`, `hyp_redesign_corev_apu_8fo4/`, or `hyp_redesign_storamic_8fo4/`. While the kernel-level design rule targets `8 FO4` (`5 GHz` nameplate at `fo4_ps = 20`, margin `0.2`), the integrated MC8 system screen enforces a hard **`<20 FO4` (`19.97 FO4` peak)** ceiling across all synthesizable core, cache, AI, Storamic, APU, and I/O paths.
+
+> **Why never author new features directly in `out_rtl/`?** Deeply staged `<20 FO4` modules split single logical operations across `R1/R2/R3` pipeline frontiers, precomputed pairwise age matrices, and speculative cancel masks. Debugging a brand-new protocol or Vulkan/ISA edge case directly inside a 3-stage split cone multiplies bug surface and obscures architectural intent. Prove behavior in `core/` or `corev_apu/` first, then port.
+
+---
+
+## Where features live: top-level vs `<20 FO4` (`out_rtl`)
+
+| Domain | Functional authoring tree (implement features here) | `<20 FO4` ported tree (`build-platform/workspace/hyp/`) | Synthesizable MC8 screen peak |
+| --- | --- | --- | ---: |
+| **CPU pipeline, OoO, SMT, MMU** | `core/` (`Flist.cva6`) | `hyp_redesign_core_8fo4/core/` (`Flist.g6lc_hyp8`) | `<20 FO4` (active TLB cut in progress) |
+| **Coherence hub, L2, L3, prefetch** | `corev_apu/{coherence,l2_cache,l3_cache}/` | `hyp_redesign_corev_apu_8fo4/corev_apu/{coherence,l2_cache,l3_cache}/` | `18.60 FO4` (L2) / `19.10 FO4` (L3) |
+| **SI matrix plane (`Xg6lcai`)** | `core/cvxif_g6lc_ai/` + `corev_apu/ai_island/` | `hyp_redesign_corev_apu_8fo4/corev_apu/ai_island/` | `19.80 FO4` (`g6lc_ai_inval_queue`) |
+| **Graphics &amp; compute APU (Venus)** | `corev_apu/apu/` (`Flist.apu*`) | `hyp_redesign_corev_apu_8fo4/corev_apu/apu/` (`Flist.hyp8_apu`) | `19.97 FO4` (`g6lc_apu_vnfront`) |
+| **DisplayPort &amp; HDMI** | `corev_apu/dp/`, `corev_apu/hdmi/` | `hyp_redesign_corev_apu_8fo4/corev_apu/{dp,hdmi}/` | `<20 FO4` (`Flist.hyp8_venus_dp`) |
+| **Ethernet (`net`)** | `corev_apu/net/` | `hyp_redesign_corev_apu_8fo4/corev_apu/net/` | `19.10 FO4` (`g6lc_net_txq`) |
+| **USB 2/3 (`usb`)** | `corev_apu/usb/` | `hyp_redesign_corev_apu_8fo4/corev_apu/usb/` | `12.00 FO4` (`g6lc_usb2_pkt_rx`) |
+| **PCIe RC/EP (`pcie`)** | `corev_apu/pcie/` | `hyp_redesign_corev_apu_8fo4/corev_apu/pcie/` | `12.50 FO4` (`g6lc_pcie_rc`) |
+| **CAN 2.0B (`can`)** | `corev_apu/can/` | `hyp_redesign_corev_apu_8fo4/corev_apu/can/` | `16.55 FO4` (`g6lc_can_rx`) |
+| **Storamic memory &amp; persistence** | `g6lc_storamic/` + `corev_apu/storamic/` | `hyp_redesign_storamic_8fo4/` + `.../storamic/` | `19.30 FO4` (`g6lc_storamic_regs`) |
+
+---
+
+## Configuration flags (`G6LCCfg` & `HypCfg`)
+
+Every ported feature uses two orthogonal configuration structs so functional legality and pipeline staging never collide:
+
+| Struct &amp; Package | Key Flags | Purpose |
+| --- | --- | --- |
+| `config_pkg::cva6_cfg_t` (`G6LCCfg`) | Feature gates (`OoOEn`, `NrHarts`, `NrCores`, `L2En`, `L3En`, `AiCfg`, `StoramicEn`, `NetNumPorts`, …) | Controls **architectural &amp; SoC presence**. Identical meaning in `core/`/`corev_apu/` and `out_rtl/`. Disabled features must elaborate to zero-cost identity. |
+| `g6lc_hyp_pkg::g6lc_hyp_cfg_t` (`HypCfg`) | Retiming knobs (`AluStages`, `AluStaggered`, `RenameStages`, `IqBanks`, `IqArbStages`, `LsqReduceStages`, `WbReserve`, `TlbStages`, …) | Controls **pipeline cut depth and banking** inside `out_rtl/`. `HypDefault` reproduces 1-stage reference behavior; `Hyp8` / `Hyp8Deep` bind `<20 FO4` staging. |
+| Compile-time defines (`Flist` / CLI) | `-DG6LC_HYP8_SMT2`, `-DG6LC_HYP8_MC`, `-DG6LC_HYP8_DEEP`, `-DG6LC_HYP8_MMU_STAGED`, `-DG6LC_HYP8_AES3` | Selects the active Hyp8 profile and staged sub-seams checked at elaboration by `hyp_cfg_ok(HypCfg)`. |
+
+---
+
+## The 5-step agentic porting workflow
+
+### Step 1 — Author and verify in `core/` or `corev_apu/`
+
+Implement the feature cleanly in `core/` or `corev_apu/` behind a `G6LCCfg` parameter with `check_cfg` assertions, `tc_sram` / `tc_clk_gating` macro boundaries, RVFI/PMU observability, and a self-checking directed testbench under `verif/tb/`.
+
+```bash
+# Lint and verify the functional implementation on the reference tree first
+./build.sh diag run host core
+./build.sh verify --remote --lint --synth --target g6lc64_smt2_ooo_int
+```
+
+### Step 2 — Screen structural cones with `sv-timing`
+
+Flatten the target manifest and run `sv-timing` to rank every combinational cone (`regtoreg`, `inptoreg`, `regtoout`, `inptoout`) before touching `out_rtl/`:
+
+```bash
+./build.sh timings analyze \
+  --target g6lc64_ooo \
+  --modules my_new_unit \
+  --target-mhz 5000 --fo4-ps 20 --budget-margin 0.2 \
+  -o build-platform/workspace/build/sv-timing/my-new-unit
+```
+
+Apply the **cut-minimization hierarchy** (`AGENTS-configuration.md` §1.0c) strictly in order — never add a pipeline stage when an algebraic restructure closes the cone at zero IPC cost:
+
+1. **Rank 0 — Restructure algebraically:** Replace cascaded priority chains with `req & (~req + 1'b1)`, balanced binary reductions, or parallel row-local equality hits.
+2. **Rank 1 — Move the decision earlier:** Precompute decode classes, bank eligibility, or carry/compare terms at the upstream register edge.
+3. **Rank 2 — Retime an existing register:** Shift work across an already-present flop boundary (e.g., launching a `tc_sram` read one cycle ahead in `S_TAG`).
+4. **Rank 3 — Overlap with gated publication:** Speculatively advance non-destructive reads (such as `g6lc_net_txq` speculative `avail` ring reads) and gate publication on validation.
+5. **Rank 4 — Cut on a value path:** Split a wide datapath (such as staggered low-32 / high-32 `AluStaggered`) while forwarding the common half early.
+6. **Rank 5 — Cut on a dependent path (last resort):** Add a latency cycle (`LsqReduceStages=2`, `IqArbStages=2`), update every caller's countdown/reservation table, and measure the IPC trade-off.
+
+### Step 3 — Split agent roles: Gemini 4 Carbon + Devin (GPT-6.3)
+
+| Sub-task | Recommended Agent &amp; Context | Deliverable |
+| --- | --- | --- |
+| **Algorithmic FO4 cone reduction** | **Gemini 4 Carbon** loaded with `sv-timing/ALGORITHMS-EXPERTS.md`, the `analyze.json` path breakdown, and the module's frozen port/caller contract | Restructured `<20 FO4` SystemVerilog leaf + standalone Python exhaustive/randomized equivalence proof |
+| **Reference adaptation, wiring &amp; qualification** | **Devin + GPT-6.3** loaded with `AGENTS.md`, `g6lc_hyp_pkg.sv`, `Flist.g6lc_hyp8`, and `verif/regress/remote/hyp8/` | Adapted `G6LCCfg`/`HypCfg` ports, updated flists and source closure, Yosys/slang elaboration pass, and remote Verilator leaf + integration receipts |
+
+Use this prompt structure for **Gemini 4 Carbon** on a hot cone:
+
+```text
+Read sv-timing/ALGORITHMS-EXPERTS.md and the analyze.json critical path for
+<module>. Keep external handshake semantics exact unless a HypCfg stage parameter
+is explicitly requested. Apply cut-minimization ranks 0-2 first: replace serial
+priority/mux chains with balanced binary trees or two's-complement isolates,
+hoist loop-invariant decodes, and avoid packed-array dynamic-index writes that
+trigger Verilator UNOPTFLAT loops. Provide:
+1. The rewritten SystemVerilog gated by HypCfg (preserving HypDefault identity).
+2. Edge-case generate guards for N==1 / degenerate widths so Yosys/slang sees
+   no out-of-bounds bit slices.
+3. A Python reference script testing all corner widths and backpressure stalls.
+```
+
+### Step 4 — Adapt references, packages, and file lists for `out_rtl/`
+
+When Devin + GPT-6.3 ports the module from `core/` or `corev_apu/` into `build-platform/workspace/hyp/`, every symbol and manifest seam must be adapted systematically:
+
+```systemverilog
+// --- Top-level authoring form (core/my_unit.sv) ---
+module my_unit
+  import ariane_pkg::*;
+#(
+    parameter config_pkg::cva6_cfg_t CVA6Cfg = config_pkg::cva6_cfg_empty
+) (
+    input  logic                     clk_i,
+    input  logic                     rst_ni,
+    input  logic                     flush_i,
+    input  logic [CVA6Cfg.XLEN-1:0]  op_a_i,
+    output logic [CVA6Cfg.XLEN-1:0]  res_o
+);
+
+// --- Ported <20 FO4 form (build-platform/workspace/hyp/.../core/my_unit.sv) ---
+// hyp8 provenance: REWRITTEN (2-stage HypCfg cut, <20 FO4)
+module my_unit
+  import g6lc_core_pkg::*;
+#(
+    parameter config_pkg::g6lc_cfg_t G6LCCfg = config_pkg::g6lc_cfg_empty,
+    parameter g6lc_hyp_pkg::g6lc_hyp_cfg_t HypCfg = g6lc_hyp_pkg::HypDefault
+) (
+    input  logic                                    clk_i,
+    input  logic                                    rst_ni,
+    input  logic                                    flush_i,
+    input  logic [G6LCCfg.NR_SB_ENTRIES-1:0]        cancelled_mask_i,
+    input  logic [G6LCCfg.TRANS_ID_BITS-1:0]        trans_id_i,
+    input  logic [G6LCCfg.XLEN-1:0]                 op_a_i,
+    output logic [G6LCCfg.XLEN-1:0]                 res_o
+);
+```
+
+Check every item in this reference-adaptation checklist:
+
+1. **Package &amp; config identifiers:** Map `ariane_pkg` → `g6lc_core_pkg` and `CVA6Cfg` (`cva6_cfg_t`) → `G6LCCfg` (`g6lc_cfg_t`) where the `hyp_redesign_core_8fo4` tree uses the renamed core namespace.
+2. **`HypCfg` parameter threading:** Default module parameter `HypCfg` to `HypDefault` (or `Hyp8` for OoO-only leaves) and thread `HypCfg` down from `g6lc_core.sv` / `ex_stage.sv` / `g6lc_ooo_dispatch.sv` — never leave an interior leaf silently running `HypDefault` when the top selected `Hyp8`!
+3. **Caller latency &amp; writeback reservation:** If a stage count increases, update `ooo_flu_cycles(...)`, `g6lc_flu_reserve.sv` (`WbReserve`), and sticky cancel accumulation (`cancelled_mask_i`) so an in-flight instruction killed by a mispredict or exception never writes back to a reused `trans_id`.
+4. **Manifest variables &amp; closure:** Register the file using `${HYP_CORE_DIR}/...` in `Flist.g6lc_hyp8` (or `Flist.hyp8_apu` / `Flist.storamic_hyp8`), verify `Flist.hyp8_sim` and `Flist.hyp8_mc_sim`, and confirm `verif/regress/remote/hyp8/build_closure.py --mc` includes the file with a unique basename (duplicate basenames in `TH_DATA_DIR` are rejected by leaf runners to prevent shadow-file substitution).
+
+### Step 5 — Multi-tier testing &amp; qualification
+
+Never merge or claim closure from an `sv-timing` estimate alone. Run all five verification gates:
+
+```bash
+# 1. Re-verify <20 FO4 structural budget on the full MC8 parameter map
+python verif/regress/remote/hyp8/screen_mc8_fo4.py \
+  "$MC_PARAM_MAP" \
+  "build-platform/workspace/build/sv-timing/port-check-$(date -u +%Y%m%dT%H%M%SZ)" \
+  --tool "$SVT_BIN"
+
+# 2. Build a fresh hash-pinned source closure (1,246 files for MC8)
+tag="hyp8-port-$(date -u +%Y%m%dT%H%M%SZ)"
+python verif/regress/remote/hyp8/build_closure.py --mc "build-platform/workspace/build/$tag"
+
+# 3. Run leaf differential tests (HypDefault vs Hyp8 + randomized backpressure/flushes)
+python verif/regress/remote/hyp8/run_hyp8_regress.py --tier t0 --stratum core --list
+
+# 4. Run Yosys/slang synthesis elaboration & mapped STA check
+./build.sh timings sta-rtl --target hyp8 --platform nangate45 --fo4 0 --remote --dry-run
+```
+
+<details className="deep-dive">
+<summary>Expected behaviors &amp; engineering speed advantages</summary>
+
+- **Zero regressions on baseline SKUs:** Keeping functional authoring in `core/` and `corev_apu/` behind `G6LCCfg` means minimal embedded (`cv32a65x`, `cv64a6_imafdc_sv39`) and FPGA configurations retain exact netlist identity while `out_rtl/` explores aggressive 5 GHz / `<20 FO4` pipelines.
+- **Fast local FO4 triage before 50-minute SoC builds:** Screening a single module with `sv-timing` takes seconds locally, catching 40–115 FO4 cones before paying for remote Verilator PGO compilation or full-core synthesis.
+- **Shadow-proof remote qualification:** `build_closure.py` + `verify_runtime` check SHA-256 digests of all 1,246 RTL files plus the exact `verilator_bin` and `verilated_funcs.h` headers recorded in `.d` dependency files, eliminating stale-file and wrong-compiler false passes.
+
+</details>
+
+<details className="deep-dive">
+<summary>&lt;20 FO4 SystemVerilog intrinsics (degenerate-range &amp; slang safety)</summary>
+
+A classic pitfall when porting parameterized trees into `out_rtl/` is that `NLEAF=1` or `FBASE=1` produces reversed or out-of-range slices such as `[0:1]` or `[-1:0]` that Verilator may forgive in dead branches while **Yosys/slang** rejects elaboration outright. Always clamp index widths and upper-tree bounds with `localparam` guards, as done in `g6lc_lsq_reduce.sv`:
+
+```systemverilog
+localparam int unsigned LEAVES  = 1 << $clog2(NLEAF);
+localparam int unsigned LG      = $clog2(LEAVES);
+localparam int unsigned SL      = (LG > 1) ? (LG + 1) / 2 : LG;
+localparam int unsigned FBASE   = LEAVES >> SL;
+// Clamp index width to >=1 bit even when LEAVES == 1 (LG == 0):
+localparam int unsigned SW      = (LG > 0) ? LG : 1;
+// Clamp upper-tree bound when FBASE == 1 so [UP_LAST:1] is [1:1], never [0:1]:
+localparam int unsigned UP_LAST = (FBASE > 1) ? (FBASE - 1) : 1;
+```
+
+Likewise, never place `initial` statements at `package` scope — check `HypCfg` legality via a constant `function automatic int hyp_cfg_check(...)` assigned to a package `localparam` (`g6lc64_hyp8_mc_config_pkg.sv:507-512`).
+
+</details>

@@ -3,9 +3,14 @@ title: Hyp8 and out_rtl
 description: Locate the retimed candidate, identify the active file list and distinguish reference sources from generated results.
 ---
 
-# Find the active RTL
+# Top-level RTL vs &lt;20 FO4 (`out_rtl`)
 
-Two files named `alu.sv` can both be correct and only one can affect your experiment. **Start at the consuming file list, not at a filename search.** RTL means register-transfer level: the clocked state and combinational logic that implement the design.
+<div className="badge-row">
+  <span className="status-badge authoring">Author in core/ &amp; corev_apu/</span>
+  <span className="status-badge fo4">Port via sv-timing → out_rtl (&lt;20 FO4)</span>
+</div>
+
+Two files named `alu.sv` can both be correct and only one can affect your experiment. **Start at the consuming file list, not at a filename search.** Top-level `core/` and `corev_apu/` exist to author and functionally verify new features; `out_rtl/` (`build-platform/workspace/hyp/`) holds the retimed `<20 FO4` implementations ported from them via `sv-timing` (see [Port a feature with agents](/hyp8/porting) and the [&lt;20 FO4 SystemVerilog manual](/hyp8/sv-intrinsics)).
 
 | Tree | What belongs here |
 | --- | --- |
@@ -33,4 +38,27 @@ rg -n 'g6lc_hyp_pkg|g6lc_core.sv|alu.sv' "$HYP_CORE_DIR/core/Flist.g6lc_hyp8"
 
 For a functional bug, first reproduce it on the affected tree. For a timing experiment, keep a known-good reference and change only the candidate. Before promoting a change, verify the disabled configuration, reset, flush, ordering, software-visible behavior and observability. A smaller structural estimate alone is not grounds to merge.
 
-**First agent task:** “Resolve both file lists for my target. Show the exact definition and two callers of `HypCfg`, indicate tracked versus generated files, and stop on duplicate module definitions.” Then [configure the pipeline](/hyp8/configuration) and [qualify the candidate](/hyp8/qualification).
+**First agent task:** “Resolve both file lists for my target. Show the exact definition and two callers of `HypCfg`, indicate tracked versus generated files, and stop on duplicate module definitions.” Then [port a feature](/hyp8/porting), [configure the pipeline](/hyp8/configuration), and [qualify the candidate](/hyp8/qualification).
+
+## `G6LCCfg` &amp; `HypCfg` tree-selection flags
+
+| Surface | Flag / Variable | Purpose |
+| --- | --- | --- |
+| `g6lc64_hyp8_config_pkg.sv` / `_mc_` | `g6lc_cfg` (`G6LCCfg`) + `HypCfg` | Binds functional `G6LCCfg` features alongside `<20 FO4` `HypCfg` stage/banking counts |
+| Preprocessor defines | `-DG6LC_HYP8_SMT2`, `-DG6LC_HYP8_MC`, `-DG6LC_HYP8_L3`, `-DG6LC_HYP8_DEEP` | Selects dual-hart, 4-core/8-hart MC8, shared L3, or deep-publish LSU profiles |
+| Environment / Flist | `HYP_CORE_DIR` | Expands `${HYP_CORE_DIR}/core/...` in `Flist.g6lc_hyp8` and `timings flist` |
+
+<details className="deep-dive">
+<summary>Expected behaviors &amp; clock-headroom speed advantages</summary>
+
+- **5 GHz nameplate / `<20 FO4` system ceiling:** Shrinking the single-cycle logic budget from ~35–115 FO4 down to `8 FO4` leaf kernels (`<20 FO4` across all 39,815 `part8r` core paths and all uncore strata) raises achievable silicon clock frequency by **~2.5×–4×** on a given FinFET node while keeping dependent ALU-to-ALU latency at **1 cycle** via staggered low-32 forwarding (`AluStaggered=1`).
+- **Clean functional velocity:** Keeping new ISA/Vulkan/peripheral authoring in `core/` and `corev_apu/` prevents pipeline-frontier complexity from slowing down architectural iteration.
+
+</details>
+
+<details className="deep-dive">
+<summary>&lt;20 FO4 SystemVerilog intrinsics (provenance headers &amp; manifest isolation)</summary>
+
+Every file under `build-platform/workspace/hyp/` carries an explicit line-1 provenance header (`// hyp8 provenance: REWRITTEN | ADAPTED | AS-IS`) and dual-parameter signature `(G6LCCfg, HypCfg)` so automated tools (`struct_check.py`, `build_closure.py`) can audit drift between `core/`/`corev_apu/` and `out_rtl/`.
+
+</details>

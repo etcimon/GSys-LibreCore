@@ -5,6 +5,11 @@ description: GSys LibreCore frontend upgrades — prediction fabric, FTQ/FDIP, w
 
 # Frontend Extensions
 
+<div className="badge-row">
+  <span className="status-badge authoring">Author in core/frontend/ &amp; core/fetch_B/</span>
+  <span className="status-badge fo4">&lt;20 FO4 in out_rtl (g6lc_fe_nextline.sv · instr_realign.sv)</span>
+</div>
+
 The fetch / prediction path is the first place GSys LibreCore invests for IPC: better
 branch direction, better target prediction, and a fetch stream that can feed
 wider issue without thrashing the memory system.
@@ -73,3 +78,29 @@ g6lc-build test --list   # pick prediction / arch suites for the target
 ## Review exercise
 
 For a focused agent task, inject a redirect at a fetch boundary and check that no wrong-path instruction retires. Compare predictor enabled and disabled. Use [the remote harness](/verification/remote) for RTL and [record the actual verdict](/verification); a suite dry run only previews selection.
+
+## Complete Frontend `G6LCCfg` &amp; `HypCfg` flags
+
+| Flag | Struct | Purpose |
+| --- | --- | --- |
+| `BPType` (`BHT \| PH_BHT \| GSHARE \| TAGE_LITE`) | `G6LCCfg` | Selects legacy bimodal or upgraded multi-table TAGE-SC-lite fabric (`g6lc_bp_top`) |
+| `BTBEntries`, `BHTEntries`, `BHTHist`, `RASDepth` | `G6LCCfg` | Baseline target/direction/return-stack sizing |
+| `BPGhistLen`, `BPTageTables`, `BPTageTableEntries`, `BPTageTagBits`, `BPBaseHash` | `G6LCCfg` | Folded global history and tagged TAGE geometry + XOR-folded PC de-aliasing |
+| `BPLoopEn`, `BPIndirectEn`, `BPIndirectEntries`, `BPStatCorEn`, `BPCkptDepth` | `G6LCCfg` | Loop predictor, ITTAGE indirect target predictor, statistical corrector, and OoO checkpoint depth |
+| `FtqDepth`, `FdipEn`, `FdipDistance`, `LoopBufEn`, `LoopBufEntries`, `WayPredEn` | `G6LCCfg` | Decoupled Fetch-Target Queue, Fetch-Directed I-Prefetch, loop buffer, and MRU I$ way prediction |
+| `FeNextlineUntagged`, `FeNextlineEntries` (`256`), `FeOverridePred`, `FeEpochBits` (`3`) | `HypCfg` | `<20 FO4` untagged 1-cycle-ahead next-line table + mid-decode override &amp; redirect epoch tags |
+
+<details className="deep-dive">
+<summary>Expected behaviors &amp; fetch-bandwidth speed advantages</summary>
+
+- **8-instruction/cycle wide fetch supply (`FetchWidth=128`):** Supplies a full 128-bit I$ block (`8` compressed or `4` 32-bit instructions) per cycle to feed up to 8-wide superscalar/OoO decode, while `WayPredEn=1` gates non-predicted I$ data ways for energy efficiency.
+- **Zero-bubble taken-stream following (`FeNextlineUntagged=1`):** The 256-entry untagged next-line table steers sequential/JumpR/Return fetch blocks in 1 cycle while TAGE/ITTAGE/BTB adjudicate and train asynchronously without stalling `npc_d`.
+
+</details>
+
+<details className="deep-dive">
+<summary>&lt;20 FO4 SystemVerilog intrinsics (g6lc_fe_nextline.sv read-ahead)</summary>
+
+In `hyp_redesign_core_8fo4/core/frontend/g6lc_fe_nextline.sv`, the response-side branch predictor is completely removed from the `npc_q -> npc_d` combinational recurrence. Instead, `cursor_idx = cursor[BLOCK_W +: LIDX_W]` indexes the untagged line table **one cycle ahead**, so `npc_d` sees pure registered `line_taken_q` / `line_target_q` flops, and `flush_i` clears only the in-flight guess while `flush_bp_i` (`fence.i`/`sfence.vma`) clears the trained table.
+
+</details>

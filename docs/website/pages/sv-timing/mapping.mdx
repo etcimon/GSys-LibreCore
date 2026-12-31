@@ -38,3 +38,17 @@ At 1250 MHz the clock period is 0.8 ns. If the report gives a required time of 0
 For a corrected emit, pin the original source hash and all transformed files; reject a stale `--from-timing` package. Compare both netlists under the same constraints. The adjusted FO4 view divides measured module delay by a measured inverter reference for the same library. Keep estimates labeled and do not calibrate from synthetic fixture reports.
 
 **Ask an agent** to deliver the exact netlist, library and SDC identities, fallback counts, excluded endpoints and the worst path before recommending another edit. Physical sign-off additionally needs implementation-specific clocks, routed parasitics, real macros, validated exceptions and coverage across required modes and corners. See [technology integration](/technology).
+
+## Configuration &amp; STA study flags
+
+| Flag / Setting | Surface | Role |
+| --- | --- | --- |
+| `--platform nangate45`, `--fo4 0`, `--target-mhz` | `timings sta-rtl` | Selects open reference Liberty/LEF library, live RTL (`--fo4 0`), and SDC clock period |
+| `G6LCCfg.TechnoCut`, `L2TagSramEn`, `--no-sram-stub` | `config_pkg.sv` / CLI | Controls whether `tc_sram` arrays map to blackbox boundary stubs or flip-flop arrays |
+
+<details className="deep-dive">
+<summary>Expected behaviors &amp; FO4-probe calibration advantages</summary>
+
+- **Process-normalized `adjusted FO4` (`openroad-fo4-probe.tcl`):** Measuring a library's actual minimum inverter driving four copies (`fo4-probe`) converts raw nanosecond slacks into process-normalized adjusted FO4, separating structural logic bloat from process speed.
+
+</details>

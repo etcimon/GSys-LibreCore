@@ -5,6 +5,11 @@ description: RISC-V H extension and Sstc guest timers on GSys LibreCore — CSR 
 
 # Hypervisor & Sstc
 
+<div className="badge-row">
+  <span className="status-badge authoring">Author in core/csr_regfile.sv &amp; core/cva6_mmu/</span>
+  <span className="status-badge fo4">Port via sv-timing → out_rtl (&lt;20 FO4)</span>
+</div>
+
 GSys LibreCore implements the **RISC-V Hypervisor (H)** extension surface under
 `RVH` / `HExtEn`, plus **Sstc** guest timers (`vstimecmp`, `henvcfg.STCE`) for
 KVM-oriented hosts. Default shipping packages keep **H off**; server packages
@@ -88,3 +93,26 @@ Full KVM regression is **lab / residual**, not default `verify`.
 ## Review exercise
 
 For a focused agent task, compare delegated and non-delegated timer interrupts. Check the privilege level, cause and return PC after a trap. Use [the remote harness](/verification/remote) for RTL and [record the actual verdict](/verification); a suite dry run only previews selection.
+
+## Hypervisor &amp; Timer `G6LCCfg` / `HypCfg` flags
+
+| Flag | Struct | Purpose |
+| --- | --- | --- |
+| `RVH` (`HExtEn`), `RVS`, `GPLEN`, `VMID_WIDTH` | `G6LCCfg` | Enables HS/VS/VU modes, `hgatp`/`vsatp` two-stage G-stage translation, `HFENCE`, and `HLV`/`HSV` |
+| `SstcEn`, `SscofpmfEn`, `SvpbmtEn`, `SvnapotEn`, `ZawrsEn` | `G6LCCfg` | Hardware `stimecmp`/`vstimecmp` guest timers, counter-overflow IRQ, PTE memory types, 64 KiB NAPOT, and `wrs.*` |
+| `CsrReadStages`, `CsrReadMuxStages`, `TlbStages`, `PtwDecodeStage` | `HypCfg` | `<20 FO4` CSR read-mux staging and two-stage TLB / PTW PTE-verdict pipeline cuts |
+
+<details className="deep-dive">
+<summary>Expected behaviors &amp; virtualization speed advantages</summary>
+
+- **Zero-SBI-trap guest timer programming (`SstcEn && RVH`):** Guests program `vstimecmp` directly in VS-mode (`mtime + htimedelta` hardware comparator) without trapping through HS-mode KVM or M-mode OpenSBI on every scheduler tick!
+- **64 KiB `SvnapotEn` TLB reach:** Coalesces 16 contiguous 4 KiB pages into one NAPOT TLB entry (`is_napot_64k`), cutting two-stage G×VS page-table walk pressure on large VM memory footprints.
+
+</details>
+
+<details className="deep-dive">
+<summary>&lt;20 FO4 SystemVerilog intrinsics (CSR read staging &amp; PTW decode cut)</summary>
+
+`csr_regfile.sv` (~6,300 lines with H + Sstc + Sscofpmf + AI CSRs) closes timing in `hyp_redesign_core_8fo4` by factoring read decode into balanced per-privilege sub-muxes (`CsrReadStages`) and registering raw PTW PTE attributes before permission/superpage verdict formation (`PtwDecodeStage=1`, `lf_csr` 76/76 PASS, 0 warnings).
+
+</details>

@@ -154,3 +154,18 @@ verify config loading, suite discovery, and command dispatch. The `doctor`
 command confirms that the host environment is still healthy. Running these
 three commands after any platform change is the minimum due diligence; without
 them, a small TypeScript error can propagate into the whole build flow.
+
+## Extension &amp; config-schema flags
+
+| File | Symbol / Table | Role |
+| --- | --- | --- |
+| `src/config/schema.ts` &amp; `defaults.ts` | `ResolvedBuildConfig`, `defineBuildConfig`, `tests.suites` | Single typed control surface mirroring SoC `G6LCCfg`, toolchain pins, and suites |
+| `src/cli/registry.ts` | `COMMANDS` | Auto-wires CLI dispatch and `--help` output |
+| `src/workspace/clean.ts` | `activeAgeDays`, `citedMaxAgeDays`, `keepRunsPerFamily` | Evidence-preserving workspace cleanup (never deletes cited qualification runs) |
+
+<details className="deep-dive">
+<summary>Expected behaviors &amp; evidence-safe cleanup advantages</summary>
+
+- **Automatic evidence holds in `clean`:** `clean` scans tracked docs and ledgers (`AGENTS-todo.md`, `architecture/`) for cited run tags and holds them automatically while compressing cold logs in place (`clean logs`), reclaiming gigabytes of disk space without destroying qualification evidence.
+
+</details>
