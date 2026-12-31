@@ -274,6 +274,15 @@ module g6lc_ooo_dispatch
   logic [PRF_N-1:0] squash_prd_mask;
   logic [FPRF_N-1:0] squash_fprd_mask;
 
+  // Publish-time group record source. Legacy: the live presentation
+  // (re-read at the publish strobe; zombie-masked by dispatch_valid_pub_i).
+  // G6LC_HYP8_DISPPIPE: the frozen capture FIFO entry. Assigned near the
+  // capture FIFO below; both are the publish view of the captured group.
+  scoreboard_entry_t [NP-1:0] pub_sbe_src;
+  logic [NP-1:0][31:0]        pub_orig_src;
+  logic [NP-1:0]              pub_valid_src;
+  logic [NP-1:0]              pub_bypass_src;
+
   for (genvar p = 0; p < NP; p++) begin : gen_ports
     assign dispatch_hart[p] = NH > 1 ? HID_W'(dispatch_sbe_i[p].hart_id) : '0;
     assign rs1_a[p] = dispatch_sbe_i[p].rs1[4:0];
@@ -315,15 +324,6 @@ module g6lc_ooo_dispatch
     assign is_st_p[p] = pub_valid_src[p] && (pub_sbe_src[p].fu == STORE);
   end
 
-  // Publish-time group record source. Legacy: the live presentation
-  // (re-read at the publish strobe; zombie-masked by dispatch_valid_pub_i).
-  // G6LC_HYP8_DISPPIPE: the frozen capture FIFO entry. Assigned near the
-  // capture FIFO below; both are the publish view of the captured group.
-  scoreboard_entry_t [NP-1:0] pub_sbe_src;
-  logic [NP-1:0][31:0]        pub_orig_src;
-  logic [NP-1:0]              pub_valid_src;
-  logic [NP-1:0]              pub_bypass_src;
-
   logic rob_full, iq_full, ld_full, st_full;
   logic rob_empty, iq_empty;
   logic [$clog2(G6LCCfg.LsqLoadEntries+1)-1:0] ld_free;
@@ -356,6 +356,9 @@ module g6lc_ooo_dispatch
   // is not consulted at this seam.
   logic [PRF_N-1:0]        ren_int_busy;
   logic [FPRF_N-1:0]       ren_fp_busy;
+  logic [NP-1:0][FPRF_W-1:0] grp_fprs1_q, grp_fprs2_q, grp_fprs3_q;
+  logic [NP-1:0][FPRF_W-1:0] grp_fprd_q;
+  logic [NP-1:0]           grp_is_fpr_rs1_q, grp_is_fpr_rs2_q, grp_is_fpr_rs3_q;
   logic [NP-1:0]           grp_rs1_ready, grp_rs2_ready, grp_rs3_ready;
   for (genvar p = 0; p < NP; p++) begin : gen_group_ready
     assign grp_rs1_ready[p] = grp_is_fpr_rs1_q[p]
@@ -365,9 +368,6 @@ module g6lc_ooo_dispatch
     assign grp_rs3_ready[p] = !grp_is_fpr_rs3_q[p] ||
                               !ren_fp_busy[grp_fprs3_q[p]];
   end
-  logic [NP-1:0][FPRF_W-1:0] grp_fprs1_q, grp_fprs2_q, grp_fprs3_q;
-  logic [NP-1:0][FPRF_W-1:0] grp_fprd_q;
-  logic [NP-1:0]           grp_is_fpr_rs1_q, grp_is_fpr_rs2_q, grp_is_fpr_rs3_q;
   logic [NP-1:0][CKPT_W-1:0] grp_ckpt_q;
   logic [NP-1:0]           grp_may_bypass_q;
   logic [NP-1:0]           grp_is_st_q, grp_is_ld_q, grp_is_br_q;
@@ -409,6 +409,11 @@ module g6lc_ooo_dispatch
 `endif
   assign lsq_disp_block = (need_ld > ld_free) || (need_st > st_free);
   assign lsq_grp_block  = (grp_need_ld > ld_free) || (grp_need_st > st_free);
+
+  localparam int unsigned CF_CAP = 6;
+  logic [3:0] cf_cnt_q;
+  logic       slot_credit_ok;
+  logic [NP-1:0][G6LCCfg.TRANS_ID_BITS-1:0] grp_tid;
 
   // can_go: registered counts only, plus "no group already in flight".
 `ifndef G6LC_MUT_OOO_DISP_SERIAL
@@ -881,9 +886,7 @@ module g6lc_ooo_dispatch
   // the head is always the oldest unallocated group, so allocation order
   // makes those lanes exactly its final ids in both load paths.
   // -------------------------------------------------------------------
-  localparam int unsigned CF_CAP = 6;
   logic [CFW-1:0]  cf_alloc_q;
-  logic [3:0]      cf_cnt_q;
   logic [CF_DEPTH-1:0] pq_ready_q;
   scoreboard_entry_t [NP-1:0] pq_sbe_q  [CF_DEPTH];
   logic [NP-1:0][31:0]        pq_orig_q [CF_DEPTH];
@@ -910,7 +913,6 @@ module g6lc_ooo_dispatch
   logic [3:0] cap_lanes, cons_lanes;
   assign cap_lanes  = 4'($countones(dispatch_valid_i));
   assign cons_lanes = 4'($countones(dispatch_ack_o));
-  logic slot_credit_ok;
   // A committed head frees one contiguous slot at this edge only for a
   // drained or single-hart ring. A mixed-hart commit can leave a hole.
   localparam int unsigned CREDIT_W = $clog2(G6LCCfg.NR_SB_ENTRIES + 1) + 1;
@@ -972,6 +974,11 @@ module g6lc_ooo_dispatch
       endcase
     end
   end
+
+  scoreboard_entry_t [NP-1:0] sbe_pub;
+`ifndef G6LC_MUT_T2_DISP_GRPGO
+  logic [NP-1:0] ren_csr_pub;
+`endif
 
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
@@ -1306,7 +1313,6 @@ module g6lc_ooo_dispatch
   // ren_group_valid masked by the scoreboard's live view (same mask as
   // the grp_v_q write above); the need counts keep the old unmasked
   // is_ld/is_st shape (grp_is_*_q were stored unmasked too).
-  logic [NP-1:0] ren_csr_pub;
   for (genvar p = 0; p < NP; p++) begin : gen_ren_csr_pub
     assign ren_csr_pub[p] = ren_group_valid[p] && pub_valid_src[p] &&
                             (pub_sbe_src[p].fu == CSR);
@@ -1325,7 +1331,6 @@ module g6lc_ooo_dispatch
 `endif
 
   // Published scoreboard-entry record per lane (combinational assembly).
-  scoreboard_entry_t [NP-1:0] sbe_pub;
   for (genvar p = 0; p < NP; p++) begin : gen_sbe_pub
     always_comb begin
       sbe_pub[p] = pub_sbe_src[p];
@@ -1383,7 +1388,6 @@ module g6lc_ooo_dispatch
   // tid_* side tables, written at the registered group's ack edge (the
   // unbanked design wrote them under dispatch_ack_o -- same handshake, two
   // cycles later). Read by the issue/retire/recovery paths below.
-  logic [NP-1:0][G6LCCfg.TRANS_ID_BITS-1:0] grp_tid;
   // Old-destination tags: the rename reports them on prd_old_o /
   // fprd_old_o at the publish strobe; they are captured alongside the rest
   // of the record.

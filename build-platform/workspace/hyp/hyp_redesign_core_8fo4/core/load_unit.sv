@@ -557,6 +557,8 @@ module load_unit
     end
   end
 
+  logic kill_req_w, ex_pub, head_pub, cancel_hit;
+
   // Per-slot load-buffer state registers (H-PT2 — eliminates 32-slot dynamic-LHS demux penalty!)
   for (genvar gi = 0; gi < G6LCCfg.NrLoadBufEntries; gi++) begin : gen_ldbuf_slot_ff
     wire w_gi    = ldbuf_w & (ldbuf_windex == ldbuf_id_t'(gi));
@@ -1119,7 +1121,7 @@ module load_unit
     else if (state_q[LU_B_WAIT_SPEC_LOAD] && wsl_cnt_q != 8'hFF)
       wsl_cnt_q <= wsl_cnt_q + 8'd1;
   end
-  logic cancelled_request, cancel_hit;
+  logic cancelled_request;
   assign cancel_hit = lsu_ctrl_i.is_speculative_load_miss
                    | cancelled_mask_i[lsu_ctrl_i.trans_id];
   assign cancelled_request = G6LCCfg.OoOEn & valid_i & cancel_hit;
@@ -1201,7 +1203,7 @@ module load_unit
   assign data_req_w = paddr_ni ? dreq_if_ni1 : dreq_if_ni0;
   assign req_port_o.data_req = data_req_w;
 
-  logic kill_send, kill_flush, kill_abort, kill_abort_ni, kill_req_w;
+  logic kill_send, kill_flush, kill_abort, kill_abort_ni;
   assign kill_flush    = state_q[LU_B_WAIT_FLUSH];
   assign kill_abort    = state_q[LU_B_ABORT_TRANSACTION] && G6LCCfg.MmuPresent;
   assign kill_abort_ni = state_q[LU_B_ABORT_TRANSACTION_NI] && G6LCCfg.NonIdemPotenceEn;
@@ -1576,6 +1578,7 @@ module load_unit
   // Periodic publish-gate census: every 32768 cycles, if any slot is blocked,
   // dump the full term vector for every blocked slot plus the stall terms.
   // Distinguishes a permanently-stuck pub_ok term from abort/replay churn.
+`ifndef SYNTHESIS
   logic [15:0] pub_cyc;
   always_ff @(posedge clk_i or negedge rst_ni) begin : dbg_pubcensus
     if (!rst_ni) begin
@@ -1598,6 +1601,7 @@ module load_unit
       end
     end
   end
+`endif
   // Drain mask, outside rvalid_output. A procedural scan that rewrote
   // ldbuf_r sat after the publish arm and was billed in series with it.
   // Lowest index wins, the same rule as that scan. Publish and the
@@ -1644,7 +1648,6 @@ module load_unit
   pub_payload_t [2*PLEAVES-1:1]       pub_ptree;
   logic [LD_IDX_W-1:0]                pub_idx_w;
   logic                             pub_any;
-  logic                             ex_pub;
   logic [LD_IDX_W-1:0]                drn_idx_w;
   logic                             drn_any;
   assign pub_any = |pub_ok;
@@ -1831,7 +1834,7 @@ module load_unit
   //pragma translate_on
   assign ex_pub = ex_pub_slot_ok && ex_ctx_ok;
 
-  logic head_pub_wt, head_pub_spec, head_pub_fwd, head_pub;
+  logic head_pub_wt, head_pub_spec, head_pub_fwd;
   logic pub_fire;
   if (G6LCCfg.OoOEn) begin : gen_head_pub_ooo
     wire head_wt_base = (G6LCCfg.MmuPresent | G6LCCfg.NonIdemPotenceEn) &

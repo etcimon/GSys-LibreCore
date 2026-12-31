@@ -147,6 +147,14 @@ module fpnew_cast_multi #(
   assign inp_pipe_valid_q[0]    = in_valid_i;
   // Input stage: Propagate pipeline ready signal to updtream circuitry
   assign in_ready_o = inp_pipe_ready[0];
+  logic [0:NUM_MID_REGS] mid_pipe_valid_q;
+  logic [0:NUM_OUT_REGS] out_pipe_valid_q;
+  logic renorm_ready, renorm_valid_q, renorm_ena;
+  logic align_ready, align_valid_q, align_ena;
+  logic int_ready, int_valid_q, int_ena;
+  logic shift_ready, shift_valid_q, shift_ena;
+  logic post_ready, post_valid_q, post_ena;
+  logic uint_ready, uint_valid_q, uint_ena;
   // Flattened parallel ready equations eliminate 7-stage backpressure OR ripple (<14 FO4 vs 24.65 FO4!)
   wire all_post_mid_v  = shift_valid_q & post_valid_q & uint_valid_q;
   wire all_out_v       = &out_pipe_valid_q[1:NUM_OUT_REGS];
@@ -262,6 +270,8 @@ module fpnew_cast_multi #(
   // Construct input mantissa from integer. The sign-extend and the
   // format mux land in p_int_cap; the 64-bit magnitude negate is the
   // next cycle, with the LZC. out_valid moves with p_int_cap.
+  logic [INT_MAN_WIDTH-1:0] int_value_m, fp_mant_m;
+  logic                     int_sign_m, fp_sign_m, src_is_int_m;
   assign int_value    = ifmt_input_val[int_fmt_q];
   assign int_sign     = int_value[INT_MAN_WIDTH-1] & ~op_mod_q; // only signed ints are negative
   assign int_mantissa = int_sign_m ? unsigned'(-int_value_m) : int_value_m;
@@ -406,7 +416,6 @@ module fpnew_cast_multi #(
   TagType                 [0:NUM_MID_REGS]                    mid_pipe_tag_q;
   logic                   [0:NUM_MID_REGS]                    mid_pipe_mask_q;
   AuxType                 [0:NUM_MID_REGS]                    mid_pipe_aux_q;
-  logic                   [0:NUM_MID_REGS]                    mid_pipe_valid_q;
   // Ready signal is combinatorial for all stages
   logic [0:NUM_MID_REGS] mid_pipe_ready;
 
@@ -415,7 +424,6 @@ module fpnew_cast_multi #(
   // p_exp_align. The generated mid-pipe registers are not a measured
   // cut, so this explicit stage is what keeps that add off the
   // denorm cone. out_valid moves with it. FP_LAT counts it.
-  logic                            renorm_ready, renorm_valid_q, renorm_ena;
   logic [INT_MAN_WIDTH-1:0]        encoded_mant_q;
   logic [LZC_RESULT_WIDTH-1:0]     renorm_shamt_q;
   logic                            input_sign_h;
@@ -429,10 +437,6 @@ module fpnew_cast_multi #(
   logic                            mask_h;
   AuxType                          aux_h;
 
-  logic                            align_ready, align_valid_q, align_ena;
-  logic                            int_ready, int_valid_q, int_ena;
-  logic [INT_MAN_WIDTH-1:0]        int_value_m, fp_mant_m;
-  logic                            int_sign_m, fp_sign_m, src_is_int_m;
   logic signed [INT_EXP_WIDTH-1:0] exp_noshamt_m, dst_bias_m;
   logic                            dst_is_int_m, op_mod_m, mask_m;
   fpnew_pkg::fp_info_t             info_m;
@@ -865,6 +869,7 @@ module fpnew_cast_multi #(
 
   // A146 byte-sliced 129-bit preshift_mant & preshift_q + split p_cast_shamt (<14 FO4 vs 26.4 FO4!)
   localparam int unsigned PMANT_TOT_W = 2 * INT_MAN_WIDTH + 1;
+  logic [2*INT_MAN_WIDTH:0] preshift_q;
   wire [PMANT_TOT_W-1:0] pmant_norm = {input_mant_q, {(INT_MAN_WIDTH + 1){1'b0}}};
   for (genvar bg = 0; bg < (PMANT_TOT_W + 7) / 8; bg++) begin : gen_pmant_b
     localparam int unsigned LO = bg * 8;
@@ -883,8 +888,6 @@ module fpnew_cast_multi #(
   localparam NUM_FP_STICKY  = 2 * INT_MAN_WIDTH - SUPER_MAN_BITS - 1;
   localparam NUM_INT_STICKY = 2 * INT_MAN_WIDTH - MAX_INT_WIDTH;
 
-  logic                            shift_ready, shift_valid_q, shift_ena;
-  logic [2*INT_MAN_WIDTH:0]        preshift_q;
   logic [$clog2(INT_MAN_WIDTH+1)-1:0] denorm_shamt_q;
   logic [INT_EXP_WIDTH-1:0]        final_exp_q;
   logic                            of_before_round_q;
@@ -1019,6 +1022,8 @@ module fpnew_cast_multi #(
   // Select output with destination format and operation
   assign pre_round_abs = dst_is_int_q ? ifmt_pre_round_abs[int_fmt_q2] : fmt_pre_round_abs[dst_fmt_q2];
 
+  logic [WIDTH-1:0] rounded_abs_d, pre_round_q;
+  logic             rounded_sign_d, result_true_zero_d;
   fpnew_rounding #(
     .AbsWidth ( WIDTH )
   ) i_fpnew_rounding (
@@ -1034,9 +1039,6 @@ module fpnew_cast_multi #(
 
   // Integer two's-complement and the result mux sit past this edge.
   // fpu_wrap's out_valid follows it; FP_LAT in g6lc_iq_bank counts it.
-  logic                            post_ready, post_valid_q, post_ena;
-  logic [WIDTH-1:0]                rounded_abs_d, pre_round_q;
-  logic                            rounded_sign_d, result_true_zero_d;
   logic                            sticky_hi_q;
   logic [1:0]                      fp_sticky_q, int_sticky_q;
   logic                            dst_is_int_r, src_is_int_r, mant_zero_r, op_mod_r;
@@ -1114,6 +1116,11 @@ module fpnew_cast_multi #(
   end
 
   logic [NUM_FORMATS-1:0][WIDTH-1:0] fmt_result;
+  logic [WIDTH-1:0]                uint_q, abs_u, pre_round_u;
+  logic                            sign_u, sticky_hi_u, dst_is_int_u, src_is_int_u;
+  logic                            mant_zero_u, op_mod_u, input_sign_u, of_before_u;
+  logic [1:0]                      fp_sticky_u, int_sticky_u;
+  fpnew_pkg::roundmode_e           rnd_mode_u;
 
   // Detect overflows and inject sign
   for (genvar fmt = 0; fmt < int'(NUM_FORMATS); fmt++) begin : gen_sign_inject
@@ -1148,14 +1155,8 @@ module fpnew_cast_multi #(
 
   // Negate lands here. Sign-extend and the result mux read uint_q,
   // so they are not in the adder's cone. out_valid moves with them.
-  logic                            uint_ready, uint_valid_q, uint_ena;
-  logic [WIDTH-1:0]                uint_q, abs_u, pre_round_u;
-  logic                            sign_u, sticky_hi_u, dst_is_int_u, src_is_int_u;
-  logic                            mant_zero_u, op_mod_u, input_sign_u, of_before_u;
-  logic [1:0]                      fp_sticky_u, int_sticky_u;
   logic signed [INT_EXP_WIDTH-1:0] input_exp_u;
   fpnew_pkg::fp_info_t             info_u;
-  fpnew_pkg::roundmode_e           rnd_mode_u;
   fpnew_pkg::fp_format_e           dst_fmt_u;
   fpnew_pkg::int_format_e          int_fmt_u;
   TagType                          tag_u;
@@ -1416,7 +1417,6 @@ module fpnew_cast_multi #(
   TagType             [0:NUM_OUT_REGS]            out_pipe_tag_q;
   logic               [0:NUM_OUT_REGS]            out_pipe_mask_q;
   AuxType             [0:NUM_OUT_REGS]            out_pipe_aux_q;
-  logic               [0:NUM_OUT_REGS]            out_pipe_valid_q;
   // Ready signal is combinatorial for all stages
   logic [0:NUM_OUT_REGS] out_pipe_ready;
 

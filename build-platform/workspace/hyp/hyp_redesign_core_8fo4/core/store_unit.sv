@@ -454,6 +454,9 @@ assign result_o = lsu_ctrl_i.data;
   // trans_id 7 at the head forever; Linux stalls at its first spinlock).
   // The duplicate is consumed and re-published (valid_o for the SB entry)
   // without a second push.
+  logic store_buffer_ready, amo_buffer_ready;
+  // Soft-ladder B1: TID of AMO currently held in amo_buffer (for cancel kill).
+  logic [G6LCCfg.TRANS_ID_BITS-1:0] amo_tid_q;
   logic amo_dup;
   logic amo_dup_q;
   assign amo_dup = G6LCCfg.RVA && valid_i && instr_is_amo && !amo_buffer_ready &&
@@ -683,9 +686,6 @@ assign result_o = lsu_ctrl_i.data;
   end
 
   logic store_buffer_valid, amo_buffer_valid;
-  logic store_buffer_ready, amo_buffer_ready;
-  // Soft-ladder B1: TID of AMO currently held in amo_buffer (for cancel kill).
-  logic [G6LCCfg.TRANS_ID_BITS-1:0] amo_tid_q;
   logic                             amo_cancel;
 
   // multiplex between store unit and amo buffer

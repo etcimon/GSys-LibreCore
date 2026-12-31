@@ -567,11 +567,11 @@ module g6lc_tlb
     logic nap;
     assign row_vpn = G6LCCfg.VpnLen'(tags_q[e].vpn);
     assign nap = G6LCCfg.SvnapotEn && tags_q[e].is_napot_64k &&
-                 (vaddr_to_be_flushed_i[G6LCCfg.VpnLen+11:16] ==
-                  row_vpn[G6LCCfg.VpnLen-1:4]);
+                 ~|(vaddr_to_be_flushed_i[G6LCCfg.VpnLen+11:16] ^
+                    row_vpn[G6LCCfg.VpnLen-1:4]);
     assign row_flush_addr_match[e] = (|vaddr_level_match[e][0]) || nap;
     assign row_sfence_match[e] = (!tags_q[e].v_st_enbl[HYP_EXT*2] || HYP_EXT == 0) &&
-        (vaddr_to_be_flushed_is0 || row_flush_addr_match[e]) &&
+        (vaddr_to_be_flushed_is0 || (|vaddr_level_match[e][0]) || nap) &&
         (asid_to_be_flushed_is0 ||
          (!content_q[e].pte.g && asid_to_be_flushed_i == tags_q[e].asid));
   end
@@ -660,12 +660,12 @@ module g6lc_tlb
   localparam int unsigned LVW = G6LCCfg.VpnLen / G6LCCfg.PtLevels;
   localparam int unsigned NLV = G6LCCfg.PtLevels + HYP_EXT;
 
-  // Inline genvar wild_levels + wire-flattened fill_ovl/fill_we/tags_n (<17 FO4!)
+  // Compare page levels in parallel before selecting the replacement row.
   logic [NLV-1:0][LVW-1:0]     fill_vpn;
   wire  [G6LCCfg.PtLevels-1:0] fill_wild;
   wire                         fill_s_en = update_i.v_st_enbl[0];
   wire                         fill_g_en = (HYP_EXT != 0) && update_i.v_st_enbl[HYP_EXT];
-  wire  [TLB_ENTRIES-1:0]      fill_ovl, fill_ovl_first, fill_we;
+  wire  [TLB_ENTRIES-1:0]      fill_ovl, fill_we;
   wire                         fill_fire = update_i.valid && !lu_hit_o;
 
   assign fill_vpn = (NLV * LVW)'(update_i.vpn);
@@ -695,13 +695,13 @@ module g6lc_tlb
       end
     end
     wire [G6LCCfg.PtLevels-1:0] wild = e_wild | fill_wild;
-    wire [NLV-1:0]              lv_meet;
+    // Superpages ignore both VPN0 groups; NAPOT ignores only the low four bits.
+    wire [NLV:0]                lv_meet;
     wire napot = G6LCCfg.SvnapotEn && (tags_q[e].is_napot_64k || update_i.is_napot_64k);
     for (genvar l = 0; l < NLV; l++) begin : gen_lv
       if (l == 0) begin : gen_l0
-        assign lv_meet[l] = wild[l] ||
-            ((tags_q[e].vpn[l][LVW-1:4] == fill_vpn[l][LVW-1:4]) &&
-             (napot || (tags_q[e].vpn[l][3:0] == fill_vpn[l][3:0])));
+        assign lv_meet[l] = wild[l] || (tags_q[e].vpn[l][LVW-1:4] == fill_vpn[l][LVW-1:4]);
+        assign lv_meet[NLV] = wild[l] || napot || (tags_q[e].vpn[l][3:0] == fill_vpn[l][3:0]);
       end else if (l < G6LCCfg.PtLevels) begin : gen_ln
         assign lv_meet[l] = wild[l] || (tags_q[e].vpn[l] == fill_vpn[l]);
       end else begin : gen_lgpa
@@ -727,14 +727,12 @@ module g6lc_tlb
 `endif
   end
 
-  for (genvar e = 0; e < TLB_ENTRIES; e++) begin : gen_fill_ovl_first
-    if (e == 0) begin : gen_e0
-      assign fill_ovl_first[0] = fill_ovl[0];
-    end else begin : gen_en
-      assign fill_ovl_first[e] = fill_ovl[e] & ~(|fill_ovl[e-1:0]);
-    end
+  // Resolve the first overlap and the no-overlap PLRU fallback in parallel.
+  for (genvar e = 0; e < TLB_ENTRIES; e++) begin : gen_fill_grant
+    localparam logic [TLB_ENTRIES-1:0] Lower = (TLB_ENTRIES'(1) << e) - 1'b1;
+    assign fill_we[e] = (fill_ovl[e] & ~(|(fill_ovl & Lower))) |
+                        (replace_en[e] & ~(|fill_ovl));
   end
-  assign fill_we = (|fill_ovl) ? fill_ovl_first : replace_en;
 
   assign vpn_to_store = (update_i.is_napot_64k && G6LCCfg.SvnapotEn)
       ? {update_i.vpn[G6LCCfg.VpnLen-1:4], 4'b0}
@@ -791,13 +789,12 @@ module g6lc_tlb
          (!vmid_to_be_flushed_is0 && tl_gvmid_ok[gi] &&
           (gpaddr_to_be_flushed_is0 || (|vaddr_level_match[gi][HYP_EXT]))));
 
-    wire do_fill_gi = !flush_any_mode && fill_fire && fill_we[gi];
-    wire valid_next_gi =
-        flush_i                    ? (tags_q[gi].valid & ~evict_sfence) :
+    assign do_fill_gi = !flush_any_mode && fill_fire && fill_we[gi];
+    assign valid_next_gi =
+        flush_i                       ? (tags_q[gi].valid & ~evict_sfence) :
         (flush_vvma_i && G6LCCfg.RVH) ? (tags_q[gi].valid & ~evict_vvma) :
         (flush_gvma_i && G6LCCfg.RVH) ? (tags_q[gi].valid & ~evict_gvma) :
-        (fill_fire && fill_we[gi]) ? 1'b1 :
-        (fill_fire && fill_ovl[gi])? 1'b0 : tags_q[gi].valid;
+        (fill_fire && fill_we[gi]) | (tags_q[gi].valid & ~(fill_fire && fill_ovl[gi]));
 
     always_comb begin : p_tag_gi
       tags_n[gi]       = do_fill_gi ? fill_tag_bits : tags_q[gi];

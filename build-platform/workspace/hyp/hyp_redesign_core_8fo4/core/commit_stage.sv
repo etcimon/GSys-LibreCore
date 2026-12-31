@@ -282,6 +282,7 @@ module commit_stage
   assign csr_seen_match = csr_seen_q &&
                           (commit_instr_i[0].trans_id == csr_tid_q);
 
+  wire cdec0_w;
   always_comb begin
     csr_seen_d = csr_req;
     if (cdec0_w || flush_i) csr_seen_d = 1'b0;
@@ -303,7 +304,6 @@ module commit_stage
   assign store_commit_hold = (commit_instr_i[0].fu == STORE) &&
                              !(G6LCCfg.RVA && cmt_is_amo[0]) && !commit_lsu_ready_i;
   assign amo_is_lr         = (commit_instr_i[0].op == AMO_LRW) || (commit_instr_i[0].op == AMO_LRD);
-  wire   cdec0_w;
   assign commit_csr_o      = commit_csr_raw & cdec0_w;
 
   // Zero-hop wire st_cand_w / lowest_st_w / second_st_w (<16 FO4 vs 29.7 FO4!)
@@ -422,6 +422,7 @@ module commit_stage
 
   assign csr_op_dec = (p0_base_go && csr_head) ? commit_instr_i[0].op : ADD;
 
+  wire [G6LCCfg.NrCommitPorts-1:0] cdec_w, cmac_w, wgpr_w, wfpr_w, plsu1_w, plsu2_w;
   wire [G6LCCfg.NrCommitPorts-1:0] fflags_port_v;
   assign fflags_port_v[0] = p0_base_go & ~csr_head & cmt_is_fpu_fu[0];
   for (genvar gp = 1; gp < G6LCCfg.NrCommitPorts; gp++) begin : gen_ffp
@@ -495,7 +496,6 @@ module commit_stage
   assign flush_commit_o     = p0_drop_go ? commit_replay_i[0]
                             : (p0_amo_go ? p0_amo_flush : p0_csr_wfi_fl);
 
-  wire [G6LCCfg.NrCommitPorts-1:0] cdec_w, cmac_w, wgpr_w, wfpr_w, plsu1_w, plsu2_w;
   assign cdec_w[0]  = cdec0_w;
   assign cmac_w[0]  = p0_base_go && G6LCCfg.RVZCMP && commit_instr_i[0].is_macro_instr && commit_instr_i[0].is_last_macro_instr;
   assign wgpr_w[0]  = p0_we_gpr_w;
@@ -582,7 +582,8 @@ module commit_stage
         wire any_arm_gp     = drp_gp | reg_gp | st1_gp | st2_gp;
         assign pn_can_dec[gp] = env_ok_gp & any_arm_gp;
 
-        wire pfx_prev = (gp == 2) ? cdec1_w : (cdec1_w & (&pn_can_dec[gp-1:2]));
+        localparam int unsigned PFX_HI = (gp > 2) ? (gp - 1) : 2;
+        wire pfx_prev = (gp == 2) ? cdec1_w : (cdec1_w & (&pn_can_dec[PFX_HI:2]));
         wire fire_gp  = pfx_prev & env_ok_gp;
         assign cdec_w[gp]  = fire_gp & any_arm_gp;
         wire mac_gp = G6LCCfg.RVZCMP & commit_instr_i[gp].is_macro_instr & commit_instr_i[gp].is_last_macro_instr;

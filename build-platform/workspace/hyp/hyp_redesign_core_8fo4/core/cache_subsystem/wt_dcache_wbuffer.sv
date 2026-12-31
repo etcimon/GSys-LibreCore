@@ -862,6 +862,7 @@ module wt_dcache_wbuffer
       // Boolean absorption (A118): under !fixup_bypass_valid_q, snap_bypass_hit
       // is identically 0, so !fixup_active_coalesced simplifies to
       // !(fixup_push && snap_push_match[fixup_head])!
+      logic [FixupDepth-1:0]   snap_push_match, snap_push_first;
       wire head_no_coalesce = !(fixup_push && snap_push_match[fixup_head]);
       wire pop_cand = !fixup_bypass_valid_q && (fixup_cnt != '0) &&
                       ((fixup_state_q == FIXUP_RETIRE && fixup_wr_ack) ||
@@ -881,7 +882,6 @@ module wt_dcache_wbuffer
       localparam int unsigned SNAP_CHUNKS = (SNAP_WTAG_W + 15) / 16;
       logic [G6LCCfg.PLEN-1:0] snap_paddr;
       logic                    snap_bypass_hit;
-      logic [FixupDepth-1:0]   snap_push_match, snap_push_first;
       assign snap_paddr = leg_push_paddr_q;
       if (1'b1) begin : gen_snap_byp_cmp
         wire [SNAP_WTAG_W-1:0] ba = fixup_bypass_q.paddr[G6LCCfg.PLEN-1:G6LCCfg.XLEN_ALIGN_BYTES];

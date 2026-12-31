@@ -128,8 +128,8 @@ module g6lc_iq
     // the take_grant cycle (T=0) for an ewk-eligible op on port p; the op's
     // prd rides grant_ewk_prd_o[p]. Dispatch tracks per-port grant_woke_q
     // to suppress the duplicate take/pop early-wake for a pre-woken op.
-    output logic [NP-1:0]                                 grant_ewk_v_o,
-    output logic [NP-1:0][PRF_W-1:0]                      grant_ewk_prd_o
+    output logic [G6LCCfg.NrIssuePorts-1:0]               grant_ewk_v_o,
+    output logic [G6LCCfg.NrIssuePorts-1:0][PRF_W-1:0]    grant_ewk_prd_o
 );
 
   localparam int unsigned NP    = G6LCCfg.NrIssuePorts;

@@ -1333,6 +1333,8 @@ module frontend
     );
   end
 
+  logic [G6LCCfg.NrHarts-1:0] resume_v_q;
+
   // ==================================================================
   // g6lc_fe_override — stage-L capture, stage-S select/verdict (ov #2)
   // ==================================================================
@@ -1692,7 +1694,6 @@ module frontend
   // Frontier validity: unknown out of reset and after a flush that carries no
   // record; known again at the next redirect record or the first accepted
   // window, which then defines it.
-  logic [G6LCCfg.NrHarts-1:0] resume_v_q;
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
       resume_pc_q <= '0;

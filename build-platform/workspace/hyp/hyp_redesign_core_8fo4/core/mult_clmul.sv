@@ -77,6 +77,16 @@ module mult_clmul
   endfunction
 // pragma translate_on
 
+  // Operand carry: a enters stages S3..S7 from its own register; the b
+  // remainder shrinks as slices are consumed (S2 out: b[63:16], then
+  // 32/24/16/8 bits toward S7). Stage s reads only its own copies.
+  logic [XW-1:0]  a_q[NST-1];
+  logic [47:0]    b_rem_s2_q;
+  logic [31:0]    b_rem_s3_q;
+  logic [23:0]    b_rem_s4_q;
+  logic [15:0]    b_rem_s5_q;
+  logic [7:0]     b_rem_s6_q;
+
   // r94: the eight slice products are static wired AND/XOR rows - the
   // constant-shift calls are already foldable; this makes the wiring
   // and XOR grouping explicit so no variable slice index survives.
@@ -118,15 +128,6 @@ module mult_clmul
   logic [NST-1:0]                         vld_q;
   logic [G6LCCfg.TRANS_ID_BITS-1:0]       tid_q[NST];
   fu_op                                   op_q[NST];
-  // Operand carry: a enters stages S3..S7 from its own register; the b
-  // remainder shrinks as slices are consumed (S2 out: b[63:16], then
-  // 32/24/16/8 bits toward S7). Stage s reads only its own copies.
-  logic [XW-1:0]  a_q[NST-1];
-  logic [47:0]    b_rem_s2_q;
-  logic [31:0]    b_rem_s3_q;
-  logic [23:0]    b_rem_s4_q;
-  logic [15:0]    b_rem_s5_q;
-  logic [7:0]     b_rem_s6_q;
 
   always_comb begin : p_slices
     // S2: slices 0 and 1 — a_i/b_i are this token's own S1 registers

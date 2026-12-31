@@ -842,6 +842,10 @@ assign one_cycle_select = alu_valid_i | branch_valid_i | csr_valid_i | aes_valid
       alu_x_ftid_o[k] = x_s3_w[k] ? x_rtid_w[k] : x_qtid_w[k];
     end
   end
+  localparam bit ALU_STAG = (HypCfg.AluStages >= 2) && HypCfg.AluStaggered;
+  logic alu_s2_a3, alu_s3_a3;
+  logic alu_vld_q, alu_vld_q2, alu_vld_q3;
+  logic alu_res_vld_q;
   if (HypCfg.CrossAluFwd) begin : gen_xv
     assign alu_x_v_o[0] = ALU_STAG
         ? (alu_s3_a3 ? alu_vld_q3 : (alu_vld_q2 & ~alu_s2_a3))
@@ -867,7 +871,6 @@ assign one_cycle_select = alu_valid_i | branch_valid_i | csr_valid_i | aes_valid
     assign alu_x_v_o = '0;
   end
 
-  logic alu_s2_a3, alu_s3_a3;
   // hyp8: per-ALU result ownership of the packet on each fu_data port --
   // an issued ALU result (alu_in / the actual per-port ALU valids), not
   // merely a decoded one-cycle packet. Driven below beside alu_in.
@@ -946,6 +949,7 @@ assign one_cycle_select = alu_valid_i | branch_valid_i | csr_valid_i | aes_valid
   // 2. Branch Unit (combinatorial)
   // we don't silence the branch unit as this is already critical and we do
   // not want to add another layer of logic
+  logic resolve_branch_raw;
   branch_unit #(
       .G6LCCfg(G6LCCfg),
       .HypCfg(HypCfg),
@@ -1022,7 +1026,6 @@ assign one_cycle_select = alu_valid_i | branch_valid_i | csr_valid_i | aes_valid
   // mask as well; the gate here additionally keeps the stale record off
   // the PRF write port.
   // -------------------------------------------------------
-  localparam bit ALU_STAG = (HypCfg.AluStages >= 2) && HypCfg.AluStaggered;
   // hyp8 r127 AesStages: when the aes module runs its 3-stage (AesPipe3) form,
   // result_o lands one cycle later, so the AES FLU lane must capture one edge
   // deeper -- exactly the AluStages q2/q3 mechanism applied to the AES record.
@@ -1067,9 +1070,7 @@ assign one_cycle_select = alu_valid_i | branch_valid_i | csr_valid_i | aes_valid
   // AluStages==3 the A3-class (LAT_ALU_FULL) records land one edge later:
   // alu_vld_q3 plus the ALU-exported slot-class taps pick the +2 or +3
   // record (the take-gate's WB reservation keeps them disjoint).
-  logic alu_vld_q, alu_vld_q2, alu_vld_q3;
   // Comb-ALU fallback (ALU_STAG==0): the ex_stage register IS the record.
-  logic                          alu_res_vld_q;
   logic [G6LCCfg.TRANS_ID_BITS-1:0] alu_tid_q;
   logic [G6LCCfg.XLEN-1:0]         alu_res_q;
   // CSR / AES single-edge lane records. aes_vld_q2/aes_tid_q2 are the
@@ -1140,7 +1141,6 @@ assign one_cycle_select = alu_valid_i | branch_valid_i | csr_valid_i | aes_valid
                                    : alu_tid_q;
   assign alu_lane_res   = ALU_STAG ? alu_result[0]  : alu_res_q;
 
-  logic resolve_branch_raw;
   logic br_lane_v, alu_lane_v, csr_lane_v, aes_lane_v;
   assign br_lane_v  = resolved_branch.valid & ~cancelled_mask_i[resolved_branch.trans_id]
                     & sb_live_i[resolved_branch.trans_id];

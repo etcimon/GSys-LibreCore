@@ -624,6 +624,7 @@ module g6lc_icache
   wire lb_consume  = ((is_st_idle & ~idle_block & ~mem_rtrn_vld_i & dreq_i.req) | rv_next_req) & lb_req_hit;
 
   assign lb_vld_d = ~lb_clr_all & (lb_set_hit | lb_set_miss | (lb_vld_q & ~lb_consume));
+  logic [63:0] hit_hi64_or;
   wire [G6LCCfg.VLEN-1:0] lb_va_new = {vaddr_q[G6LCCfg.VLEN-1:4], 4'b1000};
   for (genvar gl = 0; gl < 4; gl++) begin : gen_lb_va_lane
     wire [15:0] va_miss_or_q = lb_set_miss ? lb_va_new[16*gl +: 16] : lb_va_q[16*gl +: 16];
@@ -803,7 +804,6 @@ module g6lc_icache
   ///////////////////////////////////////////////////////
 
   logic [G6LCCfg.ICACHE_SET_ASSOC-1:0] hit_first_oh;
-  logic [63:0]                         hit_hi64_or;
   logic [G6LCCfg.FETCH_WIDTH-1:0]      hit_sel_or;
 
   for (genvar i = 0; i < G6LCCfg.ICACHE_SET_ASSOC; i++) begin : gen_tag_cmpsel

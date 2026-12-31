@@ -405,7 +405,6 @@ module g6lc_iq_bank
     assign rs3_hit[e] = |fh3[e];
   end
   // Wire-flattened ready/ort/one_older + per-bit column OR replaces self-indexed cr0/cr1 tree (<17 FO4!)
-  wire [ENTRIES-1:0] ready_w;
   for (genvar e = 0; e < ENTRIES; e++) begin : gen_rdy_w
 `ifdef G6LC_MUT_T2_IQ_CNTZ
     wire r1_ok = e_q[e].rs1_rdy || (e_q[e].rs1_spec && e_q[e].rs1_low && (e_q[e].rs1_cnt == '0));
@@ -924,7 +923,10 @@ module g6lc_iq_bank
   // Payload and slot captured with the ack. The entry becomes valid on
   // the following edge, after dispatch has already moved on.
   always_ff @(posedge clk_i or negedge rst_ni) begin : pend_regs
-    if (!rst_ni || flush_i) begin
+    if (!rst_ni) begin
+      pend_slot_q <= '0;
+      pend_rec_q  <= '0;
+    end else if (flush_i) begin
       pend_slot_q <= '0;
       pend_rec_q  <= '0;
     end else begin
@@ -1073,12 +1075,14 @@ module g6lc_iq_bank
       end
     end
     always_ff @(posedge clk_i or negedge rst_ni) begin
-      if (!rst_ni || flush_i) lf1_q <= '0;
-      else                    lf1_q <= lf1;
+      if (!rst_ni)          lf1_q <= '0;
+      else if (flush_i)     lf1_q <= '0;
+      else                  lf1_q <= lf1;
     end
     always_ff @(posedge clk_i or negedge rst_ni) begin
-      if (!rst_ni || flush_i) lf2_q <= '0;
-      else                    lf2_q <= lf2;
+      if (!rst_ni)          lf2_q <= '0;
+      else if (flush_i)     lf2_q <= '0;
+      else                  lf2_q <= lf2;
     end
     for (genvar tb = 0; tb < TID_W; tb++) begin : gen_ft_b
       wire [31:0] f1c, f2c;
@@ -1381,36 +1385,44 @@ module g6lc_iq_bank
   // billed as a chain. Flush drops the snapshot so a killed broadcast
   // cannot arm on the following cycle.
   always_ff @(posedge clk_i or negedge rst_ni) begin
-    if (!rst_ni || flush_i) h1_q <= '0;
-    else                    h1_q <= wk_h1;
+    if (!rst_ni)          h1_q <= '0;
+    else if (flush_i)     h1_q <= '0;
+    else                  h1_q <= wk_h1;
   end
   always_ff @(posedge clk_i or negedge rst_ni) begin
-    if (!rst_ni || flush_i) h2_q <= '0;
-    else                    h2_q <= wk_h2;
+    if (!rst_ni)          h2_q <= '0;
+    else if (flush_i)     h2_q <= '0;
+    else                  h2_q <= wk_h2;
   end
   always_ff @(posedge clk_i or negedge rst_ni) begin
-    if (!rst_ni || flush_i) h3_q <= '0;
-    else                    h3_q <= wk_h3;
+    if (!rst_ni)          h3_q <= '0;
+    else if (flush_i)     h3_q <= '0;
+    else                  h3_q <= wk_h3;
   end
   always_ff @(posedge clk_i or negedge rst_ni) begin
-    if (!rst_ni || flush_i) h1a_q <= '0;
-    else                    h1a_q <= wk_h1a;
+    if (!rst_ni)          h1a_q <= '0;
+    else if (flush_i)     h1a_q <= '0;
+    else                  h1a_q <= wk_h1a;
   end
   always_ff @(posedge clk_i or negedge rst_ni) begin
-    if (!rst_ni || flush_i) h2a_q <= '0;
-    else                    h2a_q <= wk_h2a;
+    if (!rst_ni)          h2a_q <= '0;
+    else if (flush_i)     h2a_q <= '0;
+    else                  h2a_q <= wk_h2a;
   end
   always_ff @(posedge clk_i or negedge rst_ni) begin
-    if (!rst_ni || flush_i) cnt_q <= '0;
-    else                    cnt_q <= wk_cnt;
+    if (!rst_ni)          cnt_q <= '0;
+    else if (flush_i)     cnt_q <= '0;
+    else                  cnt_q <= wk_cnt;
   end
   always_ff @(posedge clk_i or negedge rst_ni) begin
-    if (!rst_ni || flush_i) tid_q <= '0;
-    else                    tid_q <= wk_tid;
+    if (!rst_ni)          tid_q <= '0;
+    else if (flush_i)     tid_q <= '0;
+    else                  tid_q <= wk_tid;
   end
   always_ff @(posedge clk_i or negedge rst_ni) begin
-    if (!rst_ni || flush_i) lo_q <= '0;
-    else                    lo_q <= wk_lo;
+    if (!rst_ni)          lo_q <= '0;
+    else if (flush_i)     lo_q <= '0;
+    else                  lo_q <= wk_lo;
   end
 
   // svt-stage: end SEL

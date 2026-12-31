@@ -455,6 +455,7 @@ module g6lc_iq_arb
   // additionally only recorded for a real winner (win_kill_regs).
   // Precompute per-merged-candidate kill & sticky-match flags BEFORE tournament,
   // and replace self-indexed wt[l+1] / usedp / fp_taken_p arrays with per-bit column OR!
+  wire [NPORTS-1:0][NCAND-1:0] elig, win_oh;
   wire [NCAND-1:0] merged_kill_pre, merged_fp_vec;
   for (genvar c = 0; c < NCAND; c++) begin : gen_mkill_pre
     assign merged_kill_pre[c] = kill_h[merged[c].bank][merged[c].ci] | mask_any[merged[c].tid];
@@ -512,10 +513,10 @@ module g6lc_iq_arb
   end
 
   localparam int unsigned SEL_BITS = $bits(sel_t);
-  wire  [NPORTS-1:0][NCAND-1:0] elig, win_oh;
   wire  [NPORTS-1:0]            port_won_fp;
   for (genvar p = 0; p < NPORTS; p++) begin : gen_psel
-    wire fp_blk_p = (p == 0) ? 1'b0 : (|port_won_fp[p-1:0]);
+    localparam int unsigned P_PREV = (p > 0) ? (p - 1) : 0;
+    wire fp_blk_p = (p == 0) ? 1'b0 : (|port_won_fp[P_PREV:0]);
     for (genvar c = 0; c < NCAND; c++) begin : gen_ec
       wire used_before_pc;
       if (p == 0) begin : gen_u0

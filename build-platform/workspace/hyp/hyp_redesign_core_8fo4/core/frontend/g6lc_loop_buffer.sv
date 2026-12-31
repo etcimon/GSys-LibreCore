@@ -380,6 +380,7 @@ module g6lc_loop_buffer
   assign base_hi_p1_d = do_arm  ? tgt_hi_p1 : base_hi_p1_q;
   assign end_d        = do_arm  ? cf_pc_i   : end_q;
 
+  logic [IDX_W-1:0] replay_next_c, fill_ptr_p1_c;
   wire [IDX_W-1:0] fp_p1_w = fill_ptr_q + IDX_W'(1);
   wire [IDX_W:0]   bl_p1_w = body_len_q + (IDX_W+1)'(1);
   assign fill_ptr_d = flush_i ? '0 : (do_fill ? fp_p1_w : (do_arm ? '0 : fill_ptr_q));
@@ -389,7 +390,6 @@ module g6lc_loop_buffer
                        ((do_fill_close | do_arm) ? '0 : replay_q));
 
   // Parallelize 64-bit PC step adders off raw `replay_q + 1` (removes replay_next_c compare off adder input!)
-  logic [IDX_W-1:0]        replay_next_c, fill_ptr_p1_c;
   logic [G6LCCfg.VLEN-1:0] pc_cur_hold_c, pc_cur_next_c, pc_arm_step_c;
   logic [G6LCCfg.VLEN-1:0] fill_cur_hold_c, fill_step_base_c, fill_step_tgt_c;
   logic                    arm_start_c, fill_close_c;

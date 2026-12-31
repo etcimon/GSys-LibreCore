@@ -321,6 +321,8 @@ module instr_realign
   end
   //pragma translate_on
 
+  wire carry_valid_d_w;
+
   // hyp8 geometry (RVC, power-of-two window, VLEN in (align, 64]) makes
   // FastContinuation constant 1; the registered successor keeps
   // carry_addr_q + 2 off the next window's feedback cone. Other geometries
@@ -433,7 +435,6 @@ module instr_realign
   logic [1:0][G6LCCfg.INSTR_PER_FETCH-1:0][G6LCCfg.VLEN-1:0] sa_s, sb_s, so_s;
   logic [1:0] cv_s;
   wire  [1:0] cvs_side_w;
-  wire        carry_valid_d_w;
   logic [1:0][15:0] ci_fin;
   logic [1:0][G6LCCfg.VLEN-1:0] ca_fin;
 

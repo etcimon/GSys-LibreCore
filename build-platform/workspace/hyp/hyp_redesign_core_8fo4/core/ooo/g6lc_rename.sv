@@ -251,6 +251,8 @@ module g6lc_rename
     kill_v = |kill_pick_mask | |kill_fpick_mask;
   end
 
+  logic [NR_PORTS-1:0] r1_v_next, s2_v_next, r1_surv;
+
   // ---------------------------------------------------------------------
   // R2 -- resolve (the kernel). prev0 is simply the group sitting in s2
   // (s2_eff: it has not published yet and its write lands no earlier than
@@ -418,7 +420,6 @@ module g6lc_rename
 
   // Next-state validity helpers (a stage is alive if any lane survives the
   // kill decode -- dead lanes carry no state forward).
-  logic [NR_PORTS-1:0] r1_v_next, s2_v_next, r1_surv;
   logic                s2_load;
   always_comb begin
     for (int unsigned p = 0; p < NR_PORTS; p++) begin

@@ -165,9 +165,10 @@ module g6lc_flu_reserve #(
             end
             assign pair_col[ci] = |cj_hit;
           end
+          localparam int unsigned Q_PREV = (q > 0) ? (q - 1) : 0;
           assign earlier_resource[q] = relig_w[q];
           assign earlier_same[q]     = felig_w[q] & (|pair_col);
-          assign earlier_div[q]      = delig_w[q] & ((q == 0) ? 1'b1 : ~(|relig_w[q-1:0]));
+          assign earlier_div[q]      = delig_w[q] & ((q == 0) ? 1'b1 : ~(|relig_w[Q_PREV:0]));
         end else begin : gen_not_earlier
           assign earlier_resource[q] = 1'b0;
           assign earlier_same[q]     = 1'b0;

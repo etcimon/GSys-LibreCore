@@ -155,6 +155,10 @@ module g6lc_fe_nextline
                           (!hold_i && !advance_i && npc_rst_load_q)};
     assign rd_mode_sel = {hold_i, (!hold_i && advance_i)};
 
+    localparam int unsigned GRP_SHIFT = (LIDX_W >= 4) ? 4 : LIDX_W;
+    localparam int unsigned GRP_SIZE  = 1 << GRP_SHIFT;
+    localparam int unsigned NR_GRPS   = (NENT + GRP_SIZE - 1) / GRP_SIZE;
+
     logic [3:0][GRP_SHIFT-1:0] rd_idx_lo_q4;
     for (genvar qi = 0; qi < 4; qi++) begin : gen_rd_idx_lo_q4
       always_comb begin
@@ -201,10 +205,6 @@ module g6lc_fe_nextline
 
     // Read one cycle ahead: the lookup of npc_d registers as the guess that
     // steers the address AFTER next — the index add/mux is off the kernel.
-    localparam int unsigned GRP_SHIFT = (LIDX_W >= 4) ? 4 : LIDX_W;
-    localparam int unsigned GRP_SIZE  = 1 << GRP_SHIFT;
-    localparam int unsigned NR_GRPS   = (NENT + GRP_SIZE - 1) / GRP_SIZE;
-
     logic [NR_GRPS-1:0]                    rd_grp_taken;
     logic [NR_GRPS-1:0][LTAG_W-1:0]        rd_grp_tag;
     logic [NR_GRPS-1:0][SUB_W-1:0]         rd_grp_sub;

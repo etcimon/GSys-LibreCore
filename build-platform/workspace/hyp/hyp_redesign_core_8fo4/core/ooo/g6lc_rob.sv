@@ -261,8 +261,10 @@ module g6lc_rob #(
       end else begin : gen_n
         localparam int unsigned KB = k / 8;
         localparam int unsigned KR = k % 8;
-        wire p_blk = (KB == 0) ? 1'b0 : (|qv[KB*8-1:0]);
-        wire p_rem = (KR == 0) ? 1'b0 : (|qv[k-1:KB*8]);
+        localparam int unsigned KB_HI = (KB > 0) ? (KB * 8 - 1) : 0;
+        localparam int unsigned KR_HI = (KR > 0) ? (k - 1) : (KB * 8);
+        wire p_blk = (KB == 0) ? 1'b0 : (|qv[KB_HI:0]);
+        wire p_rem = (KR == 0) ? 1'b0 : (|qv[KR_HI:KB*8]);
         assign qoh[k] = qv[k] & ~(p_blk | p_rem);
       end
     end

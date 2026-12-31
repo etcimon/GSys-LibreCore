@@ -30852,3 +30852,86 @@ unknown flag. It produced no simulation verdict.
   leaf source hashes and logs (normalizing source roots), then repeats the
   probe and compares maps before integration. Inspect queue.rc, driver.rc
   and output/results.json. No directed, boot or STA pass implied.
+
+### Hyp8 synthesis and qualification checkpoint (2026-12-31)
+
+- `part8r-active-1393` board SHA256 `815224d457eac7a75972eaaf86920513b10bf1bde2dcb08d5a268f25d80d863c`:
+  39,815 synthesizable paths including 1,644 tagged, peak 19.969970 FO4,
+  zero >=20. Raw pre-classification stitches remain separate (724/1,317
+  >=20). Not STA. `part8s-slang-1393` started with 23/1,393 changed
+  inputs, same tool, flags, manifests, includes and parameters. All 342
+  field values match the staged MC8 probe despite differing JSON hashes.
+- `hyp8-select-1798720508603054000/recheck/status`: all 16 rc=0,
+  including dispatch. Historical Venus `hyp8-select-lint-n4kazx` plain
+  vs split: both rc=0, 83 warnings each; UNOPTFLAT 72 vs 67, split adds
+  10 SPLITVAR. Not a classification of loop safety or current RTL lint.
+- `hyp8-sta-rtl-live-1798723468392955500` driver-v2: 23 RTL overlays,
+  fixed flist SHA256 `f99f9626bbadd98e8869ffadea4da070657e588cf5564d9160d6affe66bd2913`.
+  Original script checksums and the overlay/flist reconstruction were
+  verified separately after launch (not a preflight gate). Yosys/slang
+  passed elaboration and process lowering, including the IQ bank reset
+  vs synchronous flush split. No new clock, pipeline stage, config knob,
+  scan, RVFI, or software interface intended. Full synthesis, equivalence,
+  DFT and physical timing still unqualified. Nangate45 typical liberty
+  `2efd0b32eb580e4e60e72fc0575bb3bc69aac907c91d908442e4ae6d7fe55895`,
+  0.8 ns clock and SRAM boundary stub: study only, not a functional netlist.
+- `hyp8-openroad-g6lc-1798723269391142700`: full configure failed on
+  missing slang-elab and fmt. Standalone OpenSTA 17efc5a9, version 3.1.0,
+  built SHA256 `b1006556653c4734dd2525c84b196b64c99cfca2f7ee5d915ed53ecd64de7cb3`.
+  `hyp8-slang-bafe-1798725196803058300/or.log`: full OpenROAD 5b100942
+  configured with pinned nested dependencies, non-PGO build in progress.
+- `hyp8-slang-leaves-1798725042914934600`: all 21 launch failures
+  (absolute VERILATOR_BIN doubled by Perl). `hyp8-slang-leaves-env-1798725093540832911`:
+  superseded bfd9b7ba0, divider assertion at 1061. Neither qualifies.
+  `hyp8-slang-bafe-1798725196803058300`: 1,246 inputs verified, corrected
+  compiler `108764a5...`, issue 100 and IQ legality 26 passed; check
+  `status` for all 21 before crediting the batch. Width/loop warnings open.
+- [ ] `hyp8-pgo-bafe499ef-1798721551604908000` failed with no profiles.
+  `hyp8-g6lc-pgo-bafe499ef-1798723269391142700` completed training with
+  132 profiles; pass 2 underway. The existing `hyp8-mc8-bafe-1798721945711946900`
+  queue-v2 uses the **pre-overlay** RTL. Do not claim it as current.
+  `hyp8-slang-pgo-1798725669412804000` verified 1,246 refreshed inputs;
+  gate.sh waits for PGO and capacity, repeats MC8 configuration capture,
+  then checks four leaf logs against the non-PGO run. Inspect gate.rc and
+  gate.log before current integration. Directed MC8, checkpoint/restore,
+  Linux/OpenSBI and physical sign-off remain open.
+
+### Hyp8 part8u: TLB fill priority and synthesis census (2026-12-31)
+
+- Prior 23-file overlay: `hyp8-slang-bafe-1798725196803058300` 21/21
+  leaves rc=0 and OpenROAD 5b100942 installed. `hyp8-slang-pgo-1798725669412804000`
+  gate.rc=0, four matching leaf logs, 132 compiler profiles. Pre-overlay
+  `hyp8-mc8-bafe-1798721945711946900` stopped at MC lint rc=124 (5400 s);
+  no model or boot. `part8s-slang-1393` had 3/39837 paths >=20 FO4,
+  all g6lc_tlb (peak 22.507542). First valid-mask rewrite regressed
+  further to 25.118850 in the focused part8t screen. Do not promote it.
+- `hyp8-sta-rtl-live-fix1` is the intermediate TLB, NOT part8u. Guarding
+  load_unit's pub_cyc and dbg_pubcensus with `ifndef SYNTHESIS` removed
+  all 17 `$print` cells. 3610 modules mapped, flat OpenSTA read the
+  netlist. Nangate45 typical, 0.8 ns, SRAM stub, unbuffered: max WNS/TNS
+  -242492.438/-610037284.461 ns (ROB _661149_ to _661150_, extreme slew),
+  min -0.021442/-8619.694 ns. Ignoring 16296 drivers above fanout 64
+  still yielded max WNS -4.700 ns. Diagnostic only, not routed timing.
+- Final `g6lc_tlb` compares VPN0 low bits in parallel, resolves first
+  overlap alongside the no-match PLRU grant, and retains SFENCE > VVMA >
+  GVMA > fill ordering. No new stage, state, clock, reset, scan, config,
+  PMU/RVFI, ISA or DT interface. Binary checks: 2048 lifecycle cases,
+  16 VPN predicates, 1050696 overlap/victim combinations (2/4/8/16 rows).
+  `quick-active-u/board.json`: 63 focused paths, peak 19.835940 FO4,
+  zero >=20. Not a full screen or equivalence proof.
+- `ovh_calltorch:/opt/testharness/runs/hyp8-part8u-1798750673087283349`:
+  bundle SHA256 bf78bd6c44cf912c48be7af3cce0da7943741945a4479450cda70fda08ac0798,
+  1246 verified files, only TLB and load_unit changed from the PGO gate.
+  MC8 map 981b0a8c... matched. bafe499ef PGO 4e809739... vs baseline
+  108764a5...: source and normalized log parity, MMU 847 checks/1098
+  miter, memory 252. Width and UNOPTFLAT warnings remain. PGO MMU
+  mutations NO_EVICT and EQ_ONLY failed multi-hit at 7815 and 7895;
+  BEATS_FLUSH failed the bench check at 10006. Hyp8 Python tests 50/50.
+- [ ] Collect `part8u-slang-1393/{screen.rc,summary.json}` (1393 inputs)
+  and `sta/{study.rc,remap.log,study.log,run/reports}` on this tag.
+  Fresh Yosys/slang reached PROC_DFF. Inspect timing violations even on rc=0.
+- [ ] `campaign.log` reached scalar lint; 21600 s per lint, 64800 s build.
+  Check `driver.rc`, `output/results.json`, model/runtime receipts, then
+  `qualify.log`, `checks.json`, `campaign.rc`. Directed, PMU/RVFI, Storamic,
+  OpenSBI/OpenWrt (`hyp8-w16-part7t-owrt-fw`, e00834ae...) and resume are
+  gated on the model. Aggregate verify dry-run only; no sign-off.

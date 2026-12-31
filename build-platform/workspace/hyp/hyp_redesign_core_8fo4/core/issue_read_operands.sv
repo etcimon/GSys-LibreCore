@@ -1133,11 +1133,12 @@ assign orig_instr[i] = riscv::instruction_t'(orig_instr_i[i]);
       end
       // A146: byte-sliced select companions keep per-net broadcast load <= 8 bits
       // (eliminating the 21 FO4 64-load select penalty on wb_w{1,2,3}[w]).
+      localparam int unsigned WB_SUF_LO = (w < G6LCCfg.NrWbPorts - 1) ? (w + 1) : (G6LCCfg.NrWbPorts - 1);
       for (genvar bi = 0; bi < (G6LCCfg.XLEN / 8); bi++) begin : gen_wt_byte
         logic w1_b, w2_b, w3_b;
-        assign w1_b = (w == G6LCCfg.NrWbPorts - 1) ? wb_h1[w] : (wb_h1[w] && !(|wb_h1[G6LCCfg.NrWbPorts-1:w+1]));
-        assign w2_b = (w == G6LCCfg.NrWbPorts - 1) ? wb_h2[w] : (wb_h2[w] && !(|wb_h2[G6LCCfg.NrWbPorts-1:w+1]));
-        assign w3_b = (w == G6LCCfg.NrWbPorts - 1) ? wb_h3[w] : (wb_h3[w] && !(|wb_h3[G6LCCfg.NrWbPorts-1:w+1]));
+        assign w1_b = (w == G6LCCfg.NrWbPorts - 1) ? wb_h1[w] : (wb_h1[w] && !(|wb_h1[G6LCCfg.NrWbPorts-1:WB_SUF_LO]));
+        assign w2_b = (w == G6LCCfg.NrWbPorts - 1) ? wb_h2[w] : (wb_h2[w] && !(|wb_h2[G6LCCfg.NrWbPorts-1:WB_SUF_LO]));
+        assign w3_b = (w == G6LCCfg.NrWbPorts - 1) ? wb_h3[w] : (wb_h3[w] && !(|wb_h3[G6LCCfg.NrWbPorts-1:WB_SUF_LO]));
         assign wb_t1[w][bi*8 +: 8] = {8{w1_b}} & fwd_i.wb[w].data[bi*8 +: 8];
         assign wb_t2[w][bi*8 +: 8] = {8{w2_b}} & fwd_i.wb[w].data[bi*8 +: 8];
         assign wb_t3[w][bi*8 +: 8] = {8{w3_b}} & fwd_i.wb[w].data[bi*8 +: 8];
@@ -1584,6 +1585,13 @@ assign orig_instr[i] = riscv::instruction_t'(orig_instr_i[i]);
   logic [G6LCCfg.NrIssuePorts-1:0][2:0] fpu_rm_pre;
   logic [G6LCCfg.NrIssuePorts-1:0][FPU_HART_W-1:0] fpu_hart_pre;
   logic [G6LCCfg.NrIssuePorts-1:0] fpu_meta_pre;
+  logic lr_sc_pair_q, lr_sc_pair_d;
+  wire [G6LCCfg.NrIssuePorts-1:0] lsu_static_cand, lsu_mem_cand;
+  wire [G6LCCfg.NrIssuePorts-1:0] ld_mem_cand, st_mem_cand;
+  wire [G6LCCfg.NrIssuePorts-1:0] lane_pre_mask;
+  wire [G6LCCfg.NrIssuePorts-1:0] alu2_req, alu2_req_b, alu2_req_c, alu2_req_d;
+  wire [G6LCCfg.NrIssuePorts-1:0] oc_req, oc_req_b, mul_req, mul_req_b, fpu_req, fpu_req_b;
+  wire [G6LCCfg.NrIssuePorts-1:0] a2_ge3;
   // Direct per-FU grant wires under OoOEn bypass `ss_lane_kill -> issue_ack_o` (<18 FO4 vs 30.05 FO4!)
   for (genvar i = 0; i < G6LCCfg.NrIssuePorts; i++) begin : gen_fuv
     wire v_noex      = !issue_instr_i[i].ex.valid && issue_instr_valid_i[i];
@@ -1597,21 +1605,22 @@ assign orig_instr[i] = riscv::instruction_t'(orig_instr_i[i]);
         g6lc_sb_keep::link_jal(G6LCCfg.SuperscalarEn, issue_instr_i[i].fu, issue_instr_i[i].rd[4:0]);
 `endif
     if (G6LCCfg.OoOEn) begin : gen_fuv_ooo
-      wire older_oc  = (!G6LCCfg.SuperscalarEn || (i == 0)) ? 1'b0 : (|oc_req[i-1:0]);
-      wire older_mul = (!G6LCCfg.SuperscalarEn || (i == 0)) ? 1'b0 : (|mul_req[i-1:0]);
-      wire older_fpu = (!G6LCCfg.SuperscalarEn || (i == 0)) ? 1'b0 : (|fpu_req[i-1:0]);
+      localparam int unsigned I_PREV = (i > 0) ? (i - 1) : 0;
+      wire older_oc  = (!G6LCCfg.SuperscalarEn || (i == 0)) ? 1'b0 : (|oc_req[I_PREV:0]);
+      wire older_mul = (!G6LCCfg.SuperscalarEn || (i == 0)) ? 1'b0 : (|mul_req[I_PREV:0]);
+      wire older_fpu = (!G6LCCfg.SuperscalarEn || (i == 0)) ? 1'b0 : (|fpu_req[I_PREV:0]);
       wire older_a2  = !G6LCCfg.SuperscalarEn ? 1'b0 :
                        (G6LCCfg.MultiAluWbEn ? a2_ge3[i]
                                              : ((G6LCCfg.FpPresent && fpu_early_valid_i) ||
-                                                ((i == 0) ? 1'b0 : (|alu2_req[i-1:0]))));
+                                                ((i == 0) ? 1'b0 : (|alu2_req[I_PREV:0]))));
       wire non_st_amo_ok = (i == 0) ? 1'b1 : !(G6LCCfg.SuperscalarEn && op_is_amo_p[i]);
       wire oc_win_i  = !flush_i && oc_req[i]   && non_st_amo_ok && !older_oc;
       wire a2_win_i  = !flush_i && alu2_req[i] && non_st_amo_ok && !older_a2;
       wire mul_win_i = !flush_i && mul_req[i]  && non_st_amo_ok && !older_mul;
       wire fpu_win_i = !flush_i && fpu_req[i]  && non_st_amo_ok && !older_fpu;
 
-      wire older_ld  = (i == 0) ? 1'b0 : (HypCfg.SplitLsuAgu ? (|ld_mem_cand[i-1:0]) : (|lsu_mem_cand[i-1:0]));
-      wire older_st  = (i == 0) ? 1'b0 : (|st_mem_cand[i-1:0]);
+      wire older_ld  = (i == 0) ? 1'b0 : (HypCfg.SplitLsuAgu ? (|ld_mem_cand[I_PREV:0]) : (|lsu_mem_cand[I_PREV:0]));
+      wire older_st  = (i == 0) ? 1'b0 : (|st_mem_cand[I_PREV:0]);
       wire casq_ok_i = (i == 0) ? !casq_stall : 1'b1;
       wire ld_cand_i = HypCfg.SplitLsuAgu ? ld_mem_cand[i] : lsu_mem_cand[i];
       wire ld_lpm_i  = HypCfg.SplitLsuAgu ? non_st_amo_ok : lane_pre_mask[i];
@@ -1663,7 +1672,8 @@ assign orig_instr[i] = riscv::instruction_t'(orig_instr_i[i]);
   wire [G6LCCfg.NrIssuePorts-1:0] fpu_win_oh;
   if (G6LCCfg.OoOEn) begin : gen_fpu_win_ooo
     for (genvar i = 0; i < G6LCCfg.NrIssuePorts; i++) begin : gen_fw
-      wire older_fpu     = (!G6LCCfg.SuperscalarEn || (i == 0)) ? 1'b0 : (|fpu_req[i-1:0]);
+      localparam int unsigned FW_PREV = (i > 0) ? (i - 1) : 0;
+      wire older_fpu     = (!G6LCCfg.SuperscalarEn || (i == 0)) ? 1'b0 : (|fpu_req[FW_PREV:0]);
       wire non_st_amo_ok = (i == 0) ? 1'b1 : !(G6LCCfg.SuperscalarEn && op_is_amo_p[i]);
       assign fpu_win_oh[i] = !flush_i && fpu_req[i] && non_st_amo_ok && !older_fpu;
     end
@@ -1797,7 +1807,6 @@ assign orig_instr[i] = riscv::instruction_t'(orig_instr_i[i]);
   // Set on LR issue ack; clear on SC issue or pipeline flush. While live,
   // block non-SC STORE issue so intervening stores cannot clear AXI exclusive
   // reservation (axi_riscv_lrsc → forever-fail SC under OpenSBI cmpxchg).
-  logic lr_sc_pair_q, lr_sc_pair_d;
   // Identity of the LR that opened the window, so the window can be bounded by
   // that instruction's own lifetime under OoO (see gen_lr_sc_pair below).
   logic [G6LCCfg.TRANS_ID_BITS-1:0] lr_sc_tid_q, lr_sc_tid_d;
@@ -1821,9 +1830,7 @@ assign orig_instr[i] = riscv::instruction_t'(orig_instr_i[i]);
   // Tree 5 #5 Boolean absorption: `(!lsu_mem_cand[i] || lsu_mem_grant[i])` is
   // identically `!(lsu_static_cand[i] && (|lsu_mem_cand[i-1:0]))`, eliminating
   // the intermediate `lsu_mem_grant` gate stage on `issue_ack_pre`.
-  wire [G6LCCfg.NrIssuePorts-1:0] lsu_static_cand, lsu_mem_cand;
   wire [G6LCCfg.NrIssuePorts-1:0] ld_static_cand, st_static_cand;
-  wire [G6LCCfg.NrIssuePorts-1:0] ld_mem_cand, st_mem_cand;
   for (genvar p = 0; p < G6LCCfg.NrIssuePorts; p++) begin : gen_lsu_mem_arb
     assign lsu_static_cand[p] = (issue_instr_valid_i[p] && !fu_busy[p]) &&
                                 (!issue_instr_i[p].ex.valid &&
@@ -1853,7 +1860,6 @@ assign orig_instr[i] = riscv::instruction_t'(orig_instr_i[i]);
   end
 
   wire [G6LCCfg.NrIssuePorts-1:0] is_a2_lane, is_oc_lane, is_mul_lane, is_fpu_lane;
-  wire [G6LCCfg.NrIssuePorts-1:0] lane_pre_mask;
   for (genvar p = 0; p < G6LCCfg.NrIssuePorts; p++) begin : gen_issue_ack_static
     assign is_a2_lane[p]  = !issue_instr_i[p].ex.valid &&
                             (issue_instr_i[p].fu == ALU) && use_alu2[p];
@@ -1878,10 +1884,7 @@ assign orig_instr[i] = riscv::instruction_t'(orig_instr_i[i]);
     end
   end
 
-  wire  [G6LCCfg.NrIssuePorts-1:0] alu2_req, alu2_req_b, alu2_req_c, alu2_req_d;
-  wire  [G6LCCfg.NrIssuePorts-1:0] oc_req, oc_req_b, mul_req, mul_req_b, fpu_req, fpu_req_b;
   logic [G6LCCfg.NrIssuePorts-1:0] ss_lane_kill;
-  wire  [G6LCCfg.NrIssuePorts-1:0] a2_ge3;
   for (genvar p = 0; p < G6LCCfg.NrIssuePorts; p++) begin : gen_fu_pipe_req
     wire pipe_static_ok = (p == 0) ? (issue_instr_valid_i[0] && !fu_busy[0] && !casq_stall)
                                    : (issue_instr_valid_i[p] && !fu_busy[p]);
@@ -1940,9 +1943,11 @@ assign orig_instr[i] = riscv::instruction_t'(orig_instr_i[i]);
   end else if (G6LCCfg.MultiAluWbEn) begin : gen_ss_lane_kill_mawb
     assign ss_lane_kill[0] = 1'b0;
     for (genvar p = 1; p < G6LCCfg.NrIssuePorts; p++) begin : gen_slk_m
-      wire oc_hit_p  = (p <= 4) ? (|oc_req[p-1:0])  : ((|oc_req_b[3:0])  || (|oc_req[p-1:4]));
-      wire mul_hit_p = (p <= 4) ? (|mul_req[p-1:0]) : ((|mul_req_b[3:0]) || (|mul_req[p-1:4]));
-      wire fpu_hit_p = (p <= 4) ? (|fpu_req[p-1:0]) : ((|fpu_req_b[3:0]) || (|fpu_req[p-1:4]));
+      localparam int unsigned P4_HI = (p > 4) ? (p - 1) : 0;
+      localparam int unsigned P4_LO = (p > 4) ? 4 : 0;
+      wire oc_hit_p  = (p <= 4) ? (|oc_req[p-1:0])  : ((|oc_req_b[3:0])  || (|oc_req[P4_HI:P4_LO]));
+      wire mul_hit_p = (p <= 4) ? (|mul_req[p-1:0]) : ((|mul_req_b[3:0]) || (|mul_req[P4_HI:P4_LO]));
+      wire fpu_hit_p = (p <= 4) ? (|fpu_req[p-1:0]) : ((|fpu_req_b[3:0]) || (|fpu_req[P4_HI:P4_LO]));
       assign ss_lane_kill[p] = (is_a2_lane[p]  && a2_ge3[p]) ||
                                (is_oc_lane[p]  && oc_hit_p)  ||
                                (is_mul_lane[p] && mul_hit_p) ||
@@ -2266,6 +2271,8 @@ assign orig_instr[i] = riscv::instruction_t'(orig_instr_i[i]);
     // contention). NrHarts==1 collapses to a single g6lc_regfile (identity).
     localparam int unsigned SMT_HID_W =
         (G6LCCfg.NrHarts <= 1) ? 1 : $clog2(G6LCCfg.NrHarts);
+    localparam int unsigned G1GQ_EXTRA_IDX =
+        (G1GQ_RF_PORTS > G6LCCfg.NrRgprPorts) ? G6LCCfg.NrRgprPorts : 0;
     logic [G1GQ_RF_PORTS-1:0][SMT_HID_W-1:0] rhart_pack;
     logic [G6LCCfg.NrCommitPorts-1:0][SMT_HID_W-1:0] whart_pack;
     // Tag reads from issuing instr hart_id; writes from commit instr hart_id.
@@ -2280,7 +2287,7 @@ assign orig_instr[i] = riscv::instruction_t'(orig_instr_i[i]);
           end
         end
         if (G1GQ_RF_PORTS > G6LCCfg.NrRgprPorts)
-          rhart_pack[G6LCCfg.NrRgprPorts] = g1gq_rhart_i;
+          rhart_pack[G1GQ_EXTRA_IDX] = g1gq_rhart_i;
         for (int unsigned c = 0; c < G6LCCfg.NrCommitPorts; c++) begin
           whart_pack[c] = whart_i[c];
         end

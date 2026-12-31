@@ -252,6 +252,7 @@ module alu
     end
     // Distance 0 low half is fwd_low (add_lo_q or the logic op). It matches
     // result_d[31:0] for a low-class producer and does not wait for add_hi.
+    logic [31:0] fwd_low;
     always_comb begin
       unique case (asel_hi)
         2'd0: opa_hi = result_d[63:32];
@@ -421,7 +422,6 @@ module alu
     // result, one cycle after issue. This is the LAT_ALU_LOW bypass
     // source for the next dependent's operand stage.
     // -------------------------------------------------------
-    logic [31:0] fwd_low;
     always_comb begin
       unique case (op_q)
         ANDL, ANDN: fwd_low = a_q[31:0] & bneg_q[32:1];

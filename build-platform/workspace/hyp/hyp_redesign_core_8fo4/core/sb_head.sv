@@ -247,16 +247,20 @@ module sb_head
       end else begin : gen_fn
         localparam int unsigned G_BLK = gi / 8;
         localparam int unsigned G_REM = gi % 8;
-        wire hi_prev_blk = (G_BLK == 0) ? 1'b0 : (|hi_c[G_BLK*8-1:0]);
-        wire lo_prev_blk = (G_BLK == 0) ? 1'b0 : (|lo_c[G_BLK*8-1:0]);
-        wire hi_prev_rem = (G_REM == 0) ? 1'b0 : (|hi_c[gi-1:G_BLK*8]);
-        wire lo_prev_rem = (G_REM == 0) ? 1'b0 : (|lo_c[gi-1:G_BLK*8]);
+        localparam int unsigned G_BLK_HI = (G_BLK > 0) ? (G_BLK * 8 - 1) : 0;
+        localparam int unsigned G_REM_HI = (G_REM > 0) ? (gi - 1) : (G_BLK * 8);
+        wire hi_prev_blk = (G_BLK == 0) ? 1'b0 : (|hi_c[G_BLK_HI:0]);
+        wire lo_prev_blk = (G_BLK == 0) ? 1'b0 : (|lo_c[G_BLK_HI:0]);
+        wire hi_prev_rem = (G_REM == 0) ? 1'b0 : (|hi_c[G_REM_HI:G_BLK*8]);
+        wire lo_prev_rem = (G_REM == 0) ? 1'b0 : (|lo_c[G_REM_HI:G_BLK*8]);
         assign hi_oh[gi] = hi_c[gi] & ~(hi_prev_blk | hi_prev_rem);
         assign lo_oh[gi] = lo_c[gi] & ~(lo_prev_blk | lo_prev_rem);
       end
     end
+    localparam int unsigned HI_ABOVE32_HI = (G6LCCfg.NR_SB_ENTRIES > 32) ? (G6LCCfg.NR_SB_ENTRIES - 1) : 0;
+    localparam int unsigned HI_ABOVE32_LO = (G6LCCfg.NR_SB_ENTRIES > 32) ? 32 : 0;
     wire any_hi = ((|hi_c[15:0]) | (|hi_c[31:16])) |
-                  ((G6LCCfg.NR_SB_ENTRIES > 32) ? ((|hi_c[G6LCCfg.NR_SB_ENTRIES-1:32])) : 1'b0);
+                  ((G6LCCfg.NR_SB_ENTRIES > 32) ? ((|hi_c[HI_ABOVE32_HI:HI_ABOVE32_LO])) : 1'b0);
     assign win_oh = any_hi ? hi_oh : lo_oh;
     assign head_valid_c_o[gh] = |cand;
     for (genvar tb = 0; tb < G6LCCfg.TRANS_ID_BITS; tb++) begin : gen_hsc_b
