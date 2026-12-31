@@ -30695,8 +30695,8 @@ byte. The other input is generated `mathelper_golden.svh`.
 The committed raster SHA-256 starts `fe2d73dabb66`. The us2000 experiments
 in `1798702312903403000` use a simulation-only source rewrite (`014d73c22982`),
 the only manifest difference. Their failures are not failures of the exact
-committed source. Neither equivalence of the rewrite nor a specific compiler
-defect has been established.
+committed source. The compiler defect is isolated below; equivalence of the
+simulation rewrite is not assumed.
 
 Historical p4 comparisons (us2000 rows use the rewritten raster):
 
@@ -30708,7 +30708,7 @@ Historical p4 comparisons (us2000 rows use the rewritten raster):
 | C | stock | stock | us2000 | -O1/-O0 | PASS 4,293,999 cyc |
 | 1798698083 | pinned | fork | us30000 | -O0/-O0 | PASS |
 | F | pinned | default headers | us2000, -fno-trigger-words | -O1/-O0 | FAIL |
-| D | pinned | fork | us2000 | -O0/-O0 | running |
+| D | pinned | fork | us2000 | -O0/-O0 | FAIL |
 | G2 | pinned | stock | us2000, -fno-trigger-words | -O1/-O0 | FAIL |
 | H2 | clkskip (revision unknown) | fork-new | us2000 | -O1/-O0 | FAIL |
 
@@ -30728,4 +30728,33 @@ unknown flag. It produced no simulation verdict.
   - T1 alone reproduces 1,056 channel mismatches and a watchdog. Stock T1
     passes 70,816 checks in 13,063,391 cycles. U1 and U3 fail; U2 (four
     lanes, interpolation pipeline, quad pipeline) passes in 5,818,051 cycles.
-- D (pinned, us2000, -O0/-O0): still simulating (~2h, slow).
+- Each ROP option alone passes 97 cases and 70,816 checks. The pair changes
+  traffic timing enough to expose simultaneous accepts on the two ports.
+
+### Packed NBA loss in the Verilator fork (`bfd9b7ba0`)
+
+- In `hyp8-apu-fma10-qual-1798702312903403000/trace0631`, T1 and stock T1S
+  both show `memv=memr=3` at cycle 30,893. At 30,894 the fork records
+  `pend_q=2` instead of `3` in `tb_apu_mp_mem`. Port 0 has acknowledged
+  its burst but never gets a response. This is not an FMA latency failure.
+- The generated rolled loop saved only the last bit index at each packed
+  NBA site. `V3Delayed` now selects the accumulating shadow for the target
+  before lowering any writes to it. No raster RTL or memory-model change.
+- `vlt-0633` in that run: `t_nba_packed_loop` fails on the pinned binary
+  and on rebuilt `1ae9a49b8`. The corrected driver declares `clk` separately
+  so the regression harness toggles it. The patched compiler passes all
+  13 selected tests (`regress2.log`, `delay.log`), including the expected
+  mixed-assignment and unsupported-array diagnostics.
+- Independent `ports.sv` against the real two-port memory bench reproduces
+  `pend=10` before the fix and passes concurrent burst read, single write,
+  response order, and no-duplicate checks after it.
+- Rebuilt fork on the previously failing p4 diagnostic (`--unroll-stmts
+  2000`, `OPT_FAST=-O1`): PASS 97 cases, 70,816 checks, 4,293,999 cycles.
+  All 89 remote manifest hashes still match. `sim_rast_p4Fix.log` and stock
+  `sim_rast_p4C.log` are byte-identical (SHA-256
+  `2eb4c9be6f2d2f28be3710885c6dce04615d3e970cca2951b21505c1a6a3abdc`).
+  The installed PGO toolchain was not changed.
+- Caller review: the active APU FMA instances and CPU opgroup block tie
+  external register enables low. The shader issues ALU64 in W_A640 and
+  waits in W_A641 for valid before advancing. This is a wiring review,
+  not an aggregate SoC qualification.
