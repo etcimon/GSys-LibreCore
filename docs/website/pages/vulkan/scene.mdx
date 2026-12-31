@@ -1,0 +1,64 @@
+---
+title: Generate a 3D scene
+description: Build the headless Vulkan example, generate custom geometry and check a rendered PPM.
+---
+
+import Skyline, { Frame } from '../../VulkanScene'
+
+# Generate a 3D scene
+
+<Frame skyline />
+
+Build a row of jade towers behind the existing pillars in [vkscene3d.c](https://github.com/etcimon/GSys-LibreCore/blob/master/verif/tb/apu/bridge/guest/vkscene3d.c). The generator emits vertices through the renderer's own box helper. The browser draws a diagram, not a Vulkan screenshot.
+
+## 1. Render the original
+
+On Linux, use GCC, Vulkan development headers and loader, and a working Vulkan driver. On Ubuntu these are available as `build-essential`, `libvulkan-dev` and, for a software reference, `mesa-vulkan-drivers`. The SPIR-V binaries are tracked, so no shader compiler is required. Start at the repo root in Bash and keep the same shell for step 3.
+
+```bash
+set -eu
+guest="$PWD/verif/tb/apu/bridge/guest"
+work=$(mktemp -d)
+echo "Output: $work"
+cd "$work"
+cp "$guest/vkscene3d.c" "$guest/shaders/"{vs,fs}_scene3d.spv .
+render() {
+  gcc -O2 -ffp-contract=off -fexcess-precision=standard \
+    -o "$1" "$1.c" -lvulkan -lm
+  ./"$1" vs_scene3d.spv fs_scene3d.spv --device llvmpipe \
+    --width 320 --height 240 --ssaa 1 --out "$1.ppm"
+}
+render vkscene3d
+```
+
+Check `using device:` first. `--device` is a preference: when nothing matches, the program can use the first enumerated device. Expect a `G6LC_VKSCENE3D_PASS` line and a binary P6 image with a checkerboard floor, colored solids and a sky. Open `vkscene3d.ppm` with a PPM viewer. This is a host reference, not RTL evidence.
+
+## 2. Shape the skyline
+
+Adjust the sliders, then download the generated C block. The towers span X from -5 to 5 at Z = -6. Each box center sits at half its height so the base stays on the terrace. All towers share one identity transform.
+
+<Skyline />
+
+## 3. Render the variant
+
+Set `SKYLINE` to the absolute path of the downloaded file if it is not in your Linux Downloads folder. Inspect the code before compiling it. This inserts it just before the geometry report in a **new copy**; the tracked guest stays unchanged.
+
+```bash
+cp "${SKYLINE:-$HOME/Downloads/skyline.inc}" .
+sed '/printf("geometry:/i #include "skyline.inc"' vkscene3d.c > skyline.c
+render skyline
+sha256sum vkscene3d.ppm skyline.ppm
+```
+
+Expect different hashes. Look behind the central objects. The original scene has 360 vertices and 10 objects; expect 630 vertices and 11 objects with the default skyline. Each tower adds five faces, two triangles per face and three vertices per triangle. The helper omits the underside. With nine towers the change is **270 vertices and one draw**, not nine draws. The slider limits keep the scene within `MAX_OBJS=16` and `MAX_VERTS=4096`.
+
+<details className="deep-dive">
+<summary>Why batch the towers? What does supersampling cost?</summary>
+
+One object means one push-constant update and one `vkCmdDraw`. Batching removes repeated setup but does not eliminate vertex processing or fragment work. To measure the difference, hold geometry and resolution fixed and compare one draw against separate draws with identical transforms.
+
+`--ssaa 2` doubles both internal dimensions, then averages four samples per output pixel on the CPU. At 320 by 240, the render target grows from 76,800 to 307,200 pixels. That is four times the target area, not a prediction of four times the elapsed time.
+
+</details>
+
+Continue to [the graphics pipeline](/vulkan/pipeline) or [run the unmodified guest on Venus](/vulkan/verification). The remote wrapper does not upload this temporary host variant automatically.

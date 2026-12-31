@@ -1,0 +1,64 @@
+---
+title: From draw call to pixels
+description: Trace vertex data, SPIR-V execution, depth, synchronization and readback through the LibreCore APU.
+---
+
+# From draw call to pixels
+
+Pick a tower from the [scene generator](/vulkan/scene). Its roof is a quad on the CPU, two triangles in the vertex buffer and a set of depth-tested samples on the GPU. These are useful places to inspect the same object when a picture looks wrong.
+
+## Geometry and shaders
+
+`emit_tri` checks winding against a point inside the solid and computes an outward face normal. Adjacent faces can share a position but need different normals. The example therefore emits a triangle list rather than indexing shared corners.
+
+| Location | Data in `Vert` | Byte offset | Purpose |
+| --- | --- | ---: | --- |
+| 0 | Three floats | 0 | Local position |
+| 1 | Three floats | 12 | Face normal |
+| 2 | Three floats | 24 | Base color |
+| 3 | Two floats | 36 | Ground coordinates, or a negative U for solids |
+
+The stride is 44 bytes. The vertex shader reads two 4-by-4 matrices from 128 bytes of push constants. The first maps a position into clip space. The second moves lighting inputs into world space.
+
+```glsl
+gl_Position = pc.mvp * vec4(inPos, 1.0);
+vWorldPos = (pc.model * vec4(inPos, 1.0)).xyz;
+vNormal = (pc.model * vec4(inNormal, 0.0)).xyz;
+```
+
+The zero keeps translation out of the normal. The example bakes dimensions into the vertices and uses rigid transforms. If you add nonuniform model scaling, use an inverse-transpose normal matrix and renormalize.
+
+The fragment shader combines hemisphere ambient light, diffuse sunlight, a specular highlight and fog. Only the ground gets checkerboard shading. To experiment, compile a matched pair with `glslangValidator` and check it with SPIR-V Tools. From the [temporary working directory](/vulkan/scene), after saving the baseline:
+
+```bash
+glslangValidator -V "$guest/shaders/vs_scene3d.vert" -o trial.vert.spv
+glslangValidator -V "$guest/shaders/fs_scene3d.frag" -o trial.frag.spv
+spirv-val trial.vert.spv
+spirv-val trial.frag.spv
+./skyline trial.vert.spv trial.frag.spv --device llvmpipe \
+  --width 320 --height 240 --out trial.ppm
+```
+
+Validation checks the module, not the device's implementation. Save compiler versions and binary hashes. Recompiling identical GLSL can change the instruction stream.
+
+## Record, execute and read back
+
+1. Bind the graphics pipeline and vertex buffer inside the render pass. Set viewport and scissor to the **internal** dimensions.
+2. Push each object's matrices and issue `vkCmdDraw` using its vertex count and first vertex. The `D32_SFLOAT` attachment uses `LESS`, so nearer fragments can hide towers even though they were drawn later.
+3. End the render pass. The `R8G8B8A8_UNORM` color image must be in `TRANSFER_SRC_OPTIMAL` with color writes visible to transfer reads before `vkCmdCopyImageToBuffer`.
+4. Make transfer writes visible to host reads, submit and wait for the fence. Map the host-coherent readback memory. With noncoherent memory you would also need to invalidate the mapped range before reading.
+5. Downsample if requested, remove alpha and write RGB rows. The PPM checks the offscreen path, not presentation or vertical sync.
+
+## Find the first disagreement
+
+On the [Venus bridge](/vulkan/verification), Mesa serializes Vulkan commands. The Linux `virtio_gpu` driver transports them to the APU. Follow the transaction in `corev_apu/apu/` rather than assuming every API call executes a shader.
+
+| Symptom | First comparison | RTL to inspect |
+| --- | --- | --- |
+| No device or stalled reply | Capset, ring offsets and sequence number | `g6lc_apu_vgctl`, `g6lc_apu_vnpump` |
+| Right commands, wrong object | Handle generation, recorded bindings and lifetime through completion | `g6lc_apu_vnfront`, `g6lc_apu_objtab`, `g6lc_apu_cmdexec` |
+| Silhouette wrong | First vertex, matrix bytes, clip coordinates and depth | `g6lc_apu_shcore`, `g6lc_apu_rast` |
+| Geometry right, lighting wrong | Interpolated normal, UV sentinel and first divergent SPIR-V operation | `g6lc_apu_shwave`, `g6lc_apu_shcore` |
+| Correct attachment, stale host bytes | Copy range, completion and memory visibility | `g6lc_apu_apmem`, `g6lc_apu_tdma` |
+
+For compute, replace the draw with a dispatch and compare a known storage buffer after synchronization. That removes coverage and depth testing from the investigation. It does not verify the graphics pipeline.

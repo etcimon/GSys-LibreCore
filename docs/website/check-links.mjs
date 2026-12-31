@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Etienne Cimon
 // SPDX-License-Identifier: MIT
 
-import { readFile } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 
 const base = process.env.DOCS_BASE_PATH ?? '/GSys-LibreCore'
 const pages = new Map()
@@ -20,6 +20,11 @@ for (const [path, html] of pages) {
     const url = new URL(href, `https://docs.invalid${path}`)
     if (url.origin !== 'https://docs.invalid') continue
     count++
+    if (url.pathname.startsWith(`${base}/`) && url.pathname.endsWith('.png') && !url.hash) {
+      const asset = `dist${url.pathname.slice(base.length)}`
+      if (!(await stat(asset).catch(() => null))?.isFile()) failures.add(`${path} -> ${href}`)
+      continue
+    }
     const target = pages.get(url.pathname === base ? `${base}/` : url.pathname)
     const id = decodeURIComponent(url.hash.slice(1))
     if (!target || (id && !target.includes(`id="${id}"`))) {

@@ -1,0 +1,71 @@
+---
+title: Venus bridge and Vulkan CTS
+description: Run the stock scene on the remote guest bridge, collect a screenshot and design a focused conformance regression.
+---
+
+# Venus bridge and Vulkan CTS
+
+Use the guest bridge when the question is **did these commands execute on the simulated APU?** QEMU runs the RISC-V guest. The bridge connects its graphics traffic to Verilated `g6lc_apu_sys`. Guest execution time is not the speed of a full LibreCore CPU or GPU.
+
+## Prepare the run
+
+Follow [remote setup](/verification/remote) first. From the repo root, inspect `verif/tb/apu/bridge/run-guest-remote.sh` before launching: it uses lab-specific cache paths and can synchronize images. Confirm the builder, capacity, cache ownership, matching Verilator fork and runtime, stream8 QEMU binary, firmware, and prepared Ubuntu RISC-V guest. A generic QEMU installation is not sufficient.
+
+| Control | What to verify |
+| --- | --- |
+| `ApuCfg` in `tb_g6lc_apu_bridge.sv` | The headless `ApuVenus` profile has no scanouts. CPU `G6LCCfg` values alone do not select a graphics device. |
+| `G6LC_VENUS_ONLY=1` | The guest wrapper requests Venus. Verify the actual device in the log anyway. |
+| `G6LC_SKIP_APT=1` | The scene wrapper assumes guest GCC, Vulkan headers, loader and Mesa driver are already present. |
+| `G6LC_SCENE_W`, `G6LC_SCENE_H`, `G6LC_SCENE_SSAA` | Start with 128 by 128 and factor 1. Increase one variable at a time. |
+
+## Launch and collect
+
+Use Bash and Python 3. The wrapper runs the repository's **stock** `vkscene3d.c` and checked-in SPIR-V, not the browser download.
+
+```bash
+bridge=verif/tb/apu/bridge
+G6LC_SCENE_W=128 G6LC_SCENE_H=128 G6LC_SCENE_SSAA=1 \
+  bash "$bridge/run-scene3d-remote.sh" --detach
+```
+
+Save the printed tag. The wrapper translates the proxy's detached status `4` to shell success. That means **submitted**, not passed. After completion:
+
+```bash
+bash "$bridge/run-scene3d-remote.sh" --collect "${TAG:?set the printed apu-leaf tag}"
+find "remote-runs/$TAG" -name 'scene3d.*'
+```
+
+The guest driver transfers a base64 dump of `scene3d.ppm`. Collection converts it to PNG if found. Missing PPM can produce a warning with a successful wrapper exit, so inspect both files and the log.
+
+1. Match `using device:` and the `G6LC_VKSCENE3D_PASS` device and API to the intended Venus device. Reject a software fallback for an RTL claim.
+2. Check the guest return code, dimensions and SSAA. The scene requires sky pixels, more than 5% lit pixels, over 100 distinct RGB values and at least one colorful non-sky pixel. A plausible but wrong image can pass.
+3. Compare the same camera, dimensions, shader hashes and inputs against the [host reference](/vulkan/scene). Locate the first differing region. Keep raw images; specify tolerances before comparing floating-point shading.
+
+To test custom geometry, use an isolated source copy with the generated block **inlined** into `vkscene3d.c`. The guest stages named files, not arbitrary includes. Verify the staged source hash and the extra object in the geometry log. Keep stock and modified tags separate.
+
+## Run a bounded CTS group
+
+With the matching `ctsdata.img` and case list prepared, inspect the image path (`G6LC_CTSDATA`, default `.cache/cts/ctsdata.img`) and confirm it is safe to sync. This example tests image clears, not the whole scene:
+
+```bash
+G6LC_CTS=1 G6LC_ONLY=cts G6LC_CTS_SHARDS=1 \
+  G6LC_CTS_CASELIST=caselists/cts-a-image-clear-1d3d.txt \
+  bash verif/tb/apu/bridge/run-guest-remote.sh --detach
+# After the job finishes, use its own tag:
+python3 verif/regress/remote/testharness_proxy.py apu-leaf-collect "${CTS_TAG:?set CTS tag}"
+```
+
+Record the CTS revision, image and list hashes, resolved cases, environment, guest logs and per-case verdicts. Separate passes, failures, unsupported features, timeouts and missing results. Confirm that each requested case ran exactly once across shards.
+
+<details className="deep-dive">
+<summary>Why a sampled pass rate is not a conformance result</summary>
+
+The [CTS development contract](https://github.com/etcimon/GSys-LibreCore/blob/master/architecture/uncore/apu-cts-development.md) describes `sample-v1`: 32,706 prefix-selected cases, not a uniform random sample. `cts_prefilter.py` separates likely confirmations from discovery cases. A prediction is not execution, and `NotSupported` may never enter the shader. Complete the pinned group before closing its engineering task. Neither group closure nor a screenshot establishes Khronos certification.
+
+</details>
+
+## Reduce a failing case
+
+For a descriptor-copy failure, initialize the destination red, copy a green source into just one array element and read that element in the fragment shader. Omit the copy as a negative control: the pixel should stay red. Compare the recorded binding, shader access and output before editing RTL.
+
+Give an [agent](/guides/agent-workflow) the exact case, source manifest, device log and expected pixel. Ask for one failing reproducer, the first divergent command, a minimal functional fix and a rerun of the original group. Stop if the selected device changes or the failure disappears only because a feature is no longer advertised.

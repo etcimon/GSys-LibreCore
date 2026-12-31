@@ -1,0 +1,64 @@
+---
+title: Vulkan 1.4 on LibreCore
+description: Explore the Venus graphics path, generate a scene and distinguish device capabilities from conformance.
+---
+
+import { Frame } from '../../VulkanScene'
+
+# Vulkan 1.4 on LibreCore
+
+<Frame />
+
+How does a triangle become a pixel on LibreCore? Start with a small, headless scene. You can change its geometry in the browser, render it with Vulkan on Linux, then submit the same workload through Mesa Venus to the simulated APU.
+
+1. [Generate a 3D scene](/vulkan/scene) with a procedural skyline, a checkerboard terrace and lit solids. No window system or display cable needed.
+2. [Follow a draw call](/vulkan/pipeline) through vertex input, SPIR-V, depth testing and image readback.
+3. [Run the Venus bridge](/vulkan/verification) and distinguish a successful frame from a Vulkan Conformance Test Suite (CTS) result.
+
+## What does 1.4 mean here?
+
+Vulkan 1.4 is the project's **implementation target**, not a claim of Khronos conformance. The loader version limits what the application can request from the instance. The selected physical device reports its own `apiVersion`, features, formats and limits. A Venus protocol revision is a third, separate number.
+
+On a Linux machine with Vulkan Tools, a Vulkan loader and an installed driver, start with:
+
+```bash
+vulkaninfo --summary
+```
+
+Record the instance version and each device's name, driver and API version. Run this **inside the guest** for a guest claim. The host GPU is not the guest device. The scene requests at most 1.4 and can run on older implementations, so a successful picture alone does not identify a 1.4 device.
+
+## Plan a 1.4 feature
+
+The [Vulkan 1.4 specification](https://docs.vulkan.org/spec/latest/chapters/versions.html) lists promotions and requirements. Promotion gives a core API spelling; it does not mean every optional bit is enabled. For example:
+
+| Question | Check before recording work | Focused experiment |
+| --- | --- | --- |
+| Can the CPU copy directly to an image? | `hostImageCopy`, format support and permitted layouts | Compare a host copy with a staging-buffer copy, including row padding |
+| Can a shader read a local attachment during dynamic rendering? | `dynamicRendering`, `dynamicRenderingLocalRead` and attachment mapping | Feed one known color into the next draw and change just the input mapping |
+| Can I declare buffer usage with 64-bit flags? | `maintenance5` and `VkBufferUsageFlags2CreateInfo` | Compare with the legacy declaration for shared flags |
+
+For example, with 1.4 headers and a 1.4 instance and device, query support **before** creating the logical device:
+
+```c
+VkPhysicalDeviceVulkan14Features v14 = {
+    .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES
+};
+VkPhysicalDeviceFeatures2 supported = {
+    .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+    .pNext = &v14
+};
+vkGetPhysicalDeviceFeatures2(physicalDevice, &supported);
+```
+
+Build a separate enable chain for `VkDeviceCreateInfo.pNext` with only the required, supported features and dependencies. If a bit is absent, choose a fallback or report the case as unsupported. The [scene example](/vulkan/scene) deliberately uses a classic render pass and transfer readback, not these promoted operations.
+
+## Which implementation are you testing?
+
+| Execution path | What you learn |
+| --- | --- |
+| Browser generator | Geometry, dimensions and C source only |
+| Linux software Vulkan device such as lavapipe | Whether the program and shaders can produce a reference frame |
+| RISC-V guest with Venus and the live RTL bridge | Whether guest commands traverse the [APU](/corev-apu/apu) and return an image |
+| [DisplayPort or HDMI](/corev-apu/display) | Whether a separate scanout path delivers frames to a display |
+
+Functional work starts in `corev_apu/apu/`. Use `core/` for CPU-side changes only. Keep grouped CTS repairs on the functional tree; [port to Hyp8](/hyp8/porting) separately after verification.
