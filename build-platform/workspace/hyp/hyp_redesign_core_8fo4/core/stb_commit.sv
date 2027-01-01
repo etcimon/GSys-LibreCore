@@ -80,7 +80,11 @@ module stb_commit
   localparam int unsigned GLVL   = $clog2(GPAD);
 
   // Parallel balanced binary OR-gather for head_entry_o, head2_entry_o, beat1_entry
+  // UNOPTFLAT-verified: balanced OR-gather tree levels are strictly
+  // feedforward (level l+1 reads only level l).
+  /* verilator lint_off UNOPTFLAT */
   logic [GLVL:0][GPAD-1:0][ENT_W-1:0] h1_tree, h2_tree, b1_tree;
+  /* verilator lint_on UNOPTFLAT */
   logic [DEPTH_SPEC-1:0]              beat1_oh;
   entry_t                             beat1_entry;
   logic                               beat1_valid;

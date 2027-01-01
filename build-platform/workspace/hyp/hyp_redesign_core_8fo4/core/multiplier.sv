@@ -337,7 +337,12 @@ module multiplier
     if (1) begin : gen_red_s0
       wire [RW-1:0] in_row [NOPS];
       for (genvar r = 0; r < NOPS; r++) assign in_row[r] = rows0[r];
+      // UNOPTFLAT-verified: compressor levels are strictly feedforward
+      // (srows[l+1][*] depends only on srows[l][*]); the circularity is a
+      // word-granularity artifact of the shared array variable.
+      /* verilator lint_off UNOPTFLAT */
       wire [RW-1:0] srows [0:LPS][NOPS];
+      /* verilator lint_on UNOPTFLAT */
       for (genvar r = 0; r < NOPS; r++) assign srows[0][r] = in_row[r];
       for (genvar l = 0; l < LPS; l++) begin : gen_reduce
         localparam int unsigned N = compressor_rows(NOPS, l);
@@ -391,7 +396,12 @@ module multiplier
     if (1) begin : gen_red_s1
       wire [RW-1:0] in_row [NOPS];
       for (genvar r = 0; r < NOPS; r++) assign in_row[r] = rr_q[0][r];
+      // UNOPTFLAT-verified: compressor levels are strictly feedforward
+      // (srows[l+1][*] depends only on srows[l][*]); the circularity is a
+      // word-granularity artifact of the shared array variable.
+      /* verilator lint_off UNOPTFLAT */
       wire [RW-1:0] srows [0:LPS][NOPS];
+      /* verilator lint_on UNOPTFLAT */
       for (genvar r = 0; r < NOPS; r++) assign srows[0][r] = in_row[r];
       for (genvar l = 0; l < LPS; l++) begin : gen_reduce
         localparam int unsigned N = compressor_rows(NOPS, l);
@@ -442,7 +452,12 @@ module multiplier
     if (1) begin : gen_red_s2
       wire [RW-1:0] in_row [NOPS];
       for (genvar r = 0; r < NOPS; r++) assign in_row[r] = rr_q[1][r];
+      // UNOPTFLAT-verified: compressor levels are strictly feedforward
+      // (srows[l+1][*] depends only on srows[l][*]); the circularity is a
+      // word-granularity artifact of the shared array variable.
+      /* verilator lint_off UNOPTFLAT */
       wire [RW-1:0] srows [0:LPS][NOPS];
+      /* verilator lint_on UNOPTFLAT */
       for (genvar r = 0; r < NOPS; r++) assign srows[0][r] = in_row[r];
       for (genvar l = 0; l < LPS; l++) begin : gen_reduce
         localparam int unsigned N = compressor_rows(NOPS, l);
@@ -493,7 +508,12 @@ module multiplier
     if (1) begin : gen_red_s3
       wire [RW-1:0] in_row [NOPS];
       for (genvar r = 0; r < NOPS; r++) assign in_row[r] = rr_q[2][r];
+      // UNOPTFLAT-verified: compressor levels are strictly feedforward
+      // (srows[l+1][*] depends only on srows[l][*]); the circularity is a
+      // word-granularity artifact of the shared array variable.
+      /* verilator lint_off UNOPTFLAT */
       wire [RW-1:0] srows [0:LPS][NOPS];
+      /* verilator lint_on UNOPTFLAT */
       for (genvar r = 0; r < NOPS; r++) assign srows[0][r] = in_row[r];
       for (genvar l = 0; l < LPS; l++) begin : gen_reduce
         localparam int unsigned N = compressor_rows(NOPS, l);

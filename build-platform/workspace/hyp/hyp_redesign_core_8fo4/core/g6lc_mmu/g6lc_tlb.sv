@@ -460,7 +460,11 @@ module g6lc_tlb
 
   // balanced masked-OR gathers over the per-entry records
   localparam int unsigned TRLV = (TLB_ENTRIES > 1) ? $clog2(TLB_ENTRIES) : 1;
+  // UNOPTFLAT-verified: balanced masked-OR gather, strictly feedforward
+  // across levels (rsp_tree[l+1][t] reads only rsp_tree[l][*]).
+  /* verilator lint_off UNOPTFLAT */
   logic [TRLV:0][TLB_ENTRIES-1:0][$bits(tlb_rsp_t)-1:0] rsp_tree;
+  /* verilator lint_on UNOPTFLAT */
   for (genvar gi = 0; gi < TLB_ENTRIES; gi++) begin : gen_rsp_t0
     assign rsp_tree[0][gi] = {$bits(tlb_rsp_t){tlb_hitv[gi]}} & tlb_rsp_t'(rsp_i[gi]);
   end

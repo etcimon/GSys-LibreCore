@@ -62,6 +62,29 @@ lint_off -rule UNSIGNED -file "*g6lc_lsq.sv"
 lint_off -rule UNSIGNED -file "*g6lc_rename_resolve.sv"
 lint_off -rule UNSIGNED -file "*pmp_entry.sv"
 
+// --- UNOPTFLAT-verified acyclic idioms (first-party) -------------------------
+// Verified-by-reading circular-appearance structures that are acyclic by
+// construction; Verilator flags them only because bits of one vector depend
+// on other bits at word granularity:
+//  - rob.sv claimed[] / pos_pref[]: strictly index-ordered prefix chains
+//    (element r reads only elements < r), never backwards;
+//  - rename_read.sv taken_lt/ftaken_lt: triangular generate constraint
+//    (ge < gp) makes cross-port dependences strictly ordered.
+// multiplier.sv srows, stb_commit.sv h1/h2/b1_tree and g6lc_tlb.sv rsp_tree
+// carry inline lint_off/on pairs at the feedforward tree declarations instead.
+lint_off -rule UNOPTFLAT -file "*core/ooo/g6lc_rob.sv"
+lint_off -rule UNOPTFLAT -file "*core/ooo/g6lc_rename_read.sv"
+//  - iq_arb.sv: used-before/earlier-blocking scans read only lower ports
+//    (q < p) — strictly index-ordered priority chains;
+//  - lsq_reduce.sv / lsq.sv: heap-indexed reference/reduction trees
+//    ([2*LEAVES-1:1], parent = f(children)) — feedforward leaves-to-root;
+//  - wt_dcache_mem.sv: per-byte-lane forwarding tree node[0:FWD_LVL],
+//    feedforward across levels.
+lint_off -rule UNOPTFLAT -file "*core/ooo/g6lc_iq_arb.sv"
+lint_off -rule UNOPTFLAT -file "*core/ooo/g6lc_lsq_reduce.sv"
+lint_off -rule UNOPTFLAT -file "*core/ooo/g6lc_lsq.sv"
+lint_off -rule UNOPTFLAT -file "*core/cache_subsystem/wt_dcache_mem.sv"
+
 // --- G1: corev_apu wholesale -------------------------------------------------
 lint_off -file "*corev_apu*"
 lint_off -rule SELRANGE    -file "*corev_apu*"

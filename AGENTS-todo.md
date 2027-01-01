@@ -31017,7 +31017,40 @@ unknown flag. It produced no simulation verdict.
     wt_dcache_mem/stb_commit/store_unit/issue_stage/load_store_unit 1 each — need
     loop analysis or signal splitting; many may be packed-vector false positives),
   debug-only width stragglers in translate_off regions (load_unit ld_sig 2898).
+- VALIDATED (commit 90c7fe358): fork-binary scalar lint scalar.lint-v2.log =
+  **39 warnings / 0 errors** (from 161 baseline): 37 UNOPTFLAT + the 2 width stragglers
+  (store_unit 274 else-branch concat, load_unit 2898 ld_sig debug packing) that were
+  then fixed parametrically (G6LCCfg.XLEN-cast, $bits(ld_sig)-cast) — final
+  confirmation run scalar.lint-v3.log in flight; expected remainder = 37 UNOPTFLAT only.
+  CMPCONST/UNSIGNED/WIDTHCONCAT/width classes all eliminated in scalar.
+- REMAINING: (1) UNOPTFLAT 37 — per-site loop analysis; candidates are packed-vector
+  word-granularity false positives (multiplier srows compressor arrays, axi_adapter
+  struct bits, rename_read pick matrices) but each must be proven before waiving —
+  false waivers hide real combinational loops; (2) other 3 configs (smt2/
+  storamic-scalar/mc) not yet censused with the fork binary; (3) FO4 structural
+  re-screen before sign-off (edits are width casts synthesis already inferred).
 - Validation: scalar.lint-fork2.log launched mid-batch (checkpoint); final clean
   validation run + other 3 configs (smt2/storamic-scalar/mc) pending. FO4 structural
   re-screen required before sign-off — all edits are width casts/zero-extensions that
   synthesis already inferred, but the screen is the proof.
+
+## hyp8 lint campaign — UNOPTFLAT pass 1 (verified-acyclic waivers)
+- scalar.lint-v3.log VALIDATED: exactly 37 warnings / 0 errors — every one UNOPTFLAT;
+  the width family is fully eliminated in the scalar config (fork binary).
+- UNOPTFLAT per-site verification (proof-by-reading, acyclic-by-construction):
+  multiplier srows compressor levels (4), stb_commit OR-gather trees (3, inline),
+  tlb rsp_tree (1, inline), rob claimed/pos_pref index-ordered chains (2, vlt),
+  rename_read triangular ge<gp (2, vlt), iq_arb used-before/earlier-blocking
+  triangular scans (2, vlt), lsq/pvref + lsq_reduce heap reduction trees (2, vlt),
+  wt_dcache_mem per-lane forwarding tree (1, vlt) = 17 of 37 sites.
+  Inline lint_off/on pairs wrap only the verified declarations with the proof in
+  a comment; vlt entries cover fully-verified files only.
+- UNVERIFIED remainder (~20 sites, do NOT waive without analysis): missunit cluster
+  of 7 (miss_req_masked/port_win_oh interact across the store_pending/port_tx_coll
+  boundary — possible real feedback through the collision matrix), zicclsm 3
+  (split-FSM late-select hit network), instr_queue 2 (drain prefix network),
+  axi_adapter axi_req_o struct granularity, ex_stage lane-valid/cancelled_mask
+  indexing, frontend 536 fetch control, tlb 392 rsp_hit_i, iq 359 cross-port pick,
+  lsu 615, su 527, issue 490. Method: trace the example path in the lint log until
+  it either closes strictly on lower indices/levels (false positive) or genuinely
+  feeds back (real loop — must be fixed in RTL, never waived).
