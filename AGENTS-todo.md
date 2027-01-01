@@ -31054,3 +31054,20 @@ unknown flag. It produced no simulation verdict.
   lsu 615, su 527, issue 490. Method: trace the example path in the lint log until
   it either closes strictly on lower indices/levels (false positive) or genuinely
   feeds back (real loop — must be fixed in RTL, never waived).
+
+## hyp8 lint campaign — v4 validated 19/37 UNOPTFLAT remain (iq waiver lands in v5)
+- scalar.lint-v4.log: 19 warnings / 0 errors. Verified-waiver batch eliminated 18 of 37
+  exactly as predicted; iq359 still warned in v4 (its waiver was applied post-launch —
+  v5 should read 18). Remaining clusters: missunit 7-site module-crossing cluster
+  (masked_d/win_oh through wt_dcache_ctrl collision matrix + vendored rr_arb_tree),
+  zicclsm 3 (loop path crosses load_store_unit/store_buffer/load_unit LSU datapath),
+  instr_queue 2 drain-prefix, axi_adapter/ex_stage/frontend/tlb392/lsu615/su527/
+  issue490 singletons. All confirmed module-crossing dependency networks — no quick
+  proof possible.
+- NEXT-STEP METHOD (zero-risk): apply /*verilator split_var*/ to the cluster variables.
+  split_var cannot hide a real loop — if the bit-level dependences are acyclic the
+  warning resolves honestly, if a genuine cycle exists Verilator still reports it
+  after splitting. Probe candidates: miss_req_masked_d/port_tx_coll (missunit),
+  split FSM hit network (zicclsm), consumed_pos/pos_go/fill_prefix (instr_queue).
+  5.008 split_var limitations: does not split variables in some structural uses;
+  validate per 12-min lint iteration, several clusters per run.

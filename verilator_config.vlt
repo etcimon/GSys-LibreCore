@@ -84,6 +84,10 @@ lint_off -rule UNOPTFLAT -file "*core/ooo/g6lc_iq_arb.sv"
 lint_off -rule UNOPTFLAT -file "*core/ooo/g6lc_lsq_reduce.sv"
 lint_off -rule UNOPTFLAT -file "*core/ooo/g6lc_lsq.sv"
 lint_off -rule UNOPTFLAT -file "*core/cache_subsystem/wt_dcache_mem.sv"
+//  - iq.sv: lane steering cascade — lane p+1 eligibility muxes on lane p's
+//    v_pick_w (gen_rem_sN reads only rem_s(N-1)/v_pick_w[N-1]), strictly
+//    lane-ordered; the in-lane first-set scan reads only lower bits.
+lint_off -rule UNOPTFLAT -file "*core/ooo/g6lc_iq.sv"
 
 // --- G1: corev_apu wholesale -------------------------------------------------
 lint_off -file "*corev_apu*"
