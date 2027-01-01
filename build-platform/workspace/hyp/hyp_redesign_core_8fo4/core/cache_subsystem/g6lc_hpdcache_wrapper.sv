@@ -339,7 +339,8 @@ module g6lc_hpdcache_wrapper
 
     always_comb begin
       hwpf_auto_base = '0;
-      hwpf_auto_base.base_cline = hwpf_load_line + hwpf_stride_q;
+      hwpf_auto_base.base_cline = $bits(hwpf_auto_base.base_cline)'(hwpf_load_line) +
+                                  $bits(hwpf_auto_base.base_cline)'(hwpf_stride_q);
       hwpf_auto_base.rearm = 1'b1;
       hwpf_auto_base.enable = 1'b1;
     end

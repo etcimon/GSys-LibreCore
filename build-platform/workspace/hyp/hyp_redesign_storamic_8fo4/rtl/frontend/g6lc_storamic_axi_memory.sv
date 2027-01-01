@@ -61,6 +61,7 @@ module g6lc_storamic_axi_memory #(
 );
   import g6lc_storamic_pkg::*;
   localparam int unsigned Bytes = DataWidth >= 8 ? DataWidth / 8 : 1;
+  localparam logic [63:0] WordMask = 64'(Bytes) - 64'd1;
   localparam int unsigned IdWidth = $bits(req_i.aw.id);
   localparam int unsigned UserWidth = $bits(req_i.aw.user);
   localparam logic [64:0] RegionEnd = {1'b0, BaseAddr} + {1'b0, RegionBytes};
@@ -74,7 +75,7 @@ module g6lc_storamic_axi_memory #(
       $bits(req_i.w.strb) == Bytes && $bits(resp_o.r.data) == DataWidth &&
       $bits(req_i.ar.user) == UserWidth && $bits(resp_o.b.user) == UserWidth &&
       $bits(resp_o.r.user) == UserWidth && RegionBytes != 0 &&
-      (BaseAddr & 64'(Bytes - 1)) == 0 && (RegionBytes & 64'(Bytes - 1)) == 0 &&
+      (BaseAddr & WordMask) == 0 && (RegionBytes & WordMask) == 0 &&
       RegionEnd <= 65'h1_0000_0000_0000_0000;
   localparam bit MapLegal = !MapEn || !BootMapEn || (
       Slots >= 1 && Slots <= g6lc_storamic_cfg_pkg::MaxSupportedSticks &&
@@ -392,14 +393,20 @@ module g6lc_storamic_axi_memory #(
   wire   pwb_ad_w       = want_write && (!want_read || mq.prefer_write);
   wire   pwb_dt_w       = want_write && (!want_read || mq.prefer_write);
   wire   pwb_tg_w       = want_write && (!want_read || mq.prefer_write);
-  assign r_word_aligned = rq.addr & ~64'(Bytes - 1);
+  assign r_word_aligned = rq.addr & ~WordMask;
   for (genvar ri = 0; ri < Regions; ri++) begin : gen_reg_lk
     assign w_reg_cand[ri] = wq.word + reg_delta_q[ri];
     assign r_reg_cand[ri] = r_word_aligned + reg_delta_q[ri];
-    assign w_reg_hit[ri]  = ({1'b0, active_map[ri].base} <= {1'b0, wq.word}) &&
-                            ({1'b0, wq.word} < reg_end_q[ri]);
-    assign r_reg_hit[ri]  = ({1'b0, active_map[ri].base} <= {1'b0, r_word_aligned}) &&
-                            ({1'b0, r_word_aligned} < reg_end_q[ri]);
+    // Only a fixed zero-based region can omit the lower bound.
+    if (BootMapEn && RegionMap[ri].base == '0) begin : gen_zero_base
+      assign w_reg_hit[ri] = {1'b0, wq.word} < reg_end_q[ri];
+      assign r_reg_hit[ri] = {1'b0, r_word_aligned} < reg_end_q[ri];
+    end else begin : gen_range
+      assign w_reg_hit[ri] = (active_map[ri].base <= wq.word) &&
+                             ({1'b0, wq.word} < reg_end_q[ri]);
+      assign r_reg_hit[ri] = (active_map[ri].base <= r_word_aligned) &&
+                             ({1'b0, r_word_aligned} < reg_end_q[ri]);
+    end
   end
   // A122 One-hot bit-column OR gathers replace BOTH serial `for` region loops
   // AND dynamic `active_map[wq.walk_i]` + 65-bit `w_walk_end`/`r_walk_end` adders!
@@ -636,7 +643,7 @@ module g6lc_storamic_axi_memory #(
         end else begin
           wd.buf_v    = 1'b1;
           wd.buf_last = (wq.left == 0);
-          wd.word     = (wq.addr & ~64'(Bytes - 1)) - (MapEn ? 64'd0 : BaseAddr);
+          wd.word     = (wq.addr & ~WordMask) - (MapEn ? 64'd0 : BaseAddr);
           wd.data     = req_i.w.data;
           wd.mask     = req_i.w.strb;
           wd.tag      = '{reset_generation: wq.generation, epoch: sq.epoch,

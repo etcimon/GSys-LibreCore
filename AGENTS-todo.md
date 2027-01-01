@@ -31097,3 +31097,28 @@ unknown flag. It produced no simulation verdict.
   structural screen. Finite structural cost is not proof of acyclicity:
   measure.rs DFS returns zero on a visiting-set revisit. Aggregate verify
   was dry-run only. No timing, boot or zero-warning sign-off.
+
+## Hyp8 SMT2, Storamic and MC8 width pass after 899e5526c
+- `hyp8-prefix-e80463-1393` (899e5526c): 1393 inputs, rc=0, board
+  d97b63a5cd815c564d38d1750e722d53b65df875df65ced4468fe4b21d96465f.
+  Synthesizable 39843 paths, peak 19.969970; silicon-live 21185 paths,
+  peak 19.95; both zero >=20 FO4. Structural only, before this width pass.
+- Fork bafe499ef PGO `hyp8-prefix-e80463-0101b` snapshot lint: scalar
+  9 UNOPTFLAT, SMT2 32 warnings, Storamic scalar 22. MC8 emitted 61
+  width/comparison warnings before scheduling; not a final census.
+- Isolated replays of the same commands on the corresponding subsets:
+  `hyp8-smtwidth-899-0101a` and `hyp8-stowidth-899-0101a` both rc=0,
+  9 UNOPTFLAT each, no new waivers. The isolated AXI/FDIP/LSU offer
+  rewrite increased warnings to 12; split_var added 7 refused splits
+  on hierarchical references. Neither experiment was promoted.
+- Combined source manifest 8748bb7c8919f487296b99b95f7062872e7251d3d14b2abfe4e201eb5dcc7c2c:
+  fix per-hart flush sizing, issue vs commit debug widths and resync
+  history, LSQ per-update reset/flush, prefetch and Zfa widths, and
+  Storamic address, lane, capacity, checkpoint and device ID widths.
+  Constant bounds specialized only where parameters make them redundant.
+- Extracted two-state Storamic SAT comparisons 54/54; quick host APU
+  and Storamic CI passed. `hyp8-width-leaves-0101a` passed iqleg 26,
+  issue 100, LSQ 2830 and memory 252 checks. No full-system sign-off.
+- Pending combined `hyp8-mcwidth-899-0101a` (output/mc.log, mc.rc)
+  and `hyp8-width-899-1393` structural screen. Recheck scalar, SMT2
+  and Storamic on the combined inputs before final qualification.

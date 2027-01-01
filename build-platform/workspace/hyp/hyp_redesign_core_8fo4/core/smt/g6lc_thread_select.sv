@@ -677,7 +677,7 @@ module g6lc_thread_select
                      smt_quant_cycle, active_q, drain_peer_d, drain_reason_d, quantum_q);
           end
           // Periodic snapshot (every 1024 cyc): quantum trajectory + fire rates.
-          if ((smt_quant_cycle & 12'h3FF) == 12'h000)
+          if ((smt_quant_cycle & 32'h3FF) == 32'h0)
             $display("[smt-quant] SM cyc=%0d act=%0d q=%0d pol=%b/%b g1=%b/%b sw=%b rq=%b ff=%b fp=%b cmt=%b iss=%b ready=%b iqv=%b idu=%b uniss=%0d dp=%0d swq=%0d ffN=%0d dpN=%0d",
                      smt_quant_cycle, active_q, quantum_q, do_pol, rq_pol, do_g1, rq_g1,
                      do_switch, reason_quantum, fetch_fire_i, found_peer, commit_i,

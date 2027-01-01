@@ -725,13 +725,15 @@ module g6lc_lsq #(
       vv_id_q    <= '0;
       vv_pay_q   <= '0;
       vio_eid_q  <= '0;
-      vio_epay_q <= '0;
+      for (int unsigned u = 0; u < NR_UPDATE; u++) begin
+        vio_epay_q[u] <= '0;
+        vio_age_q[u]  <= '0;
+      end
       stl_eid_q  <= '0;
       stl_epay_q <= '0;
       q_eid_q    <= '0;
       q_epay_q   <= '0;
       st_age_q   <= '0;
-      vio_age_q  <= '0;
     end else if (flush_i) begin
       vv_match_q <= '0;
       vv_older_q <= '0;
@@ -739,13 +741,15 @@ module g6lc_lsq #(
       vv_id_q    <= '0;
       vv_pay_q   <= '0;
       vio_eid_q  <= '0;
-      vio_epay_q <= '0;
+      for (int unsigned u = 0; u < NR_UPDATE; u++) begin
+        vio_epay_q[u] <= '0;
+        vio_age_q[u]  <= '0;
+      end
       stl_eid_q  <= '0;
       stl_epay_q <= '0;
       q_eid_q    <= '0;
       q_epay_q   <= '0;
       st_age_q   <= '0;
-      vio_age_q  <= '0;
     end else begin
       vv_match_q <= vv_match_d;
       vv_older_q <= vv_older_d;

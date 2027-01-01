@@ -82,9 +82,9 @@ module g6lc_fp_zfa_round #(
   logic [WIDTH-1:0]        mid_res, lt1_res;
   logic                    lt1_rup;
   assign guard_idx = frac_len - SH_W'(1);
-  wire [63:0] gm64 = 64'(sig & guard_mask);
-  wire [63:0] lm64 = 64'(sig & inc_mask[MAN_BITS:0]);
-  wire [63:0] sm64 = 64'(sig & sticky_mask);
+  wire [63:0] gm64 = 64'(sig) & 64'(guard_mask);
+  wire [63:0] lm64 = 64'(sig) & 64'(inc_mask[MAN_BITS:0]);
+  wire [63:0] sm64 = 64'(sig) & 64'(sticky_mask);
   wire mg_w = ((|gm64[15:0]) | (|gm64[31:16])) | ((|gm64[47:32]) | (|gm64[63:48]));
   wire ml_w = ((|lm64[15:0]) | (|lm64[31:16])) | ((|lm64[47:32]) | (|lm64[63:48]));
   wire ms_w = ((|sm64[15:0]) | (|sm64[31:16])) | ((|sm64[47:32]) | (|sm64[63:48]));

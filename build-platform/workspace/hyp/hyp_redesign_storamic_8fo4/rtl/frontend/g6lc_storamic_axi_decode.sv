@@ -27,8 +27,12 @@ module g6lc_storamic_axi_lanes #(
   assign last_off = off_i | align_mask;
 
   for (genvar i = 0; i < Bytes; i++) begin : gen_lane
-    assign lanes_o[i] = (size_i <= 3'(MaxSize)) &&
-                        (OffW'(i) >= off_i) && (OffW'(i) <= last_off);
+    wire above_start, below_end;
+    if (OffW'(i) == '1) assign above_start = 1'b1;
+    else assign above_start = OffW'(i) >= off_i;
+    if (i == 0) assign below_end = 1'b1;
+    else assign below_end = OffW'(i) <= last_off;
+    assign lanes_o[i] = (size_i <= 3'(MaxSize)) && above_start && below_end;
   end
 endmodule
 

@@ -2289,7 +2289,7 @@ assign irq_active = irq_i[smt_active_hart];
     function automatic void ss_stall_dump(input string why);
       automatic int unsigned hs;
       automatic int unsigned ih[G6LCCfg.NrHarts];
-      hs = issue_stage_i.i_scoreboard.commit_sel_slot[0];
+      hs = 32'(issue_stage_i.i_scoreboard.commit_sel_slot[0]);
       for (int h = 0; h < G6LCCfg.NrHarts; h++) ih[h] = 0;
       for (int unsigned s = 0; s < G6LCCfg.NR_SB_ENTRIES; s++)
         if (issue_stage_i.i_scoreboard.mem_q[s].issued &&
@@ -2471,7 +2471,7 @@ assign irq_active = irq_i[smt_active_hart];
       always @(posedge clk_i) begin
         if (smt_stats_en && ss_dump_id != ss_ooo_seen) begin
           ss_ooo_seen = ss_dump_id;
-          ss_ooo_dump(issue_stage_i.i_scoreboard.commit_sel_slot[0]);
+          ss_ooo_dump(32'(issue_stage_i.i_scoreboard.commit_sel_slot[0]));
         end
       end
       // FP-3 tail counters: cycles where the legacy drain_ready triple
@@ -2606,8 +2606,8 @@ assign irq_active = irq_i[smt_active_hart];
         for (int unsigned p = 0; p < G6LCCfg.NrCommitPorts; p++) begin
           if (commit_ack[p] && commit_drop_id_commit[p])
             ss_drop = ss_drop + 1;
-          if (smt_retire_valid[p] && smt_retire_hart[p] < SSNH) begin
-            ss_retired[smt_retire_hart[p]] = ss_retired[smt_retire_hart[p]] + 1;
+          if (smt_retire_valid[p] && 32'(smt_retire_hart[p]) < SSNH) begin
+            ss_retired[32'(smt_retire_hart[p])]++;
             ss_last_commit[smt_retire_hart[p]] = ss_cycle;
           end
         end
@@ -3201,7 +3201,7 @@ assign irq_active = irq_i[smt_active_hart];
     int unsigned                     ct_sfu_q[CTNP];
     logic [CTNP-1:0]                 ct_ldc_q, ct_wbh_q, ct_ldok_q;
     logic [CTNP-1:0]                 ct_cv_q, ct_bv_q, ct_dr_q, ct_ack_q;
-    logic [CTNP-1:0]                 ct_dvld_q, ct_dack_q, ct_isv_q, ct_iack_q;
+    logic [G6LCCfg.NrIssuePorts-1:0] ct_dvld_q, ct_dack_q, ct_isv_q, ct_iack_q;
     logic [CTNP-1:0]                 ct_dec_q, ct_fire_q;
     logic                            ct_fiv_q, ct_fbv_q, ct_fdr_q, ct_frpl_q;
     logic                            ct_hlt_q, ct_sup_q, ct_csrh_q, ct_seen_q;
@@ -4404,11 +4404,12 @@ assign irq_active = irq_i[smt_active_hart];
   if (G6LCCfg.DCacheType == config_pkg::HPDCACHE_WT ||
       G6LCCfg.DCacheType == config_pkg::HPDCACHE_WB ||
       G6LCCfg.DCacheType == config_pkg::HPDCACHE_WT_WB) begin : gen_rsdbg_hpd
-    logic rs_v_q, rs_h_q, rs_pg_q, rs_dr_q, rs_hd_q, rs_dack_q;
+    logic [$bits(storamic_resync_state_q)-1:0] rs_v_q;
+    logic rs_h_q, rs_pg_q, rs_dr_q, rs_hd_q, rs_dack_q;
     int unsigned rs_cnt;
     always_ff @(posedge clk_i) begin
       if (!rst_ni) begin
-        rs_v_q <= 1'b0; rs_h_q <= 1'b0; rs_pg_q <= 1'b0; rs_dr_q <= 1'b0;
+        rs_v_q <= '0; rs_h_q <= 1'b0; rs_pg_q <= 1'b0; rs_dr_q <= 1'b0;
         rs_hd_q <= 1'b0; rs_dack_q <= 1'b0; rs_cnt <= 0;
       end else begin
         rs_cnt <= rs_cnt + 1;
@@ -5294,7 +5295,7 @@ assign irq_active = irq_i[smt_active_hart];
         if (&sb_head_valid) smt_ms_both_resident++;
         for (int h = 0; h < G6LCCfg.NrHarts; h++) begin
           if (sb_head_valid[h]) smt_ms_resident[h]++;
-          smt_ms_sb_occ_acc[h] += sb_occ[h];
+          smt_ms_sb_occ_acc[h] += 64'(sb_occ[h]);
           if (sb_occ[h] > smt_ms_sb_occ_max[h]) smt_ms_sb_occ_max[h] = sb_occ[h];
         end
         for (int p = 0; p < G6LCCfg.NrCommitPorts; p++) begin
@@ -5394,8 +5395,8 @@ assign irq_active = irq_i[smt_active_hart];
                    h, smt_ms_resident[h], smt_ms_fetch_req[h],
                    smt_ms_fetch_parcel[h], smt_ms_mispredict[h],
                    smt_ms_peer_restart[h],
-                   smt_ms_cycles ? smt_ms_sb_occ_acc[h] / smt_ms_cycles : 0,
-                   smt_ms_cycles ? (100 * smt_ms_sb_occ_acc[h] / smt_ms_cycles) % 100 : 0,
+                   (smt_ms_cycles != 0) ? smt_ms_sb_occ_acc[h] / smt_ms_cycles : 0,
+                   (smt_ms_cycles != 0) ? (100 * smt_ms_sb_occ_acc[h] / smt_ms_cycles) % 100 : 0,
                    smt_ms_sb_occ_max[h]);
         $display("[smt-mixed] stalls_peer_half_sb: rob=%0d iq=%0d lsq=%0d rename=%0d",
                  smt_ms_stall_rob, smt_ms_stall_iq, smt_ms_stall_lsq,
@@ -5457,15 +5458,15 @@ assign irq_active = irq_i[smt_active_hart];
           if (!issue_stage_i.gen_full_ooo.i_ooo_dispatch.i_rename.free_q[e])
             prf_used++;
         for (int h = 0; h < G6LCCfg.NrHarts; h++) begin
-          smt_ms_iq_occ_acc[h] += iq_occ[h];
-          smt_ms_lsq_occ_acc[h] += lsq_occ[h];
+          smt_ms_iq_occ_acc[h] += 64'(iq_occ[h]);
+          smt_ms_lsq_occ_acc[h] += 64'(lsq_occ[h]);
           if (iq_occ[h] > smt_ms_iq_occ_max[h]) smt_ms_iq_occ_max[h] = iq_occ[h];
           if (lsq_occ[h] > smt_ms_lsq_occ_max[h]) smt_ms_lsq_occ_max[h] = lsq_occ[h];
         end
-        smt_ms_rob_occ_acc += int'(issue_stage_i.gen_full_ooo.i_ooo_dispatch.i_rob.count_q);
+        smt_ms_rob_occ_acc += 64'(issue_stage_i.gen_full_ooo.i_ooo_dispatch.i_rob.count_q);
         if (int'(issue_stage_i.gen_full_ooo.i_ooo_dispatch.i_rob.count_q) > smt_ms_rob_occ_max)
           smt_ms_rob_occ_max = int'(issue_stage_i.gen_full_ooo.i_ooo_dispatch.i_rob.count_q);
-        smt_ms_prf_used_acc += prf_used;
+        smt_ms_prf_used_acc += 64'(prf_used);
         if (prf_used > smt_ms_prf_used_max) smt_ms_prf_used_max = prf_used;
       end
     end
@@ -5474,18 +5475,18 @@ assign irq_active = irq_i[smt_active_hart];
         for (int h = 0; h < G6LCCfg.NrHarts; h++)
           $display("[smt-mixed] hart%0d iq_occ_avg=%0d.%02d iq_occ_max=%0d lsq_occ_avg=%0d.%02d lsq_occ_max=%0d",
                    h,
-                   smt_ms_o_cycles ? smt_ms_iq_occ_acc[h] / smt_ms_o_cycles : 0,
-                   smt_ms_o_cycles ? (100 * smt_ms_iq_occ_acc[h] / smt_ms_o_cycles) % 100 : 0,
+                   (smt_ms_o_cycles != 0) ? smt_ms_iq_occ_acc[h] / smt_ms_o_cycles : 0,
+                   (smt_ms_o_cycles != 0) ? (100 * smt_ms_iq_occ_acc[h] / smt_ms_o_cycles) % 100 : 0,
                    smt_ms_iq_occ_max[h],
-                   smt_ms_o_cycles ? smt_ms_lsq_occ_acc[h] / smt_ms_o_cycles : 0,
-                   smt_ms_o_cycles ? (100 * smt_ms_lsq_occ_acc[h] / smt_ms_o_cycles) % 100 : 0,
+                   (smt_ms_o_cycles != 0) ? smt_ms_lsq_occ_acc[h] / smt_ms_o_cycles : 0,
+                   (smt_ms_o_cycles != 0) ? (100 * smt_ms_lsq_occ_acc[h] / smt_ms_o_cycles) % 100 : 0,
                    smt_ms_lsq_occ_max[h]);
         $display("[smt-mixed] rob_occ_avg=%0d.%02d rob_occ_max=%0d prf_used_avg=%0d.%02d prf_used_max=%0d",
-                 smt_ms_o_cycles ? smt_ms_rob_occ_acc / smt_ms_o_cycles : 0,
-                 smt_ms_o_cycles ? (100 * smt_ms_rob_occ_acc / smt_ms_o_cycles) % 100 : 0,
+                 (smt_ms_o_cycles != 0) ? smt_ms_rob_occ_acc / smt_ms_o_cycles : 0,
+                 (smt_ms_o_cycles != 0) ? (100 * smt_ms_rob_occ_acc / smt_ms_o_cycles) % 100 : 0,
                  smt_ms_rob_occ_max,
-                 smt_ms_o_cycles ? smt_ms_prf_used_acc / smt_ms_o_cycles : 0,
-                 smt_ms_o_cycles ? (100 * smt_ms_prf_used_acc / smt_ms_o_cycles) % 100 : 0,
+                 (smt_ms_o_cycles != 0) ? smt_ms_prf_used_acc / smt_ms_o_cycles : 0,
+                 (smt_ms_o_cycles != 0) ? (100 * smt_ms_prf_used_acc / smt_ms_o_cycles) % 100 : 0,
                  smt_ms_prf_used_max);
       end
     end

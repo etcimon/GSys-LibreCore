@@ -122,7 +122,7 @@ module g6lc_storamic_virtio_mmio #(
     case (ar_a[7:0])
       8'h00: reg_rd_data = 32'h7472_6976;
       8'h04: reg_rd_data = 32'd2;
-      8'h08: reg_rd_data = {31'h0, device_usable_i, 1'b0};
+      8'h08: reg_rd_data = {30'h0, device_usable_i, 1'b0};
       8'h0C: reg_rd_data = VendorId;
       8'h10: reg_rd_data = feat_rd_w;
       8'h34: reg_rd_data = qsel_is0_q ? 32'(QueueNumMax) : 32'h0;

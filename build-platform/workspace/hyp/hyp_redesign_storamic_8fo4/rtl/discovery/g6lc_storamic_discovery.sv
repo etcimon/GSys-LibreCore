@@ -100,8 +100,12 @@ module g6lc_storamic_discovery #(
   wire erase_z = (erase_q[15:0] == 16'd0) && (erase_q[31:16] == 16'd0);
   wire erase_pow2 = !erase_z && ((erase_q & (erase_q - 32'd1)) == 32'd0);
 
-  wire capacity_bad = (ram_q > MaxRamBytes) || (res_q > ram_q) ||
-                      (flash_q > MaxFlashBytes) ||
+  wire ram_over, flash_over;
+  if (MaxRamBytes == '1) assign ram_over = 1'b0;
+  else assign ram_over = ram_q > MaxRamBytes;
+  if (MaxFlashBytes == '1) assign flash_over = 1'b0;
+  else assign flash_over = flash_q > MaxFlashBytes;
+  wire capacity_bad = ram_over || (res_q > ram_q) || flash_over ||
                       (flags_q[0] ^ !ram_z) || (flags_q[1] ^ !flash_z);
   wire geometry_bad = (!erase_z && !erase_pow2) || (flags_q[1] ^ !erase_z);
 
@@ -162,7 +166,7 @@ module g6lc_storamic_discovery #(
   wire d_is_zero = (desc_data_i[15:0] == 16'd0) && (desc_data_i[31:16] == 16'd0);
   wire d_magic_bad = (desc_data_i[15:0] != DescMagic[15:0]) || (desc_data_i[31:16] != DescMagic[31:16]);
   wire d_ver_bad   = (desc_data_i[31:16] != DescVersion);
-  wire d_len_bad   = (desc_data_i[15:0] < DescMinWords) || (desc_data_i[15:0] > 16'(DescMaxWords));
+  wire d_len_bad   = (desc_data_i[15:0] < 16'(DescMinWords)) || (desc_data_i[15:0] > 16'(DescMaxWords));
   wire idx_is_last = ({8'h0, idx_q} == len_m1_q) && (len_q != 16'd0);
   wire idx_lt_last = ({8'h0, idx_q} <  len_m1_q);
 

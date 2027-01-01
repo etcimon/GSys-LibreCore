@@ -400,7 +400,7 @@ module g6lc_hpdcache_subsystem_axi_arbiter
   //  headroom. A PMA-illegal candidate is taken-and-dropped (advance the
   //  learner); a headroom stall holds the candidate (no take) for later.
   wire ipf_take_now = G6LCCfg.IFetchPfEn && ipf_cand_vld &&
-                      (!ipf_pma_ok || (!ipf_req_valid_q && (ipf_out_q < G6LCCfg.IFetchPfMaxOut)));
+                      (!ipf_pma_ok || (!ipf_req_valid_q && (32'(ipf_out_q) < G6LCCfg.IFetchPfMaxOut)));
   assign ipf_cand_take = ipf_take_now;
 
   always_ff @(posedge clk_i or negedge rst_ni) begin : ipf_skid_ff

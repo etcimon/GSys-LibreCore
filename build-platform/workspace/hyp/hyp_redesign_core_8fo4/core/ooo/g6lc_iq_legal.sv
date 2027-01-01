@@ -465,7 +465,7 @@ module g6lc_iq_legal
       unres_q <= '0;
       info_v_q <= '0;
       csr_front_v_q <= '0;
-      st_front_v_q <= 1'b0;
+      st_front_v_q <= '0;
       mem_stall_q <= 1'b0;
     end else begin
       legal_q <= legal_d;

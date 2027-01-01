@@ -95,7 +95,7 @@ module g6lc_storamic_checkpoint_io #(
   wire [CNT_LO_W:0] cnt_lo_sum = {1'b0, count_q[CNT_LO_W-1:0]} + 1'b1;
   logic [CW-1:0] count_inc_w;
   if (CW > 20) begin : gen_cnt_hi
-    assign count_inc_w = {count_q[CW-1:20] + cnt_lo_sum[20], cnt_lo_sum[19:0]};
+    assign count_inc_w = {count_q[CW-1:20] + (CW-20)'(cnt_lo_sum[20]), cnt_lo_sum[19:0]};
   end else begin : gen_cnt_lo_only
     assign count_inc_w = cnt_lo_sum[CW-1:0];
   end
