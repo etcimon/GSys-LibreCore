@@ -3257,7 +3257,7 @@ assign irq_active = irq_i[smt_active_hart];
         ct_cptr_q <= issue_stage_i.i_scoreboard.commit_pointer_q;
         ct_sel_q  <= issue_stage_i.i_scoreboard.commit_sel_slot;
         ct_iptr_q <= issue_stage_i.i_scoreboard.issue_pointer_q;
-        ct_issd_q <= issue_stage_i.i_scoreboard.i_sb_lifecycle.sb_issued_cnt;
+        ct_issd_q <= 32'(issue_stage_i.i_scoreboard.i_sb_lifecycle.sb_issued_cnt);
         ct_full_q <= issue_stage_i.i_scoreboard.sb_full_o;
         ct_emp_q  <= issue_stage_i.i_scoreboard.sb_empty_o;
         for (int unsigned i = 0; i < CTNP; i++) begin
@@ -6820,14 +6820,14 @@ assign irq_active = irq_i[smt_active_hart];
           ind_pc  = longint'(resolved_branch.pc);
           ind_tgt = longint'(resolved_branch.target_address);
           ind_key = (ind_pc << 8) ^ longint'(i_frontend.gen_tage_lite.i_bp_top.folded_src[0]);
-          if (!ind_res.exists(ind_pc)) begin
+          if (ind_res.exists(ind_pc) == 0) begin
             ind_res[ind_pc] = 0; ind_tchg[ind_pc] = 0; ind_fconf[ind_pc] = 0; ind_nfold[ind_pc] = 0;
             ind_last_tgt[ind_pc] = ind_tgt;
           end
           ind_res[ind_pc]++;
           if (ind_last_tgt[ind_pc] != ind_tgt) ind_tchg[ind_pc]++;
           ind_last_tgt[ind_pc] = ind_tgt;
-          if (ind_fold_tgt.exists(ind_key)) begin
+          if (ind_fold_tgt.exists(ind_key) != 0) begin
             if (ind_fold_tgt[ind_key] != ind_tgt) ind_fconf[ind_pc]++;
           end else begin
             ind_nfold[ind_pc]++;

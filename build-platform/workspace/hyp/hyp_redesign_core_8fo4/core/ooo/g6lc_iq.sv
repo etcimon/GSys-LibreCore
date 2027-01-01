@@ -361,7 +361,7 @@ module g6lc_iq
     for (genvar bit_i = 0; bit_i < BW; bit_i++) begin : gen_asgn_bit
       wire [BANKS-1:0] ab_m;
       for (genvar b = 0; b < BANKS; b++) begin : gen_ab
-        assign ab_m[b] = ((b >> bit_i) & 1) ? v_pick_w[p][b] : 1'b0;
+        assign ab_m[b] = (((b >> bit_i) & 1) == 1) ? v_pick_w[p][b] : 1'b0;
       end
       assign c_asgn[p][bit_i] = |ab_m;
     end
@@ -865,7 +865,7 @@ module g6lc_iq
   end
   assign full_o  = (tot_free < TOT_W'(NP));
   assign empty_o = (tot_free == TOT_W'(TOT_CAP));
-  assign dbg_occ = int'(TOT_W'(TOT_CAP) - tot_free);
+  assign dbg_occ = int'(TOT_CAP) - int'(tot_free);
 
   // st_live_mask_i remains an observability-only input carried over from the
   // unbanked queue. sb_live_i is part of the IQ kill identity through

@@ -236,7 +236,7 @@ assign rd         = mem_q[index_i[l]];
       // out-of-range index writes no row in either form).
       // svt-pipe: row-local-applied train rows=NR_ENTRIES index=update_index_i
       for (int unsigned __svt_row_train = 0; __svt_row_train < NR_ENTRIES; __svt_row_train++) begin
-if (update_index_i == __svt_row_train) begin
+if (32'(update_index_i) == __svt_row_train) begin
 if (update_valid_i) begin
         if (update_alloc_i) begin
           mem_d[__svt_row_train].valid = 1'b1;

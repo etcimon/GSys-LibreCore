@@ -304,7 +304,7 @@ module multiplier
     // register; no stage propagates a carry.
     logic [RW-1:0] term[NPART];
     for (genvar k = 0; k < NPART; k++) begin : gen_term
-      assign term[k] = RW'({AW{b_q[k]}} & a_q) << k;
+      assign term[k] = RW'(RW'({AW{b_q[k]}}) & RW'(a_q)) << k;
     end
 `ifdef G6LC_MUT_T2_MULT_CORR
     logic [RW-1:0] corr_sh;

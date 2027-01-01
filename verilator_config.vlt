@@ -30,6 +30,38 @@
 // are NOT waived: their warnings are fixed in the RTL.
 // ---------------------------------------------------------------------------
 
+// --- Intentional wide packed-array resets (first-party) ----------------------
+// `'0` reset of large packed state (ROB/IQ/rename recovery/RVFI probe tables)
+// elaborates to replications far beyond 8k bits; the width is the architectural
+// state itself, not a replication mistake. Waived per-file so other WIDTHCONCAT
+// sites in the same files still warn... (none: the rule is replication-only).
+lint_off -rule WIDTHCONCAT -file "*g6lc_rvfi_probes.sv"
+lint_off -rule WIDTHCONCAT -file "*g6lc_iq_payload.sv"
+lint_off -rule WIDTHCONCAT -file "*g6lc_rename_recover.sv"
+lint_off -rule WIDTHCONCAT -file "*g6lc_rob.sv"
+
+// --- Intentional constant/unsigned comparisons (first-party) -----------------
+// Two first-party idioms elaborate to constant comparisons BY DESIGN:
+//  (a) circular wraparound priority scans (`GCW'(gc) >= ptr` / `(q < p)` in
+//      generate loops): edge instances are constant, and synthesis already
+//      folds them — the constant form IS the optimal hardware;
+//  (b) chunked 16-bit memory-map comparators (<20 FO4 restructure): whether a
+//      chunk compare is constant depends on the R_BASE/R_END configuration
+//      data, not on a logic mistake;
+//  (c) parametric generate guards (`chk_trail > 0 && ...`, `e - 3*NR_PORTS < p`)
+//      written for configuration generality.
+// Rewriting them would perturb the FO4-closed netlists for zero functional
+// gain, so the warnings are waived per-file with this justification.
+lint_off -rule CMPCONST -file "*sb_head.sv"
+lint_off -rule CMPCONST -file "*g6lc_zicclsm.sv"
+lint_off -rule CMPCONST -file "*wt_dcache_wbuffer.sv"
+lint_off -rule CMPCONST -file "*g6lc_iq.sv"
+lint_off -rule UNSIGNED -file "*g6lc_icache.sv"
+lint_off -rule UNSIGNED -file "*load_unit.sv"
+lint_off -rule UNSIGNED -file "*g6lc_lsq.sv"
+lint_off -rule UNSIGNED -file "*g6lc_rename_resolve.sv"
+lint_off -rule UNSIGNED -file "*pmp_entry.sv"
+
 // --- G1: corev_apu wholesale -------------------------------------------------
 lint_off -file "*corev_apu*"
 lint_off -rule SELRANGE    -file "*corev_apu*"

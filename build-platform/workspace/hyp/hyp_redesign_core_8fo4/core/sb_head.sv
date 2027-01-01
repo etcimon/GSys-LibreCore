@@ -133,8 +133,8 @@ module sb_head
       for (genvar cb = 0; cb < CW; cb++) begin : gen_cb
         wire [CHUNK-1:0] hcol, lcol;
         for (genvar gk = 0; gk < CHUNK; gk++) begin : gen_gk
-          assign hcol[gk] = ((gk >> cb) & 1) ? hc_oh[gk] : 1'b0;
-          assign lcol[gk] = ((gk >> cb) & 1) ? lc_oh[gk] : 1'b0;
+          assign hcol[gk] = (((gk >> cb) & 1) == 1) ? hc_oh[gk] : 1'b0;
+          assign lcol[gk] = (((gk >> cb) & 1) == 1) ? lc_oh[gk] : 1'b0;
         end
         assign hc_idx[cb] = |hcol;
         assign lc_idx[cb] = |lcol;
@@ -266,7 +266,7 @@ module sb_head
     for (genvar tb = 0; tb < G6LCCfg.TRANS_ID_BITS; tb++) begin : gen_hsc_b
       wire [G6LCCfg.NR_SB_ENTRIES-1:0] scol;
       for (genvar gi = 0; gi < G6LCCfg.NR_SB_ENTRIES; gi++) begin : gen_gi
-        assign scol[gi] = ((gi >> tb) & 1) ? win_oh[gi] : 1'b0;
+        assign scol[gi] = (((gi >> tb) & 1) == 1) ? win_oh[gi] : 1'b0;
       end
       assign head_slot_c_o[gh][tb] = |scol;
     end

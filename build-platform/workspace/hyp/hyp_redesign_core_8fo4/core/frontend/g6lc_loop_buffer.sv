@@ -341,10 +341,10 @@ module g6lc_loop_buffer
 
   // Chunked 4x16b fill==end & target-in-[base,end] comparators + split per-flop owners (<18 FO4!)
   wire [63:0] fv_m = HypCfg.FeNextlineTagged
-                     ? {64'(fill_vaddr_i[G6LCCfg.VLEN-1:ALIGN]), {ALIGN{1'b0}}}
+                     ? {fill_vaddr_i[G6LCCfg.VLEN-1:ALIGN], {ALIGN{1'b0}}}
                      : 64'(fill_vaddr_i);
   wire [63:0] eq_m = HypCfg.FeNextlineTagged
-                     ? {64'(end_q[G6LCCfg.VLEN-1:ALIGN]), {ALIGN{1'b0}}}
+                     ? {end_q[G6LCCfg.VLEN-1:ALIGN], {ALIGN{1'b0}}}
                      : 64'(end_q);
   wire fill_eq_end = ((fv_m[15:0]  == eq_m[15:0])  & (fv_m[31:16] == eq_m[31:16])) &
                      ((fv_m[47:32] == eq_m[47:32]) & (fv_m[63:48] == eq_m[63:48]));

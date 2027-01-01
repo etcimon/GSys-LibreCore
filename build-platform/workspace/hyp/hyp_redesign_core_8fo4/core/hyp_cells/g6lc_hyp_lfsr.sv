@@ -114,7 +114,7 @@ module g6lc_hyp_lfsr #(
   initial begin
     assert(OutWidth <= LfsrWidth) else
       $fatal(1, "OutWidth must be smaller equal the LfsrWidth.");
-    assert(RstVal > unsigned'(0)) else
+    assert(32'(RstVal) > unsigned'(0)) else
       $fatal(1, "RstVal must be nonzero.");
     assert((LfsrWidth >= $low(Masks)) && (LfsrWidth <= $high(Masks))) else
       $fatal(1, "Unsupported LfsrWidth (supported range: 4 to 64).");

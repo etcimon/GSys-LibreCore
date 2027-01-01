@@ -498,9 +498,9 @@ always_comb begin : Mux
       assign event_inhibited[gi][gh] = ev_inh_i;
 
       wire inc_i = !debug_mode_i && !wr_h && !ev_inh_i && events_q[gi][gh] && !mcountinhibit_b_i[gh][gi+2];
-      wire wr_ctr_i  = wr_h && (addr_i == csr_addr_t'(riscv::CSR_MHPM_COUNTER_3 + gi - 1));
-      wire wr_ctrh_i = wr_h && (riscv::XLEN == 32) && (addr_i == csr_addr_t'(riscv::CSR_MHPM_COUNTER_3H + gi - 1));
-      wire wr_evt_i  = wr_h && (addr_i == csr_addr_t'(riscv::CSR_MHPM_EVENT_3 + gi - 1));
+      wire wr_ctr_i  = wr_h && (addr_i == csr_addr_t'(32'(riscv::CSR_MHPM_COUNTER_3) + gi - 1));
+      wire wr_ctrh_i = wr_h && (riscv::XLEN == 32) && (addr_i == csr_addr_t'(32'(riscv::CSR_MHPM_COUNTER_3H) + gi - 1));
+      wire wr_evt_i  = wr_h && (addr_i == csr_addr_t'(32'(riscv::CSR_MHPM_EVENT_3) + gi - 1));
 
       wire [31:0] lo_p1 = generic_counter_q[gh][gi][31:0]  + 32'd1;
       wire [31:0] hi_p1 = generic_counter_q[gh][gi][63:32] + {31'b0, carry_q[gh][gi]};

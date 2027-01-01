@@ -148,7 +148,7 @@ module sb_commit_bundle
   logic [G6LCCfg.TRANS_ID_BITS-1:0][NSE-1:0]             idx_col;
   for (genvar s = 0; s < NSE; s++) begin : gen_idxcol
     for (genvar b = 0; b < G6LCCfg.TRANS_ID_BITS; b++) begin : gen_icb
-      assign idx_col[b][s] = (s >> b) & 1;
+      assign idx_col[b][s] = (((s >> b) & 1) == 1);
     end
   end
   function automatic logic [SB_NH-1:0] sb_hbits(

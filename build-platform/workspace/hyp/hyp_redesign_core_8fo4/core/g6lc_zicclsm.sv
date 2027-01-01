@@ -52,7 +52,7 @@ module g6lc_zicclsm
     unique case (sz)
       2'b00:   wraps = 1'b0;
       2'b01:   wraps = (off == 3'(W - 1));
-      2'b10:   wraps = (unsigned'(off) > unsigned'(W - 4));
+      2'b10:   wraps = (32'(unsigned'(off)) > unsigned'(W - 4));
       default: wraps = (off != 3'b000);
     endcase
   endfunction
@@ -132,7 +132,7 @@ module g6lc_zicclsm
     // struct select-broadcast load across `orig_d` and `ctrl_o`.
     logic wrap_sz1, wrap_sz2, wrap_sz3, op_wraps_fast, fu_ls;
     assign wrap_sz1 = (off == 3'(W - 1));
-    assign wrap_sz2 = (unsigned'(off) > unsigned'(W - 4));
+    assign wrap_sz2 = (32'(unsigned'(off)) > unsigned'(W - 4));
     assign wrap_sz3 = (off != 3'b000);
     assign fu_ls    = (ctrl_i.fu == LOAD) || (ctrl_i.fu == STORE);
     always_comb begin : p_op_wraps

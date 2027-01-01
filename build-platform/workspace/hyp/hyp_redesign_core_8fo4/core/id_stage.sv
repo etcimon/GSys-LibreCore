@@ -1701,7 +1701,7 @@ assign g1gy_lo =
     assign nd2 = (FRW + 1)'($countones(d2_vq));
     // hyp8 DecodeStages is 3. The ==1 arm does not fold and muxed the
     // whole issue entry. D2 is the live fill source.
-    assign dec_adv = (nd2 == '0) || ((FRW + 1)'(wptr) + nd2 <= NIP);
+    assign dec_adv = (nd2 == '0) || (32'((FRW + 1)'(wptr)) + 32'(nd2) <= NIP);
 
     // S5: per-port next-state = fill ? pack[fr] : post-override entry,
     // valid cleared on flush (payload preserved, matching the emit).
@@ -1713,7 +1713,7 @@ assign g1gy_lo =
       logic [ISW-1:0] sel_i, pack_i;
       logic [NIP-1:0][ISW-1:0] pack_lane;
       logic           fill_i;
-      assign fill_i = !vb[i] && (fr[i] < NIP) && pref_sel[fr[i]] && dec_adv;
+      assign fill_i = !vb[i] && (32'(fr[i]) < NIP) && pref_sel[2'(fr[i])] && dec_adv;
       // Rank select is a one-hot of the constant lanes, not pack_sel[fr].
       for (genvar k = 0; k < NIP; k++) begin : gen_pack_lane
         assign pack_lane[k] = (fr[i] == FRW'(k)) ? pack_sel[k] : '0;

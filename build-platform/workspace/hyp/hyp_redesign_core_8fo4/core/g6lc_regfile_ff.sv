@@ -55,7 +55,7 @@ module g6lc_regfile #(
   always_comb begin : we_decoder
     for (int unsigned j = 0; j < G6LCCfg.NrCommitPorts; j++) begin
       for (int unsigned i = 0; i < NUM_WORDS; i++) begin
-        if (waddr_i[j] == i) we_dec[j][i] = we_i[j];
+        if (32'(waddr_i[j]) == i) we_dec[j][i] = we_i[j];
         else we_dec[j][i] = 1'b0;
       end
     end

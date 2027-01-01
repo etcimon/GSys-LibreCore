@@ -820,8 +820,8 @@ module wt_dcache_wbuffer
           fixup_slot_valid_q <= '0;
         end else begin
           for (int unsigned k = 0; k < FixupDepth; k++) begin
-            if (fixup_alloc && (fixup_tail == k))      fixup_slot_valid_q[k] <= 1'b1;
-            else if (fixup_pop && (fixup_head == k))   fixup_slot_valid_q[k] <= 1'b0;
+            if (fixup_alloc && (32'(fixup_tail) == k))      fixup_slot_valid_q[k] <= 1'b1;
+            else if (fixup_pop && (32'(fixup_head) == k))   fixup_slot_valid_q[k] <= 1'b0;
           end
         end
       end
@@ -1373,8 +1373,8 @@ module wt_dcache_wbuffer
         localparam int unsigned IDX_W = (FixupDepth > 1) ? $clog2(FixupDepth) : 1;
         logic [IDX_W-1:0] src_nobyp, src_byp;
         if (FixupDepth > 1) begin : gen_usrc
-          assign src_nobyp = IDX_W'((unsigned'(fixup_tail) + (2 * FixupDepth) - 1 - i) % FixupDepth);
-          assign src_byp   = IDX_W'((unsigned'(fixup_tail) + (2 * FixupDepth) - i)     % FixupDepth);
+          assign src_nobyp = IDX_W'((32'(fixup_tail) + (2 * FixupDepth) - 1 - i) % FixupDepth);
+          assign src_byp   = IDX_W'((32'(fixup_tail) + (2 * FixupDepth) - i)     % FixupDepth);
         end else begin : gen_usrc0
           assign src_nobyp = '0;
           assign src_byp   = '0;
@@ -1660,7 +1660,7 @@ module wt_dcache_wbuffer
     assign miss_size_o = {1'b0, dr_sz};
     for (genvar gb = 0; gb < 8; gb++) begin : gen_dr_lane
       wire [7:0] b_byte  = dr_mux.data[bdirty_off * 8 +: 8];
-      wire [7:0] b_hword = dr_mux.data[{bdirty_off[2:1], (gb & 1 ? 1'b1 : 1'b0)} * 8 +: 8];
+      wire [7:0] b_hword = dr_mux.data[{bdirty_off[2:1], 1'(gb & 1)} * 8 +: 8];
       wire [7:0] b_word  = dr_mux.data[{bdirty_off[2], 2'(gb[1:0])} * 8 +: 8];
       wire [7:0] b_dword = dr_mux.data[gb * 8 +: 8];
       always_comb begin

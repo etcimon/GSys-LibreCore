@@ -83,7 +83,7 @@ module g6lc_ptw_leg_decode
   assign napot_ok  = (pte.ppn[3:0] == 4'b1000) && (ptw_lvl_q[0] == 2);
   assign napot_bad = G6LCCfg.SvnapotEn && pte.n && !napot_ok;
   assign misal_bad = |misaligned_page;
-  assign last_lvl  = (ptw_lvl_q[0] == G6LCCfg.PtLevels - 1);
+  assign last_lvl  = (32'(ptw_lvl_q[0]) == G6LCCfg.PtLevels - 1);
   assign g_en      = is_instr_ptw_q ? enable_g_translation_i : en_ld_st_g_translation_i;
 
   // Wire-flattened permission & state decode (<14 FO4 vs 24.0 FO4!)

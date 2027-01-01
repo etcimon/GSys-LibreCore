@@ -122,7 +122,7 @@ module g6lc_freelist #(
     for (genvar b = 0; b < PRF_W; b++) begin : gen_pick_enc
       logic [PRF_ENTRIES-1:0] bm;
       for (genvar i = 0; i < PRF_ENTRIES; i++) begin : gen_bm
-        assign bm[i] = ((i >> b) & 1) ? lane_oh[p][i] : 1'b0;
+        assign bm[i] = (((i >> b) & 1) == 1) ? lane_oh[p][i] : 1'b0;
       end
       assign pick_o[p][b] = |bm;
     end

@@ -1422,7 +1422,7 @@ module store_buffer
   // depth — two pushes/cycle are pre-charged through commit_ready2_o.
   commit_status_cnt_in_range :
   assert property (@(posedge clk_i) disable iff (!rst_ni)
-                   (commit_status_cnt_q <= DEPTH_COMMIT))
+                   (32'(commit_status_cnt_q) <= DEPTH_COMMIT))
   else $error("[Commit Queue] commit_status_cnt %0d exceeds DEPTH_COMMIT %0d",
               commit_status_cnt_q, DEPTH_COMMIT);
 
@@ -1587,19 +1587,19 @@ module store_buffer
     stq_sig[0]     = |spec_valid_q;
     stq_sig[DEPTH_SPEC:1] = spec_valid_q;
     for (int unsigned i = 0; i < DEPTH_COMMIT; i++) begin
-      stq_sig[16 + i*32 +: 32] = {commit_queue_q[i].valid,
+      stq_sig[16 + i*32 +: 32] = 32'({commit_queue_q[i].valid,
                                   commit_queue_q[i].wait_rvalid,
                                   4'(commit_queue_q[i].cbo_op),
                                   commit_queue_q[i].trans_id,
                                   6'(i),
-                                  commit_queue_q[i].address[11:0]};
+                                  commit_queue_q[i].address[11:0]});
     end
     stq_sig[288] = commit_push_valid;
     stq_sig[289] = commit_pend_v;
     stq_sig[301:290] = commit_push_entry.address[11:0];
     stq_sig[302 +: G6LCCfg.TRANS_ID_BITS] = commit_push_entry.trans_id;
-    stq_sig[318 +: 4] = commit_read_pointer_q;
-    stq_sig[322 +: 4] = commit_write_pointer_q;
+    stq_sig[318 +: 4] = 4'(commit_read_pointer_q);
+    stq_sig[322 +: 4] = 4'(commit_write_pointer_q);
     stq_sig[326 +: 5] = 5'(commit_status_cnt_q);
     stq_sig[331] = req_port_o.data_req;
     stq_sig[332] = req_port_o.data_we;

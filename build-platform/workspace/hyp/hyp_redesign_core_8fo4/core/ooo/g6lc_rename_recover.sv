@@ -261,7 +261,7 @@ module g6lc_rename_recover #(
   for (genvar b = 0; b < LVL_W; b++) begin : gen_sel_lvl_b
     wire [CKPT_DEPTH-1:0] scol;
     for (genvar s = 0; s < CKPT_DEPTH; s++) begin : gen_s
-      assign scol[s] = ((s >> b) & 1) ? tgt_oh[s] : 1'b0;
+      assign scol[s] = (((s >> b) & 1) == 1) ? tgt_oh[s] : 1'b0;
     end
     assign sel_level[b] = |scol;
   end
@@ -507,7 +507,7 @@ module g6lc_rename_recover #(
       wire [NR_PORTS-1:0] phit, pwin;
       for (genvar gp = 0; gp < NR_PORTS; gp++) begin : gen_p
         assign phit[gp] = pub_v_i && pub_map_wr_v_i[gp] &&
-                          (pub_map_h_i[gp] == HID_W'(gh)) && (pub_map_rd_i[gp] == 5'(ga));
+                          (pub_map_h_i[gp] == 2'(gh)) && (pub_map_rd_i[gp] == 5'(ga));
       end
       for (genvar gp = 0; gp < NR_PORTS; gp++) begin : gen_pw
         if (gp == NR_PORTS - 1) begin : gen_pwt
@@ -535,7 +535,7 @@ module g6lc_rename_recover #(
       wire [NR_PORTS-1:0] fphit, fpwin;
       for (genvar gp = 0; gp < NR_PORTS; gp++) begin : gen_fp
         assign fphit[gp] = pub_v_i && pub_fmap_wr_v_i[gp] &&
-                           (pub_map_h_i[gp] == HID_W'(gh)) && (pub_map_rd_i[gp] == 5'(ga));
+                           (pub_map_h_i[gp] == 2'(gh)) && (pub_map_rd_i[gp] == 5'(ga));
       end
       for (genvar gp = 0; gp < NR_PORTS; gp++) begin : gen_fpw
         if (gp == NR_PORTS - 1) begin : gen_fpwt

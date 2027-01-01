@@ -586,7 +586,7 @@ assign commit_flush = ex_valid_i | eret_i
           drain_mask_q  <= '0;
           drain_setpc_q <= 1'b0;
         end else if (refetch_flush || kill_only_flush) begin
-          drain_cnt_q    <= DRAIN_CYCLES - 1;
+          drain_cnt_q    <= $bits(drain_cnt_q)'(DRAIN_CYCLES - 1);
           // r59: the CSR side-effect flush is registered one cycle after
           // the CSR retired, so its refetch pc is the CSR's own pc carried
           // with the flush, not the head presented now (which is already

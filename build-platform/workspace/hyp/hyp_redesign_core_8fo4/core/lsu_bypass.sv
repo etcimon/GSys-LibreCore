@@ -360,7 +360,7 @@ module lsu_bypass
           $display("[lsqb-evt] c=%0d insert tid=%0d fu=%0d wp=%b cnt=%0d %s",
                    lsqb_cyc, lsu_req_i.trans_id, lsu_req_i.fu,
                    write_pointer_q, status_cnt_q,
-                   (status_cnt_q >= DEPTH) ? "OVERWRITE-FULL" :
+                   (32'(status_cnt_q) >= DEPTH) ? "OVERWRITE-FULL" :
                    (write_pointer_q == read_pointer_q &&
                     status_cnt_q != 0) ? "WP-EQ-RD" : "ok");
         if (pop_ld_i)
@@ -416,7 +416,7 @@ module lsu_bypass
       end
       // Occupancy can never exceed the physical depth; the issue credit
       // (lsu_full) reserves two slots for the dual push.
-      g6lc_t2_lbyp_cnt: assert (status_cnt_q <= DEPTH)
+      g6lc_t2_lbyp_cnt: assert (32'(status_cnt_q) <= DEPTH)
         else $error("lsu_bypass: status_cnt_q=%0d > DEPTH=%0d", status_cnt_q, DEPTH);
     end
   end

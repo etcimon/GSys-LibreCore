@@ -398,8 +398,8 @@ module g6lc_ifetch_pf #(
     logic [NR_STREAMS-1:0] eb, ab;
     for (genvar s = 0; s < NR_STREAMS; s++) begin : gen_s
       localparam int unsigned NS = (s + 1) % NR_STREAMS;
-      assign eb[s] = ((NS >> b) & 1) ? raw_win_oh[s] : 1'b0;
-      assign ab[s] = ((NS >> b) & 1) ? alloc_oh[s]   : 1'b0;
+      assign eb[s] = (((NS >> b) & 1) == 1) ? raw_win_oh[s] : 1'b0;
+      assign ab[s] = (((NS >> b) & 1) == 1) ? alloc_oh[s]   : 1'b0;
     end
     assign em_next_rr[b]    = |eb;
     assign alloc_next_rr[b] = |ab;

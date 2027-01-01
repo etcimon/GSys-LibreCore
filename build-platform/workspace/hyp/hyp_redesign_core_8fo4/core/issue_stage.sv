@@ -502,7 +502,7 @@ assign issue_instr_o    = issue_instr_iro[0];
   // rfix131a-21: quiesce/halt gates only NEW captures here; the scoreboard's
   // own decoded_instr_valid_i stays unmasked so an in-flight grp_v_q ack can
   // still allocate its slots (see i_scoreboard / g6lc_ooo_dispatch).
-  assign disp_valid_ctx = issue_instr_valid_sb & ctx_keep & ~issue_quiesce_i;
+  assign disp_valid_ctx = issue_instr_valid_sb & ctx_keep & ~($bits(issue_instr_valid_sb)'(issue_quiesce_i));
 
   // rfix131a: leading-contiguous prefix of the dispatch-valid lanes. The
   // rename/IQ/ROB/scoreboard all require an in-order (prefix) dispatch
@@ -510,7 +510,7 @@ assign issue_instr_o    = issue_instr_iro[0];
   // otherwise publish a non-prefix group -> scoreboard hole + double-alloc.
   // Masked tail lanes are never renamed/acked and re-present next group.
   logic [G6LCCfg.NrIssuePorts-1:0] dispatch_valid_raw;
-  assign dispatch_valid_raw = issue_instr_valid_sb & ~issue_quiesce_i;
+  assign dispatch_valid_raw = issue_instr_valid_sb & ~($bits(issue_instr_valid_sb)'(issue_quiesce_i));
   // rfix131a-46: publish-side valid. The rename publish mask and the
   // grp_need/grp_is/sbe_pub.ooo_renamed state must describe the group that
   // was CAPTURED, so they use the scoreboard's live view WITHOUT the

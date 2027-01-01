@@ -231,7 +231,7 @@ module store_unit
       input logic [3:0] wb,
       input logic is_amo);
     logic [3:0] base, idx;
-    base = is_amo ? j[3:0] : ((j[3:0] - off_m) & (G6LCCfg.XLEN/8 - 1));
+    base = is_amo ? j[3:0] : ((j[3:0] - 4'(off_m)) & 4'(G6LCCfg.XLEN/8 - 1));
     idx = (base < wb) ? (wb - 4'd1 - base) : base;
     return idx[2:0];
   endfunction
@@ -254,13 +254,13 @@ module store_unit
         SW, HSV_W, FSW, AMO_LRW, AMO_SCW, AMO_SWAPW, AMO_ADDW, AMO_ANDW,
         AMO_ORW, AMO_XORW, AMO_MAXW, AMO_MINW, AMO_MAXWU, AMO_MINWU,
         AMO_CASW, AMO_CASQ: wb = 4'd4;
-        default:         wb = G6LCCfg.XLEN/8;
+        default:         wb = 4'(G6LCCfg.XLEN/8);
       endcase
     end
     // align offset within the XLEN working width: addr[2] participates
     // only for XLEN64, as in the former data_align addr_tmp mask
     off_m = G6LCCfg.IS_XLEN64 ? off : {1'b0, off[1:0]};
-    d64 = {{64-G6LCCfg.XLEN{1'b0}}, data};
+    d64 = 64'(data);
     if (G6LCCfg.IS_XLEN64) begin
       return {store_byte_at(d64, store_idx(7, off_m, wb, is_amo)),
               store_byte_at(d64, store_idx(6, off_m, wb, is_amo)),
@@ -271,10 +271,10 @@ module store_unit
               store_byte_at(d64, store_idx(1, off_m, wb, is_amo)),
               store_byte_at(d64, store_idx(0, off_m, wb, is_amo))};
     end else begin
-      return {store_byte_at(d64, store_idx(3, off_m, wb, is_amo)),
+      return G6LCCfg.XLEN'({store_byte_at(d64, store_idx(3, off_m, wb, is_amo)),
               store_byte_at(d64, store_idx(2, off_m, wb, is_amo)),
               store_byte_at(d64, store_idx(1, off_m, wb, is_amo)),
-              store_byte_at(d64, store_idx(0, off_m, wb, is_amo))};
+              store_byte_at(d64, store_idx(0, off_m, wb, is_amo))});
     end
   endfunction
 
@@ -899,7 +899,7 @@ assign result_o = lsu_ctrl_i.data;
     else         su_f14_cyc <= su_f14_cyc + 1;
   end
   always_ff @(posedge clk_i) begin
-    if (su_f14_tr && (su_f14_cyc >= su_f14_lo) && (su_f14_cyc <= su_f14_hi) &&
+    if (su_f14_tr && (su_f14_cyc >= 64'(su_f14_lo)) && (su_f14_cyc <= 64'(su_f14_hi)) &&
         ((state_q != IDLE) || valid_i || flush_i || ex_i.valid)) begin
       $display("[f14su] c=%0d state=%0d next=%0d tidq=%0d intid=%0d vi=%0d flush=%0d ex=%0d dt Hit=%0d ready=%0d stv=%0d svwf=%0d cancel=%0d live=%0d vaddr=%h paddr=%h",
                su_f14_cyc, state_q, state_d, trans_id_q, lsu_ctrl_i.trans_id,

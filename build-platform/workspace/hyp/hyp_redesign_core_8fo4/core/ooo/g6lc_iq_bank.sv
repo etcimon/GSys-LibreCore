@@ -726,7 +726,7 @@ module g6lc_iq_bank
     for (genvar eb = 0; eb < EW; eb++) begin : gen_eb
       wire [ENTRIES-1:0] ecol;
       for (genvar ge = 0; ge < ENTRIES; ge++) begin : gen_ge
-        assign ecol[ge] = ((ge >> eb) & 1) ? sv_p[ge] : 1'b0;
+        assign ecol[ge] = (((ge >> eb) & 1) == 1) ? sv_p[ge] : 1'b0;
       end
       assign alloc_slot_o[gp][eb] = |ecol;
     end

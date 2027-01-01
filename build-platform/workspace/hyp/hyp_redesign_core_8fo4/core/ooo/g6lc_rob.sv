@@ -167,7 +167,7 @@ module g6lc_rob #(
     for (genvar ab = 0; ab < ROB_W; ab++) begin : gen_apick_b
       wire [NR_ALLOC-1:0] acol;
       for (genvar a = 0; a < NR_ALLOC; a++) begin : gen_a
-        assign acol[a] = ((a >> ab) & 1) ? ahit[a] : 1'b0;
+        assign acol[a] = (((a >> ab) & 1) == 1) ? ahit[a] : 1'b0;
       end
       assign a_pick[ab] = |acol;
     end
@@ -285,7 +285,7 @@ module g6lc_rob #(
     for (genvar jb = 0; jb < ROB_W; jb++) begin : gen_jb
       wire [ROB_ENTRIES-1:0] jcol;
       for (genvar j = 0; j < ROB_ENTRIES; j++) begin : gen_j
-        assign jcol[j] = ((j >> jb) & 1) ? qstop_q[q][j] : 1'b0;
+        assign jcol[j] = (((j >> jb) & 1) == 1) ? qstop_q[q][j] : 1'b0;
       end
       assign qidx[q][jb] = |jcol;
     end

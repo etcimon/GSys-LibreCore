@@ -1779,8 +1779,8 @@ module load_unit
   for (genvar ib = 0; ib < LD_IDX_W; ib++) begin : gen_idx_root_bit
     wire [NLD-1:0] pi_col, di_col;
     for (genvar j = 0; j < NLD; j++) begin : gen_ij
-      assign pi_col[j] = ((j >> ib) & 1) ? pub_oh[j] : 1'b0;
-      assign di_col[j] = ((j >> ib) & 1) ? drn_oh[j] : 1'b0;
+      assign pi_col[j] = (((j >> ib) & 1) == 1) ? pub_oh[j] : 1'b0;
+      assign di_col[j] = (((j >> ib) & 1) == 1) ? drn_oh[j] : 1'b0;
     end
     assign pub_idx_w[ib] = |pi_col;
     assign drn_idx_w[ib] = |di_col;
@@ -2895,7 +2895,7 @@ module load_unit
     void'($value$plusargs("trace_to=%d", ld_tr_hi));
   end
 
-  assign ld_sig = {
+  assign ld_sig = $bits(ld_sig)'({
       state_q,                                            // 10
       valid_i, accept_req_w, ldbuf_full,                  // 3
       req_port_o.data_req, req_port_i.data_gnt,
@@ -2912,7 +2912,7 @@ module load_unit
       ldbuf_valid_q,                                      // 8
       load_pa_v_q,                                        // 1
       lsu_ctrl_i.trans_id                                 // TRANS_ID_BITS
-  };
+  });
 
   always @(posedge clk_i) begin
     if (!rst_ni) begin

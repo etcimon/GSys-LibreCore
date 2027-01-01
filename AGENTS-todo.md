@@ -30980,3 +30980,44 @@ unknown flag. It produced no simulation verdict.
 - Gate before sign-off: re-run all 4 configs with the FORK binary (never stock — the fork is the
   qualification tool), confirm structural FO4 screen stays 0 paths ≥20 (part8u baseline
   19.97 FO4 peak), update remote campaign hyp8-part8u-1798750673087283349.
+
+## hyp8 lint campaign — width-batch 2 (fork-binary census driven, this session)
+- Authoritative census: fork binary (verilator-g6lc v5.008-44-gbafe499ef) scalar lint
+  `.devin-tmp/hyp8-lint-wsl/scalar.lint-fork.log` = 161 warnings / 0 errors WITH commit
+  `e922da0cc` applied (baseline for batch 2). Zero vendored/corev_apu/cvfpu/hpdcache
+  leakage confirmed on the fork binary.
+- Batch 2 fixes (all behavior-exact explicit widths): genvar one-hot column idiom
+  `((x >> b) & 1)` → `(((x >> b) & 1) == 1)` tree-wide (13 sites, 8 files — the
+  dominant COND-test pattern); zero-extension casts in id_stage, bp_ghist, bp_tage_table,
+  ptw_leg_decode, regfile_ff, hyp_lfsr, lsu_bypass, zicclsm, perf_counters, ooo_dispatch
+  (incl. `IQE'(aack_idx)`), g6lc_iq dbg_occ, g6lc_core probes, wt_dcache(_wbuffer),
+  loop_buffer concat restructure (dropped redundant 64'() inside concat — concat width
+  is exactly VLEN either way), store_unit store_idx 4-bit arithmetic + `64'(data)`
+  replication replacement, store_buffer debug packing explicit truncations,
+  rename_recover `2'(gh)` (gh < NH <= 2^HID_W so no truncation ever),
+  sb_commit_bundle idx_col, controller drain_cnt, wt_dcache rd_fill_port,
+  storamic region_pkg alignment masks. Edit rule: bytes-level python io, never text mode
+  (CRLF hazard on Windows).
+- WIDTHCONCAT (5 sites): intentional `'0` reset of wide packed architectural state
+  (rvfi_probes, iq_payload, rename_recover, rob) — waived per-file in verilator_config.vlt
+  with justification, no RTL change.
+- SUSPECTED REAL BUG (behavior preserved, needs owner review): `issue_stage.sv:505,513`
+  `issue_instr_valid_sb & ~issue_quiesce_i` — Verilog width rules extend issue_quiesce_i
+  to NrIssuePorts bits BEFORE the NOT (000q -> 111~q), so quiesce only masks lane 0 while
+  lanes 1+ pass through. The rfix131a comment in the same file says a low lane retracting
+  while higher lanes stay live publishes a non-prefix group = scoreboard hole + double-alloc.
+  If quiesce is meant to gate all lanes this is a live bug; fix preserved current behavior
+  exactly with `~($bits(issue_instr_valid_sb)'(issue_quiesce_i))`. REVIEW BEFORE CHANGING.
+- Remaining categories needing per-site analysis (NOT mechanical, deferred):
+  CMPCONST 11 (sb_head 7 vs commit_ptr-style limited-range compares, zicclsm 2,
+    wbuffer 830, iq 346 — several may be intentional parameter-generality),
+  UNSIGNED 11 (icache 5, load_unit 3, lsq, rename_resolve, pmp_entry — `x >= 0`-class),
+  UNOPTFLAT 37 (missunit 6, tlb 2, multiplier 4, iq_arb 2, rob 2, zicclsm 2,
+    instr_queue 2, rename_read 2, frontend/ex_stage/lsq/lsq_reduce/axi_adapter/
+    wt_dcache_mem/stb_commit/store_unit/issue_stage/load_store_unit 1 each — need
+    loop analysis or signal splitting; many may be packed-vector false positives),
+  debug-only width stragglers in translate_off regions (load_unit ld_sig 2898).
+- Validation: scalar.lint-fork2.log launched mid-batch (checkpoint); final clean
+  validation run + other 3 configs (smt2/storamic-scalar/mc) pending. FO4 structural
+  re-screen required before sign-off — all edits are width casts/zero-extensions that
+  synthesis already inferred, but the screen is the proof.

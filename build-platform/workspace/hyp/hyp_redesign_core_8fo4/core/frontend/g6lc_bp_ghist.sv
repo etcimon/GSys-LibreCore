@@ -117,7 +117,7 @@ assign live_sel  = '0;
   // Static per-hart ghist_d + parallel column XOR fold replaces GHIST_LEN serial XOR loop (<10 FO4!)
   for (genvar gh = 0; gh < NH; gh++) begin : gen_gh_d
     wire is_tr_h = (train_sel == $bits(train_sel)'(gh));
-    wire [GHIST_LEN-1:0] sh_h = (GHIST_LEN == 1) ? update_taken_i : {ghist_q[gh][GHIST_LEN-2:0], update_taken_i};
+    wire [GHIST_LEN-1:0] sh_h = (GHIST_LEN == 1) ? GHIST_LEN'(update_taken_i) : {ghist_q[gh][GHIST_LEN-2:0], update_taken_i};
     assign ghist_d[gh] = !is_tr_h        ? ghist_q[gh]     :
                          flush_i         ? '0              :
                          restore_valid_i ? restore_ghist_i :

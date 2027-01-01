@@ -917,7 +917,7 @@ assign rd_prio[k] = 1'b1;
     rd_fill_port  = '0;
     for (int p = DCACHE_PORTS-1; p >= 0; p--)
       if (miss_rtrn_vld[p] && rd_fill_mask[p])
-        rd_fill_port = p;
+        rd_fill_port = $bits(rd_fill_port)'(p);
   end
 
   wt_dcache_mem #(

@@ -61,9 +61,9 @@ package g6lc_storamic_region_pkg;
     for (int i = 0; i < n_regions; i++) begin
       if (!regions[i].valid) return MapRegionInvalid;
       if (regions[i].bytes == '0) return MapRegionEmpty;
-      if ((regions[i].base & 64'(word_bytes - 1)) != 0 ||
-          (regions[i].bytes & 64'(word_bytes - 1)) != 0 ||
-          (regions[i].offset & 64'(word_bytes - 1)) != 0) return MapRegionAlign;
+      if ((regions[i].base & (64'(word_bytes) - 64'd1)) != 0 ||
+          (regions[i].bytes & (64'(word_bytes) - 64'd1)) != 0 ||
+          (regions[i].offset & (64'(word_bytes) - 64'd1)) != 0) return MapRegionAlign;
       extent = {1'b0, regions[i].base} + {1'b0, regions[i].bytes};
       if (extent > 65'h1_0000_0000_0000_0000) return MapRegionOverflow;
       if (i > 0) begin
@@ -95,7 +95,7 @@ package g6lc_storamic_region_pkg;
     total = '0;
     for (int i = 0; i < n_slots && i < MaxSupportedSticks; i++)
       if (slots[i].present)
-        total = total + TotalWidth'(slots[i].ram_bytes - slots[i].reserved_bytes);
+        total = total + (TotalWidth'(slots[i].ram_bytes) - TotalWidth'(slots[i].reserved_bytes));
     return total;
   endfunction
 

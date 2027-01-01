@@ -1522,7 +1522,7 @@ module g6lc_ooo_dispatch
   // rfix131a-10: why a presented group is not taken -- every term of can_go
   // and of the rename stall behind it, with the free-list population.
   always_ff @(negedge clk_i) begin
-    if (rst_ni && disp_trace && $time() >= dsp_lo && $time() <= dsp_hi &&
+    if (rst_ni && disp_trace && $time() >= 64'(dsp_lo) && $time() <= 64'(dsp_hi) &&
         (|dispatch_valid_i) && !can_go) begin
       $display("[dsp-stall] t=%0t dv=%b | rob_full=%b iq_full=%b ren_stall=%b flush=%b flush_un=%b lsq_blk=%b pend=%b grpv=%b | ren: r1_stall=%b can_cap=%b recovering=%b r1_v=%b s2_v=%b res_vld=%b | free=%0d busy=%0d of %0d, bank0 free=%0d (banks=%0d)",
         $time, dispatch_valid_i, rob_full, iq_full, ren_stall, flush_i,
@@ -1534,7 +1534,7 @@ module g6lc_ooo_dispatch
     end
   end
   always_ff @(negedge clk_i) begin
-    if (rst_ni && disp_trace && $time() >= dsp_lo && $time() <= dsp_hi &&
+    if (rst_ni && disp_trace && $time() >= 64'(dsp_lo) && $time() <= 64'(dsp_hi) &&
         (|dispatch_valid_i || |dispatch_ack_o || ren_capture || ren_pub || (|grp_v_q))) begin
       $display("[dsp] t=%0t dv=%b dack=%b | cap=%b pub=%b cango=%b | grpv=%b go=%b iqdack=%b done=%b | rg=%b gt0=%0d gt1=%0d sbe0=%0d sbe1=%0d dsbe0=%0d dsbe1=%0d | lane0 pc=%h fu=%0d | gf=%b asg=%0d,%0d bf=%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d bk=%b,%b",
         $time, dispatch_valid_i, dispatch_ack_o, ren_capture, ren_pub, can_go,
@@ -2763,7 +2763,7 @@ module g6lc_ooo_dispatch
         for (int unsigned e = 0; e < IQE; e++) begin
           dacked[b][e] = 1'b0;
           for (int unsigned p = 0; p < NP; p++)
-            if (i_iq.aack[b][p] && i_iq.aack_idx[b][p] == IQE'(e))
+            if (i_iq.aack[b][p] && IQE'(i_iq.aack_idx[b][p]) == IQE'(e))
               dacked[b][e] = 1'b1;
         end
     end
