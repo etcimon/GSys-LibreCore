@@ -354,8 +354,8 @@ always_ff @(posedge clk_i or negedge rst_ni) begin
         for (int i = 0; i < MSHR_DEPTH; i++) begin
           // Slot being allocated this cycle carries the NEW entry's paddr
           // (mshr_alloc), all others their stored paddr.
-          automatic logic        alloc_i   = mshr_allocate && (i == mshr_tail_q);
-          automatic logic        pop_i     = load_ack && (i == mshr_head_q);
+          automatic logic        alloc_i   = mshr_allocate && (i == 32'(mshr_tail_q));
+          automatic logic        pop_i     = load_ack && (i == 32'(mshr_head_q));
           automatic logic [G6LCCfg.PLEN-1:0] eff_paddr =
               alloc_i ? mshr_alloc.paddr : mshr_q[i].paddr;
           automatic logic        in_flight = mshr_vld_q[i] | alloc_i;
@@ -495,7 +495,7 @@ always_ff @(posedge clk_i or negedge rst_ni) begin
   // Head view = oldest outstanding entry (the next LOAD_ACK to complete);
   // full/empty drive the read-miss gating below.
   assign mshr_head  = mshr_q[mshr_head_q];
-  assign mshr_full  = (mshr_cnt_q == MSHR_DEPTH);
+  assign mshr_full  = (mshr_cnt_q == $bits(mshr_cnt_q)'(MSHR_DEPTH));
   assign mshr_empty = (mshr_cnt_q == '0);
 
   assign miss_o               = (mshr_allocate) ? ~miss_nc_i[miss_port_idx] : 1'b0;
@@ -1301,8 +1301,8 @@ always_ff @(posedge clk_i or negedge rst_ni) begin
       end
       // occupancy: +1 on allocate, -1 on pop (same-cycle alloc+pop nets 0,
       // which is correct only when the FIFO was full — gated by miss_can_take)
-      mshr_cnt_q <= mshr_cnt_q + (mshr_allocate ? 1'b1 : 1'b0)
-                              - (load_ack      ? 1'b1 : 1'b0);
+      mshr_cnt_q <= mshr_cnt_q + $bits(mshr_cnt_q)'(mshr_allocate)
+                              - $bits(mshr_cnt_q)'(load_ack);
     end
   end
 

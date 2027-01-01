@@ -631,8 +631,16 @@ module g6lc_icache
     assign lb_va_d[16*gl +: 16] = lb_set_hit ? lb_va_new[16*gl +: 16] : va_miss_or_q;
   end
   for (genvar gl = 0; gl < (G6LCCfg.FETCH_WIDTH / 16); gl++) begin : gen_lb_data_lane
-    wire [15:0] hit_sl  = (16*gl < 64) ? hit_hi64_or[16*gl +: 16] : 16'h0;
-    wire [15:0] miss_sl = (16*gl < 64) ? mem_rtrn_i.data[64 + 16*gl +: 16] : 16'h0;
+    // generate-if instead of a constant ternary: the out-of-range lanes are
+    // never elaborated, so no SELRANGE dead-branch select (same net logic).
+    wire [15:0] hit_sl, miss_sl;
+    if (16*gl < 64) begin : gen_lane_in64
+      assign hit_sl  = hit_hi64_or[16*gl +: 16];
+      assign miss_sl = mem_rtrn_i.data[64 + 16*gl +: 16];
+    end else begin : gen_lane_hi64
+      assign hit_sl  = 16'h0;
+      assign miss_sl = 16'h0;
+    end
     wire [15:0] d_m_or_q = lb_set_miss ? miss_sl : lb_data_q[16*gl +: 16];
     assign lb_data_d[16*gl +: 16] = lb_set_hit ? hit_sl : d_m_or_q;
   end

@@ -30927,11 +30927,56 @@ unknown flag. It produced no simulation verdict.
   miter, memory 252. Width and UNOPTFLAT warnings remain. PGO MMU
   mutations NO_EVICT and EQ_ONLY failed multi-hit at 7815 and 7895;
   BEATS_FLUSH failed the bench check at 10006. Hyp8 Python tests 50/50.
-- [ ] Collect `part8u-slang-1393/{screen.rc,summary.json}` (1393 inputs)
-  and `sta/{study.rc,remap.log,study.log,run/reports}` on this tag.
-  Fresh Yosys/slang reached PROC_DFF. Inspect timing violations even on rc=0.
-- [ ] `campaign.log` reached scalar lint; 21600 s per lint, 64800 s build.
+- [x] `part8u-slang-1393` full structural screen (1393 inputs, commit `9c6e6b7f2`):
+  `screen.rc=0`, `board_sha256` `f54ab2a139f5f7978185494eca0ba005dc227a3160f9321672c62a4beacf0828`,
+  `synthesizable_all` 39835 paths / **0 >=20 FO4** / peak `19.969970` (`g6lc_apu_vnfront`),
+  `silicon_live` 21177 paths / **0 >=20 FO4** / peak `19.950000` (`g6lc_loop_buffer`),
+  all 15 strata 0 >=20 FO4 (`excluded_test_only` 971 paths, non-silicon).
+- [x] `hyp8-part8u-1798750673087283349` 21/21 leaves PASS (`rc=0`, `warnings=none`,
+  PGO `bafe499ef` `4e809739...`): `pgo/{mmu,memory}` + `leaves19/` (18 leaves +
+  `dispatch2` `HYP8_DISPATCH_LEAF_PASS`).
+- [x] `hyp8-part8u-1798750673087283349/sta` fresh full-core synthesis + flat OpenSTA:
+  `study.rc=0`, `PRINT_FREE` (0 `$print` cells), 3610 modules mapped, 0 fallbacks,
+  area `6764809.058`, Nangate45 typical `0.8 ns` SRAM-stubbed unbuffered study:
+  `wns_max=-242492.438 ns`, `tns_max=-610038416.949 ns`, `wns_min=-0.021442 ns`,
+  `tns_min=-8619.694 ns` (`177.54 s`, `maxrss 13.1 GB`). Study only; physical
+  timing closure remains unproven.
+- [ ] `hyp8-part8u-1798750673087283349` MC8 integration & qualification running:
+  `lint-scalar.log` (687 KB), `lint-smt2.log` (690 KB), `lint-storamic-scalar.log`
+  (694 KB) complete; `lint-mc.log` (634 KB) active (21600 s lint / 64800 s build).
   Check `driver.rc`, `output/results.json`, model/runtime receipts, then
   `qualify.log`, `checks.json`, `campaign.rc`. Directed, PMU/RVFI, Storamic,
   OpenSBI/OpenWrt (`hyp8-w16-part7t-owrt-fw`, e00834ae...) and resume are
   gated on the model. Aggregate verify dry-run only; no sign-off.
+
+## hyp8 lint-warning elimination campaign — config ordering root cause + first RTL batch (uncommitted-then-committed this session)
+- ROOT CAUSE (empirically validated on v5.008 + g6lc fork `bafe499ef`): `verilator_config.vlt`
+  waivers only apply to files parsed AFTER the config on the command line. The lint command
+  passed the vlt LAST, so zero waivers ever took effect. Additionally blanket `lint_off -file`
+  expands only over lintError() classes (WIDTH*/LITENDIAN/UNSIGNED/CMPCONST/CASEINCOMPLETE/
+  IMPLICIT*/LATCH/PINMISSING family); SELRANGE/UNOPTFLAT/WIDTHCONCAT/STMTDLY/SYMRSVDWORD/COMBDLY
+  survive a blanket waiver and need explicit `-rule` entries.
+- Fixes: `run_hyp8_integration.py` + `lint_hyp8_testharness_local.sh` reordered vlt-first;
+  `verilator_config.vlt` rewritten with explicit per-rule waivers for the non-lintError classes
+  against *corev_apu*/` *vendor* `/hpdcache/cvfpu/tracer globs. Wildcard resolution is
+  VString::wildmatch on absolute paths (V3Config.cpp:61) — substring globs work once ordering fixed.
+- Validated (stock 5.020 binary, scalar config): vendored/corev_apu/cvfpu/hpdcache warnings drop
+  to ZERO; first-party core+storamic width-pass warnings 225 → 139 after the first RTL batch
+  (262 total pre-edit baseline → 141 final, 0 errors). NOTE: stock-binary validation only —
+  fork-binary (verilator-g6lc v5.008-44-gbafe499ef) scalar lint was launched locally
+  (.devin-tmp/hyp8-lint-wsl/scalar.lint-fork.log) and must be checked before crediting counts.
+- RTL width fixes (behavior-preserving explicit-width casts only, no logic change):
+  sb_lifecycle.sv (trans_id EQ width asymmetry line 615 both G6LC_MUT_T1_SBLC branches — 64 of 66
+  warnings were this single line; longint MODDIV/ADD casts lines 964/1122), alu.sv (12 case items
+  widened 2'd→3'd for 3-bit selectors), aes.sv (4 aes32esi XOR width casts = 8 warnings),
+  g6lc_icache.sv + g6lc_fp_zfa.sv SELRANGE extended-alias restructures, wt_dcache_missunit.sv
+  (mshr index/occupancy width casts). Edit hazard: Python text-mode writes on Windows flip LF→CRLF
+  — always normalize back with bytes-level replace before committing in this tree.
+- Remaining census (scalar width-pass, pre-batch): 112 unique fix sites; top files sb_head.sv 10
+  (CMPCONST vs commit_ptr — timing-qualified, needs per-site care), load_unit.sv 6, store_unit.sv 5,
+  wt_dcache_wbuffer.sv 6, g6lc_rename_recover.sv 5. UNOPTFLAT 37 (wt_dcache_missunit,
+  g6lc_lsq_reduce, g6lc_tlb). Across all 4 lint configs: 210 first-party fix sites
+  (core 194, storamic 16). smt2/storamic-scalar/mc configs not yet re-censused post-fix.
+- Gate before sign-off: re-run all 4 configs with the FORK binary (never stock — the fork is the
+  qualification tool), confirm structural FO4 screen stays 0 paths ≥20 (part8u baseline
+  19.97 FO4 peak), update remote campaign hyp8-part8u-1798750673087283349.

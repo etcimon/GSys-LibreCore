@@ -428,19 +428,23 @@ module g6lc_fp_zfa
   end
   // A146 byte-sliced barrel shifts eliminate 53b/40b broadcast on d_rsh[5:3] (21.47 -> <13 FO4!)
   wire [55:0] d_sig56 = {3'b0, d_sig};
+  wire [127:0] d_sig56z = {72'b0, d_sig56};
   logic [55:0] rsh_s0, rsh_s1;
+  wire [127:0] rsh_s0z = {72'b0, rsh_s0};
   logic [39:0] rsh_s2;
   for (genvar bg = 0; bg < 7; bg++) begin : gen_rsh_s01
     logic b5, b4;
     assign b5 = d_rsh[5];
     assign b4 = d_rsh[4];
-    wire [7:0] hi32 = ((bg * 8 + 32) < 56) ? d_sig56[bg*8 + 32 +: 8] : 8'h00;
+    // upper bits of the zero-extended alias are constant 0: same value as the
+    // range guard, without an out-of-range select in the dead branch.
+    wire [7:0] hi32 = d_sig56z[bg*8 + 32 +: 8];
     assign rsh_s0[bg*8 +: 8] = b5 ? hi32 : d_sig56[bg*8 +: 8];
   end
   for (genvar bg = 0; bg < 7; bg++) begin : gen_rsh_s1b
     logic b4;
     assign b4 = d_rsh[4];
-    wire [7:0] hi16 = ((bg * 8 + 16) < 56) ? rsh_s0[bg*8 + 16 +: 8] : 8'h00;
+    wire [7:0] hi16 = rsh_s0z[bg*8 + 16 +: 8];
     assign rsh_s1[bg*8 +: 8] = b4 ? hi16 : rsh_s0[bg*8 +: 8];
   end
   for (genvar bg = 0; bg < 5; bg++) begin : gen_rsh_s2b
@@ -532,6 +536,7 @@ module g6lc_fp_zfa
   logic [    TagWidth-1:0] s1_tag_q;
   logic                    s2_ready, s1_ready;
   logic [            31:0] s2_i32_res;
+  wire  [            63:0] s2_i32_sx = {{32{s2_i32_res[31]}}, s2_i32_res};
   logic [G6LCCfg.FLen-1:0] s2_result_d;
   logic [             4:0] s2_status_d;
 
@@ -548,10 +553,11 @@ module g6lc_fp_zfa
     assign s2_i32_res[bi*8 +: 8] = sg_b ? neg_mag32[bi*8 +: 8] : s1_mag32_q[bi*8 +: 8];
   end
   for (genvar bi = 0; bi < (G6LCCfg.FLen / 8); bi++) begin : gen_s2_out_b
-    logic fc_b, sx_b;
+    logic fc_b;
     assign fc_b = s1_is_fcvt_q;
-    assign sx_b = s2_i32_res[31];
-    wire [7:0] fcvt_byte = (bi < 4) ? s2_i32_res[bi*8 +: 8] : {8{sx_b}};
+    // lanes bi >= 4 of the sign-extended alias are exactly {8{s2_i32_res[31]}}:
+    // same value as the guard's sign-extension branch, no out-of-range select.
+    wire [7:0] fcvt_byte = s2_i32_sx[bi*8 +: 8];
     assign s2_result_d[bi*8 +: 8] = fc_b ? fcvt_byte : s1_res_q[bi*8 +: 8];
   end
   assign s2_status_d = {s1_nv_q, 3'b000, s1_nx_q};

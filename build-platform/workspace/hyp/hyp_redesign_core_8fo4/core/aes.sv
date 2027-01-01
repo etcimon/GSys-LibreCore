@@ -327,10 +327,10 @@ module aes
   assign mix_fwd_rot  = aes_rol8x(mix_fwd_w, orig_q[5:4]);
   assign mix_inv_rot  = aes_rol8x(mix_inv_w, orig_q[5:4]);
 
-  assign aes32esi_gen  = a_q ^ sbox_fwd_rot;
-  assign aes32esmi_gen = a_q ^ mix_fwd_rot;
-  assign aes32dsi_gen  = a_q ^ sbox_inv_rot;
-  assign aes32dsmi_gen = a_q ^ mix_inv_rot;
+  assign aes32esi_gen  = a_q[31:0] ^ sbox_fwd_rot;
+  assign aes32esmi_gen = a_q[31:0] ^ mix_fwd_rot;
+  assign aes32dsi_gen  = a_q[31:0] ^ sbox_inv_rot;
+  assign aes32dsmi_gen = a_q[31:0] ^ mix_inv_rot;
 
   // A10/A118: inline GF(2^8) inverse MixColumns using 3 shared xtime steps per
   // byte (eliminates 16x nested gfmul calls billed 26.5 FO4 on aes64im/aes64dsm).

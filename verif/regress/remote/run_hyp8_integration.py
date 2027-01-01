@@ -486,11 +486,17 @@ def main():
                                      'log': f'lint-{name}.log',
                                      'rcSource': 'resumed run results.json'}
             continue
+        # verilator_config.vlt must precede every source: v5.008 applies
+        # lint_off waivers to FileLines as each file is preprocessed, so a
+        # config named after the flist waives nothing (measured: vlt-last
+        # suppresses 0/3 warnings on a trivial probe, vlt-first 2/3 plus the
+        # non-lintError classes need explicit -rule entries).
         cmd = [VERILATOR, '--lint-only', '--no-timing', '--assert',
+               'verilator_config.vlt',
                *defs, *net_top_args, '-Wall', *WARN_POLICY,
                '--top-module', 'g6lc_testharness',
                '-f', ('verif/regress/remote/hyp8/Flist.hyp8_mc_sim'
-                      if name == 'mc' else FLIST), 'verilator_config.vlt']
+                      if name == 'mc' else FLIST)]
         (out / f'command-lint-{name}.json').write_text(json.dumps(cmd, indent=2))
         # HYP8_LINT_TIMEOUT: the mc (8-hart SoC) flist elaborates far longer than
         # the scalar/smt2 flists and can exceed the 1200 s default on a loaded

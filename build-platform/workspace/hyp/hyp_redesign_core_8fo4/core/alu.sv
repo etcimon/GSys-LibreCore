@@ -255,36 +255,36 @@ module alu
     logic [31:0] fwd_low;
     always_comb begin
       unique case (asel_hi)
-        2'd0: opa_hi = result_d[63:32];
-        2'd1: opa_hi = result_q[63:32];
-        2'd2: opa_hi = result3_eff[63:32];
+        3'd0: opa_hi = result_d[63:32];
+        3'd1: opa_hi = result_q[63:32];
+        3'd2: opa_hi = result3_eff[63:32];
         3'd3: opa_hi = low_hold2_q[63:32];
         default: opa_hi = fu_data_i.operand_a[63:32];
       endcase
     end
     always_comb begin
       unique case (asel_lo)
-        2'd0: opa_lo = fwd_low;
-        2'd1: opa_lo = result_q[31:0];
-        2'd2: opa_lo = result3_eff[31:0];
+        3'd0: opa_lo = fwd_low;
+        3'd1: opa_lo = result_q[31:0];
+        3'd2: opa_lo = result3_eff[31:0];
         3'd3: opa_lo = low_hold2_q[31:0];
         default: opa_lo = fu_data_i.operand_a[31:0];
       endcase
     end
     always_comb begin
       unique case (bsel_hi)
-        2'd0: opb_hi = result_d[63:32];
-        2'd1: opb_hi = result_q[63:32];
-        2'd2: opb_hi = result3_eff[63:32];
+        3'd0: opb_hi = result_d[63:32];
+        3'd1: opb_hi = result_q[63:32];
+        3'd2: opb_hi = result3_eff[63:32];
         3'd3: opb_hi = low_hold2_q[63:32];
         default: opb_hi = fu_data_i.operand_b[63:32];
       endcase
     end
     always_comb begin
       unique case (bsel_lo)
-        2'd0: opb_lo = fwd_low;
-        2'd1: opb_lo = result_q[31:0];
-        2'd2: opb_lo = result3_eff[31:0];
+        3'd0: opb_lo = fwd_low;
+        3'd1: opb_lo = result_q[31:0];
+        3'd2: opb_lo = result3_eff[31:0];
         3'd3: opb_lo = low_hold2_q[31:0];
         default: opb_lo = fu_data_i.operand_b[31:0];
       endcase

@@ -34,7 +34,7 @@ run_th_lint() {
     -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC -Wno-WIDTHCONCAT -Wno-CASEINCOMPLETE \
     -Wno-UNSIGNED -Wno-VARHIDDEN -Wno-SYMRSVDWORD -Wno-TIMESCALEMOD \
     -Wno-SELRANGE -Wno-LITENDIAN -Wno-ASSIGNDLY -Wno-BLKANDNBLK -Wno-style \
-    "$@" --top-module g6lc_testharness -f "$fmat" "$ROOT/verilator_config.vlt" > "$log" 2>&1 || rc=$?
+    "$@" --top-module g6lc_testharness "$ROOT/verilator_config.vlt" -f "$fmat" > "$log" 2>&1 || rc=$?
   if grep -E '%Error|%Warning-(WIDTH|IMPLICIT|MULTIDRIVEN|LATCH|USERERROR|PINMISSING):|%Warning-UNOPTFLAT:.*ai_island/' "$log" > "$fat"; then
     echo "hyp8 testharness lint ($name): fatal diagnostics ($(wc -l < "$fat")):"
     head -40 "$fat"

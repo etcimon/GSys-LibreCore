@@ -3,50 +3,100 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // common waiver rules for verilator
-// Modified by: Etienne Cimon (nested vendor/corev_apu glob match)
+// Modified by: Etienne Cimon (nested vendor/corev_apu glob match,
+// explicit non-lintError rule waivers)
+//
+// IMPORTANT MECHANICS (measured on v5.008 + g6lc fork):
+//  1. This file must be named on the command line BEFORE every source file /
+//     -f flist. lint_off waivers are applied to FileLines as each file is
+//     preprocessed; a config that arrives after the sources waives nothing.
+//  2. `lint_off` without -rule expands only over lintError() classes
+//     (V3Error.h: WIDTH*/WIDTHEXPAND/WIDTHTRUNC/LITENDIAN/UNSIGNED/CMPCONST/
+//     CASEINCOMPLETE/IMPLICIT*/LATCH/PINMISSING/... family). SELRANGE,
+//     UNOPTFLAT, WIDTHCONCAT, STMTDLY, SYMRSVDWORD and COMBDLY are NOT
+//     lintError() classes and survive a blanket lint_off — they need explicit
+//     -rule entries per file glob, which is what the blocks below do.
 
 `verilator_config
 
-// Vendor and corev_apu: substring match so nested paths (tc_clk.sv) are covered.
-// A single-level glob such as star/vendor/star misses those nested files.
-lint_off -rule STMTDLY -file "*corev_apu*"
-lint_off -rule WIDTHEXPAND -file "*/common/local/util/sram.sv"
-lint_off -rule WIDTHTRUNC -file "*/core/include/std_cache_pkg.sv"
+// ---------------------------------------------------------------------------
+// Waived groups (vendored or integration RTL not held to core lint standards):
+//   G1 *corev_apu*               SoC/cluster/TB incl. hyp_redesign_corev_apu_8fo4
+//   G2 *vendor*                  third_party/vendor + vendor/ara
+//   G3 *cache_subsystem/hpdcache*  vendored HPDcache inside core/
+//   G4 */cvfpu/*                 vendored FPU (fpnew) inside core/cvfpu
+//   G5 tracer/encoder TB files
+// First-party core RTL (core_8fo4/core outside cvfpu/hpdcache) and Storamic
+// are NOT waived: their warnings are fixed in the RTL.
+// ---------------------------------------------------------------------------
+
+// --- G1: corev_apu wholesale -------------------------------------------------
 lint_off -file "*corev_apu*"
+lint_off -rule SELRANGE    -file "*corev_apu*"
+lint_off -rule UNOPTFLAT   -file "*corev_apu*"
+lint_off -rule WIDTHCONCAT -file "*corev_apu*"
+lint_off -rule STMTDLY     -file "*corev_apu*"
+lint_off -rule SYMRSVDWORD -file "*corev_apu*"
+lint_off -rule COMBDLY     -file "*corev_apu*"
+
+// --- G2: vendor wholesale ----------------------------------------------------
 lint_off -file "*vendor*"
-// Sanctioned ICG latch (tc_clk_gating); keep even if a vendor glob misses.
-lint_off -rule COMBDLY -file "*tc_clk.sv"
+lint_off -rule SELRANGE    -file "*vendor*"
+lint_off -rule UNOPTFLAT   -file "*vendor*"
+lint_off -rule WIDTHCONCAT -file "*vendor*"
+lint_off -rule STMTDLY     -file "*vendor*"
+lint_off -rule SYMRSVDWORD -file "*vendor*"
+lint_off -rule COMBDLY     -file "*vendor*"
 
-// SIDEEFFECT waived via Makefile -Wno-SIDEEFFECT for TB cast shims.
+// --- G3: vendored HPDcache lives under core/cache_subsystem (not vendor/) ----
+lint_off -file "*cache_subsystem/hpdcache*"
+lint_off -rule SELRANGE    -file "*cache_subsystem/hpdcache*"
+lint_off -rule UNOPTFLAT   -file "*cache_subsystem/hpdcache*"
+lint_off -rule WIDTHCONCAT -file "*cache_subsystem/hpdcache*"
+lint_off -rule STMTDLY     -file "*cache_subsystem/hpdcache*"
+lint_off -rule SYMRSVDWORD -file "*cache_subsystem/hpdcache*"
+lint_off -rule COMBDLY     -file "*cache_subsystem/hpdcache*"
 
+// --- G4: vendored FPU (LITENDIAN packed [0:N] ranges + width noise) ----------
+lint_off -file "*/cvfpu/*"
+lint_off -rule SELRANGE    -file "*/cvfpu/*"
+lint_off -rule UNOPTFLAT   -file "*/cvfpu/*"
+lint_off -rule WIDTHCONCAT -file "*/cvfpu/*"
+lint_off -rule STMTDLY     -file "*/cvfpu/*"
+lint_off -rule SYMRSVDWORD -file "*/cvfpu/*"
+lint_off -rule COMBDLY     -file "*/cvfpu/*"
+
+// --- G5: instruction-trace TB encoder (not in the core datapath) -------------
+lint_off -file "*/instr_tracing/*"
+lint_off -file "*rv_tracer.sv"
+lint_off -file "*te_priority.sv"
+lint_off -file "*te_resync_counter.sv"
+lint_off -rule SELRANGE    -file "*/instr_tracing/*"
+lint_off -rule SELRANGE    -file "*rv_tracer.sv"
+lint_off -rule UNOPTFLAT   -file "*/instr_tracing/*"
+lint_off -rule UNOPTFLAT   -file "*rv_tracer.sv"
+
+// --- Targeted rule waivers kept from the upstream OpenHW file ----------------
+lint_off -rule WIDTHEXPAND -file "*/common/local/util/sram.sv"
+lint_off -rule WIDTHTRUNC  -file "*/core/include/std_cache_pkg.sv"
+lint_off -rule WIDTHTRUNC  -file "*/common/local/util/sram_cache.sv"
 lint_off -rule WIDTHEXPAND -file "*/core/cache_subsystem/axi_adapter.sv"
 lint_off -rule WIDTHEXPAND -file "*/core/axi_shim.sv"
-lint_off -rule WIDTHTRUNC -file "*/common/local/util/sram_cache.sv"
-
-// P2
 lint_off -rule WIDTHEXPAND -file "*/core/issue_read_operands.sv"
 lint_off -rule WIDTHEXPAND -file "*/core/ariane_regfile_ff.sv"
-lint_off -rule SELRANGE -file "*/core/commit_stage.sv"
+lint_off -rule SELRANGE    -file "*/core/commit_stage.sv"
 
-// Vendored HPDcache lives under core/cache_subsystem (not vendor/). Leave RTL.
-lint_off -file "*cache_subsystem/hpdcache*"
+// Sanctioned ICG latch (tc_clk_gating); keep even if a vendor glob misses.
+lint_off -rule COMBDLY -file "*tc_clk.sv"
 // Accelerator first-pass decoder stub $error when EnableAccelerator=1.
 lint_off -rule USERERROR -file "*cva6_accel_first_pass_decoder_stub.sv"
 // automatic cid / I$ miss word live only in one branch; not real latches.
 lint_off -rule LATCH -file "*/core/scoreboard.sv"
 lint_off -rule LATCH -file "*cva6_hpdcache_subsystem_axi_arbiter.sv"
-
-// Vendored FPU (LITENDIAN packed [0:N] ranges + width noise). Leave RTL.
-lint_off -file "*/core/cvfpu/src/*.sv"
-lint_off -file "*/core/cvfpu/src/common_cells/src/*.sv"
-lint_off -file "*/core/cvfpu/src/fpu_div_sqrt_mvp/hdl/*.sv"
-
-// Instruction-trace TB encoder (not in the core datapath).
-lint_off -file "*/corev_apu/instr_tracing/rv_tracer-main/rtl/*.sv"
-lint_off -file "*rv_tracer.sv"
-lint_off -file "*te_priority.sv"
-lint_off -file "*te_resync_counter.sv"
+// 'static' is a reserved word used as a signal name in legacy integration RTL.
 lint_off -rule SYMRSVDWORD -file "*/corev_apu/src/ariane.sv"
+lint_off -rule SYMRSVDWORD -file "*cva6.sv"
+lint_off -rule SYMRSVDWORD -file "*g6lc_hart.sv"
 
 // G6LC: the per-core unit of hierarchical Verilation (corev_apu/src/g6lc_core_hb.sv).
 // Ignored without --hierarchical; with it, every core instance shares one child library.

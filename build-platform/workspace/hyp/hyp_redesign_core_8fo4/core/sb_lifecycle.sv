@@ -607,13 +607,13 @@ module sb_lifecycle
                          mem_q[trans_id_i[i]].sbe.is_macro_instr &&
                          mem_q[trans_id_i[i]].sbe.is_last_macro_instr &&
                          (8'(trans_id_i[i]) - 8'd1 ==
-                          G6LCCfg.TRANS_ID_BITS'(s));
+                          8'(G6LCCfg.TRANS_ID_BITS'(s)));
 `else
       // hyp8 T1 item 13: gathered columns instead of indexed reads.
       assign wp_sel[i] = wb_fire[i] &&
                          wb_dr_c[i] && wb_mi_c[i] && wb_lm_c[i] &&
                          (8'(trans_id_i[i]) - 8'd1 ==
-                          G6LCCfg.TRANS_ID_BITS'(s));
+                          8'(G6LCCfg.TRANS_ID_BITS'(s)));
 `endif
     end
     assign w_hit_s  = |w_sel;
@@ -961,7 +961,7 @@ module sb_lifecycle
         end
       if (smt_cycprog_enabled) begin
         smt_cycprog_cycle = smt_cycprog_cycle + 1;
-        if ((smt_cycprog_cycle % smt_cycprog_interval) == 0) begin
+        if ((smt_cycprog_cycle % 64'(smt_cycprog_interval)) == 0) begin
           foreach (smt_retired_count[h])
             $display("[cycprog] scope=%m cyc=%0d hart=%0d retired=%0d last_pc=%h",
                      smt_cycprog_cycle, h, smt_retired_count[h], smt_last_retired_pc[h]);
@@ -1119,7 +1119,7 @@ module sb_lifecycle
         for (int unsigned s = 0; s < G6LCCfg.NR_SB_ENTRIES; s++)
           if (mem_q[s].issued) infl++;
         misp_inflight_q = infl;
-        misp_sum_inf    = misp_sum_inf + infl;
+        misp_sum_inf    = misp_sum_inf + 64'(infl);
         if (infl > misp_max_inf) misp_max_inf = infl;
       end else if (misp_pend_q) begin
         // First same-hart commit of a post-resolution entry = recovered.
