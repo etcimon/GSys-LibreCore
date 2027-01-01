@@ -44,7 +44,7 @@ module g6lc_ctx_barrier #(
     if (p == 0) begin : gen_first
       assign keep_o[p] = !hold_i;
     end else begin : gen_rest
-      assign keep_o[p] = keep_o[p-1] && !csr_lane[p-1];
+      assign keep_o[p] = !hold_i && !(|csr_lane[p-1:0]);
     end
   end
 

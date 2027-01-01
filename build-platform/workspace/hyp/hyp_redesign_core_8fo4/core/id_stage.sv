@@ -1480,6 +1480,7 @@ assign g1gy_lo =
     localparam int unsigned NIP = G6LCCfg.NrIssuePorts;
     localparam int unsigned ISW = $bits(issue_struct_t);
     localparam int unsigned FRW = (NIP > 1) ? $clog2(NIP + 1) : 1;
+    localparam int unsigned PREF_IDX_W = (NIP > 1) ? $clog2(NIP) : 1;
 
     // Port 0 validity accounts for ZCMT/CVXIF stalls; other ports are simple.
     // hyp8 RVZCMT and CvxifEn are 0. The struct compares do not fold, so the
@@ -1713,7 +1714,7 @@ assign g1gy_lo =
       logic [ISW-1:0] sel_i, pack_i;
       logic [NIP-1:0][ISW-1:0] pack_lane;
       logic           fill_i;
-      assign fill_i = !vb[i] && (32'(fr[i]) < NIP) && pref_sel[2'(fr[i])] && dec_adv;
+      assign fill_i = !vb[i] && (32'(fr[i]) < NIP) && pref_sel[PREF_IDX_W'(fr[i])] && dec_adv;
       // Rank select is a one-hot of the constant lanes, not pack_sel[fr].
       for (genvar k = 0; k < NIP; k++) begin : gen_pack_lane
         assign pack_lane[k] = (fr[i] == FRW'(k)) ? pack_sel[k] : '0;

@@ -31071,3 +31071,29 @@ unknown flag. It produced no simulation verdict.
   split FSM hit network (zicclsm), consumed_pos/pos_go/fill_prefix (instr_queue).
   5.008 split_var limitations: does not split variables in some structural uses;
   validate per 12-min lint iteration, several clusters per run.
+
+## Hyp8 prefix and D-cache request decode (after e80463ac5)
+- Replaced the two fetch queue prefix recurrences and the dispatch CSR
+  barrier recurrence with direct reductions. Separated staged D-cache
+  offers from grant/replay handling; the hit-0 branch is unchanged.
+  No new flops, stages, configuration flags or waivers.
+- Corrected the previous two-bit pref_sel index: MC8 has eight issue ports,
+  so free ranks 4..7 must not select 0..3. Exhaustive masks and in-range
+  ranks at widths 1..8 matched the full-rank reference (2048 MC8 pairs).
+- Yosys SAT: extracted queue/barrier prefixes and staged controller outputs
+  match e80463ac5 at 1/2/3/4/8 lanes, with and without the idle-read-steal
+  mutation (10/10). This is not full-core equivalence. Hyp8 Python: 50/50.
+- One-off WSL scalar diagnostic with tools/verilator bafe499ef, prefix and
+  index changes only (started before controller edit): rc=0, 15 UNOPTFLAT,
+  zero errors. The 19-to-15 delta includes the prior IQ waiver. Do not
+  credit the controller change against that diagnostic.
+- Remote hyp8-prefix-e80463-0101b: 1246-file manifest SHA256
+  54747638640dc9ec170d266c716a8070fd58c97d96460f8f4be19e8e77ff23b1.
+  Both PGO compiler copies match 4e809739... . Same inputs in
+  hyp8-prefix-leaves-0101b: ctx-barrier 4 cases, queue 126 checks,
+  dcache 302 checks (dchx=2, 68 stores), all passed. Leaf warning
+  censuses are separate from the full-top lint gate.
+- Pending: remote four-profile snapshot lint and hyp8-prefix-e80463-1393
+  structural screen. Finite structural cost is not proof of acyclicity:
+  measure.rs DFS returns zero on a visiting-set revisit. Aggregate verify
+  was dry-run only. No timing, boot or zero-warning sign-off.

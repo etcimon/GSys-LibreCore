@@ -191,7 +191,7 @@ module instr_queue
   logic [NrIssue-1:0] pos_stale, pos_present;  // per drain position
   logic [NrIssue-1:0] consumed_pos;            // fired or stale-dropped prefix
   logic [NrIssue-1:0] pos_go;                  // stale drop or port fire
-  logic [NrIssue-1:0] fill_prefix;             // positions <p all present/stale
+  logic [NrIssue-1:0] fill_prefix;             // positions 0..p all present/stale
   // Per FIFO head: control-flow class and predicted-taken, so the drain
   // pointer only one-hot-reduces a bit. The class must not wait on a 32-bit
   // select of the issued word. fetch_entry_o still carries the word itself.
@@ -588,9 +588,8 @@ module instr_queue
   // fill_prefix[p]: every position up to and including p holds an entry
   // (presentable or stale-dropping) — a hole before p blocks port p, and a
   // stale entry earlier in the group is being dropped so it does not block.
-  assign fill_prefix[0] = pos_present[0] | pos_stale[0];
-  for (genvar p = 1; p < NrIssue; p++) begin : gen_fill_prefix
-    assign fill_prefix[p] = (pos_present[p] | pos_stale[p]) & fill_prefix[p-1];
+  for (genvar p = 0; p < NrIssue; p++) begin : gen_fill_prefix
+    assign fill_prefix[p] = &(pos_present[p:0] | pos_stale[p:0]);
   end
 
   // port 0 presents whenever its position holds a live entry; a later port
@@ -599,7 +598,7 @@ module instr_queue
   // block_any[p] is the OR of blocks_ss[0 .. p-1], same as the old carried scan.
   assign block_any[0] = 1'b0;
   for (genvar p = 1; p < NrIssue; p++) begin : gen_block_any
-    assign block_any[p] = block_any[p-1] | fetch_entry_blocks_ss[p-1];
+    assign block_any[p] = |fetch_entry_blocks_ss[p-1:0];
   end
   // Later-port valid is two ANDs of independent pairs, not one
   // left-folded four-input term.

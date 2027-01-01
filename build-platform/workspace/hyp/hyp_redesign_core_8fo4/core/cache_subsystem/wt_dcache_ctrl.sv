@@ -405,11 +405,29 @@ module wt_dcache_ctrl
     assign tagv_seen   = req_port_i.tag_valid | (state_q == REPLAY_READ);
     assign replay_cond = wr_cl_vld_i || !rd_ack_q;
 
+    // Offers precede arbitration. Keep the grant/replay inputs of p_fsm
+    // out of the request decode so they cannot create a scheduling cycle.
+    always_comb begin : p_offer
+      rd_req_o = 1'b0;
+      miss_req_o = 1'b0;
+      unique case (state_q)
+        IDLE: if (req_port_i.data_req) rd_req_o = 1'b1;
+        READ_V:
+`ifdef G6LC_MUT_DCCTRL_IDLE_RD_STEAL
+          rd_req_o = 1'b1;
+`else
+          rd_req_o = req_port_i.data_req;
+`endif
+        MISS_RTRN_V: rd_req_o = req_port_i.data_req;
+        REPLAY_REQ: rd_req_o = 1'b1;
+        MISS_REQ, KILL_MISS_ACK: miss_req_o = 1'b1;
+        default: ;
+      endcase
+    end
+
     always_comb begin : p_fsm
       // default assignment
       state_d                = state_q;
-      rd_req_o               = 1'b0;
-      miss_req_o             = 1'b0;
       req_port_o.data_rvalid = 1'b0;
       req_port_o.data_gnt    = 1'b0;
       wr_cl_seen_d           = wr_cl_seen_q;
@@ -429,7 +447,6 @@ module wt_dcache_ctrl
       // wait for an incoming request
       IDLE: begin
         if (req_port_i.data_req) begin
-          rd_req_o = 1'b1;
           // if read ack then ack the `req_port_o`, and goto `READ` state
           if (rd_ack_i) begin
             state_d = READ;
@@ -475,13 +492,6 @@ module wt_dcache_ctrl
       // combinationally on the T1 capture at grant+2 under ==1. Hit/miss/
       // replay criteria identical to the single-cycle READ evaluation.
       READ_V: begin
-        // Offer the read port only when a back-to-back demand load is waiting
-        // (avoids stealing wt_dcache_mem read grants from wbuffer / PTW when idle).
-`ifdef G6LC_MUT_DCCTRL_IDLE_RD_STEAL
-        rd_req_o = 1'b1;
-`else
-        rd_req_o = req_port_i.data_req;
-`endif
         unique case (rv_sel)
           2'd0: begin
             state_d = IDLE;
@@ -502,8 +512,6 @@ module wt_dcache_ctrl
       //////////////////////////////////
       // issue request
       MISS_REQ: begin
-        miss_req_o = 1'b1;
-
         if (req_port_i.kill_req) begin
           req_port_o.data_rvalid = 1'b1;
           if (miss_ack_i) begin
@@ -561,7 +569,6 @@ module wt_dcache_ctrl
       // registered rd_data_q, on the ==1 combinational rd_data_c. ==1 enters
       // here straight from MISS_WAIT.
       MISS_RTRN_V: begin
-        rd_req_o = req_port_i.data_req;
         state_d = IDLE;
         req_port_o.data_rvalid = 1'b1;
         if (rd_ack_i && req_port_i.data_req) begin
@@ -572,7 +579,6 @@ module wt_dcache_ctrl
       //////////////////////////////////
       // replay read request
       REPLAY_REQ: begin
-        rd_req_o = 1'b1;
         if (req_port_i.kill_req) begin
           req_port_o.data_rvalid = 1'b1;
           state_d = IDLE;
@@ -584,7 +590,6 @@ module wt_dcache_ctrl
       end
       //////////////////////////////////
       KILL_MISS_ACK: begin
-        miss_req_o = 1'b1;
         // in this case the miss handler did not issue
         // a transaction and we can safely go to idle
         if (miss_replay_i) begin
